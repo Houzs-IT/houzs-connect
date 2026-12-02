@@ -11,6 +11,7 @@ import {
   leakCheck,
   removeMcpAccess,
   requestMcpAccess,
+  setMcpActionSwitch,
   turnOnMcp,
 } from "./actions";
 
@@ -117,6 +118,53 @@ export function AiConnectorClient({
           Limits per person: {o.limits.perMinute} lookups a minute and {o.limits.perDay} a day (the leak check is not counted). Excel exports: up to{" "}
           {o.limits.exportRows.toLocaleString("en")} rows, download link valid {o.limits.exportLinkMinutes} minutes.
         </p>
+      )}
+
+      {/* Admin: AI actions (round 4b) — everything OFF until turned on here */}
+      {o && (
+        <SetCard
+          icon="⚑"
+          tone="orange"
+          title="AI actions"
+          sub={`Off by default. When on, the AI can only PROPOSE; nothing happens until the person says yes to the exact summary. Each confirmation is single use and expires after ${o.actions.ttlMinutes} minutes; at most ${o.actions.perDay} confirmed actions per person a day. It always runs as the person, with their own access.`}
+        >
+          <div className={rowCls}>
+            <Person
+              name="Allow AI actions"
+              sub={`Main switch. Off = the connector is read-only for everyone, whatever is ticked below. Confirmed in the last 24 h: ${o.actions.confirmedToday}.`}
+            />
+            <button
+              type="button"
+              role="switch"
+              aria-checked={o.actions.switches.main}
+              disabled={pending}
+              onClick={() => run(() => setMcpActionSwitch("actions", !o.actions.switches.main))}
+              className={o.actions.switches.main ? danger : primary}
+            >
+              {o.actions.switches.main ? "Turn off" : "Turn on"}
+            </button>
+          </div>
+          {o.actions.kinds.map((k) => {
+            const on = o.actions.switches[k.kind];
+            return (
+              <div key={k.kind} className={rowCls}>
+                <Person name={`${on ? "On" : "Off"} · ${k.title}`} sub={o.actions.switches.main ? k.sub : `${k.sub} (needs the main switch on too)`} />
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={on}
+                  aria-label={k.title}
+                  disabled={pending}
+                  onClick={() => run(() => setMcpActionSwitch(k.kind, !on))}
+                  className={on ? danger : soft}
+                >
+                  {on ? "Turn off" : "Turn on"}
+                </button>
+              </div>
+            );
+          })}
+          <div className={empty}>Never possible through the AI: campaigns or broadcasts, deleting anything, importing contacts.</div>
+        </SetCard>
       )}
 
       {/* My status */}
@@ -242,6 +290,25 @@ export function AiConnectorClient({
         </SetCard>
       )}
 
+      {/* Admin: round 5 gap log — help questions no guide answers yet */}
+      {o && (
+        <SetCard icon="?" tone="orange" title="Questions with no guide yet" sub="What people asked the AI's help (how to, glossary, errors) that no guide answered, last 30 days. Numbers and emails are removed.">
+          {o.gaps.length === 0 && <div className={empty}>None yet.</div>}
+          {o.gaps.length > 0 && (
+            <div className="max-h-[320px] overflow-auto border-t border-[var(--color-border-subtle)]">
+              {o.gaps.map((g) => (
+                <div key={`${g.tool}:${g.question}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-[var(--color-border-subtle)] px-4 py-2 text-[12.5px] last:border-b-0">
+                  <span className="w-[110px] shrink-0 text-[var(--color-faint)]">{when(g.lastAt)}</span>
+                  <span className="shrink-0 font-code text-[12px] text-[var(--color-muted)]">{g.tool}</span>
+                  <span className="min-w-0 flex-1 break-words text-[var(--color-ink)]">{g.question}</span>
+                  <span className="shrink-0 rounded-full bg-[var(--color-surface-2)] px-2 py-px text-[10.5px] font-semibold text-[var(--color-muted)]">×{g.times}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </SetCard>
+      )}
+
       {/* Admin: leak check */}
       {o && (
         <SetCard
@@ -340,8 +407,9 @@ export function AiConnectorClient({
             </ol>
           </div>
           <p className="text-[12px] text-[var(--color-faint)] md:col-span-2">
-            Use the address of the company you work in (this page shows the right one). Read-only: the AI can never send a message, change a contact or
-            approve a payment. The admin sees every lookup and can disconnect any app.
+            Use the address of the company you work in (this page shows the right one). Read-only unless the admin turns on AI actions — and even then
+            the AI only proposes: nothing is sent or changed until you say yes. It can never approve a payment, send a campaign or delete anything. The admin
+            sees every lookup and can disconnect any app.
           </p>
         </div>
       </SetCard>

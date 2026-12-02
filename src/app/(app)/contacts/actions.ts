@@ -18,7 +18,9 @@ import {
   tag,
 } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
+import { mayDeleteContacts } from "@/lib/contact-access";
 import { logActivity } from "@/lib/activity";
+import { saveContactRemarksCore } from "@/lib/inbox-writes";
 import { saveMemberContactCols } from "@/lib/member-prefs";
 import { attrs } from "@/lib/format";
 import {
@@ -162,6 +164,11 @@ export async function setContactBlocked(formData: FormData): Promise<void> {
  * hidden, because a campaign audience reads the contact table directly.
  */
 export async function deleteContact(formData: FormData) {
+  // Deleting a contact wipes their chats, messages, notes and payments with no
+  // undo, so it needs more than a sign-in (before the 2026-11-28 audit fix any
+  // member could do it by calling this action): see mayDeleteContacts.
+  const me = await getCurrentMember();
+  if (!(await mayDeleteContacts(me))) return;
   const c = await ctx();
   if (!c) return;
   const id = String(formData.get("id") ?? "");
@@ -222,22 +229,8 @@ export async function setContactRemarks(formData: FormData) {
   const remarks = String(formData.get("remarks") ?? "").trim().slice(0, 2000);
   if (!id) return;
 
-  const target = await c.db.query.contact.findFirst({
-    where: and(eq(contact.id, id), eq(contact.companyId, c.companyId)),
-  });
-  if (!target) return;
-
-  const next: Record<string, unknown> = {
-    ...(target.attributes as Record<string, unknown> | null),
-  };
-  // An emptied box clears the note rather than storing "".
-  if (remarks) next.remarks = remarks;
-  else delete next.remarks;
-
-  await c.db
-    .update(contact)
-    .set({ attributes: next })
-    .where(and(eq(contact.id, id), eq(contact.companyId, c.companyId)));
+  // lib/inbox-writes.ts — the AI Connector's confirmed contact note saves through this same core.
+  if (!(await saveContactRemarksCore(c.db, c.companyId, id, remarks))) return;
   revalidatePath("/contacts");
   revalidatePath("/inbox");
 }
