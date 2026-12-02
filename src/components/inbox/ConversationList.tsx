@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition, type ComponentProps, type MouseEvent } from "react";
 import Link from "next/link";
-import { useParams, useSearchParams } from "next/navigation";
+import { unstable_rethrow, useParams, useSearchParams } from "next/navigation";
 import { initials, listTime, previewText, shortDay, tint } from "@/lib/format";
 import { fmt } from "@/lib/i18n/dict";
 import { PersonAvatar } from "@/components/PersonAvatar";
@@ -10,7 +10,7 @@ import { IconClose, IconSearch } from "@/components/icons";
 import { SearchableSelect } from "@/components/SearchableSelect";
 import { useShell } from "@/components/shell/ShellProvider";
 import { SlaTimer, isOverdue } from "./SlaTimer";
-import { fetchConversations, searchConversations } from "@/app/(app)/inbox/actions";
+import { fetchConversations, openConversationInScope, searchConversations } from "@/app/(app)/inbox/actions";
 import { NewConversation } from "./NewConversation";
 
 export type ConversationListItem = {
@@ -42,9 +42,10 @@ export type ConversationListItem = {
   /** Unified inbox: the thread's company as a short label (HOUZS, 2990) — set
    *  only when the rail spans several companies (lib/inbox-group.ts). */
   companyLabel?: string | null;
-  /** The thread belongs to another company than the signed-in one; opening it
-   *  goes through /inbox/open/[id], which switches company first. */
-  foreign?: boolean;
+  /** The thread's company. The list compares it with the signed-in company at
+   *  render time (not on the server), so rows kept across a company switch —
+   *  "Load more" pages, search hits — are never judged against the old one. */
+  companyId: string;
   /** The business number the customer wrote to (8822 delivery, 6133 after-sales service…). */
   channelPhone?: string | null;
 };
@@ -141,6 +142,53 @@ function subscribeSearch(l: () => void) {
   return () => searchListeners.delete(l);
 }
 
+/** The All / Unread / Dept / Overdue tab, kept like the search so opening another
+ *  company's chat (which re-renders the whole shell) does not reset it. */
+const TAB_KEY = "hc_inbox_tab";
+const TABS: readonly Tab[] = ["all", "unread", "dept", "sla"];
+const tabListeners = new Set<() => void>();
+function readTab(): Tab {
+  try {
+    const v = sessionStorage.getItem(TAB_KEY);
+    return TABS.find((t) => t === v) ?? "all";
+  } catch {
+    return "all";
+  }
+}
+function writeTab(v: Tab) {
+  try {
+    sessionStorage.setItem(TAB_KEY, v);
+  } catch {}
+  tabListeners.forEach((l) => l());
+}
+function subscribeTab(l: () => void) {
+  tabListeners.add(l);
+  return () => tabListeners.delete(l);
+}
+
+/** The Dept tab's department, kept the same way. Without it the tab falls back
+ *  to `me.departmentId`, which after a company switch is the person's member row
+ *  in the other company — so the tab would quietly show another department. */
+const DEPT_KEY = "hc_inbox_dept";
+const deptListeners = new Set<() => void>();
+function readDept(): string | null {
+  try {
+    return sessionStorage.getItem(DEPT_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+function writeDept(v: string) {
+  try {
+    sessionStorage.setItem(DEPT_KEY, v);
+  } catch {}
+  deptListeners.forEach((l) => l());
+}
+function subscribeDept(l: () => void) {
+  deptListeners.add(l);
+  return () => deptListeners.delete(l);
+}
+
 function activeFilterCount(f: Filters) {
   return (
     Number(f.starred) +
@@ -168,10 +216,14 @@ export function ConversationList({
   items,
   hasMore,
   me,
+  homeCompanyId,
   showOrigin = false,
 }: {
   items: ConversationListItem[];
   hasMore: boolean;
+  /** The signed-in company. A row of any other company opens through a company
+   *  switch (openConversationInScope / the /inbox/open/[id] route). */
+  homeCompanyId: string;
   /** `memberIds`: the person's member row in every company the rail spans — in a
    *  unified inbox they are a different member in each, and "Mine" / "Watching"
    *  must count all of them. Defaults to just `id`. */
@@ -190,8 +242,10 @@ export function ConversationList({
   const tagParam = search.get("tag");
   const qs = search.toString();
 
-  const [tab, setTab] = useState<Tab>("all");
-  const [dept, setDept] = useState<string | null>(null);
+  const tab = useSyncExternalStore(subscribeTab, readTab, () => "all" as Tab);
+  const setTab = writeTab;
+  const dept = useSyncExternalStore(subscribeDept, readDept, () => null);
+  const setDept = writeDept;
   const q = useSyncExternalStore(subscribeSearch, readSearch, () => "");
   const setQ = writeSearch;
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
@@ -341,6 +395,41 @@ export function ConversationList({
     dept && depts.some((d) => d.id === dept)
       ? dept
       : (depts.find((d) => d.id === me.departmentId)?.id ?? depts[0]?.id ?? null);
+
+  // ── Opening another company's thread ────────────────────────────────────
+  // One switch at a time, for the whole list: while it runs the clicked row
+  // shows as open and every other row click is ignored. Otherwise a slow switch
+  // to A could finish after a later click on B and pull the person back to A,
+  // signed into A's company.
+  const [isCompanySwitching, startCompanySwitch] = useTransition();
+  const [switchingToId, setSwitchingToId] = useState<string | null>(null);
+  // isCompanySwitching only flips on the next render; the ref closes the gap for a
+  // second click landing before it.
+  const companySwitchLockRef = useRef(false);
+  useEffect(() => {
+    if (!isCompanySwitching) companySwitchLockRef.current = false;
+  }, [isCompanySwitching]);
+  const pendingId = isCompanySwitching ? switchingToId : null;
+  const openInOtherCompany = (id: string, href: string) => {
+    if (companySwitchLockRef.current) return;
+    companySwitchLockRef.current = true;
+    // Pin the department the Dept tab is showing before `me` becomes the other
+    // company's member row, whose department would otherwise take over.
+    if (deptPick && deptPick !== dept) writeDept(deptPick);
+    setSwitchingToId(id);
+    const at = href.indexOf("?");
+    startCompanySwitch(async () => {
+      try {
+        await openConversationInScope(id, at >= 0 ? href.slice(at) : "");
+      } catch (err) {
+        // A redirect or other Next control-flow signal is not a failure.
+        unstable_rethrow(err);
+        // Offline, or a stale action id after a deploy ("Failed to find Server
+        // Action"): fall back to the switch route as a full page load.
+        window.location.assign(href);
+      }
+    });
+  };
 
   const overdue = refined.filter((c) => isOverdue(c.waitingSince, now));
   const inDept = refined.filter((c) => c.departmentId === deptPick);
@@ -527,21 +616,27 @@ export function ConversationList({
         {!searchActive && rows.length === 0 && (
           <p className="p-6 text-center text-[13px] text-[var(--color-faint)]">{s.noConvos}</p>
         )}
-        {rows.map((c) => (
+        {rows.map((c) => {
+          const foreign = c.companyId !== homeCompanyId;
+          return (
           <Row
             key={c.id}
             c={c}
             // Another company's thread opens through the switch route, which
             // re-signs the session into that company and lands on the thread.
-            href={`/inbox/${c.foreign ? "open/" : ""}${c.id}${qs ? `?${qs}` : ""}`}
+            href={`/inbox/${foreign ? "open/" : ""}${c.id}${qs ? `?${qs}` : ""}`}
+            foreign={foreign}
+            onSwitch={openInOtherCompany}
+            busy={pendingId !== null}
             origin={showOrigin ? originLabel(c) : null}
-            active={c.id === activeId}
+            active={c.id === (pendingId ?? activeId)}
             overdue={isOverdue(c.waitingSince, now)}
             compact={compact}
             deliveryLabel={s.delivery}
             yesterdayLabel={s.yesterday}
           />
-        ))}
+          );
+        })}
 
         {searchActive && truncated && rows.length > 0 && (
           <p className="px-3 py-2.5 text-center text-[10.5px] text-[var(--color-faint)]">
@@ -595,18 +690,44 @@ function OriginChip({ label, full }: { label: string; full: string | null | unde
 }
 
 /**
- * The row's link. Another company's thread is a plain <a>: opening it switches
- * the session cookie, and a full navigation is what makes the whole shell — top
- * bar, menu, counts — re-render as that company. A client <Link> would keep the
- * old company's layout on screen until the next refresh.
+ * The row's link. Another company's thread switches the session cookie first:
+ * a plain click hands it to the list (`onSwitch`), which runs
+ * openConversationInScope, whose redirect re-renders the whole shell as that
+ * company without a full page load. The href (/inbox/open/[id]) stays for a new
+ * tab, a click before the page has hydrated, and the list's fallback.
+ * While a switch is running (`busy`) every row click is ignored.
  */
-function RowLink({ hard, ...props }: { hard: boolean } & ComponentProps<"a"> & { href: string }) {
-  return hard ? <a {...props} /> : <Link {...props} />;
+function RowLink({
+  switchId,
+  onSwitch,
+  busy,
+  ...props
+}: {
+  switchId: string | null;
+  onSwitch: (id: string, href: string) => void;
+  busy: boolean;
+} & ComponentProps<"a"> & { href: string }) {
+  const href = props.href;
+  const onClick = (e: MouseEvent<HTMLAnchorElement>) => {
+    if (busy) {
+      e.preventDefault();
+      return;
+    }
+    if (!switchId) return;
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    onSwitch(switchId, href);
+  };
+  if (!switchId) return <Link {...props} onClick={onClick} />;
+  return <a {...props} onClick={onClick} />;
 }
 
 function Row({
   c,
   href,
+  foreign,
+  onSwitch,
+  busy,
   origin,
   active,
   overdue,
@@ -616,6 +737,9 @@ function Row({
 }: {
   c: ConversationListItem;
   href: string;
+  foreign: boolean;
+  onSwitch: (id: string, href: string) => void;
+  busy: boolean;
   origin: string | null;
   active: boolean;
   overdue: boolean;
@@ -639,7 +763,10 @@ function Row({
     const tag1 = c.tags[0];
     return (
       <RowLink
-        hard={!!c.foreign}
+        switchId={foreign ? c.id : null}
+        onSwitch={onSwitch}
+        busy={busy}
+        aria-busy={busy && active ? true : undefined}
         href={href}
         aria-current={active ? "page" : undefined}
         className={`relative flex gap-2.5 border-b border-[var(--color-border-subtle)] px-3.5 py-2 transition-colors ${bg}`}
@@ -676,7 +803,10 @@ function Row({
 
   return (
     <RowLink
-      hard={!!c.foreign}
+      switchId={foreign ? c.id : null}
+      onSwitch={onSwitch}
+      busy={busy}
+      aria-busy={busy && active ? true : undefined}
       href={href}
       aria-current={active ? "page" : undefined}
       className={`relative flex gap-2.5 border-b border-[var(--color-border-subtle)] px-3.5 py-[11px] transition-colors ${bg}`}
