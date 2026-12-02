@@ -17,6 +17,39 @@ import { photoSrcs } from "@/lib/member-photo";
 import { attrs, displayName, mediaCaption } from "@/lib/format";
 import { enrollContactInDrip } from "@/lib/drip";
 import { logActivity } from "@/lib/activity";
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { SESSION_COOKIE, SESSION_COOKIE_OPTIONS, signSession } from "@/lib/erp-auth";
+
+/**
+ * Open another company's conversation from the unified inbox without a full
+ * page load: the same checks as /inbox/open/[id], then the session is re-signed
+ * in that company and the server-action redirect re-renders the whole shell
+ * (top bar, menu, counts) as that company.
+ */
+export async function openConversationInScope(conversationId: string, search: string): Promise<void> {
+  const me = await getCurrentMember();
+  if (!me) redirect("/login");
+  const db = getDb();
+  const convo = await db.query.conversation.findFirst({
+    where: eq(conversation.id, conversationId),
+    columns: { id: true },
+    with: { contact: { columns: { companyId: true } } },
+  });
+  if (!convo) redirect("/inbox");
+
+  const qs = search.startsWith("?") ? search : "";
+  const target = `/inbox/${convo.id}${qs}`;
+  if (convo.contact.companyId === me.companyId) redirect(target);
+
+  const scope = (await getInboxScopes()).find((s) => s.companyId === convo.contact.companyId);
+  const secret = getCloudflareContext().env.SESSION_SECRET;
+  if (!scope || !secret) redirect("/inbox");
+
+  (await cookies()).set(SESSION_COOKIE, await signSession(scope.memberId, secret), SESSION_COOKIE_OPTIONS);
+  redirect(target);
+}
 
 /**
  * A signed-in member, and the conversation must be in THEIR company.
@@ -73,8 +106,6 @@ type ConvoRow = Awaited<ReturnType<typeof convoQuery>>[number];
 
 /** Where the rail's rows come from, for labelling them. */
 interface RailContext {
-  /** The signed-in company; a row of any other company is `foreign`. */
-  homeCompanyId: string;
   /** companyId → short label, only when the rail spans several companies. */
   labels: Map<string, string> | null;
 }
@@ -137,25 +168,22 @@ async function toListItems(db: DB, page: ConvoRow[], ctx: RailContext): Promise<
       lastType: latest?.type ?? null,
       botActive: botActive.has(c.contactId),
       companyLabel: ctx.labels?.get(c.channel.companyId) ?? null,
-      foreign: c.channel.companyId !== ctx.homeCompanyId,
+      companyId: c.channel.companyId,
       channelPhone: c.channel.phone,
     };
   });
 }
-
-type Me = NonNullable<Awaited<ReturnType<typeof getCurrentMember>>>;
 
 /**
  * The member's conversation scope: every company in their inbox group they hold
  * a row in (lib/inbox-group.ts), each with that row's role visibility. A company
  * in no group is just its own company — the scope this used to be.
  */
-async function conversationScope(db: DB, me: Me): Promise<{ where: SQL | undefined; ctx: RailContext }> {
+async function conversationScope(db: DB): Promise<{ where: SQL | undefined; ctx: RailContext }> {
   const scopes: InboxScope[] = await getInboxScopes();
   return {
     where: await unifiedConversationWhere(db, scopes),
     ctx: {
-      homeCompanyId: me.companyId,
       labels: scopes.length > 1 ? new Map(scopes.map((s) => [s.companyId, scopeLabel(s)])) : null,
     },
   };
@@ -194,7 +222,7 @@ export async function fetchConversations(
   // One row over the page size answers "is there anything older" without a
   // second COUNT. Fresh (db/fresh.ts): the rail refreshes every few seconds, so
   // a cached page would sit a minute behind.
-  const scope = await conversationScope(db, me);
+  const scope = await conversationScope(db);
   const rows = await convoQuery(db, and(scope.where, bypassReadCache()), { limit: PAGE_SIZE + 1, offset: off });
 
   const hasMore = rows.length > PAGE_SIZE;
@@ -240,7 +268,7 @@ export async function searchConversations(
     sql`exists (select 1 from connect.message m where m.conversation_id = ${conversation.id} and m.body ilike ${like})`
   );
 
-  const scope = await conversationScope(db, me);
+  const scope = await conversationScope(db);
   const rows = await convoQuery(db, and(scope.where, match, bypassReadCache()), { limit: SEARCH_LIMIT + 1 });
   const truncated = rows.length > SEARCH_LIMIT;
   const page = truncated ? rows.slice(0, SEARCH_LIMIT) : rows;
