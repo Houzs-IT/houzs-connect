@@ -173,6 +173,9 @@ export function Composer({
   const [chosen, setChosen] = useState<Template | null>(null);
   const [params, setParams] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
+  // Desktop: px height the operator dragged the reply box to, or null for the
+  // default. Mobile keeps its fixed pill — the drag handle is desktop-only.
+  const [boxHeight, setBoxHeight] = useState<number | null>(null);
   // Attachment + contact-card state. `busy` covers both — only one panel is
   // ever open, and both hold the operator until Meta answers.
   const [file, setFile] = useState<File | null>(null);
@@ -190,6 +193,32 @@ export function Composer({
   const textRef = useRef<HTMLTextAreaElement>(null);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const note = kind === "note";
+  // Pointer-drag resize for the desktop reply box. Native resize-y put the grip
+  // on a transparent, borderless textarea where it was invisible; a visible
+  // handle drives the height instead.
+  const resizeRef = useRef<{ startY: number; startH: number } | null>(null);
+  function onResizeDown(e: React.PointerEvent<HTMLDivElement>) {
+    const el = textRef.current;
+    if (!el) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    resizeRef.current = { startY: e.clientY, startH: el.offsetHeight };
+  }
+  function onResizeMove(e: React.PointerEvent<HTMLDivElement>) {
+    const d = resizeRef.current;
+    if (!d) return;
+    // Same bounds as the CSS: 64px floor, half the viewport ceiling.
+    const max = Math.round(window.innerHeight * 0.5);
+    setBoxHeight(Math.min(max, Math.max(64, d.startH + e.clientY - d.startY)));
+  }
+  function onResizeUp(e: React.PointerEvent<HTMLDivElement>) {
+    resizeRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Capture may already be gone (e.g. pointercancel) — nothing to release.
+    }
+  }
   // Thumbnail of a picked image. The URL is made inside the effect, so
   // StrictMode's double run never leaves the <img> on a revoked URL.
   const thumbRef = useRef<HTMLImageElement>(null);
@@ -1096,7 +1125,8 @@ export function Composer({
           }}
           disabled={!windowOpen && !note}
           placeholder={note ? s.noteMsg : windowOpen ? (isPhone ? s.msgShort : s.typeMsg) : s.closedMsg}
-          className="max-h-40 min-h-[44px] min-w-0 flex-1 resize-none rounded-[22px] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-4 py-[11px] text-[14px] text-[var(--color-ink)] outline-none placeholder:text-[var(--color-faint)] disabled:cursor-not-allowed md:min-h-[64px] md:max-h-[50vh] md:flex-none md:resize-y md:rounded-none md:border-0 md:bg-transparent md:px-3 md:pb-1 md:pt-2 md:text-[13.5px]"
+          style={!isPhone && boxHeight != null ? { height: boxHeight } : undefined}
+          className="max-h-40 min-h-[44px] min-w-0 flex-1 resize-none rounded-[22px] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-4 py-[11px] text-[14px] text-[var(--color-ink)] outline-none placeholder:text-[var(--color-faint)] disabled:cursor-not-allowed md:min-h-[64px] md:max-h-[50vh] md:flex-none md:rounded-none md:border-0 md:bg-transparent md:px-3 md:pb-1 md:pt-2 md:text-[13.5px]"
           onKeyDown={(e) => {
             if (e.key === "Escape" && replying) {
               setReplyTarget(null);
@@ -1108,6 +1138,25 @@ export function Composer({
             }
           }}
         />
+
+        {/* Visible drag handle to resize the reply box — desktop only. The
+            native resizer was invisible on the transparent borderless box, so
+            this replaces it. Double-click resets to the default height. */}
+        {(windowOpen || note) && (
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label={s.resizeBox}
+            title={s.resizeBox}
+            onPointerDown={onResizeDown}
+            onPointerMove={onResizeMove}
+            onPointerUp={onResizeUp}
+            onDoubleClick={() => setBoxHeight(null)}
+            className="group hidden cursor-ns-resize touch-none select-none items-center justify-center py-1 md:flex"
+          >
+            <span className="h-[3px] w-10 rounded-full bg-[var(--color-border-strong)] transition-colors group-hover:bg-[var(--color-muted)]" />
+          </div>
+        )}
 
         <button
           type="submit"
