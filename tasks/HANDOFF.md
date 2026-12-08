@@ -1,6 +1,6 @@
 # Houzs Connect — Handoff / current state
 
-_Last updated: 2026-09-14 (§0). Sections 1–7 are the 2026-08-01 state and are kept as
+_Last updated: 2026-11-28 (audit fixes, top). 2026-09-14 (§0). Sections 1–7 are the 2026-08-01 state and are kept as
 history; where they disagree with §0, §0 is current._
 
 Houzs Connect (`chat.houzscentury.com`) is the in-house replacement for **Seampify**
@@ -11,6 +11,50 @@ a dedicated `connect` pgSchema.
 
 **Scope of the current engagement: get WhatsApp connected. Everything after that is handed
 to the next owner** — see §7.
+
+---
+
+## Audit fixes — 2026-11-28, branch `fix/audit-2026-11-28`
+
+Owner approved fixing every Connect item of the 2026-11-28 audit (X1–X5) plus the four
+findings logged under "Round 5 findings" below. Each has a root cause, a fix and a test
+that fails on the old code. **No data was changed**; nothing was deployed.
+
+| Item | Root cause | Fix | Test |
+|---|---|---|---|
+| X1 duplicate campaign send | `send.ts` claim also accepted rows already `sending` with no owner, and read `stats.doneIds` BEFORE the claim, so the cron + "Send now" (or two tabs) both sent the same 20 people | `claimCampaign` takes a **lease** (`stats.lease = {id, until}`, DB clock, 300 s) in one conditional UPDATE; progress is read from the claimed row; `releaseCampaign` writes only while the lease is ours. A second caller gets `busy` + a plain message | `scripts/smoke-campaign-lease.mjs` (real Postgres, CI): two simultaneous claims → one wins; expired lease taken over; stale write dropped |
+| X2 reopened ERP-synced payment | Reopen / reject / edit had no idea the ERP already had the payment; `onPaymentVerified` stops at SYNCED and never reverses | `erpLockReason` (erp-payments-core.ts) + `paymentErpLock`: once `erp_sync.status = SYNCED`, reopen / reject / edit are refused with "reverse or correct it in the ERP first"; the Reopen button is replaced by that text; the UI now shows a refused review instead of moving on. Re-confirming stays allowed (it only realigns Connect with the ERP). No two-way reversal (owner) | `smoke-payment-push.mjs` (lock rule + source pins) |
+| X3 campaign stops halfway | cron only picked `scheduled`; a `sending` campaign was filed under Sent with no Resume | cron (`sweeper.ts campaignsToSend`) also resumes `sending` campaigns with a free lease **started within 6 h** (`RESUME_WITHIN_HOURS`) — older ones never wake up by themselves; list has its own **Sending** filter, "N left" and a **Resume** button (needs "Send campaigns") | `smoke-campaign-lease.mjs` (recent resumed; old / held / unapproved not) |
+| X4 + round-5 #3 templates | `templates/actions.ts requireMember()` checked sign-in only | needs the Settings module, the same as the Templates pages | `smoke-action-guards.mjs` |
+| X5 broadcast picker | `listBroadcastContacts` read every company's `contact_tag` rows | joined to this company's tags | `smoke-action-guards.mjs` |
+| Round-5 #1 module guards | `/inbox`, `/contacts`, `/internal`, `/settings/auto-assign` had no `requireModule` | layouts now call it; a typed-in URL redirects (checked live: agent with Contacts / Internal unticked → `/dashboard`) | `smoke-mcp-howto.mjs` now fails when a PAGE_GATES module is not enforced in `src/app` |
+| Round-5 #2 inbox writes | actions checked the company only | `lib/inbox-guard.ts` + `inbox-writes.ts authorizeInboxWrite`: the rail's org-chart visibility (or being a chat member), **"Reply to customers"** for every send (reply, template, attachment, voice, contact card, start conversation), **"Assign chats"** for assign / unassign; notes / status / tags need visibility only. The AI Connector applies the same switches at propose and confirm. The UI hides Assign / Unassign and turns the composer into notes-only with a banner when the role lacks the switch | `smoke-inbox-guard.mjs`, `smoke-mcp-actions.mjs` §3b, `smoke-mcp-db.mjs` |
+| Round-5 #4 contact delete | `deleteContact` checked the company only | `lib/contact-access.ts mayDeleteContacts`: Contacts module + "Manage settings" (owners / admins by default); Delete is hidden for others | `smoke-action-guards.mjs` |
+
+**Decisions that look odd but are deliberate**
+
+- **DRIVER now has "Reply to customers" by default** (`permissions.ts`). Drivers start with
+  the Service module to talk to customers about their jobs and could always reply; the cell
+  was simply never checked. Enforcing it without this would have silenced every driver on
+  deploy. A company can untick it on Settings → Roles.
+- **AGENT and SALES keep Assign by default (owner 2026-11-28)** — `permissions.ts` DEFAULTS
+  `assign: S, A, M, G, SL`, so nobody loses reassigning on deploy. Defaults live in code; a
+  company's saved choice on Settings → Roles (`connect.role_permission`, per cell) overrides them,
+  so an admin's earlier edit is never overwritten. The owner can untick it per role later.
+- The thread page itself still OPENS for a chat outside your visibility (read was not in
+  scope); every write on it is refused.
+- The inbox `setPaymentStatus` action (no UI uses it) now needs "Confirm payments" too.
+- **X5 contact list is not capped/paged:** the picker filters in the browser, so a cap would
+  silently hide older contacts. Server-side search is the real fix — deferred.
+- A Worker killed mid-chunk can still re-send that chunk's already-sent people on resume
+  (progress is written once per chunk) — pre-existing, unchanged.
+
+**Verified locally** on a throwaway Postgres with the invented `help-shots-demo` data
+(localhost only): agent without "Assign chats" sees no Assign (checked under the old default; the switch now starts ON for agents); Resolve on a colleague's chat is refused (status
+unchanged in the DB) while their own chat closes; "Reply to customers" off → notes-only
+banner (desktop + 375 px); Delete hidden for the agent, shown for the Super Admin; Sending
+row shows "30 left" + Resume; SYNCED payment shows the lock text and no Reopen (desktop +
+375 px), an unsynced one keeps "Move back to To check".
 
 ---
 
@@ -190,6 +234,189 @@ works on a phone).
     department; a Super Admin gets the review partition, our reply snippet, the repeat
     complainer and the customer summary with no phone; the leak check shows chat review
     refused for the staff account).
+- **Round 4b — write actions (2026-11-27, branch `feat/mcp-4bc`, owner approved
+  2026-11-26).** Same design as Hookka (hookka-erp-testing PR #1633): `propose_*` stores ONE
+  pending action and writes nothing; the person sees the exact summary; `confirm_action`
+  claims it (single use, 10 minutes, same token + same person) and runs it ONCE as the
+  person; `cancel_action` drops it. **Everything is OFF by default**: the main "Allow AI
+  actions" switch plus one switch per action, set only by a connector admin (SUPER_ADMIN /
+  OWNER) in Settings → AI Connector → "AI actions" (`setMcpActionSwitch`). Daily cap: 30
+  confirmed actions per person (MYT day). No campaigns / broadcasts, deletes or contact
+  imports — `scripts/smoke-mcp.mjs` pins that no campaign / broadcast / import module is
+  reachable from the connector.
+
+  | Tool (args) | What runs on confirm (Connect's own code) | Connect's permission |
+  | --- | --- | --- |
+  | `propose_chat_reply {conversationId \| query, text}` — switch **"Reply to customers — SENDS TO THE CUSTOMER"** | `inbox-writes.sendReplyCore` = the composer's send (`sendOutbound`, `isBot: false`, `sentByMemberId` = the person; blocked contacts refused; LIVE → Meta) | inbox module + the conversation passes the inbox rail's visibility for the person (`/conversations/:id`) + the inbox company rule (`authorizeConversationFor`). Only inside the 24-hour window (the composer's own rule — outside it the answer says to send a template from the inbox; templates are not sent by the AI). Refused at confirm if a colleague (a person, not the bot) replied after the proposal or the window closed meanwhile. |
+  | `propose_conversation_assign {conversationId \| query, assign_to?, department?, status?}` | `assignConversationCore` / `setConversationStatusCore` = the inbox's Assign / Resolve (activity log with `via: AI Connector`) | same as above; `assign_to` = an active member of the company (name / email / "me" / "nobody"), `department` = a company department or "none", `status` open / pending / resolved (= CLOSED) |
+  | `propose_contact_note {conversationId \| query \| contact, note, as?}` | `as: "remarks"` (default) → `saveContactRemarksCore` (the Remarks box; one dated line appended to the Remarks stored AT CONFIRM, ≤ 2,000 chars); `as: "internal_note"` → `addConversationNoteCore` (the composer's Note mode, never sent) | from a chat: as above (the inbox side panel's Remarks box / Note); from `contact`: the contacts module + company scope (`/contacts?q=`, `/contacts/:id`) |
+  | `confirm_action {confirmationId}`, `cancel_action {confirmationId}` | — | listed only while the main switch and at least one usable action are on |
+
+  - **One write path:** the server actions `sendMessage`, `assignConversation`,
+    `setConversationStatus` and `setContactRemarks` now call the same cores in
+    `src/lib/inbox-writes.ts` (not a "use server" module, so the connector can import it
+    without reaching a server action). Behaviour of the inbox is unchanged.
+  - **Write fence** (`write-actions.payloadAllowed`): a pending payload may carry only its
+    kind's keys (reply: conversationId / text / proposedAt; assign: conversationId / agentId /
+    departmentId / status; note: target / contactId / conversationId / text), safe ids, status
+    in open / pending / closed; checked at propose and again at confirm.
+  - **Re-checked at confirm, as the person:** module, visibility (`/conversations/:id`),
+    company rule, contact blocked, 24 h window, colleague replied, assignee still active.
+  - **Logging:** every propose / confirm / cancel is a row in `mcp_calls` (target = kind +
+    record id, never the message or note text); the pending row keeps the outcome and drops
+    the payload once it ran. Connect's activity log gets `replied`, `note_added`,
+    `remarks_updated` (new actions, labelled in `i18n/dict.ts`) and the usual
+    `assigned` / `unassigned` / `status` with `detail.via = "AI Connector"`.
+  - **Migration `0028_mcp_actions.sql`** (`mcp_settings`, `mcp_pending_actions`), additive and
+    idempotent. **How it reaches prod:** self-applied at runtime by `src/db/ensure-mcp.ts`
+    (the same `ensureMcpTables` every connector request already awaits) — nothing to run by
+    hand; `db:migrate` is not run on prod. Until an admin flips a switch, both tables stay
+    empty and the connector behaves exactly as before.
+  - **FAQ (round 4b):** "Reply to Wong that the sofa comes Monday" → `propose_chat_reply`
+    then `confirm_action`; "Give this chat to Agent B and mark it resolved" →
+    `propose_conversation_assign`; "Note on this customer: prefers mornings" →
+    `propose_contact_note`.
+- **Round 4c — platform quality (same branch).** Pure parts: `src/lib/mcp/round4c.ts`.
+  - **P1 role-aware tools/list:** `server.toolAllowed` — module (`module` / new `anyModule` on
+    `daily_brief`, `data_gaps`, `export_excel`, `search`, `fetch`), the supervisor gate, and for
+    write tools the switches + module. `tools/list` and `callTool` ask the same question: a
+    hidden composite tool called directly answers "Not available to your role…" (403); module
+    tools keep `readEndpoint`'s refusal; write tools answer "switched off" / "not available".
+  - **P2 prompts per role:** `supervisor_morning` (waiting_now + yesterday's chat_review),
+    `my_queue` (daily_brief + waiting_now; may offer `propose_chat_reply`, never sends without
+    a yes), `weekly_quality_review` (chat_review + agent_workload, `period: week`). A prompt is
+    listed / openable only when its tool is (`PROMPT_TOOL`), so agents do not get the
+    supervisor prompts.
+  - **P3 structured output:** the 13 quick answers carry an open `outputSchema` in
+    `tools/list` and `structuredContent` in the result; the text keeps the same JSON. An
+    answer too long to parse goes out as `{text, truncated: true}`.
+  - **P4 speed:** heavy summaries (`inbox_overview`, `service_performance`, `reply_speed`,
+    `agent_workload`, `message_delivery`, `contacts_summary`, `campaign_summary`,
+    `customer_mood_scan`, `chat_review`, `data_gaps`) are reused for 60 s per person + role +
+    modules + arguments, in the Worker isolate only (no shared store), AFTER the rate limit and
+    every gate; logged with note `cached`; cleared for the person after any confirmed action.
+    `waiting_now`, `daily_brief`, search / fetch stay live.
+  - **P5 links:** every quick answer gets a top-level `link` to its Connect page; any row with a
+    `conversationId`, `contactId` (or a bare `id` in `inbox_overview.longestWaiting` /
+    `campaign_summary.latest`) gets a `url`. `campaign_summary` rows now carry their `id`.
+  - Tests: `scripts/smoke-mcp-actions.mjs` (new, pure, in CI — 98 assertions: proposal writes
+    nothing, confirm writes once, single use, switched off at propose and at confirm (not used
+    up), invisible chat → Connect's own refusal, other company, module off, window / blocked /
+    colleague replied, expiry / not yours / cancel / daily cap, assign + notes, the fence and a
+    tampered payload, tools/list per role + switches, prompts, links, cache) and
+    `scripts/smoke-mcp-db.mjs` (end to end on Postgres as an AGENT: off by default, only
+    switched-on tools listed, window closed refused, another department's chat refused, one
+    message row as the agent after confirm, single use, another person cannot confirm, switch
+    off between propose and confirm, assign + resolve, remarks appended, activity + call log,
+    cache hit with `structuredContent.link`, supervisor prompts).
+- **Round 4d — morning brief email + urgent alerts (branch `feat/mcp-4d`, owner 2026-11-26
+  「加 全部一起做」).** Mirrors Hookka PR #1635.
+  - **Opt-in, per person, OFF by default:** Settings → AI Connector → "Morning brief & alerts"
+    (`BriefSettings.tsx`, shown only to people who may use the connector). Brief on/off, time
+    (Malaysia, on the hour / half hour, default 08:00), weekdays or every day; alerts on/off.
+    One row per member (= per company) in `mcp_brief_subscriptions`. Buttons: Preview (built
+    as you, not sent), Send me a test brief (own email only, one per 10 minutes). The alert
+    levels are shown read-only; they live in ONE place: `src/lib/mcp/proactive.ts`
+    `PROACTIVE_CONFIG`.
+  - **Built AS the person:** `proactive-run.ts withPersonToken` issues a connector token for
+    the member (client `mcpc_morning_brief`, internal: refused by OAuth, hidden from
+    connected apps) and revokes it in `finally` — the leak check's pattern. The brief is
+    `daily_brief` (+ `data_gaps` on Mondays = D4) through `handleRpc`, so it is gated,
+    rate-limited and logged in `mcp_calls` like any Claude question. Alerts read through
+    `readEndpoint`. No service account.
+  - **Alerts (D2), 08:00–22:00 MYT, each person at most every 30 min:** supervisors / admins
+    (`round3.moodScanAllowed`: SUPER_ADMIN, OWNER, ADMIN, MANAGER) — any customer in their
+    inbox waiting > 30 min (`/inbox/waiting`), ≥ 5 conversations with complaint words today
+    (`/inbox/chat-review?period=today`), a repeat complainer in the last 7 days (chat_review's
+    rule). Everyone else — their OWN assigned chats waiting > 30 min (`/inbox/waiting?assigned=me`,
+    a new param that only narrows the person's own scope). Debounce: `mcp_proactive_keys`, one
+    claim per person + key + Malaysia day (complainers: once per 7 days).
+  - **No phone numbers in email:** every customer label goes through `safeCustomer` (name, else
+    masked number); snippets ≤ 60 chars with digit runs masked; failed-message rows and contact
+    gaps are counted, never listed.
+  - **Schedule:** the existing cron (`cron-worker/`, every 2 min → `POST /api/cron`) now also
+    calls `runProactiveTick`. Bounded: ≤ 5 briefs + ≤ 5 alert checks per tick, 10 s budget,
+    one person at a time; one brief per person per day (key `brief`), at most 3 attempts.
+  - **Email:** Connect had no sender; new `src/lib/mail.ts` (Resend, as HRIS PR #115). Needs
+    the `RESEND_API_KEY` secret on the Worker (`wrangler secret put RESEND_API_KEY`);
+    `BRIEF_MAIL_FROM` is in `wrangler.toml`. Without the key: nothing is sent, the tick skips
+    before any query, the settings card says so. Staging (`CONNECT_PREVIEW=1`) never sends.
+    Every email is logged in `mcp_proactive_sends` (kind, items, provider id, status) — never
+    the body. Unsubscribe: `/api/mcp/unsubscribe?t=…` shows one button; only the POST turns it
+    off (mail scanners pre-open links).
+  - Tables: migration `0029_mcp_proactive` + `ensure-mcp.ts` (runtime self-apply).
+  - Tests: `scripts/smoke-mcp-proactive.mjs` (pure, in CI — 82 assertions: opt-in, due times,
+    bounded ticks, alerts per role, debounce, HTML escaping / no phones / unsubscribe, mail
+    switch with a fake fetch) and a 4d section in `scripts/smoke-mcp-db.mjs` (a real tick as an
+    AGENT with a fake sender: one brief + one alert, tokens revoked, idempotent second tick,
+    preview, rate-limited test brief, access removed → no mail, unsubscribe).
+  - **Not yet proven on production:** no real email has been sent (no key set; never sent from
+    a test). To try it after deploy + key: Settings → AI Connector → turn on → "Send me a test
+    brief".
+- **Round 5 — process help, "how do I …" (branch `feat/mcp-howto`, owner 2026-11-27; Claude
+  only, no "?" button in Connect).** Pure, no Connect data read; every person gets them.
+  - Tools: `how_to {question|topic}` (26 SOPs: agents — reply + 24-hour window, send a
+    template, new conversation, assign / transfer, resolve / pending / queue, private note,
+    contact Remarks, find a conversation, quick replies, contacts; supervisors — queue /
+    overdue, reply-speed dashboard, chat review; admins — campaigns and broadcasts (EXPLAINED
+    ONLY, `explainOnly`), templates, departments, team & roles, roles matrix, module access,
+    AI Connector page, connect an AI app, morning brief; 3 click-by-click flows),
+    `module_overview`, `glossary` (24-hour window, template, HSM, assignment, department,
+    resolved …), `explain_error` (16 real messages), `onboarding {agent|supervisor|admin}`.
+    Four prompts (`how_do_i`, `what_does_it_mean`, `explain_this_error`, `my_first_week`).
+  - Each guide: purpose, prerequisites, who / permission, fields, click-by-click steps with
+    `?highlight=` links, checkBefore, result, warnings, undo, approvals, deadlines, common
+    mistakes, worked example (demo names only), related / next, contact, perCompany.
+  - RBAC = Connect's current rules (`src/lib/mcp/howto-types.ts` `PAGE_GATES` + `needs`):
+    modules (`resolveModules`), `requireAdmin`, Super-Admin-only actions, the company's role
+    matrix (`connect.role_permission` over `DEFAULTS`, read in `server.ts howtoViewer`), the
+    connector-admin rule. `canDo` false comes with a note naming the missing check. The chat
+    review guide is shown to supervisors and admins only (`moodScanAllowed`), like the chat tools.
+  - Business rules only where the code enforces them, each cited in a code comment (30-minute
+    reply SLA `lib/sla.ts`, window = 24 h from the last inbound message `transport.ts`, Remarks
+    max 2000, campaign approvers, Super-Admin-only role / access changes …).
+  - `?highlight=<label>`: `src/components/shell/HighlightFromUrl.tsx` (mounted in the (app)
+    layout) + `src/lib/highlight-match.ts` — outlines the element for ~6 s, also matches the
+    same label in Chinese (dictionary lookup), never clicks.
+  - Gap log: a question no guide answers is logged in `mcp_calls` with note `no-guide`
+    (target = the question with numbers / emails removed) and listed on Settings → AI
+    Connector → "Questions with no guide yet" (admin, last 30 days).
+  - Tests: `scripts/smoke-mcp-howto.mjs` (pure, in CI): every page exists in `src/app`, every
+    quoted label / highlight / field label exists in `src/` outside the help data, page gates
+    equal the app's `requireModule` / `requireAdmin`, errors are the app's own text, flows
+    name a role on every step, supervisor-only + explain-only hold, ranking (EN + 中文).
+    `smoke-mcp-db.mjs` runs `how_to` through the real handler and checks the gap log.
+  - **Round 5b (branch `feat/mcp-howto-screens`): `explain_screen {path|labels}`, `where_is
+    {thing}`, `show_me {guide_id+step | path+label | label}`.** Screen map:
+    `src/lib/mcp/howto-screen.ts` (12 screens, tabs + buttons, gates from `PAGE_GATES`).
+    show_me returns the plain WebP (`public/help-shots/*.webp`, an MCP image block — never
+    SVG) + the button's box + a 15-minute annotated link (`/api/mcp/shot`, page / label /
+    expiry signed with HMAC-SHA256 under `SESSION_SECRET`; the page is an `<img>` with a CSS
+    red box and arrow, no script) + the live `?highlight=` link. Only pages the person can
+    open; the chat-review guide only for supervisors. how_to / where_is / explain_screen mark
+    steps that have a picture (`showMe`).
+  - Screenshots: `pnpm capture:help-shots` (`scripts/capture-help-shots.mjs`). Connect renders
+    on the server, so data cannot be intercepted in the browser; instead the script starts a
+    THROWAWAY local Postgres (initdb, trust, localhost) under `.verify/`, migrates it, seeds
+    `scripts/help-shots-demo.ts` (invented "(demo)" people, 60100000xxx phones, example.com;
+    refuses a non-localhost DB), writes a temporary `.dev.vars` (refuses if you have one),
+    runs `next dev`, signs in with a locally minted session cookie as the demo Super Admin,
+    aborts every non-localhost request in Playwright, boxes labels with the same
+    `highlight-match.ts` the live helper uses, writes WebPs (1200 px) and
+    `src/lib/mcp/howto-shots-data.ts`, then deletes the DB and `.dev.vars`. Tools are not app
+    dependencies: `npm install --prefix .verify/tools --no-save playwright sharp esbuild`;
+    needs PostgreSQL binaries (`PG_BIN`). Re-run after a UI change — the smoke fails on a
+    stale box (a label that is no longer a target or no longer in `src/`).
+  - Round 5 findings (app) — **all four FIXED 2026-11-28, see "Audit fixes" at the top**: (1) `/inbox`, `/contacts`,
+    `/internal` and `/settings/auto-assign` have no `requireModule` guard: unticking a module
+    hides the rail entry but the page still opens by URL (a DRIVER can open `/contacts`).
+    (2) The inbox server actions (`app/actions.ts` sendMessage / assignConversation /
+    setConversationStatus, `inbox/actions.ts`) check only the company, not the org-chart
+    visibility, nor the Roles page's "Reply to customers" / "Assign chats" capabilities —
+    those two matrix cells are not enforced anywhere. (3) `templates/actions.ts`
+    submitTemplate / removeTemplate only require a signed-in member (the Templates page needs
+    the settings module). (4) Any member can delete a contact (`contacts/actions.ts
+    deleteContact`, company check only).
 - **Not yet proven on production:** a real Claude / ChatGPT connection, and the
   sign-in → back-to-Allow hop (needs a real ERP login). First production use creates
   the tables through ensure-mcp.

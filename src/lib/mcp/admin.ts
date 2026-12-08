@@ -3,11 +3,13 @@
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { ensureAccessTables } from "@/db/ensure-access";
-import { LEAK_CLIENT_ID, SECRET_KEY, SENSITIVE_KEY, appLabel, isMcpAdminRole, jsonKeys } from "./core";
+import { INTERNAL_CLIENT_IDS, LEAK_CLIENT_ID, SECRET_KEY, SENSITIVE_KEY, appLabel, isMcpAdminRole, jsonKeys } from "./core";
 import { listEndpointPaths } from "./reads";
 import { EXPORT_ROW_CAP, EXPORT_TTL_MS, RATE_LIMITS } from "./round3";
 import { mcpIdentity, readEndpoint } from "./server";
 import { hasMcpAccess, issueTokens, mcpDb, revokeToken } from "./store";
+import { NO_GUIDE_NOTE } from "./howto";
+import { ACTION_TTL_MS, ACTIONS_PER_DAY, readSwitches, WRITE_KINDS, WRITE_LABELS, type Switches, type WriteKind } from "./actions";
 
 type Row = Record<string, unknown>;
 const q = async (db: DB, x: ReturnType<typeof sql>): Promise<Row[]> => (await db.execute(x)) as unknown as Row[];
@@ -34,7 +36,7 @@ export async function myConnector(db: DB, me: { email: string; role: string }): 
     q(db, sql`
       select t.id, t.created_at, t.last_used_at, c.client_name
       from connect.mcp_tokens t left join connect.mcp_oauth_clients c on c.client_id = t.client_id
-      where t.email = ${email} and t.revoked_at is null and t.refresh_expires_at > now() and t.client_id <> ${LEAK_CLIENT_ID}
+      where t.email = ${email} and t.revoked_at is null and t.refresh_expires_at > now() and t.client_id not in (${sql.join(INTERNAL_CLIENT_IDS.map((c) => sql`${c}`), sql`, `)})
       order by t.created_at desc
     `),
   ]);
@@ -54,16 +56,20 @@ export type AdminOverview = {
   allowed: { email: string; name: string; approvedAt: string | null }[];
   calls: { id: string; name: string; company: string; app: string; tool: string; target: string; status: number; ok: boolean; note: string; ms: number; at: string | null }[];
   staff: { email: string; name: string; companies: string; admin: boolean }[];
+  /** Round 5: questions the help tools had no guide for (redacted), last 30 days, most asked first. */
+  gaps: { tool: string; question: string; times: number; lastAt: string | null }[];
+  /** Round 4b: the action switches (all off until turned on here). */
+  actions: { switches: Switches; kinds: { kind: WriteKind; title: string; sub: string }[]; perDay: number; ttlMinutes: number; confirmedToday: number };
 };
 
 export async function adminOverview(db: DB): Promise<AdminOverview> {
   await mcpDb(db);
   await ensureAccessTables(db).catch(() => {});
-  const [stats, requests, connected, allowed, calls, staff] = await Promise.all([
+  const [stats, requests, connected, allowed, calls, staff, switches, confirmed, gaps] = await Promise.all([
     q(db, sql`select
       (select count(*)::int from connect.mcp_calls where created_at > now() - interval '24 hours') as calls,
       (select count(*)::int from connect.mcp_calls where created_at > now() - interval '24 hours' and not ok) as refused,
-      (select count(distinct email)::int from connect.mcp_tokens where revoked_at is null and refresh_expires_at > now() and client_id <> ${LEAK_CLIENT_ID}) as people,
+      (select count(distinct email)::int from connect.mcp_tokens where revoked_at is null and refresh_expires_at > now() and client_id not in (${sql.join(INTERNAL_CLIENT_IDS.map((c) => sql`${c}`), sql`, `)})) as people,
       (select count(*)::int from connect.mcp_access_requests where status = 'pending') as waiting`),
     q(db, sql`
       select r.id, r.email, r.name, r.reason, r.created_at, co.name as company
@@ -76,7 +82,7 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
       left join connect.mcp_oauth_clients c on c.client_id = t.client_id
       left join connect.member m on m.id = t.member_id
       left join connect.company co on co.id = m.company_id
-      where t.revoked_at is null and t.refresh_expires_at > now() and t.client_id <> ${LEAK_CLIENT_ID}
+      where t.revoked_at is null and t.refresh_expires_at > now() and t.client_id not in (${sql.join(INTERNAL_CLIENT_IDS.map((c) => sql`${c}`), sql`, `)})
       order by t.last_used_at desc nulls last, t.created_at desc
     `),
     q(db, sql`select x.email, x.approved_at, ${NAME_OF} as name from connect.mcp_access x where now() is not null order by 3, 1`),
@@ -98,6 +104,16 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
         and lower(m.email) not in (select email from connect.access_removed)
       group by lower(m.email) order by 2
     `).catch(() => [] as Row[]),
+    readSwitches(db),
+    q(db, sql`select count(*)::int as n from connect.mcp_pending_actions where used_at > now() - interval '24 hours'`),
+    // Round 5 gap log: the help tools log an unanswered question with note NO_GUIDE_NOTE and the
+    // redacted question as target (lib/mcp/howto.ts redactQuestion).
+    q(db, sql`
+      select k.tool, k.target, count(*)::int as times, max(k.created_at) as last_at
+      from connect.mcp_calls k
+      where k.note = ${NO_GUIDE_NOTE} and k.created_at > now() - interval '30 days'
+      group by k.tool, k.target order by 3 desc, 4 desc limit 50
+    `),
   ]);
   return {
     stats: { connectedPeople: n(stats[0], "people"), callsToday: n(stats[0], "calls"), refusedToday: n(stats[0], "refused"), waiting: n(stats[0], "waiting") },
@@ -126,7 +142,15 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
       ms: n(r, "ms"),
       at: iso(r.created_at),
     })),
+    gaps: gaps.map((r) => ({ tool: s(r, "tool"), question: s(r, "target"), times: n(r, "times"), lastAt: iso(r.last_at) })),
     staff: staff.map((r) => ({ email: s(r, "email"), name: s(r, "name"), companies: s(r, "companies"), admin: r.admin === true })),
+    actions: {
+      switches,
+      kinds: WRITE_KINDS.map((kind) => ({ kind, ...WRITE_LABELS[kind] })),
+      perDay: ACTIONS_PER_DAY,
+      ttlMinutes: ACTION_TTL_MS / 60_000,
+      confirmedToday: n(confirmed[0], "n"),
+    },
   };
 }
 

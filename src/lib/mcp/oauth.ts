@@ -5,7 +5,7 @@
 
 import type { DB } from "@/db/client";
 import type { CurrentMember } from "@/lib/current-member";
-import { CORS_HEADERS, LEAK_CLIENT_ID, appLabel, esc, pkceS256, validCodeChallenge, validCodeVerifier, validRedirectUri } from "./core";
+import { CORS_HEADERS, appLabel, isInternalClient, esc, pkceS256, validCodeChallenge, validCodeVerifier, validRedirectUri } from "./core";
 import {
   consumeCode,
   createAuthRequest,
@@ -70,7 +70,7 @@ export async function startAuthorize(db: DB, url: URL): Promise<AuthorizeStart> 
   const clientId = q("client_id");
   const redirectUri = q("redirect_uri");
   if (!clientId || !redirectUri) return { kind: "error", response: plain("Invalid request: missing client or redirect address.") };
-  const cl = clientId === LEAK_CLIENT_ID ? null : await getClient(db, clientId);
+  const cl = isInternalClient(clientId) ? null : await getClient(db, clientId);
   if (!cl) return { kind: "error", response: plain("This AI app is not registered. Remove the connector and add it again.") };
   // Never redirect to an address the client did not register (no open redirect).
   if (!cl.redirectUris.includes(redirectUri)) return { kind: "error", response: plain("Invalid request: the return address does not match this app.") };
@@ -145,7 +145,7 @@ export async function consentPage(db: DB, requestId: string, me: CurrentMember, 
     "Connect an AI app",
     `<h1>Allow ${esc(app)} to read Houzs Connect?</h1>${who}
 <p>${esc(cl?.clientName ?? "This app")} will be able to:</p>
-<ul><li><b>Read only</b> — it can never send, change or delete anything.</li><li>See only what <b>your own login</b> can see.</li><li>Every lookup is recorded; the admin can disconnect it at any time.</li></ul>
+<ul><li><b>Read only</b> unless your admin turns on AI actions — and even then nothing is sent or changed until you say yes. It can never delete anything.</li><li>See only what <b>your own login</b> can see.</li><li>Every lookup is recorded; the admin can disconnect it at any time.</li></ul>
 <p><small>After you allow, you go back to ${esc(host || "the app")}.</small></p>` +
       form(`<div class="row"><button name="decision" value="cancel">Cancel</button><button class="allow" name="decision" value="allow">Allow</button></div>`)
   );
@@ -187,7 +187,7 @@ export async function handleToken(db: DB, req: Request): Promise<Response> {
   }
   const err = (error: string, desc: string, status = 400) => json({ error, error_description: desc }, status);
   const clientId = f.client_id || "";
-  if (!clientId || clientId === LEAK_CLIENT_ID || !(await getClient(db, clientId))) return err("invalid_client", "Unknown client", 401);
+  if (!clientId || isInternalClient(clientId) || !(await getClient(db, clientId))) return err("invalid_client", "Unknown client", 401);
 
   let memberId: string;
   let issued: { accessToken: string; refreshToken: string; expiresIn: number; tokenId: string };
