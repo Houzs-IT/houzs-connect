@@ -289,11 +289,11 @@ export const ADMIN_GUIDES: HowtoGuide[] = [
     keywords: ["ai connector", "approve ai", "connector admin", "disconnect", "ai actions", "switches", "leak check", "allowed list", "AI连接", "批准", "开关", "penyambung ai"],
     purpose: "Decide who may connect Claude / ChatGPT, see every lookup, disconnect anyone, switch AI actions on or off and check nothing leaks.",
     prerequisites: [
-      // lib/mcp/core.ts isMcpAdminRole — SUPER_ADMIN or OWNER.
-      "Your role is Super Admin or Owner (the connector admin).",
+      // lib/mcp/core.ts isMcpAdminRole — SUPER_ADMIN only (OWNER removed in #235).
+      "Your role is Super Admin (the connector admin).",
     ],
-    who: "The connector admin (Super Admin / Owner).",
-    permission: "Super Admin or Owner (lib/mcp/core.ts isMcpAdminRole); the page itself is open to everyone for their own status.",
+    who: "The connector admin (Super Admin).",
+    permission: "Super Admin only (lib/mcp/core.ts isMcpAdminRole); the page itself is open to everyone for their own status.",
     needs: { mcpAdmin: true },
     page: "/settings/ai-connector",
     sidebar: "Settings → AI Connector",
