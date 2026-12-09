@@ -3,6 +3,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
 import { inlineOk } from "@/lib/internal-media";
+import { contentDisposition } from "@/lib/whatsapp/media-limits";
 import { channelInfo } from "../../data";
 
 export const dynamic = "force-dynamic";
@@ -40,15 +41,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 
   const download = new URL(req.url).searchParams.has("download");
   const inline = inlineOk(a.mime) && !download;
-  // Two filenames: a plain ASCII fallback, and RFC 5987 UTF-8 for names with
-  // Chinese characters (which the staff here use constantly).
-  const ascii = (a.name || "file").replace(/[^\x20-\x7E]/g, "_").replace(/["\\]/g, "_");
-  const utf8 = encodeURIComponent(a.name || "file");
 
   return new Response(obj.body, {
     headers: {
       "content-type": inline ? a.mime : "application/octet-stream",
-      "content-disposition": `${inline ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${utf8}`,
+      "content-disposition": contentDisposition(inline ? "inline" : "attachment", a.name || "file"),
       "x-content-type-options": "nosniff",
       // Private: staff chat content. An hour saves a round trip while scrolling.
       "cache-control": "private, max-age=3600",

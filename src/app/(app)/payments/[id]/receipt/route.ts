@@ -3,6 +3,7 @@ import { getDb } from "@/db/client";
 import { payment } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { downloadMedia, mediaIdOf } from "@/lib/whatsapp/download";
+import { contentDisposition, mediaFileName } from "@/lib/whatsapp/media-limits";
 
 /**
  * The receipt image a customer sent, streamed from Meta. Signed-in members of
@@ -25,7 +26,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       // Private: a receipt is customer data. An hour saves a Meta round trip
       // while someone flips between receipts.
       "cache-control": "private, max-age=3600",
-      "content-disposition": `inline; filename="receipt-${id}"`,
+      "content-disposition": contentDisposition("inline", mediaFileName(null, `receipt-${id}`, file.mimeType)),
     },
   });
 }
