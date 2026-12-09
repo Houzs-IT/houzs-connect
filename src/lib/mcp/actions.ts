@@ -3,7 +3,7 @@
 // mcp-actions.ts (hookka-erp-testing PR #1633):
 //
 //   - a main "Allow AI actions" switch, and one switch per action, all OFF
-//     until a connector admin (Super Admin / Owner) turns them on in Settings →
+//     until a connector admin (Super Admin) turns them on in Settings →
 //     AI Connector. A missing row is OFF.
 //   - propose_* stores ONE pending action (nothing is written to Connect) and
 //     returns its confirmationId; confirm_action claims it with a single UPDATE
