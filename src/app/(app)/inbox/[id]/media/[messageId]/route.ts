@@ -4,6 +4,7 @@ import { getDb } from "@/db/client";
 import { message } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { downloadMedia, mediaIdOf } from "@/lib/whatsapp/download";
+import { contentDisposition, isGenericMime, mediaFileName, sniffMime } from "@/lib/whatsapp/media-filename";
 
 /**
  * A picture or file in a chat — sent by the customer or by us — so the thread
@@ -15,6 +16,11 @@ import { downloadMedia, mediaIdOf } from "@/lib/whatsapp/download";
  * there is no R2 copy (an older message, or a store that failed) do we fall back
  * to fetching from Meta, which answers 404 once the window passes, and then the
  * thread says the file is no longer available.
+ *
+ * The file is offered back under a name with the extension of what was sent
+ * (media-filename.ts): a customer's video saves as .mp4/.mov, not as an
+ * extension-less `whatsapp-<id>`. A file stored as octet-stream gets its type
+ * from its first bytes.
  */
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string; messageId: string }> }) {
   const me = await getCurrentMember();
@@ -28,14 +34,20 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   if (!row || row.conversation.channel.companyId !== me.companyId) return new Response("Not found", { status: 404 });
 
   const payload = (row.interactivePayload ?? {}) as { mediaId?: unknown; fileName?: unknown; r2Key?: unknown; mimeType?: unknown };
-  const name = typeof payload.fileName === "string" && payload.fileName ? payload.fileName : `whatsapp-${messageId}`;
-  const headers = (mime: string) => ({
-    "content-type": mime,
-    // Private: chat media is customer data. An hour saves a round trip while
-    // someone scrolls the thread.
-    "cache-control": "private, max-age=3600",
-    "content-disposition": `inline; filename="${name.replace(/["\\\r\n]/g, "_")}"`,
-  });
+  const storedMime = typeof payload.mimeType === "string" && payload.mimeType ? payload.mimeType : null;
+  const fileName = typeof payload.fileName === "string" ? payload.fileName : null;
+  const respond = (body: ArrayBuffer | ReadableStream, mime: string) => {
+    const type = isGenericMime(mime) && body instanceof ArrayBuffer ? (sniffMime(new Uint8Array(body, 0, Math.min(64, body.byteLength))) ?? mime) : mime;
+    return new Response(body, {
+      headers: {
+        "content-type": type,
+        // Private: chat media is customer data. An hour saves a round trip while
+        // someone scrolls the thread.
+        "cache-control": "private, max-age=3600",
+        "content-disposition": contentDisposition(mediaFileName({ fileName, messageId, mime: type })),
+      },
+    });
+  };
 
   // Our own copy first — present for anything received since we started keeping
   // copies. A recorded key whose object is missing falls through to Meta.
@@ -43,10 +55,10 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     const bucket = getCloudflareContext().env.FILES;
     const obj = bucket ? await bucket.get(payload.r2Key) : null;
     if (obj) {
-      const mime =
-        obj.httpMetadata?.contentType ??
-        (typeof payload.mimeType === "string" && payload.mimeType ? payload.mimeType : "application/octet-stream");
-      return new Response(obj.body, { headers: headers(mime) });
+      const r2Mime = obj.httpMetadata?.contentType;
+      const mime = !isGenericMime(r2Mime) ? r2Mime! : (storedMime ?? "application/octet-stream");
+      // Stream when the type is known; read the bytes only when we must sniff.
+      return respond(isGenericMime(mime) ? await obj.arrayBuffer() : obj.body, mime);
     }
   }
 
@@ -55,5 +67,5 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
 
   const file = await downloadMedia(mediaId);
   if (!file.ok) return new Response(file.error, { status: file.status });
-  return new Response(file.bytes, { headers: headers(file.mimeType) });
+  return respond(file.bytes, isGenericMime(file.mimeType) && storedMime ? storedMime : file.mimeType);
 }
