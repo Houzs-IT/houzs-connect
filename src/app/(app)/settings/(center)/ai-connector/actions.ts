@@ -16,7 +16,7 @@ import { decideRequest, grantAccess, hasMcpAccess, mcpDb, removeAccess, requestA
 
 // Settings → AI Connector. Every export here is a POST endpoint reachable by
 // anyone who finds its id, so each one checks the signed-in member itself; the
-// admin ones also check the role (Super Admin / Owner, lib/mcp/core.ts).
+// admin ones also check the role (Super Admin, lib/mcp/core.ts).
 
 type Result = { ok: boolean; error?: string; message?: string };
 const PATH = "/settings/ai-connector";
