@@ -132,6 +132,10 @@ jobs:
       - name: Webhook signature smoke test (pure, no DB)
         run: node scripts/smoke-webhook-signature.mjs
 
+      # A chat video/photo downloads with its extension, not as a bare "File".
+      - name: Chat media filename smoke test (pure, no DB)
+        run: node scripts/smoke-media-filename.mjs
+
       # /api/webhooks/erp and /driver message customers in LIVE: a wrong or
       # missing key, or a Worker with no secret set, must be refused.
       - name: Inbound webhook shared-secret smoke test (pure, no DB)

@@ -160,3 +160,31 @@ export function safeFileName(raw: string): string {
 
 /** Meta caps media captions at 1024 characters. */
 export const MAX_CAPTION_CHARS = 1024;
+
+/** Mime → extension for media WhatsApp sends without a file name (photos, videos, voice notes). */
+const MIME_EXTENSION: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "video/mp4": "mp4",
+  "video/3gpp": "3gp",
+  "audio/ogg": "ogg",
+  "audio/mpeg": "mp3",
+  "audio/mp4": "m4a",
+  "audio/aac": "aac",
+  "audio/amr": "amr",
+  "application/pdf": "pdf",
+};
+
+/**
+ * The name a chat file is saved under. WhatsApp only names documents, so a
+ * video falls back to `whatsapp-<id>` — without an extension Windows saves it
+ * as a plain "File" that no player opens (HC-0283). Add one from the mime type
+ * when the name has none.
+ */
+export function mediaFileName(fileName: string | null | undefined, messageId: string, mimeType: string): string {
+  const name = fileName || `whatsapp-${messageId}`;
+  if (/\.[a-z0-9]{1,5}$/i.test(name)) return name;
+  const ext = MIME_EXTENSION[mimeType.split(";")[0].trim().toLowerCase()];
+  return ext ? `${name}.${ext}` : name;
+}
