@@ -15,8 +15,8 @@ export const dynamic = "force-dynamic";
 
 /**
  * Settings → AI Connector (owner 2026-11-25). Everyone sees their own status,
- * their connected apps and how to connect; the connector admin (Super Admin /
- * Owner) also approves people, sees every lookup, disconnects anyone and runs
+ * their connected apps and how to connect; the connector admin (Super Admin)
+ * also approves people, sees every lookup, disconnects anyone and runs
  * the leak check. Personal page: no company-settings module needed. Round 4d:
  * each allowed person opts in to a morning brief / urgent alerts by email here.
  */

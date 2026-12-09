@@ -88,7 +88,7 @@ export const MODULES: ModuleOverview[] = [
     keywords: ["ai connector", "claude", "chatgpt", "mcp", "morning brief", "AI连接"],
     purpose: "Connect Claude / ChatGPT with your own login (read-only unless the admin turns on AI actions), and set your morning brief and urgent alerts. The connector admin approves people, sees every lookup and runs the leak check.",
     keyPages: [{ path: "/settings/ai-connector", label: "AI Connector", what: "Connector URL, my apps, morning brief; admin: approvals, switches, lookups, leak check" }],
-    users: "Everyone (own status); Super Admin / Owner (admin parts).",
+    users: "Everyone (own status); Super Admin (admin parts).",
     connects: ["All modules the person can read"],
   },
 ];

@@ -249,7 +249,7 @@ export function AiConnectorClient({
 
       {/* Admin: allowed list */}
       {o && (
-        <SetCard icon="✓" tone="green" title="Allowed list" sub="People who may connect. Super Admins and Owners always may. Remove also disconnects them.">
+        <SetCard icon="✓" tone="green" title="Allowed list" sub="People who may connect. Super Admins always may. Remove also disconnects them.">
           {o.allowed.length === 0 && <div className={empty}>Nobody yet.</div>}
           {o.allowed.map((a) => (
             <div key={a.email} className={rowCls}>

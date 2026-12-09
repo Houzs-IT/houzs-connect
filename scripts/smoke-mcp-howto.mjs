@@ -123,7 +123,7 @@ for (const g of HOWTO_GUIDES.filter((x) => /campaign|broadcast/.test(x.id) && x.
   assert(!T.canDoGuide(g("team-users-roles"), manager) && T.canDoGuide(g("team-users-roles"), admin), "Team & access needs an admin role (requireAdmin)");
   assert(!T.canDoGuide(g("module-access"), admin) && T.canDoGuide(g("module-access"), sa), "module ticks are Super Admin only");
   assert(!T.canDoGuide(g("roles-permissions"), admin) && T.canDoGuide(g("roles-permissions"), sa), "role matrix changes need manageSys (Super Admin by default)");
-  assert(!T.canDoGuide(g("ai-connector-admin"), admin) && !T.canDoGuide(g("ai-connector-admin"), v("OWNER")) && T.canDoGuide(g("ai-connector-admin"), sa), "connector admin = Super Admin only (#235)");
+  assert(!T.canDoGuide(g("ai-connector-admin"), admin) && !T.canDoGuide(g("ai-connector-admin"), v("OWNER")) && T.canDoGuide(g("ai-connector-admin"), sa), "connector admin = Super Admin only");
   assert(T.canDoGuide(g("create-template"), agent) && !T.canDoGuide(g("create-template"), v("AGENT", ["inbox"])), "templates follow the settings module");
   assert(T.capsFor("MANAGER", [{ capability: "campaigns", allowed: false }]).has("campaigns") === false, "a company's saved matrix overrides the default");
   assert(T.capsFor("OWNER", []).has("settings"), "OWNER is read as ADMIN in the matrix");
