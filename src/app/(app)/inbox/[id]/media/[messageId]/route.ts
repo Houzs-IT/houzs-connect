@@ -4,7 +4,7 @@ import { getDb } from "@/db/client";
 import { message } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { downloadMedia, mediaIdOf } from "@/lib/whatsapp/download";
-import { mediaFileName } from "@/lib/whatsapp/media-limits";
+import { contentDisposition, mediaFileName } from "@/lib/whatsapp/media-limits";
 
 /**
  * A picture or file in a chat — sent by the customer or by us — so the thread
@@ -29,16 +29,13 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   if (!row || row.conversation.channel.companyId !== me.companyId) return new Response("Not found", { status: 404 });
 
   const payload = (row.interactivePayload ?? {}) as { mediaId?: unknown; fileName?: unknown; r2Key?: unknown; mimeType?: unknown };
+  const fileName = typeof payload.fileName === "string" ? payload.fileName : null;
   const headers = (mime: string) => ({
     "content-type": mime,
     // Private: chat media is customer data. An hour saves a round trip while
     // someone scrolls the thread.
     "cache-control": "private, max-age=3600",
-    "content-disposition": `inline; filename="${mediaFileName(
-      typeof payload.fileName === "string" ? payload.fileName : null,
-      messageId,
-      mime,
-    ).replace(/["\\\r\n]/g, "_")}"`,
+    "content-disposition": contentDisposition("inline", mediaFileName(fileName, `whatsapp-${messageId}`, mime)),
   });
 
   // Our own copy first — present for anything received since we started keeping
