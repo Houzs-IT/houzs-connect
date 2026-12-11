@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useShell } from "../shell/ShellProvider";
 import { IconLifeBuoy, IconPaperclip } from "../icons";
 import { DataTable, type DataColumn, type DataRow } from "../DataTable";
+import { PreviewButton, viewOfMime } from "../FilePreview";
 import { SearchableSelect } from "@/components/SearchableSelect";
 import { stamp } from "@/lib/format";
 import { agoLabel } from "@/lib/i18n/ago";
@@ -262,6 +263,7 @@ function NewRequest({ onSent, onCancel }: { onSent: (code: string) => void; onCa
 
 function OneRequest({ code }: { code: string }) {
   const { t } = useShell();
+  const previewLabels = { download: t.service.mediaDownload, noPreview: t.service.mediaNoPreview, close: t.service.mediaClose };
   const [detail, setDetail] = useState<ItDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reply, setReply] = useState("");
@@ -381,16 +383,19 @@ function OneRequest({ code }: { code: string }) {
               <div className="flex flex-wrap gap-2">
                 {s.attachments.map((a) => {
                   const href = `/api/it-support/attachments/${a.id}`;
-                  return a.mime.startsWith("image/") ? (
-                    <a key={a.id} href={href} target="_blank" rel="noreferrer" title={a.filename} className="block h-20 w-20 overflow-hidden rounded-[8px] border border-[var(--color-border)]">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={href} alt={a.filename} className="h-full w-full object-cover" />
-                    </a>
-                  ) : (
-                    <a key={a.id} href={href} target="_blank" rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--color-border)] px-2.5 py-1.5 text-[12px] text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]">
-                      <IconPaperclip width={13} height={13} /> {a.filename}
-                    </a>
+                  const image = a.mime.startsWith("image/");
+                  return (
+                    <PreviewButton key={a.id} src={href} name={a.filename} view={viewOfMime(a.mime)} labels={previewLabels} title={a.filename}
+                      className={image
+                        ? "block h-20 w-20 overflow-hidden rounded-[8px] border border-[var(--color-border)]"
+                        : "inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--color-border)] px-2.5 py-1.5 text-[12px] text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"}>
+                      {image ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={href} alt={a.filename} className="h-full w-full object-cover" />
+                      ) : (
+                        <><IconPaperclip width={13} height={13} /> {a.filename}</>
+                      )}
+                    </PreviewButton>
                   );
                 })}
               </div>
