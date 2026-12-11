@@ -1,22 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
+import { useState } from "react";
+import { FileViewer, viewOfName, type PreviewView } from "@/components/FilePreview";
 
 type Labels = { gone: string; open: string; download: string; noPreview: string; close: string };
-
-/** What the viewer can show for a file: a picture, a PDF, or nothing in-browser. */
-type View = "image" | "pdf" | "none";
-
-const viewOfName = (name: string | null): View | null => {
-  if (!name) return null;
-  if (/\.pdf$/i.test(name)) return "pdf";
-  if (/\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(name)) return "image";
-  return null;
-};
-
-const viewOfMime = (mime: string): View =>
-  /^application\/pdf\b/i.test(mime) ? "pdf" : /^image\/(png|jpe?g|gif|webp|avif|bmp)\b/i.test(mime) ? "image" : "none";
 
 /**
  * A picture or file inside a chat bubble. Images show inline, voice notes and
@@ -41,92 +28,13 @@ export function ChatMedia({
   // A voice note is Ogg Opus, which older Safari cannot play: fall back to the
   // file card rather than claiming the file is gone.
   const [cannotPlay, setCannotPlay] = useState(false);
-  // The open viewer. `view` is null while we are still asking the server what
-  // the file is (a document with no telling file name).
-  const [viewer, setViewer] = useState<{ view: View | null } | null>(null);
+  // The open viewer: what we already know the file to be, or null to let the
+  // viewer read the type off the response (a document with no telling name).
+  const [viewer, setViewer] = useState<{ view: PreviewView | null } | null>(null);
 
-  useEffect(() => {
-    if (!viewer) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setViewer(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [viewer]);
-
-  const openFile = () => {
-    const known = viewOfName(fileName);
-    setViewer({ view: known });
-    if (known) return;
-    // No telling extension: read the type off the response headers, then drop
-    // the body (the viewer's own request reuses the browser cache).
-    const ctl = new AbortController();
-    fetch(src, { signal: ctl.signal })
-      .then((r) => {
-        const view = r.ok ? viewOfMime(r.headers.get("content-type") ?? "") : "none";
-        ctl.abort();
-        setViewer((v) => (v ? { view } : v));
-      })
-      .catch(() => setViewer((v) => (v ? { view: "none" } : v)));
-  };
-
-  const close = () => setViewer(null);
-
-  const overlay =
-    viewer &&
-    createPortal(
-      <div
-        className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-4"
-        onClick={close}
-        role="dialog"
-        aria-modal="true"
-        aria-label={fileName ?? labels.open}
-      >
-        {viewer.view === "image" ? (
-          // eslint-disable-next-line @next/next/no-img-element -- streamed via our own route, not a static asset
-          <img
-            src={src}
-            alt={fileName ?? ""}
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-full max-w-full rounded-[8px] object-contain"
-          />
-        ) : viewer.view === "pdf" ? (
-          <iframe
-            src={src}
-            title={fileName ?? labels.open}
-            onClick={(e) => e.stopPropagation()}
-            className="h-[86vh] w-[92vw] max-w-[960px] rounded-[8px] border-0 bg-white"
-          />
-        ) : (
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="flex w-[92vw] max-w-[420px] flex-col items-center gap-3 rounded-[12px] bg-[var(--color-surface)] px-6 py-8 text-center"
-          >
-            <span className="grid h-12 w-12 place-items-center rounded-[10px] bg-[var(--color-pastel-blue)] text-[20px] text-[var(--color-pastel-blue-ink)]">▤</span>
-            <span className="max-w-full break-words text-[13.5px] font-semibold text-[var(--color-ink)]">{fileName ?? labels.open}</span>
-            <span className="text-[13px] text-[var(--color-faint)]">{viewer.view === null ? "…" : labels.noPreview}</span>
-          </div>
-        )}
-
-        <a
-          href={src}
-          download={fileName ?? ""}
-          onClick={(e) => e.stopPropagation()}
-          className="absolute bottom-5 right-5 rounded-[8px] bg-white/90 px-3 py-1.5 text-[13px] font-semibold text-black hover:bg-white"
-        >
-          ↓ {labels.download}
-        </a>
-        <button
-          type="button"
-          onClick={close}
-          aria-label={labels.close}
-          className="absolute right-4 top-4 grid h-9 w-9 place-items-center rounded-full bg-white/90 text-[18px] text-black hover:bg-white"
-        >
-          ×
-        </button>
-      </div>,
-      document.body,
-    );
+  const overlay = viewer && (
+    <FileViewer src={src} name={fileName} view={viewer.view} labels={labels} onClose={() => setViewer(null)} />
+  );
 
   if (kind === "AUDIO" && !cannotPlay) {
     return <audio controls preload="metadata" src={src} onError={() => setCannotPlay(true)} className="max-w-full" />;
@@ -162,7 +70,7 @@ export function ChatMedia({
     <>
       <button
         type="button"
-        onClick={openFile}
+        onClick={() => setViewer({ view: viewOfName(fileName) })}
         title={labels.open}
         className="flex max-w-full items-center gap-2.5 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-left text-[12.5px] text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
       >
