@@ -100,6 +100,57 @@ function readVoiceSupport(): VoiceSupport {
   return cachedVoiceSupport;
 }
 const serverVoiceSupport = () => VOICE_SUPPORT_UNKNOWN;
+
+/**
+ * The height the operator dragged the desktop reply box to. It is a preference
+ * for this browser, not for one conversation: kept in localStorage so every
+ * conversation (and a reload) opens with the same box. null = default height.
+ * Read through useSyncExternalStore for the same reason as voice support: the
+ * server cannot know it, and the first client render must match the server's.
+ */
+const BOX_HEIGHT_KEY = "connect.composer.boxHeight";
+let boxHeightCache: number | null | undefined;
+const boxHeightListeners = new Set<() => void>();
+function readBoxHeight(): number | null {
+  if (boxHeightCache === undefined) {
+    let n = NaN;
+    try {
+      n = Number(window.localStorage.getItem(BOX_HEIGHT_KEY));
+    } catch {
+      // Storage blocked (private mode, policy): fall back to the default.
+    }
+    boxHeightCache = Number.isFinite(n) && n >= 64 ? n : null;
+  }
+  return boxHeightCache;
+}
+/** `persist` is false while dragging — one write on release, not one per pixel. */
+function writeBoxHeight(h: number | null, persist: boolean) {
+  boxHeightCache = h;
+  if (persist) {
+    try {
+      if (h == null) window.localStorage.removeItem(BOX_HEIGHT_KEY);
+      else window.localStorage.setItem(BOX_HEIGHT_KEY, String(h));
+    } catch {
+      // Not saved: the height still holds until the page reloads.
+    }
+  }
+  boxHeightListeners.forEach((l) => l());
+}
+function subscribeBoxHeight(l: () => void) {
+  // Another tab resized its box: pick the new height up here too.
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== BOX_HEIGHT_KEY) return;
+    boxHeightCache = undefined;
+    l();
+  };
+  boxHeightListeners.add(l);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    boxHeightListeners.delete(l);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+const serverBoxHeight = () => null;
 /** Nothing to subscribe to — the answer cannot change while the page is open. */
 const subscribeVoiceSupport = () => () => {};
 
@@ -174,8 +225,9 @@ export function Composer({
   const [params, setParams] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
   // Desktop: px height the operator dragged the reply box to, or null for the
-  // default. Mobile keeps its fixed pill — the drag handle is desktop-only.
-  const [boxHeight, setBoxHeight] = useState<number | null>(null);
+  // default — remembered across conversations (see readBoxHeight). Mobile keeps
+  // its fixed pill — the drag handle is desktop-only.
+  const boxHeight = useSyncExternalStore(subscribeBoxHeight, readBoxHeight, serverBoxHeight);
   // Attachment + contact-card state. `busy` covers both — only one panel is
   // ever open, and both hold the operator until Meta answers.
   const [file, setFile] = useState<File | null>(null);
@@ -209,9 +261,11 @@ export function Composer({
     if (!d) return;
     // Same bounds as the CSS: 64px floor, half the viewport ceiling.
     const max = Math.round(window.innerHeight * 0.5);
-    setBoxHeight(Math.min(max, Math.max(64, d.startH + e.clientY - d.startY)));
+    writeBoxHeight(Math.min(max, Math.max(64, d.startH + e.clientY - d.startY)), false);
   }
   function onResizeUp(e: React.PointerEvent<HTMLDivElement>) {
+    // Release: save the height so every conversation opens with it.
+    if (resizeRef.current) writeBoxHeight(readBoxHeight(), true);
     resizeRef.current = null;
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -1151,7 +1205,7 @@ export function Composer({
             onPointerDown={onResizeDown}
             onPointerMove={onResizeMove}
             onPointerUp={onResizeUp}
-            onDoubleClick={() => setBoxHeight(null)}
+            onDoubleClick={() => writeBoxHeight(null, true)}
             className="group hidden cursor-ns-resize touch-none select-none items-center justify-center py-1 md:flex"
           >
             <span className="h-[3px] w-10 rounded-full bg-[var(--color-border-strong)] transition-colors group-hover:bg-[var(--color-muted)]" />
