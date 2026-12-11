@@ -431,8 +431,8 @@ export const AGENT_GUIDES: HowtoGuide[] = [
     purpose: "Look up a customer, save a new one so you can message them, or block a number that must never be messaged.",
     prerequisites: ["The Contacts module is on for you (it is by default for every role except drivers)."],
     who: "Agents, sales, managers and admins.",
-    // contacts/actions.ts addContact / setContactBlocked — company check only.
-    permission: "Contacts module. Adding and blocking are checked against your company only.",
+    // contacts/actions.ts addContact / setContactBlocked — pageCtx(): Contacts module + company check.
+    permission: "Contacts module. Adding and blocking are checked against the Contacts module and your company.",
     page: "/contacts",
     sidebar: "Contacts",
     fields: [
