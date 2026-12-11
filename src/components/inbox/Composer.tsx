@@ -5,7 +5,7 @@
 // the text instead of behind a "+" menu. "Send buttons / Flows" is not offered:
 // Connect has no Flow builder, so there is nothing to send.
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { sendMessage, sendTemplateMessage, listQuickReplies, listSendableTemplates } from "@/app/actions";
 import {
   listInboxContacts,
@@ -249,6 +249,21 @@ export function Composer({
   // on a transparent, borderless textarea where it was invisible; a visible
   // handle drives the height instead.
   const resizeRef = useRef<{ startY: number; startH: number } | null>(null);
+  // The box grows with what is typed. Its height is the tallest of: the default
+  // (the CSS minimum / two rows), the height the operator dragged it to, and
+  // what the text needs — so the dragged height is a floor, never a cap. The CSS
+  // max-height still wins (then the text scrolls). Owned here rather than by a
+  // style prop: measuring means clearing the height first, before paint.
+  useLayoutEffect(() => {
+    const el = textRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const natural = el.offsetHeight;
+    const need = el.scrollHeight + (el.offsetHeight - el.clientHeight);
+    const floor = !isPhone && boxHeight != null ? boxHeight : 0;
+    const h = Math.max(natural, need, floor);
+    el.style.height = h > natural ? `${h}px` : "";
+  }, [draft, boxHeight, isPhone]);
   function onResizeDown(e: React.PointerEvent<HTMLDivElement>) {
     const el = textRef.current;
     if (!el) return;
@@ -1179,7 +1194,6 @@ export function Composer({
           }}
           disabled={!windowOpen && !note}
           placeholder={note ? s.noteMsg : windowOpen ? (isPhone ? s.msgShort : s.typeMsg) : s.closedMsg}
-          style={!isPhone && boxHeight != null ? { height: boxHeight } : undefined}
           className="max-h-40 min-h-[44px] min-w-0 flex-1 resize-none rounded-[22px] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-4 py-[11px] text-[14px] text-[var(--color-ink)] outline-none placeholder:text-[var(--color-faint)] disabled:cursor-not-allowed md:min-h-[64px] md:max-h-[50vh] md:flex-none md:rounded-none md:border-0 md:bg-transparent md:px-3 md:pb-1 md:pt-2 md:text-[13.5px]"
           onKeyDown={(e) => {
             if (e.key === "Escape" && replying) {
