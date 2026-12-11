@@ -292,8 +292,7 @@ export async function Thread({
                         src={`/inbox/${conversationId}/media/${m.id}`}
                         kind={media.kind}
                         fileName={media.fileName}
-                        goneLabel={s.mediaGone}
-                        openLabel={s.mediaOpen}
+                        labels={{ gone: s.mediaGone, open: s.mediaOpen, download: s.mediaDownload, noPreview: s.mediaNoPreview, close: s.mediaClose }}
                       />
                     </div>
                   )}
