@@ -34,7 +34,9 @@ async function signatureArmed(db: ReturnType<typeof getDb>): Promise<boolean> {
       sql`${webhookEvent.source} = 'whatsapp' and ${webhookEvent.eventType} like '%|sig:valid' and ${webhookEvent.createdAt} > now() - interval '30 days'`
     )
     .limit(1)
-    .catch(() => []);
+    .catch(() => null);
+  // A failed lookup counts as armed (fail closed) but is not remembered.
+  if (!rows) return true;
   armed = rows.length > 0;
   return armed;
 }
@@ -124,7 +126,8 @@ export async function POST(req: NextRequest) {
   const sig: SignatureState = await signatureState(
     raw,
     req.headers.get("x-hub-signature-256"),
-    process.env.WHATSAPP_APP_SECRET
+    process.env.WHATSAPP_APP_SECRET,
+    process.env.WHATSAPP_MODE
   );
   if (sig === "valid") armed = true;
   if (mustRefuse(sig, await signatureArmed(db))) {

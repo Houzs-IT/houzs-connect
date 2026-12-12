@@ -50,6 +50,9 @@ function describeMessage(m: WaMessage): string {
 function describeOutcome(eventType: string | null, processed: boolean): Pick<WebhookSummary, "outcome" | "tone"> {
   // The signature verdict rides after "|sig:"; the outcome is what comes before.
   const t = (eventType ?? "").split("|sig:")[0];
+  if (t === "rejected:signature-unconfigured") {
+    return { outcome: "Refused — WHATSAPP_APP_SECRET is not set on the Worker, so no delivery can be verified. Nothing was saved.", tone: "bad" };
+  }
   if (t.startsWith("rejected:signature-")) {
     return {
       outcome: "Refused — it did not carry Meta's signature, so it was not from WhatsApp. Nothing was saved.",
