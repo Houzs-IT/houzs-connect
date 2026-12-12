@@ -83,7 +83,7 @@ works on a phone).
   (`inboxScopes` + `unifiedConversationWhere`; a thread is readable only if it passes
   it), `contactsWhere`, the dashboard / log queries. No "use server" module is
   reachable (pinned by `scripts/smoke-mcp.mjs`). Internal chat and Settings are never
-  exposed. Credential-shaped keys are stripped; replies capped at 30k chars (was 60k).
+  exposed. Credential-shaped keys are stripped; replies capped at 100k chars (owner 2026-12-12). `connect_get` `all_pages` joins a list by offset (up to 2,000 rows, one lookup); `/messages` reads the actual chat messages in the person's conversation scope; `/conversations/:id?before=` reads older messages.
 - **Tables:** migration `0027_mcp_connector.sql`, self-applied at runtime by
   `src/db/ensure-mcp.ts` (prod does not run db:migrate). Tokens: SHA-256 only, access
   24 h, refresh 90 d (rotating). Every call → `connect.mcp_calls`.
@@ -142,7 +142,7 @@ works on a phone).
     of token>.xlsx`, link `GET /api/mcp/export/<token>` valid 15 minutes (capability link —
     whoever holds it can download inside that window); objects older than a day are swept
     on the next export.
-  - **Rate limit:** 30 tool calls / minute, 600 / day per person (email), counted from
+  - **Rate limit:** 60 tool calls / minute, 3,000 / day per person (email; owner 2026-12-12), counted from
     `mcp_calls` on the existing `mcp_calls_email_idx (email, created_at)` — **no migration**.
     Over the limit → normal `isError` result ("Too many requests — wait a minute" / "Daily
     limit reached"), logged as 429 and not counted. `initialize` / `tools/list` / prompts are

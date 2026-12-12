@@ -37,6 +37,7 @@ import { bypassReadCache } from "@/db/fresh";
 import { ensureAccessTables } from "@/db/ensure-access";
 import { resolveModules, type Module } from "@/lib/module-access";
 import { can } from "@/lib/permissions";
+import { ALL_PAGES_MAX_ROWS, joinedReply, pageShape, readAllPages } from "./all-pages";
 import { CORS_HEADERS, classifyPath, fitReply, isMcpAdminRole, MAX_RESULT_CHARS, MCP_PROTOCOL_VERSIONS, MCP_BLOCKED_PREFIXES, redactSecrets } from "./core";
 import { conversationDoc, contactDoc, parseFetchId, PROMPTS, promptText, recordUrl } from "./quick";
 import { ENDPOINTS, ReadError, companyName, findEndpoint, moduleCatalog, searchRecords, type McpMember, type ReadCtx } from "./reads";
@@ -96,7 +97,7 @@ ANSWER FAST — use a quick answer first; it is one call and already summarised:
 - period = today | week (Monday to now) | month | last_month | quarter | year | custom (from / to); each is compared with the period before (last week up to the same weekday, and so on).
 - A list as an Excel file: export_excel {list, filters?, fields?} returns a download link valid 15 minutes.
 - A customer, phone or order number: search {query}, then fetch {id} for the conversation or contact.
-Only when no quick answer fits: connect_get with a path from list_endpoints (e.g. /conversations?status=OPEN, /payments?status=PENDING, /logs/messages?days=1). Pass q / status / days / limit to keep replies small.
+Only when no quick answer fits: connect_get with a path from list_endpoints (e.g. /conversations?status=OPEN, /messages?from=YYYY-MM-DD&to=YYYY-MM-DD for the actual chat messages, /conversations/{id}?before=<oldest at> for older messages of one chat, /payments?status=PENDING). Pass q / status / days / limit to keep replies small; all_pages: true reads a whole list in one call.
 A field missing from a reply means it is empty. Times are UTC ISO unless a reply says Malaysia time.
 If a call says "Not available to your role", tell the person they do not have access to that part of Houzs Connect.
 Message templates live in Settings, which the connector never reads.
@@ -303,12 +304,13 @@ export const TOOLS: ToolDef[] = [
   {
     name: "connect_get",
     title: "Read from Houzs Connect",
-    description: "Read one endpoint (from list_endpoints) as the signed-in person and return its JSON. Prefer a quick answer or search first. Long lists are trimmed to fit; narrow them with query parameters.",
+    description: `Read one endpoint (from list_endpoints) as the signed-in person and return its JSON. Prefer a quick answer or search first. Long lists are trimmed to whole rows to fit; narrow them with query parameters. For a paged list set all_pages to read every page in one call (up to ${ALL_PAGES_MAX_ROWS} rows, one lookup).`,
     inputSchema: {
       type: "object",
       properties: {
         path: { type: "string", description: "Endpoint path with real ids in place of :id, e.g. /conversations or /contacts/abc123" },
         query: { type: "object", description: 'Query parameters, e.g. {"q":"wong","limit":10}', additionalProperties: { type: ["string", "number", "boolean"] } },
+        all_pages: { type: "boolean", description: `Read the list page after page (query offset 0, then the next rows...) and join the rows, up to ${ALL_PAGES_MAX_ROWS} rows. Set limit to its largest. The reply starts with allPages: rowsRead, pagesRead and why reading stopped.` },
       },
       required: ["path"],
       additionalProperties: false,
@@ -494,6 +496,32 @@ export async function readEndpoint(db: DB, id: Identity, rawPath: unknown, query
   const { value, removed } = redactSecrets(body);
   const notes = removed.size ? [`Credential fields removed: ${[...removed].join(", ")}.`] : [];
   return { result: text(fitReply(value, notes).text), status: 200, note: "", target, body: value, removed: [...removed] };
+}
+
+/**
+ * connect_get with all_pages: the same readEndpoint (module gate, the person's
+ * conversation scope, redaction) page after page by offset, the offset moving
+ * by the rows actually read, joined and fitted to whole rows.
+ */
+export async function readAllPagesEndpoint(db: DB, id: Identity, rawPath: unknown, query: unknown): Promise<ReadOutcome> {
+  const base = query && typeof query === "object" && !Array.isArray(query) ? (query as Record<string, unknown>) : {};
+  let offset = Math.max(0, Math.floor(Number(base.offset ?? 0)) || 0);
+  let target = String(rawPath ?? "").slice(0, 200);
+  const removed = new Set<string>();
+  const pages = await readAllPages(async (page) => {
+    const r = await readEndpoint(db, id, rawPath, { limit: 200, ...base, offset });
+    if (page === 1) target = r.target;
+    if (r.result.isError) return { ok: false, status: r.status, message: r.result.content[0]?.type === "text" ? r.result.content[0].text : "Read failed.", note: r.note };
+    for (const k of r.removed) removed.add(k);
+    offset += pageShape(r.body)?.rows.length ?? 0;
+    return { ok: true, value: r.body };
+  }, 1);
+  if (!pages.ok) return { result: text(pages.message, true), status: pages.status, note: pages.note, target, body: null, removed: [] };
+  const joined = joinedReply(pages) as Record<string, unknown> & { allPages: Record<string, unknown> };
+  joined.allPages = { ...joined.allPages, nextPage: null, nextOffset: /cap|failed|not a list/.test(pages.stoppedBecause) ? offset : null };
+  if ("hasMore" in joined) delete joined.hasMore;
+  const notes = removed.size ? [`Credential fields removed: ${[...removed].join(", ")}.`] : [];
+  return { result: text(fitReply(joined, notes).text), status: 200, note: `all_pages: ${pages.pagesRead} pages, ${pages.rows.length} rows`, target: `${target} [all_pages]`, body: joined, removed: [...removed] };
 }
 
 /** A quick answer is a catalogue endpoint with its own tool name: same gate, redaction and log. */
@@ -868,6 +896,12 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
         query: e.params ?? {},
       }));
       result = text(JSON.stringify({ endpoints: eps }));
+    } else if (name === "connect_get" && args.all_pages === true) {
+      const r = await readAllPagesEndpoint(db, id, args.path, args.query);
+      result = r.result;
+      status = r.status;
+      note = r.note;
+      target = r.target;
     } else if (name === "connect_get" || QUICK_PATHS[name]) {
       const q = QUICK_PATHS[name] ? QUICK_PATHS[name](args) : { path: args.path, query: args.query };
       const r0 = await readEndpoint(db, id, q.path, q.query);

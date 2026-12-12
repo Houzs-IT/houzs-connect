@@ -146,6 +146,32 @@ function conversationMatch(term: string): SQL | undefined {
   );
 }
 
+/** An ISO time query value as a Date, or null. */
+function isoParam(v: unknown): Date | null {
+  const s = strParam(v, 40);
+  if (!s) return null;
+  const d = new Date(s);
+  return Number.isFinite(d.getTime()) ? d : null;
+}
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The /messages window: from / to Malaysian days (to inclusive), else the last `days` (default 7). */
+export function messageWindow(q: Record<string, unknown>, now = new Date()): { from: Date; to: Date } {
+  const from = strParam(q.from, 10);
+  const to = strParam(q.to, 10);
+  if (DAY_RE.test(from) || DAY_RE.test(to)) {
+    const start = new Date(`${DAY_RE.test(from) ? from : to}T00:00:00+08:00`);
+    const end = new Date(new Date(`${DAY_RE.test(to) ? to : from}T00:00:00+08:00`).getTime() + 86_400_000);
+    if (end <= start) throw new ReadError(400, "from must not be after to.");
+    if (end.getTime() - start.getTime() > 92 * 86_400_000) throw new ReadError(400, "At most 92 days at a time: narrow from / to.");
+    return { from: start, to: end };
+  }
+  const days = intParam(q.days, 7, 1, 90);
+  const today = new Date(`${klDayKey(now)}T00:00:00+08:00`);
+  return { from: new Date(today.getTime() - (days - 1) * 86_400_000), to: new Date(today.getTime() + 86_400_000) };
+}
+
 /** Start of today and of the 7-day window ending today, Malaysian calendar days. */
 function klWindows(now = new Date()) {
   const today = new Date(`${klDayKey(now)}T00:00:00+08:00`);
@@ -387,11 +413,12 @@ export const ENDPOINTS: Endpoint[] = [
     path: "/conversations/:id",
     module: "inbox",
     description: "One conversation: the customer, its order fields, and the latest messages and internal notes (only if this person can see it in Service).",
-    params: { limit: "messages, 1-200 (default 30, the newest)" },
+    params: { limit: "messages, 1-200 (default 30, the newest)", before: "only messages before this time (ISO, e.g. the oldest `at` you already have) - to read older messages" },
     async run(ctx, p, q) {
       const { db } = ctx;
       const scope = await conversationScopeWhere(ctx);
       const limit = intParam(q.limit, 30, 1, 200);
+      const before = isoParam(q.before);
       const c = await db.query.conversation.findFirst({
         where: and(eq(conversation.id, p.id), scope),
         with: {
@@ -399,10 +426,12 @@ export const ENDPOINTS: Endpoint[] = [
           assignedAgent: { columns: { name: true } },
           assignedDepartment: { columns: { name: true } },
           tagLinks: { with: { tag: { columns: { name: true } } } },
-          messages: { orderBy: (m, { desc }) => desc(m.createdAt), limit },
+          messages: { where: before ? (m, { lt }) => lt(m.createdAt, before) : undefined, orderBy: (m, { desc }) => desc(m.createdAt), limit: limit + 1 },
         },
       });
       if (!c) throw new ReadError(404, "Conversation not found, or not one this person can see in Service.");
+      const olderMessages = c.messages.length > limit;
+      c.messages = c.messages.slice(0, limit);
       const [notes, names] = await Promise.all([
         db.select({ createdAt: note.createdAt, memberId: note.memberId, body: note.body }).from(note).where(eq(note.conversationId, c.id)).orderBy(desc(note.createdAt)).limit(20),
         memberNames(db, c.contact.companyId),
@@ -432,6 +461,75 @@ export const ENDPOINTS: Endpoint[] = [
             status: m.direction === "OUT" ? m.status : undefined,
           })),
         internalNotes: notes.reverse().map((n) => ({ at: n.createdAt, by: names.get(n.memberId) ?? "—", text: clip(n.body, 1000) })),
+        olderMessages,
+      };
+    },
+  },
+  {
+    path: "/messages",
+    module: "inbox",
+    description: "The actual chat messages (in and out) across the conversations this person can see in Service, newest first - e.g. everything customers sent yesterday. Same visibility rule as their inbox list.",
+    params: {
+      from: "first day, YYYY-MM-DD (Malaysia time)",
+      to: "last day, YYYY-MM-DD (Malaysia time)",
+      days: "or: only the last N days (1-90); default 7 when no from / to",
+      q: "text in the message",
+      conversationId: "only this conversation",
+      direction: "IN (from the customer) | OUT (from us)",
+      limit: "1-200 (default 50)",
+      offset: "for paging",
+    },
+    async run(ctx, _p, q) {
+      const { db } = ctx;
+      const scope = await conversationScopeWhere(ctx);
+      const range = messageWindow(q);
+      const dir = strParam(q.direction).toUpperCase();
+      const term = strParam(q.q);
+      const convId = strParam(q.conversationId, 64);
+      const limit = intParam(q.limit, 50, 1, 200);
+      const rows = await db
+        .select({
+          at: message.createdAt,
+          conversationId: message.conversationId,
+          direction: message.direction,
+          type: message.type,
+          body: message.body,
+          isBot: message.isBot,
+          sentBy: message.sentByMemberId,
+          status: message.status,
+          name: contact.name,
+          phone: contact.phone,
+          companyId: contact.companyId,
+        })
+        .from(message)
+        .innerJoin(conversation, eq(conversation.id, message.conversationId))
+        .innerJoin(contact, eq(contact.id, conversation.contactId))
+        .where(and(
+          scope,
+          sql`${message.createdAt} >= ${range.from}`,
+          sql`${message.createdAt} < ${range.to}`,
+          dir === "IN" || dir === "OUT" ? sql`${message.direction} = ${dir}` : undefined,
+          term ? ilike(message.body, like(term)) : undefined,
+          convId ? eq(message.conversationId, convId) : undefined,
+        ))
+        .orderBy(desc(message.createdAt))
+        .limit(limit + 1)
+        .offset(intParam(q.offset, 0, 0, 100_000));
+      const names = rows.length ? await memberNames(db, rows[0].companyId) : new Map<string, string>();
+      return {
+        from: range.from.toISOString(),
+        to: range.to.toISOString(),
+        messages: rows.slice(0, limit).map((m) => ({
+          at: m.at,
+          conversationId: m.conversationId,
+          customer: displayName(m.name, m.phone),
+          phone: m.phone,
+          from: m.direction === "IN" ? "customer" : m.isBot ? "bot" : (names.get(m.sentBy ?? "") ?? "us"),
+          type: m.type,
+          text: clip(mediaCaption(m.body) || (m.type === "TEXT" ? "" : `[${m.type.toLowerCase()}]`), 1000),
+          status: m.direction === "OUT" ? m.status : undefined,
+        })),
+        hasMore: rows.length > limit,
       };
     },
   },

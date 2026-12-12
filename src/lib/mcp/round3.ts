@@ -521,7 +521,7 @@ export function exportFileName(list: string, day: string): string {
 // ── rate limit ──────────────────────────────────────────────────────────────
 
 /** Per person (by email), tool calls only. Mutable only so the DB smoke can exercise it. */
-export const RATE_LIMITS = { perMinute: 30, perDay: 600 };
+export const RATE_LIMITS = { perMinute: 60, perDay: 3000 };
 
 export function rateLimitMessage(counts: { minute: number; day: number }, limits = RATE_LIMITS): string | null {
   if (counts.day >= limits.perDay) return `Daily limit reached: ${limits.perDay} AI Connector lookups in 24 hours. Try again later.`;
