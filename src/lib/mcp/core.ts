@@ -14,7 +14,7 @@ export const REFRESH_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
 export const CODE_TTL_MS = 10 * 60 * 1000; // 10 min
 // 2026-11-25: 60k → 30k. A reply the AI has to read is the slow part of an answer;
 // lists trim whole rows to fit (fitReply) instead of being cut mid-JSON.
-export const MAX_RESULT_CHARS = 30_000;
+export const MAX_RESULT_CHARS = 100_000;
 export const MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 /** The pending "Allow?" request carried across the sign-in page (login/actions.ts). */
 export const MCP_RETURN_COOKIE = "hc_mcp_return";
