@@ -73,6 +73,7 @@ Connector").
 | `src/lib/mcp/server.ts` | tools list (`toolAllowed` = round 4c role-aware list), `callTool`, the supervisor gate, composite tools, structured output, the 60 s answer cache |
 | `src/lib/mcp/reads.ts` | the catalogue of read endpoints — the ONLY place connector read SQL lives, each reusing the page's own predicate |
 | `src/lib/mcp/quick.ts`, `round3.ts`, `round4.ts`, `round4c.ts` | pure logic per round (round 4: `period`, waiting_now, agent_workload, chat_review, customer_chat_summary, data_gaps; 4c: prompts per role, links, outputSchema, cache) |
+| `src/lib/mcp/get-document.ts`, `src/lib/chat-files.ts` | get_document (a record by exact name / number / phone, with a LIST of its files) + get_file (one file, the record re-read as the person first; the loader the inbox media and receipt routes share) |
 | `src/lib/mcp/actions.ts`, `write-actions.ts`, `write-exec.ts` | round 4b: switches + single-use proposals (tables `mcp_settings`, `mcp_pending_actions`, migration 0028), propose → confirm with the write fence, and the real I/O |
 | `src/lib/inbox-writes.ts` | the inbox's write cores (reply, internal note, assign, status, Remarks) shared by the server actions and the connector's confirmed actions — one write path |
 | `src/lib/mcp/core.ts`, `store.ts`, `oauth.ts`, `admin.ts` | pure helpers, tables, OAuth, admin page (incl. the AI actions switches) + leak check |

@@ -57,7 +57,7 @@ import {
 } from "./proactive-store";
 import { moodScanAllowed } from "./round3";
 import { parseAnswer } from "./round4c";
-import { handleRpc, mcpIdentity, readEndpoint, type Identity, type ToolResult } from "./server";
+import { firstText, handleRpc, mcpIdentity, readEndpoint, type Identity, type ToolResult } from "./server";
 import { issueTokens, revokeToken } from "./store";
 
 type Obj = Record<string, unknown>;
@@ -102,7 +102,7 @@ async function toolAs(db: DB, id: Identity, name: string, origin: string): Promi
   const reply = (await handleRpc(db, id, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } }, origin)) as { result?: ToolResult } | null;
   const r = reply?.result;
   if (!r) return { ok: false, message: "no answer" };
-  const t = r.content[0]?.text ?? "";
+  const t = firstText(r);
   if (r.isError) return { ok: false, message: t.slice(0, 200) };
   const sc = r.structuredContent;
   if (sc && sc.truncated !== true) return { ok: true, value: sc };

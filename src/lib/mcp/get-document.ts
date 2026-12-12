@@ -1,0 +1,336 @@
+// get_document + get_file (owner 2026-12-12: "send me <number or name>" from
+// Claude or ChatGPT gives the record's key data and lists its files; each file
+// is fetched on demand). Pure: every read and file fetch comes in through
+// GetDocumentDeps, which server.ts binds to the signed-in person (readEndpoint:
+// module gate, the inbox rail's visibility, credential fields stripped).
+// Tests: scripts/smoke-mcp-get-document.mjs (pure), scripts/smoke-mcp-db.mjs (real Postgres).
+//
+//   get_document {number}  the person's own search (documentCandidates) picks the ONE record whose
+//                          name / order number / payment reference equals the input (case and spaces
+//                          ignored) or whose phone equals it (0… = 60…); never a near miss. Also takes
+//                          "conversation:<id>" / "contact:<id>" / "payment:<id>" from search, or a bare
+//                          conversation id. The record is read as the person (a refusal passes through:
+//                          no data, no files). Reply: text JSON {type, number, page, data, pdf: null,
+//                          files [{fileId, name, mimeType, sizeKB}], notes}. No file bytes.
+//   get_file {id}          fileId = "<kind>:<recordId>:<fileKey>". Re-reads that record as the person,
+//                          rebuilds its file list, serves the file only when it is on that list, through
+//                          the loader the inbox / receipt page routes use (lib/chat-files.ts). Image ->
+//                          image item; anything else -> embedded resource with its real type; always the
+//                          page link; over 15 MB the link only.
+
+type Obj = Record<string, unknown>;
+const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
+const arr = (v: unknown): Obj[] => (Array.isArray(v) ? v.filter((x) => x && typeof x === "object").map(obj) : []);
+const str = (v: unknown): string => (v === null || v === undefined ? "" : String(v).trim());
+const enc = encodeURIComponent;
+
+/** The text part's cap (core.MAX_RESULT_CHARS); file bytes ride outside it. */
+export const MAX_TEXT_CHARS = 100_000;
+/** A string in `data` longer than this is cut. */
+export const MAX_STRING_CHARS = 2000;
+/** get_file embeds a file up to this size; a bigger one is its link only. */
+export const FILE_EMBED_MAX_BYTES = 15 * 1024 * 1024;
+/** A contact's files come from at most this many of its conversations (contactDetail's recent ones). */
+export const CONTACT_CONVERSATIONS = 4;
+
+export type ResourceItem = { type: "resource"; resource: { uri: string; mimeType: string; blob: string } };
+export type ImageItem = { type: "image"; data: string; mimeType: string };
+
+export type DocRead = { ok: true; status: number; value: unknown } | { ok: false; status: number; message: string; note: string };
+export type DocKind = "conversation" | "contact" | "payment";
+export type DocCandidate = { kind: DocKind; id: string; label: string; names: string[]; phone: string | null; contactId: string | null };
+
+/** One file a record's page shows: the record that owns it, its key there, and the page route that opens it. */
+export type FileRef = { owner: { kind: DocKind; id: string }; key: string; name: string; mimeType: string | null; size: number | null; link: string };
+/** A fetched file: `body` null when it is over `max` and its size was known before reading. */
+export type FetchedFile = { ok: true; mimeType: string; size: number | null; body: Uint8Array | null } | { ok: false; status: number; error: string };
+
+export interface GetDocumentDeps {
+  origin: string;
+  modules: string[];
+  /** One catalogue read as the person (server.readEndpoint). */
+  read(path: string, query?: Record<string, unknown>): Promise<DocRead>;
+  /** reads.documentCandidates as the person. */
+  candidates(term: string): Promise<DocCandidate[]>;
+  /** The file's bytes through lib/chat-files.ts. Called only for a ref on the record's freshly read list. */
+  fetchFile(ref: FileRef, max: number): Promise<FetchedFile>;
+}
+
+export type GetDocumentReply = { text: string; isError: boolean; status: number; note: string; target: string; attached: Array<ImageItem | ResourceItem> };
+
+/* ---------- matching ---------- */
+
+/** Case and spaces ignored: "so 12 345" equals "SO12345". */
+export const sameNumber = (a: unknown, b: unknown): boolean => {
+  const n = (v: unknown) => str(v).toLowerCase().replace(/\s+/g, "");
+  return n(a) !== "" && n(a) === n(b);
+};
+
+const PHONE_LIKE = /^\+?[\d\s()-]{7,20}$/;
+/** A Malaysian phone as stored (60…): "012-345 6789", "+60 12-345 6789" and "60123456789" are the same number. */
+export function phoneKey(v: unknown): string {
+  const d = str(v).replace(/\D/g, "");
+  return d.startsWith("0") ? `6${d}` : d;
+}
+/** The input is a phone and equals this one (after phoneKey). Never a part of a number. */
+export const samePhone = (input: string, phone: string | null): boolean =>
+  PHONE_LIKE.test(input.trim()) && !!phone && phoneKey(input).length >= 8 && phoneKey(input) === phoneKey(phone);
+
+/**
+ * The ONE candidate whose name / order number / reference equals `number`, or whose phone does.
+ * A contact covers its own conversations (both match the same name), so those drop out. Several
+ * exact records, or none, give no pick: they come back as choices with ids to call again.
+ */
+export function pickDocument(cands: DocCandidate[], number: string): { hit: DocCandidate | null; exact: DocCandidate[]; choices: string[] } {
+  const seen = new Set<string>();
+  const uniq = cands.filter((c) => !seen.has(`${c.kind}:${c.id}`) && !!seen.add(`${c.kind}:${c.id}`));
+  let exact = uniq.filter((c) => c.names.some((n) => sameNumber(n, number)) || samePhone(number, c.phone));
+  const contacts = new Set(exact.filter((c) => c.kind === "contact").map((c) => c.id));
+  if (contacts.size) exact = exact.filter((c) => !(c.kind === "conversation" && c.contactId && contacts.has(c.contactId)));
+  const choices = (exact.length > 1 ? exact : uniq).slice(0, 10).map((c) => `${c.kind}:${c.id} (${c.label})`);
+  return { hit: exact.length === 1 ? exact[0] : null, exact, choices };
+}
+
+const EXPLICIT_ID = /^(conversation|contact|payment):([A-Za-z0-9_-]{1,64})$/;
+const BARE_ID = /^[A-Za-z0-9_-]{8,64}$/;
+
+/* ---------- the data digest ---------- */
+
+const DATA_URL = /^data:[a-z0-9.+/-]+;base64,/i;
+
+/** A record's JSON for the reply: no data-URLs, no string over MAX_STRING_CHARS, at most `rows` per list, 6 levels. */
+export function digest(v: unknown, rows = 30, depth = 0): unknown {
+  if (typeof v === "string") {
+    if (DATA_URL.test(v.trim())) return "[picture left out]";
+    return v.length > MAX_STRING_CHARS ? `${v.slice(0, MAX_STRING_CHARS)} [cut]` : v;
+  }
+  if (v === null || typeof v !== "object") return v;
+  if (depth >= 6) return Array.isArray(v) ? `[${v.length} items]` : "[...]";
+  if (Array.isArray(v)) {
+    const kept = v.slice(0, rows).map((x) => digest(x, rows, depth + 1));
+    if (v.length > rows) kept.push(`[${v.length - rows} more not shown]`);
+    return kept;
+  }
+  const out: Obj = {};
+  for (const [k, x] of Object.entries(v as Obj)) out[k] = digest(x, rows, depth + 1);
+  return out;
+}
+
+/* ---------- files ---------- */
+
+/** `<kind>:<recordId>:<fileKey>`: the owning record travels with the file, so get_file re-reads it first. */
+export const fileIdOf = (ref: FileRef): string => `${ref.owner.kind}:${ref.owner.id}:${ref.key}`;
+
+export function parseFileId(raw: unknown): { kind: DocKind; id: string; key: string } | null {
+  const m = /^(conversation|payment):([A-Za-z0-9_-]{1,64}):(msg\/[A-Za-z0-9_-]{1,64}|receipt)$/.exec(str(raw));
+  if (!m) return null;
+  if ((m[1] === "payment") !== (m[3] === "receipt")) return null;
+  return { kind: m[1] as DocKind, id: m[2], key: m[3] };
+}
+
+/** A conversation's /files reply -> refs opened by the inbox media route. */
+export function conversationRefs(origin: string, conversationId: string, body: unknown): FileRef[] {
+  return arr(obj(body).files)
+    .filter((f) => /^msg\/[A-Za-z0-9_-]{1,64}$/.test(str(f.key)))
+    .map((f) => ({
+      owner: { kind: "conversation" as const, id: conversationId },
+      key: str(f.key),
+      name: str(f.name) || "file",
+      mimeType: str(f.mimeType) || null,
+      size: typeof f.sizeBytes === "number" ? f.sizeBytes : null,
+      link: `${origin}/inbox/${enc(conversationId)}/media/${enc(str(f.key).slice(4))}`,
+    }));
+}
+
+/** A payment's slip, opened by the payment receipt route. */
+export const receiptRef = (origin: string, paymentId: string, number: string): FileRef => ({
+  owner: { kind: "payment", id: paymentId },
+  key: "receipt",
+  name: `Payment slip${number ? ` ${number}` : ""}`,
+  mimeType: null,
+  size: null,
+  link: `${origin}/payments/${enc(paymentId)}/receipt`,
+});
+
+/* ---------- reading one record as the person ---------- */
+
+type Opened = { type: DocKind; number: string; page: string; data: unknown; refs: FileRef[]; notes: string[] };
+type Refusal = { refused: { message: string; status: number; note: string } };
+const refusal = (message: string, status: number, note: string): Refusal => ({ refused: { message, status, note } });
+const fromRead = (r: Extract<DocRead, { ok: false }>): Refusal => refusal(r.message, r.status, r.note);
+
+const NO_PDF = "Houzs Connect makes no PDF of a chat, a customer or a payment slip; the files people sent are listed under files.";
+
+/**
+ * Reads one record AS THE PERSON with the files its page shows. `filesOnly`
+ * (get_file) skips the record's own data but still goes through the same
+ * permission-checked read: a conversation's file list is the inbox rail's
+ * visibility check itself.
+ */
+export async function openRecord(deps: GetDocumentDeps, kind: DocKind, id: string, filesOnly = false): Promise<Opened | Refusal> {
+  const o = deps.origin;
+  if (kind === "conversation") {
+    const [r, files] = await Promise.all([
+      filesOnly ? Promise.resolve(null) : deps.read(`/conversations/${enc(id)}`, { limit: 30 }),
+      deps.read(`/conversations/${enc(id)}/files`),
+    ]);
+    if (r && !r.ok) return fromRead(r);
+    if (!files.ok) return fromRead(files);
+    const v = obj(r?.value);
+    const notes = obj(files.value).more ? [`Only the newest files are listed (connect_get /conversations/${id}/files has the same list).`] : [];
+    return {
+      type: "conversation",
+      number: str(obj(v.customer).name) || id,
+      page: `${o}/inbox/open/${enc(id)}`,
+      data: r?.value ?? null,
+      refs: conversationRefs(o, id, files.value),
+      notes: [...notes, NO_PDF],
+    };
+  }
+  if (kind === "payment") {
+    const r = await deps.read(`/payments/${enc(id)}`);
+    if (!r.ok) return fromRead(r);
+    const v = obj(r.value);
+    const number = str(v.referenceNo) || str(v.orderRef);
+    return {
+      type: "payment",
+      number: number || id,
+      page: `${o}/payments?p=${enc(id)}`,
+      data: r.value,
+      refs: v.slipImage === true ? [receiptRef(o, id, number)] : [],
+      notes: v.slipImage === true ? [NO_PDF] : ["No slip image is kept for this payment.", NO_PDF],
+    };
+  }
+  // A contact: its data (company scope, the Contacts page), and the files of its conversations this person can open in Service.
+  const r = await deps.read(`/contacts/${enc(id)}`);
+  if (!r.ok) return fromRead(r);
+  const v = obj(r.value);
+  const convoIds = arr(v.recentConversations).map((c) => str(c.id)).filter((x) => /^[A-Za-z0-9_-]{1,64}$/.test(x)).slice(0, CONTACT_CONVERSATIONS);
+  const notes: string[] = [];
+  let refs: FileRef[] = [];
+  if (!deps.modules.includes("inbox")) {
+    if (convoIds.length) notes.push("Files sent in this customer's chats are in Service, which is not turned on for your account.");
+  } else {
+    const reads = await Promise.all(convoIds.map((c) => deps.read(`/conversations/${enc(c)}/files`)));
+    let hidden = 0;
+    reads.forEach((f, i) => {
+      if (f.ok) refs = refs.concat(conversationRefs(o, convoIds[i], f.value));
+      else hidden++;
+    });
+    if (hidden) notes.push(`${hidden} of this customer's conversations are not ones you can see in Service; their files are not listed.`);
+  }
+  notes.push("Payment slips: get_document with the payment's reference or order number.", NO_PDF);
+  return { type: "contact", number: str(v.name) || id, page: `${o}/contacts?id=${enc(id)}`, data: r.value, refs, notes };
+}
+
+/* ---------- the replies ---------- */
+
+function base64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+const sizeKB = (n: number | null) => (n === null ? null : Math.max(1, Math.round(n / 1024)));
+
+/** The JSON text, cut to fit: fewer rows per list first, then a hard cut. */
+function fitText(build: (rows: number) => unknown): string {
+  for (const rows of [30, 10, 3]) {
+    const t = JSON.stringify(build(rows));
+    if (t.length <= MAX_TEXT_CHARS) return t;
+  }
+  return JSON.stringify(build(1)).slice(0, MAX_TEXT_CHARS);
+}
+
+/** get_document: one record by its exact name, number, phone or id, as the person. */
+export async function runGetDocument(deps: GetDocumentDeps, rawNumber: unknown, withFiles: boolean): Promise<GetDocumentReply> {
+  const number = str(rawNumber).slice(0, 100);
+  const target = `document:${number}`.slice(0, 200);
+  const fail = (text: string, status: number, note: string): GetDocumentReply => ({ text, isError: true, status, note, target, attached: [] });
+  if (!number) return fail("Give a customer name, phone, order number, payment reference, or an id from search.", 400, "invalid");
+
+  let kind: DocKind | null = null;
+  let recordId = "";
+  let nearMisses: string[] = [];
+  const notFound = () =>
+    fail(`No record named or numbered exactly "${number}" that you can see.${nearMisses.length ? ` Close matches (call get_document with the id): ${nearMisses.join("; ")}.` : ""}`, 404, "not found");
+  const explicit = EXPLICIT_ID.exec(number);
+  if (explicit) {
+    kind = explicit[1] as DocKind;
+    recordId = explicit[2];
+  } else {
+    const { hit, exact, choices } = pickDocument(await deps.candidates(number), number);
+    nearMisses = exact.length ? [] : choices;
+    if (hit) {
+      kind = hit.kind;
+      recordId = hit.id;
+    } else if (exact.length > 1) {
+      return fail(`Several records match "${number}" exactly. Call get_document again with one of these ids: ${choices.join("; ")}.`, 409, "several");
+    } else if (BARE_ID.test(number) && deps.modules.includes("inbox")) {
+      // A conversation id as the inbox shows it in its address.
+      kind = "conversation";
+      recordId = number;
+    } else {
+      return notFound();
+    }
+  }
+  const opened = await openRecord(deps, kind, recordId);
+  if ("refused" in opened) {
+    if (!explicit && opened.refused.status === 404) return notFound();
+    return fail(opened.refused.message, opened.refused.status, opened.refused.note);
+  }
+  const files = opened.refs.map((f) => ({ fileId: fileIdOf(f), name: f.name, mimeType: f.mimeType, sizeKB: sizeKB(f.size) }));
+  const notes = [...opened.notes];
+  if (withFiles && files.length) notes.unshift("Files are listed, not attached: call get_file {id: fileId} for the one the person wants.");
+  const text = fitText((rows) => ({
+    type: opened.type,
+    number: opened.number,
+    page: opened.page,
+    data: digest(opened.data, rows),
+    pdf: null,
+    ...(withFiles ? { files } : { files: `${files.length} listed when attachments is true` }),
+    notes,
+  }));
+  return { text, isError: false, status: 200, note: `files ${files.length}`, target: `${target} -> ${kind}:${recordId}`.slice(0, 200), attached: [] };
+}
+
+const EMBEDDABLE_IMAGE = /^image\/(?:jpeg|png|webp|gif)$/;
+
+/** get_file: ONE file by the fileId get_document listed; the owning record is re-read as the person first. */
+export async function runGetFile(deps: GetDocumentDeps, rawId: unknown): Promise<GetDocumentReply> {
+  const fileId = str(rawId).slice(0, 300);
+  const target = `file:${fileId}`.slice(0, 200);
+  const fail = (text: string, status: number, note: string): GetDocumentReply => ({ text, isError: true, status, note, target, attached: [] });
+  const parsed = parseFileId(fileId);
+  if (!parsed) return fail("Use a fileId exactly as get_document listed it.", 400, "bad id");
+  const opened = await openRecord(deps, parsed.kind, parsed.id, true);
+  if ("refused" in opened) return fail(opened.refused.message, opened.refused.status, opened.refused.note);
+  const ref = opened.refs.find((f) => f.key === parsed.key);
+  if (!ref) return fail("That file is not on this record (or no longer is). Call get_document again for the current list.", 404, "not listed");
+  const got = await deps.fetchFile(ref, FILE_EMBED_MAX_BYTES);
+  if (!got.ok) {
+    const why = got.status === 404 ? "The file is no longer available (WhatsApp keeps files for about 30 days and no copy was kept)." : `The file could not be read just now (${got.error}).`;
+    return fail(`${why} Open the chat in Houzs Connect: ${opened.page}`, got.status, `file ${got.status}`);
+  }
+  const mime = (got.mimeType.split(";")[0] || "").trim().toLowerCase() || ref.mimeType || "application/octet-stream";
+  const size = got.body ? got.body.byteLength : got.size;
+  const fits = got.body !== null && got.body.byteLength <= FILE_EMBED_MAX_BYTES;
+  const attached: Array<ImageItem | ResourceItem> =
+    !fits || !got.body
+      ? []
+      : EMBEDDABLE_IMAGE.test(mime)
+        ? [{ type: "image", data: base64(got.body), mimeType: mime }]
+        : [{ type: "resource", resource: { uri: ref.link, mimeType: mime, blob: base64(got.body) } }];
+  const out = {
+    fileId,
+    name: ref.name,
+    mimeType: mime,
+    sizeKB: sizeKB(size),
+    downloadUrl: ref.link,
+    linkNote: "The link opens the file for a person signed in to Houzs Connect.",
+    embedded: fits,
+    ...(fits ? {} : { why: `Over ${FILE_EMBED_MAX_BYTES / 1024 / 1024} MB: use the download link.` }),
+    record: opened.page,
+  };
+  return { text: JSON.stringify(out), isError: false, status: 200, note: `${mime} ${size ?? "?"}B${fits ? "" : " link-only"}`, target, attached };
+}

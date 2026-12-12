@@ -36,6 +36,9 @@ import {
   tag,
 } from "@/db/schema";
 import { attrs, displayName, mediaCaption } from "@/lib/format";
+import { mediaPayloadOf, payloadFileName } from "@/lib/chat-files";
+import { mediaIdOf } from "@/lib/whatsapp/download";
+import { mediaFileName } from "@/lib/whatsapp/media-limits";
 import { inboxScopes, unifiedConversationWhere } from "@/lib/inbox-group";
 import type { Module } from "@/lib/module-access";
 import type { CurrentMember } from "@/lib/current-member";
@@ -47,6 +50,7 @@ import { SLA_MINUTES } from "@/lib/sla";
 import { ensureConversationMemberTable } from "@/db/ensure-conversation-member";
 import { ensureDripTables } from "@/db/ensure-drip";
 import { intParam, matchPattern, strParam } from "./core";
+import type { DocCandidate } from "./get-document";
 import { searchResult, summariseInbox, summariseService, type InboxGroupRow, type SearchResult } from "./quick";
 import {
   buildMoodScan,
@@ -177,6 +181,12 @@ function klWindows(now = new Date()) {
   const today = new Date(`${klDayKey(now)}T00:00:00+08:00`);
   return { today, week: new Date(today.getTime() - 6 * 86_400_000) };
 }
+
+/** get_document (owner 2026-12-12): the message types that carry a file, at most this many listed per conversation. */
+export const CHAT_FILE_TYPES = ["IMAGE", "DOCUMENT", "AUDIO", "VIDEO"] as const;
+export const CHAT_FILES_MAX = 200;
+/** A message whose file can still be served: an R2 copy or a Meta media id (the inbox media route's own sources). */
+const chatFileWhere = sql`(${message.mediaUrl} like 'whatsapp-media:%' or ${message.interactivePayload} ->> 'r2Key' is not null or ${message.interactivePayload} ->> 'mediaId' is not null)`;
 
 export const ENDPOINTS: Endpoint[] = [
   // ── Quick answers (also tools: inbox_overview, service_performance) ──
@@ -466,6 +476,46 @@ export const ENDPOINTS: Endpoint[] = [
     },
   },
   {
+    path: "/conversations/:id/files",
+    module: "inbox",
+    description: "The photos, videos, voice notes and documents sent in one conversation, newest first (only if this person can see it in Service). get_document lists them with a fileId; get_file opens one.",
+    params: { limit: `files, 1-${CHAT_FILES_MAX} (default ${CHAT_FILES_MAX})` },
+    async run(ctx, p, q) {
+      const { db } = ctx;
+      const scope = await conversationScopeWhere(ctx);
+      const c = await db.query.conversation.findFirst({ where: and(eq(conversation.id, p.id), scope), columns: { id: true } });
+      if (!c) throw new ReadError(404, "Conversation not found, or not one this person can see in Service.");
+      const limit = intParam(q.limit, CHAT_FILES_MAX, 1, CHAT_FILES_MAX);
+      const rows = await db
+        .select({ id: message.id, type: message.type, direction: message.direction, isBot: message.isBot, body: message.body, mediaUrl: message.mediaUrl, payload: message.interactivePayload, createdAt: message.createdAt })
+        .from(message)
+        .where(and(eq(message.conversationId, c.id), inArray(message.type, [...CHAT_FILE_TYPES]), chatFileWhere))
+        .orderBy(desc(message.createdAt))
+        .limit(limit + 1);
+      return {
+        conversationId: c.id,
+        files: rows.slice(0, limit).map((m) => {
+          const pl = mediaPayloadOf(m.payload);
+          const mimeType = typeof pl.mimeType === "string" && pl.mimeType ? pl.mimeType : null;
+          const caption = clip(mediaCaption(m.body), 200);
+          const base = payloadFileName(pl) ?? (caption.split("\n")[0].replace(/[^\w.\- ]+/g, "").slice(0, 80) || `whatsapp-${m.id}`);
+          return {
+            key: `msg/${m.id}`,
+            messageId: m.id,
+            type: m.type,
+            name: mimeType ? mediaFileName(base, `whatsapp-${m.id}`, mimeType) : base,
+            mimeType,
+            sizeBytes: typeof pl.size === "number" ? pl.size : null,
+            at: m.createdAt,
+            from: m.direction === "IN" ? "customer" : m.isBot ? "bot" : "us",
+            caption: caption || undefined,
+          };
+        }),
+        more: rows.length > limit,
+      };
+    },
+  },
+  {
     path: "/messages",
     module: "inbox",
     description: "The actual chat messages (in and out) across the conversations this person can see in Service, newest first - e.g. everything customers sent yesterday. Same visibility rule as their inbox list.",
@@ -678,6 +728,38 @@ export const ENDPOINTS: Endpoint[] = [
           .offset(intParam(q.offset, 0, 0, 100_000)),
       ]);
       return { countsByStatus: Object.fromEntries(counts.map((c) => [c.status, c.n])), payments: rows };
+    },
+  },
+  {
+    path: "/payments/:id",
+    module: "payments",
+    description: "One payment slip: customer, amount, method, reference and order numbers, status, the text read off the slip, and whether the slip image is kept.",
+    async run({ db, me }, p) {
+      const r = await db
+        .select({
+          id: payment.id,
+          customer: contact.name,
+          phone: contact.phone,
+          contactId: contact.id,
+          amount: payment.amount,
+          currency: payment.currency,
+          method: payment.method,
+          referenceNo: payment.referenceNo,
+          orderRef: payment.orderRef,
+          status: payment.status,
+          createdAt: payment.createdAt,
+          conversationId: payment.conversationId,
+          receiptMediaUrl: payment.receiptMediaUrl,
+          slipText: payment.ocrRawText,
+        })
+        .from(payment)
+        .innerJoin(contact, eq(contact.id, payment.contactId))
+        .where(and(eq(payment.id, p.id), eq(contact.companyId, me.companyId)))
+        .limit(1);
+      const row = r[0];
+      if (!row) throw new ReadError(404, "Payment not found in this company.");
+      const { receiptMediaUrl, ...rest } = row;
+      return { ...rest, customer: displayName(row.customer, row.phone), slipImage: mediaIdOf(receiptMediaUrl) !== null };
     },
   },
   // ── Campaigns / automations / drips ──
@@ -1290,6 +1372,70 @@ export async function searchRecords(ctx: ReadCtx, query: unknown, origin: string
       )
     ),
     ...people.map((c) => searchResult(origin, "contact", c.id, `Contact: ${displayName(c.name, c.phone)} · ${c.phone}`)),
+  ];
+}
+
+
+/**
+ * get_document's search, as the person: the same predicates as search /
+ * /conversations?q= (inbox rail visibility) / /contacts?q= / /payments?q=
+ * (company), each only with its module. The exact pick is pure
+ * (get-document.ts pickDocument); this only gathers what the person can see.
+ */
+export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<DocCandidate[]> {
+  const term = strParam(query, 100);
+  if (!term) return [];
+  const { db, me } = ctx;
+  const digits = term.replace(/\D/g, "");
+  const refs = (a: unknown) => Object.entries(attrs(a)).filter(([k]) => k.startsWith("ref")).map(([, v]) => String(v ?? ""));
+  const [convos, people, pays] = await Promise.all([
+    ctx.modules.includes("inbox")
+      ? conversationScopeWhere(ctx).then((scope) =>
+          db.query.conversation.findMany({
+            where: and(scope, conversationMatch(term)),
+            orderBy: [desc(conversation.lastMessageAt), desc(conversation.createdAt)],
+            limit: 25,
+            columns: { id: true, status: true, contactId: true },
+            with: { contact: { columns: { name: true, phone: true, attributes: true } } },
+          })
+        )
+      : Promise.resolve([]),
+    ctx.modules.includes("contacts")
+      ? db.query.contact.findMany({
+          where: contactsWhere(me.companyId, { q: term, digits: digits.length >= 3 ? digits : undefined }),
+          orderBy: desc(contact.updatedAt),
+          limit: 25,
+          columns: { id: true, name: true, phone: true, attributes: true },
+        })
+      : Promise.resolve([]),
+    ctx.modules.includes("payments")
+      ? db
+          .select({ id: payment.id, referenceNo: payment.referenceNo, orderRef: payment.orderRef, name: contact.name, phone: contact.phone, amount: payment.amount, currency: payment.currency })
+          .from(payment)
+          .innerJoin(contact, eq(contact.id, payment.contactId))
+          .where(and(eq(contact.companyId, me.companyId), or(ilike(payment.referenceNo, like(term)), ilike(payment.orderRef, like(term)))))
+          .orderBy(desc(payment.createdAt))
+          .limit(25)
+      : Promise.resolve([]),
+  ]);
+  return [
+    ...people.map((c): DocCandidate => ({ kind: "contact", id: c.id, label: `Contact: ${displayName(c.name, c.phone)}`, names: [c.name ?? "", ...refs(c.attributes)], phone: c.phone, contactId: c.id })),
+    ...convos.map((c): DocCandidate => ({
+      kind: "conversation",
+      id: c.id,
+      label: `Conversation: ${displayName(c.contact.name, c.contact.phone)} (${c.status.toLowerCase()})`,
+      names: [c.contact.name ?? "", ...refs(c.contact.attributes)],
+      phone: c.contact.phone,
+      contactId: c.contactId,
+    })),
+    ...pays.map((p): DocCandidate => ({
+      kind: "payment",
+      id: p.id,
+      label: `Payment: ${displayName(p.name, p.phone)} ${p.currency} ${p.amount ?? ""}${p.referenceNo ? ` ref ${p.referenceNo}` : ""}${p.orderRef ? ` order ${p.orderRef}` : ""}`,
+      names: [p.referenceNo ?? "", p.orderRef ?? ""],
+      phone: null,
+      contactId: null,
+    })),
   ];
 }
 
