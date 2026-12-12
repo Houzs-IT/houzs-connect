@@ -80,6 +80,12 @@ jobs:
       - name: AI Connector process-help smoke test (pure, no DB)
         run: node scripts/smoke-mcp-howto.mjs
 
+      # get_document + get_file (owner 2026-12-12): exact-only resolution, no file
+      # bytes in get_document, the record re-read as the person before any file,
+      # a fileId not on the record's list refused, image vs resource, 15 MB link-only.
+      - name: AI Connector get_document smoke test (pure, no DB)
+        run: node scripts/smoke-mcp-get-document.mjs
+
       # AI Connector end to end against the real Postgres: OAuth → token → MCP
       # tools, own visibility + modules, blocked paths, refresh, disconnect, leak check.
       - name: AI Connector smoke test (real Postgres)

@@ -84,6 +84,23 @@ works on a phone).
   it), `contactsWhere`, the dashboard / log queries. No "use server" module is
   reachable (pinned by `scripts/smoke-mcp.mjs`). Internal chat and Settings are never
   exposed. Credential-shaped keys are stripped; replies capped at 100k chars (owner 2026-12-12). `connect_get` `all_pages` joins a list by offset (up to 2,000 rows, one lookup); `/messages` reads the actual chat messages in the person's conversation scope; `/conversations/:id?before=` reads older messages.
+- **get_document + get_file (owner 2026-12-12, `src/lib/mcp/get-document.ts`).** "Send me <number or name>":
+  `get_document {number}` picks the ONE record the person can see whose name / order number (`ref*`) /
+  payment reference equals the input (case + spaces ignored) or whose phone equals it (`0…` = `60…`);
+  never a near miss (none or several → choices with ids). Also `conversation:` / `contact:` / `payment:<id>`
+  and a bare conversation id. Reply: data + a LIST of files `{fileId, name, mimeType, sizeKB}`, never file
+  bytes; `pdf: null` (Connect renders no server PDF). Files: chat photos / documents / voice notes / videos
+  (`/conversations/:id/files`, inbox rail visibility — stricter than the page media route's company check)
+  and payment slips (`/payments/:id`, company). A contact lists files of its recent conversations the person
+  can open in Service only. `get_file {id}` (`<conversation|payment>:<recordId>:<msg/<messageId>|receipt>`)
+  re-reads the owning record as the person, serves only a key on that fresh list, through
+  `lib/chat-files.ts` (the same loader the inbox media and receipt routes now use: R2 copy, else Meta).
+  Image → `image` item; else `resource` with its real type; always the page route link (opens only when
+  signed in to Connect — no capability link, so no extra copy of customer media); over 15 MB link only,
+  and a size known up front is not read into memory. Tests: `scripts/smoke-mcp-get-document.mjs` (pure),
+  `scripts/smoke-mcp-db.mjs` (real Postgres). Not covered: internal staff chat files (never exposed),
+  campaign / template media (Settings, never read), WhatsApp files past Meta's ~30 days with no R2 copy
+  (get_file says so).
 - **Tables:** migration `0027_mcp_connector.sql`, self-applied at runtime by
   `src/db/ensure-mcp.ts` (prod does not run db:migrate). Tokens: SHA-256 only, access
   24 h, refresh 90 d (rotating). Every call → `connect.mcp_calls`.

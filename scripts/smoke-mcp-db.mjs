@@ -180,12 +180,13 @@ assert(x.status === 401 && x.headers.get("www-authenticate").includes('error="in
 x = await rpc(tok.access_token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } });
 assert(x.body.result.protocolVersion === "2025-03-26" && x.body.result.serverInfo.name === "houzs-connect", "initialize negotiates the version");
 assert(x.body.result.capabilities.prompts && x.body.result.instructions.includes("inbox_overview"), "initialize advertises prompts; instructions lead with the quick answers");
+assert(x.body.result.instructions.includes("call get_document {number}"), "instructions: a record asked for by its number → get_document");
 x = await rpc(tok.access_token, { jsonrpc: "2.0", method: "notifications/initialized" });
 assert(x.status === 202, "a notification → 202");
 x = await rpc(tok.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list" });
 assert(
   x.body.result.tools.map((t) => t.name).join() ===
-    "inbox_overview,waiting_now,service_performance,reply_speed,agent_workload,message_delivery,contacts_summary,campaign_summary,daily_brief,data_gaps,export_excel,search,fetch,how_to,module_overview,glossary,explain_error,onboarding,explain_screen,where_is,show_me,whoami,list_modules,list_endpoints,connect_get",
+    "inbox_overview,waiting_now,service_performance,reply_speed,agent_workload,message_delivery,contacts_summary,campaign_summary,daily_brief,data_gaps,export_excel,search,fetch,get_document,get_file,how_to,module_overview,glossary,explain_error,onboarding,explain_screen,where_is,show_me,whoami,list_modules,list_endpoints,connect_get",
   `quick answers, search / fetch, then the general tools (${x.body.result.tools.map((t) => t.name).join()})`
 );
 assert(x.body.result.tools.every((t) => t.annotations.readOnlyHint === true && !("module" in t)), "all tools read-only; no internal fields sent");
@@ -472,6 +473,58 @@ assert(!t.isError && t.structuredContent?.link === `${ORIGIN}/contacts` && lastC
 
 const calls = await sql.unsafe(`select count(*)::int as n, count(*) filter (where not ok)::int as refused from connect.mcp_calls where member_id = '${id("a")}'`);
 assert(calls[0].n >= 20 && calls[0].refused >= 6, `every call logged (${calls[0].n}, ${calls[0].refused} refused)`);
+
+// ── get_document + get_file (owner 2026-12-12), as Agent A (Delivery: sees v1, not v2) ──
+{
+  const enc = new TextEncoder();
+  const JPG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+  const PDF = enc.encode("%PDF-1.4\n%%EOF\n");
+  await FILES.put(`chat-media/${tag}-1.jpg`, JPG, {});
+  await FILES.put(`chat-media/${tag}-2.pdf`, PDF, {});
+  await FILES.put(`chat-media/${tag}-3.mp4`, new Uint8Array(16), {});
+  await FILES.put(`chat-media/${tag}-4.jpg`, JPG, {});
+  const pl = (k, mime, size, fileName) => JSON.stringify({ r2Key: `chat-media/${tag}-${k}`, mimeType: mime, size, ...(fileName ? { fileName } : {}) }).replace(/'/g, "''");
+  // Long ago, so no quick answer or period below counts them.
+  await sql.unsafe(`insert into connect.message (id, conversation_id, direction, type, body, interactive_payload, created_at) values
+    ('${id("f1")}', '${id("v1")}', 'IN', 'IMAGE', '[image] sofa', '${pl("1.jpg", "image/jpeg", JPG.byteLength, null)}', '2020-01-01T01:00:00Z'),
+    ('${id("f2")}', '${id("v1")}', 'IN', 'DOCUMENT', null, '${pl("2.pdf", "application/pdf", PDF.byteLength, "quotation.pdf")}', '2020-01-01T02:00:00Z'),
+    ('${id("f3")}', '${id("v1")}', 'OUT', 'VIDEO', null, '${pl("3.mp4", "video/mp4", 20 * 1024 * 1024, "walkthrough.mp4")}', '2020-01-01T03:00:00Z'),
+    ('${id("f4")}', '${id("v2")}', 'IN', 'IMAGE', null, '${pl("4.jpg", "image/jpeg", JPG.byteLength, "private.jpg")}', '2020-01-01T04:00:00Z')`);
+
+  t = await call(tok.access_token, "get_document", { number: "wong ah kow" });
+  let gd = JSON.parse(t.content[0].text);
+  assert(!t.isError && gd.type === "contact" && gd.page === `${ORIGIN}/contacts?id=${id("c1")}`, `get_document by exact name opens the contact (${t.content[0].text.slice(0, 300)})`);
+  assert(t.content.length === 1 && !t.content[0].text.includes("JVBERi0") && !t.content[0].text.includes("SHOULD-NOT-LEAK"), "get_document: no file bytes, credential fields stripped");
+  const fids = gd.files.map((f) => f.fileId);
+  assert(fids.length === 3 && fids.includes(`conversation:${id("v1")}:msg/${id("f2")}`) && !fids.some((f) => f.includes(id("f4"))), `files of the visible chat listed, never another department's (${fids.join()})`);
+  assert(gd.files.find((f) => f.fileId.endsWith(id("f2"))).name === "quotation.pdf" && gd.files.find((f) => f.fileId.endsWith(id("f2"))).mimeType === "application/pdf", "name and type from the message");
+  t = await call(tok.access_token, "get_document", { number: `so-${tag}` });
+  assert(!t.isError && JSON.parse(t.content[0].text).type === "contact", "by order number (case ignored)");
+  t = await call(tok.access_token, "get_document", { number: "Wong" });
+  assert(t.isError && t.content[0].text.includes("No record named or numbered exactly"), "a near miss is not picked");
+  t = await call(tok.access_token, "get_document", { number: "Lim Mei" });
+  gd = JSON.parse(t.content[0].text);
+  assert(!t.isError && gd.files.length === 0 && gd.notes.some((x) => x.includes("not ones you can see in Service")) && !t.content[0].text.includes(id("f4")), "a contact whose chat is another department's: no files from it");
+  t = await call(tok.access_token, "get_document", { number: `conversation:${id("v2")}` });
+  assert(t.isError && t.content.length === 1 && !t.content[0].text.includes(id("f4")), "another department's conversation: no data, no files");
+  t = await call(tok.access_token, "get_document", { number: id("v1") });
+  assert(!t.isError && JSON.parse(t.content[0].text).type === "conversation", "a bare conversation id");
+
+  t = await call(tok.access_token, "get_file", { id: `conversation:${id("v1")}:msg/${id("f1")}` });
+  assert(!t.isError && t.content[1]?.type === "image" && t.content[1].mimeType === "image/jpeg" && t.content[1].data === Buffer.from(JPG).toString("base64"), `a photo as image content (${t.content[0].text.slice(0, 200)})`);
+  assert(JSON.parse(t.content[0].text).downloadUrl === `${ORIGIN}/inbox/${id("v1")}/media/${id("f1")}`, "with the inbox media route's link");
+  t = await call(tok.access_token, "get_file", { id: `conversation:${id("v1")}:msg/${id("f2")}` });
+  assert(!t.isError && t.content[1]?.type === "resource" && t.content[1].resource.mimeType === "application/pdf" && t.content[1].resource.blob.startsWith("JVBERi0"), "a PDF as an embedded resource");
+  t = await call(tok.access_token, "get_file", { id: `conversation:${id("v1")}:msg/${id("f3")}` });
+  assert(!t.isError && t.content.length === 1 && JSON.parse(t.content[0].text).embedded === false, "over 15 MB: the link only");
+  t = await call(tok.access_token, "get_file", { id: `conversation:${id("v2")}:msg/${id("f4")}` });
+  assert(t.isError && t.content.length === 1 && t.content[0].text.includes("not one this person can see"), "another department's file is refused");
+  t = await call(tok.access_token, "get_file", { id: `conversation:${id("v1")}:msg/${id("f4")}` });
+  assert(t.isError && t.content.length === 1 && t.content[0].text.includes("not on this record"), "a forged fileId (v2's message under v1) is refused");
+  const lg = await sql.unsafe(`select status, ok, target from connect.mcp_calls where member_id = '${id("a")}' and tool = 'get_file' order by created_at`);
+  assert(lg.length === 5 && lg.filter((l) => !l.ok).length === 2 && lg.every((l) => l.target.startsWith("file:")), `get_file calls logged (${JSON.stringify(lg)})`);
+  await sql.unsafe(`delete from connect.message where id in ('${id("f1")}', '${id("f2")}', '${id("f3")}', '${id("f4")}')`);
+}
 
 // ── 5. Refresh rotation ──
 r = await oauth.handleToken(appDb, tokenReq({ grant_type: "refresh_token", client_id: client.client_id, refresh_token: tok.refresh_token }));

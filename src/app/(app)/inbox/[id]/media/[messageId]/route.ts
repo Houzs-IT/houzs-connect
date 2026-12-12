@@ -3,7 +3,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { message } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
-import { downloadMedia, mediaIdOf } from "@/lib/whatsapp/download";
+import { loadMessageMedia, mediaPayloadOf, payloadFileName } from "@/lib/chat-files";
 import { contentDisposition, mediaFileName } from "@/lib/whatsapp/media-limits";
 
 /**
@@ -28,33 +28,17 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   });
   if (!row || row.conversation.channel.companyId !== me.companyId) return new Response("Not found", { status: 404 });
 
-  const payload = (row.interactivePayload ?? {}) as { mediaId?: unknown; fileName?: unknown; r2Key?: unknown; mimeType?: unknown };
-  const fileName = typeof payload.fileName === "string" ? payload.fileName : null;
-  const headers = (mime: string) => ({
-    "content-type": mime,
-    // Private: chat media is customer data. An hour saves a round trip while
-    // someone scrolls the thread.
-    "cache-control": "private, max-age=3600",
-    "content-disposition": contentDisposition("inline", mediaFileName(fileName, `whatsapp-${messageId}`, mime)),
-  });
-
-  // Our own copy first — present for anything received since we started keeping
-  // copies. A recorded key whose object is missing falls through to Meta.
-  if (typeof payload.r2Key === "string" && payload.r2Key) {
-    const bucket = getCloudflareContext().env.FILES;
-    const obj = bucket ? await bucket.get(payload.r2Key) : null;
-    if (obj) {
-      const mime =
-        obj.httpMetadata?.contentType ??
-        (typeof payload.mimeType === "string" && payload.mimeType ? payload.mimeType : "application/octet-stream");
-      return new Response(obj.body, { headers: headers(mime) });
-    }
-  }
-
-  const mediaId = (typeof payload.mediaId === "string" && payload.mediaId) || mediaIdOf(row.mediaUrl);
-  if (!mediaId) return new Response("No file", { status: 404 });
-
-  const file = await downloadMedia(mediaId);
+  const fileName = payloadFileName(mediaPayloadOf(row.interactivePayload));
+  // Our own copy first, else Meta (lib/chat-files.ts — the AI Connector's get_file serves through the same loader).
+  const file = await loadMessageMedia(row, getCloudflareContext().env.FILES);
   if (!file.ok) return new Response(file.error, { status: file.status });
-  return new Response(file.bytes, { headers: headers(file.mimeType) });
+  return new Response(file.body, {
+    headers: {
+      "content-type": file.mimeType,
+      // Private: chat media is customer data. An hour saves a round trip while
+      // someone scrolls the thread.
+      "cache-control": "private, max-age=3600",
+      "content-disposition": contentDisposition("inline", mediaFileName(fileName, `whatsapp-${messageId}`, file.mimeType)),
+    },
+  });
 }

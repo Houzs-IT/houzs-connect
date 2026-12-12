@@ -32,7 +32,8 @@
 
 import { and, eq, sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
-import { member } from "@/db/schema";
+import { contact, member, message, payment } from "@/db/schema";
+import { loadMessageMedia, loadReceipt, type LoadedFile, type R2Like } from "@/lib/chat-files";
 import { bypassReadCache } from "@/db/fresh";
 import { ensureAccessTables } from "@/db/ensure-access";
 import { resolveModules, type Module } from "@/lib/module-access";
@@ -40,7 +41,8 @@ import { can } from "@/lib/permissions";
 import { ALL_PAGES_MAX_ROWS, joinedReply, pageShape, readAllPages } from "./all-pages";
 import { CORS_HEADERS, classifyPath, fitReply, isMcpAdminRole, MAX_RESULT_CHARS, MCP_PROTOCOL_VERSIONS, MCP_BLOCKED_PREFIXES, redactSecrets } from "./core";
 import { conversationDoc, contactDoc, parseFetchId, PROMPTS, promptText, recordUrl } from "./quick";
-import { ENDPOINTS, ReadError, companyName, findEndpoint, moduleCatalog, searchRecords, type McpMember, type ReadCtx } from "./reads";
+import { ENDPOINTS, ReadError, companyName, documentCandidates, findEndpoint, moduleCatalog, searchRecords, type McpMember, type ReadCtx } from "./reads";
+import { runGetDocument, runGetFile, type FetchedFile, type FileRef, type GetDocumentDeps, type GetDocumentReply, type ImageItem, type ResourceItem } from "./get-document";
 import { checkAccessToken, countRecentCalls, logCalls, mcpDb, type McpCallRow } from "./store";
 import {
   buildDailyBrief,
@@ -77,7 +79,14 @@ export const SERVER_INFO = { name: "houzs-connect", title: "Houzs Connect", vers
 /** One request's caller. `memo` is per request (made fresh by mcpIdentity) — see ReadCtx. */
 export type Identity = { tokenId: string; clientId: string; me: McpMember; modules: Module[]; memo: Map<string, Promise<unknown>> };
 type RpcReq = { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
-export type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean; structuredContent?: Record<string, unknown> };
+/** MCP content: text, plus an image (show_me, get_file) or an embedded resource (get_file) — the bytes ride outside the text cap. */
+export type ContentItem = { type: "text"; text: string } | ImageItem | ResourceItem;
+export type ToolResult = { content: ContentItem[]; isError?: boolean; structuredContent?: Record<string, unknown> };
+/** A result's first text item ("" when it has none). */
+export const firstText = (r: ToolResult): string => {
+  const c = r.content[0];
+  return c?.type === "text" ? c.text : "";
+};
 const text = (t: string, isError = false): ToolResult => ({ content: [{ type: "text", text: t }], ...(isError ? { isError: true } : {}) });
 
 const INSTRUCTIONS = `You are connected to Houzs Connect — the company's WhatsApp customer-service and follow-up platform (Service inbox, customers/contacts, payment slips, campaigns, automations, dashboard, message logs) — as the signed-in staff member.
@@ -97,6 +106,7 @@ ANSWER FAST — use a quick answer first; it is one call and already summarised:
 - period = today | week (Monday to now) | month | last_month | quarter | year | custom (from / to); each is compared with the period before (last week up to the same weekday, and so on).
 - A list as an Excel file: export_excel {list, filters?, fields?} returns a download link valid 15 minutes.
 - A customer, phone or order number: search {query}, then fetch {id} for the conversation or contact.
+- When a person asks for a record by its number or name ("send me SO-1234", "the chat with 0123456789", "Wong's payment slip"): call get_document {number}. It returns the record and a LIST of its files (photos, voice notes, videos, documents, payment slips) with fileIds; call get_file {id} for the file the person wants (a picture comes back as an image, anything else as the file itself, always with its link).
 Only when no quick answer fits: connect_get with a path from list_endpoints (e.g. /conversations?status=OPEN, /messages?from=YYYY-MM-DD&to=YYYY-MM-DD for the actual chat messages, /conversations/{id}?before=<oldest at> for older messages of one chat, /payments?status=PENDING). Pass q / status / days / limit to keep replies small; all_pages: true reads a whole list in one call.
 A field missing from a reply means it is empty. Times are UTC ISO unless a reply says Malaysia time.
 If a call says "Not available to your role", tell the person they do not have access to that part of Houzs Connect.
@@ -288,6 +298,31 @@ export const TOOLS: ToolDef[] = [
     inputSchema: { type: "object", properties: { id: { type: "string", description: "An id from search" } }, required: ["id"], additionalProperties: false },
     annotations: RO,
   },
+  {
+    name: "get_document",
+    anyModule: ["inbox", "contacts", "payments"],
+    title: "Get a record by its number or name, with its files",
+    description:
+      'One record this person can see, by EXACT customer name, phone, order number, payment reference, or an id from search ("conversation:…", "contact:…", "payment:…"). Returns {type, number, page, data, files:[{fileId, name, mimeType, sizeKB}], notes}. Files are only listed: open one with get_file. Several or no exact matches come back as choices.',
+    inputSchema: {
+      type: "object",
+      properties: {
+        number: { type: "string", description: "Customer name, phone, order number, payment reference, or an id from search" },
+        attachments: { type: "boolean", description: "List the record's files (default true)" },
+      },
+      required: ["number"],
+      additionalProperties: false,
+    },
+    annotations: RO,
+  },
+  {
+    name: "get_file",
+    anyModule: ["inbox", "contacts", "payments"],
+    title: "Get one file of a record",
+    description: "One file get_document listed, by its fileId. A picture comes back as an image; a PDF, document, voice note or video as the file itself with its real type; always with a link (over 15 MB the link only). The record is re-checked first: only a file on a record this person can open.",
+    inputSchema: { type: "object", properties: { id: { type: "string", description: "A fileId from get_document" } }, required: ["id"], additionalProperties: false },
+    annotations: RO,
+  },
   // Round 5: process help — no Connect data, every person (canDo follows their own access).
   ...HOWTO_TOOLS.map((t) => ({ ...t }) as ToolDef),
   ...SCREEN_TOOLS.map((t) => ({ ...t }) as ToolDef),
@@ -401,7 +436,7 @@ export function toolAllowed(t: ToolDef, modules: Module[], role: string | null |
 
 /** Round 4c P3 + P5: a quick answer also as structuredContent, with its Connect page link; the text carries the same JSON. */
 function structured(name: string, r: ToolResult, origin: string): ToolResult {
-  const raw = r.content[0]?.text ?? "";
+  const raw = firstText(r);
   const v = parseAnswer(raw);
   if (!v) return { ...r, structuredContent: { text: raw, truncated: true } };
   const value = withLinks(name, v, origin);
@@ -419,7 +454,7 @@ function writeDeps(db: DB, id: Identity): WriteDeps {
     modules: id.modules,
     read: async (path, query) => {
       const r = await readEndpoint(db, id, path, query ?? {});
-      return { status: r.status, body: r.body, message: r.result.content[0]?.text ?? "" };
+      return { status: r.status, body: r.body, message: firstText(r.result) };
     },
     exec: connectExec(db, id.me),
     caps: async () => {
@@ -606,7 +641,7 @@ async function dataGaps(db: DB, id: Identity, origin: string): Promise<unknown> 
 /** One read of a composite answer as a brief part: refused / failed reads become one plain line. */
 function briefPart(r: ReadOutcome, what: string): BriefPart {
   if (!r.result.isError) return { ok: true, value: r.body };
-  return { ok: false, message: r.status === 403 ? `You do not have access to ${what} in Houzs Connect.` : r.result.content[0].text.slice(0, 200) };
+  return { ok: false, message: r.status === 403 ? `You do not have access to ${what} in Houzs Connect.` : firstText(r.result).slice(0, 200) };
 }
 
 async function dailyBrief(db: DB, id: Identity, origin: string): Promise<unknown> {
@@ -681,6 +716,71 @@ async function exportExcel(db: DB, id: Identity, args: Record<string, unknown>, 
 
 const asJson = (v: unknown) => text(JSON.stringify(v));
 
+/** The R2 FILES bucket (chat media copies), or null outside a Worker. */
+function filesBucket(): R2Like | null {
+  try {
+    return ((getCloudflareContext().env as unknown as { FILES?: R2Like }).FILES ?? null) as R2Like | null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * get_file's bytes: called by get-document.ts ONLY for a ref on the list it has
+ * just re-read as the person. Loads through lib/chat-files.ts — the loader the
+ * inbox media and payment receipt routes use. A file known to be over `max` is
+ * not read into memory.
+ */
+async function fetchRecordFile(db: DB, id: Identity, ref: FileRef, max: number): Promise<FetchedFile> {
+  let loaded: LoadedFile;
+  if (ref.owner.kind === "conversation" && ref.key.startsWith("msg/")) {
+    const row = await db.query.message.findFirst({
+      where: and(eq(message.id, ref.key.slice(4)), eq(message.conversationId, ref.owner.id)),
+      columns: { interactivePayload: true, mediaUrl: true },
+    });
+    if (!row) return { ok: false, status: 404, error: "No file" };
+    loaded = await loadMessageMedia(row, filesBucket());
+  } else if (ref.owner.kind === "payment" && ref.key === "receipt") {
+    const r = await db
+      .select({ url: payment.receiptMediaUrl })
+      .from(payment)
+      .innerJoin(contact, eq(contact.id, payment.contactId))
+      .where(and(eq(payment.id, ref.owner.id), eq(contact.companyId, id.me.companyId)))
+      .limit(1);
+    if (!r[0]) return { ok: false, status: 404, error: "No image" };
+    loaded = await loadReceipt(r[0].url);
+  } else {
+    return { ok: false, status: 404, error: "No file" };
+  }
+  if (!loaded.ok) return loaded;
+  if (loaded.size !== null && loaded.size > max) {
+    if (loaded.body instanceof ReadableStream) await loaded.body.cancel().catch(() => {});
+    return { ok: true, mimeType: loaded.mimeType, size: loaded.size, body: null };
+  }
+  const bytes = new Uint8Array(loaded.body instanceof ArrayBuffer ? loaded.body : await new Response(loaded.body).arrayBuffer());
+  return { ok: true, mimeType: loaded.mimeType, size: bytes.byteLength, body: bytes };
+}
+
+/** get_document / get_file bound to the person: every read through readEndpoint (module gate, inbox visibility, redaction). */
+function documentDeps(db: DB, id: Identity, origin: string): GetDocumentDeps {
+  return {
+    origin,
+    modules: id.modules,
+    async read(path, query) {
+      const r = await readEndpoint(db, id, path, query ?? {});
+      if (r.result.isError) {
+        const first = r.result.content[0];
+        return { ok: false, status: r.status, message: first?.type === "text" ? first.text : "Read failed.", note: r.note };
+      }
+      return { ok: true, status: r.status, value: r.body };
+    },
+    candidates: (term) => documentCandidates({ db, me: id.me, modules: id.modules, memo: id.memo }, term),
+    fetchFile: (ref, max) => fetchRecordFile(db, id, ref, max),
+  };
+}
+
+const docResult = (o: GetDocumentReply): ToolResult => ({ content: [{ type: "text", text: o.text }, ...o.attached], ...(o.isError ? { isError: true } : {}) });
+
 /** ChatGPT's fetch: one conversation or contact as {id, title, text, url, metadata}. */
 async function fetchRecord(db: DB, id: Identity, rawId: unknown, origin: string): Promise<ReadOutcome> {
   const f = parseFetchId(rawId);
@@ -751,7 +851,7 @@ async function showMe(id: Identity, viewer: Viewer, args: Record<string, unknown
   const meta = { type: "text" as const, text: JSON.stringify(showMeText(hit, origin, link)) };
   return {
     // The image block rides in content as MCP allows; nothing downstream reads it (show_me is never cached or structured).
-    result: { content: data ? [meta, { type: "image", data, mimeType: "image/webp" } as unknown as typeof meta] : [meta] },
+    result: { content: data ? [meta, { type: "image", data, mimeType: "image/webp" }] : [meta] },
     status: 200,
     target: `show_me ${hit.page} ${hit.label}`.slice(0, 200),
     note: data ? "" : "image not loaded",
@@ -920,6 +1020,13 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
       } else {
         result = asJson({ results: await searchRecords({ db, me: id.me, modules: id.modules, memo: id.memo }, query, origin) });
       }
+    } else if (name === "get_document" || name === "get_file") {
+      const deps = documentDeps(db, id, origin);
+      const o = name === "get_document" ? await runGetDocument(deps, args.number, args.attachments !== false) : await runGetFile(deps, args.id);
+      result = docResult(o);
+      status = o.status;
+      note = o.note;
+      target = o.target;
     } else if (name === "fetch") {
       const r = await fetchRecord(db, id, args.id, origin);
       result = r.result;
