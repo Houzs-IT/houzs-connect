@@ -4,7 +4,7 @@ import { getDb } from "@/db/client";
 import { message } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { downloadMedia, mediaIdOf } from "@/lib/whatsapp/download";
-import { contentDisposition, mediaFileName } from "@/lib/whatsapp/media-limits";
+import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
 
 /**
  * A picture or file in a chat — sent by the customer or by us — so the thread
@@ -30,13 +30,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
 
   const payload = (row.interactivePayload ?? {}) as { mediaId?: unknown; fileName?: unknown; r2Key?: unknown; mimeType?: unknown };
   const fileName = typeof payload.fileName === "string" ? payload.fileName : null;
-  const headers = (mime: string) => ({
-    "content-type": mime,
-    // Private: chat media is customer data. An hour saves a round trip while
-    // someone scrolls the thread.
-    "cache-control": "private, max-age=3600",
-    "content-disposition": contentDisposition("inline", mediaFileName(fileName, `whatsapp-${messageId}`, mime)),
-  });
+  const headers = (mime: string) => mediaHeaders(mime, mediaFileName(fileName, `whatsapp-${messageId}`, mime));
 
   // Our own copy first — present for anything received since we started keeping
   // copies. A recorded key whose object is missing falls through to Meta.
