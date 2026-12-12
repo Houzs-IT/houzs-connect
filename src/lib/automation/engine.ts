@@ -168,7 +168,7 @@ async function logStep(runId: string, entry: Record<string, unknown>) {
 async function execNode(
   node: FlowNode,
   ctx: RunCtx
-): Promise<{ next?: string } | { pause: "button" | "text" | "form" | "delay"; resumeAt?: Date; branch?: never }> {
+): Promise<{ next?: string } | { pause: "button" | "text" | "form" | "delay"; resumeAt?: Date; askedMessageId?: string; branch?: never }> {
   const db = getDb();
   const d = node.data ?? {};
   const varCtx = {
@@ -196,12 +196,12 @@ async function execNode(
     }
 
     case "ask_buttons": {
-      await sendOutbound(ctx.conversationId, interpolate(d.message ?? "", varCtx), {
+      const asked = await sendOutbound(ctx.conversationId, interpolate(d.message ?? "", varCtx), {
         isBot: true, sentByMemberId: ctx.sentByMemberId ?? undefined,
         buttons: d.buttons ?? [],
       });
       await logStep(ctx.runId, { node: node.id, type: node.type, awaiting: "button" });
-      return { pause: "button" };
+      return { pause: "button", askedMessageId: asked?.id };
     }
 
     case "collect_input": {
@@ -233,7 +233,7 @@ async function execNode(
       // for DEMO and for a template Meta's list cannot give us.
       const approved = d.templateName ? await approvedTemplateBody(d.templateName, d.templateLang ?? "en") : null;
       const shown = approved ? applyParams(approved, params) : interpolate(d.message ?? "", varCtx);
-      await sendOutbound(ctx.conversationId, shown, {
+      const asked = await sendOutbound(ctx.conversationId, shown, {
         isBot: true, sentByMemberId: ctx.sentByMemberId ?? undefined,
         ...(d.templateName
           ? { template: { name: d.templateName, lang: d.templateLang, params } }
@@ -246,7 +246,7 @@ async function execNode(
         template: d.templateName,
         ...(awaiting ? { awaiting: "button" } : {}),
       });
-      return awaiting ? { pause: "button" } : { next: nextNodeId(ctx.graph, node.id) };
+      return awaiting ? { pause: "button", askedMessageId: asked?.id } : { next: nextNodeId(ctx.graph, node.id) };
     }
 
     case "send_form": {
@@ -544,6 +544,9 @@ async function advance(ctx: RunCtx, startNodeId: string | undefined) {
             saveTo: node.data?.saveTo ?? null,
             sentByMemberId: ctx.sentByMemberId,
             pinned: ctx.pinned,
+            // The question's own message row: a tap names the message it was on
+            // (WhatsApp context.id), which is how it finds THIS run (handleCustomerReply).
+            askedMessageId: res.askedMessageId ?? null,
           },
         })
         .where(eq(automationRun.id, ctx.runId));

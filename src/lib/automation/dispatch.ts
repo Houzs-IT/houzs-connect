@@ -8,6 +8,7 @@ import {
   conversation as conversationTable,
   driverEvent as driverEventTable,
   member as memberTable,
+  message as messageTable,
   payment as paymentTable,
   webhookEvent,
 } from "@/db/schema";
@@ -399,7 +400,7 @@ export async function handleReceipt(
  */
 export async function handleCustomerReply(
   contactId: string,
-  input: { buttonId?: string; text?: string; flow?: { fields: Record<string, string> } }
+  input: { buttonId?: string; tappedWaId?: string; text?: string; flow?: { fields: Record<string, string> } }
 ) {
   const db = getDb();
   await ensureAutomationRunColumns(db);
@@ -428,8 +429,22 @@ export async function handleCustomerReply(
   // customer — a Delivery opener and a Postpone, say — both took it, and each
   // sent its next prompt (2026-10-07; the same-automation case is prevented
   // earlier, by supersedeRuns on the ERP send).
+  //
+  // A tap also names the message it was on (WhatsApp context.id). Once that
+  // message is a run's question, no OTHER run's question may take the tap: a
+  // customer with two orders who taps Confirm on the older order's message must
+  // not move the newer order's run. A run with no recorded question (waiting
+  // since before askedMessageId existed) stays eligible.
+  const tapped =
+    input.buttonId != null && input.tappedWaId
+      ? await db.query.message.findFirst({ where: eq(messageTable.waMessageId, input.tappedWaId), columns: { id: true } })
+      : undefined;
+  const askedOf = (c: unknown) => (c && typeof c === "object" && "askedMessageId" in c ? c.askedMessageId : null);
+  const eligible = tapped
+    ? waiting.filter((r) => askedOf(r.context) == null || askedOf(r.context) === tapped.id)
+    : waiting;
   let advanced = 0;
-  for (const run of waiting) {
+  for (const run of eligible) {
     if (await resumeRun(run.id, input)) {
       advanced++;
       break;
@@ -446,7 +461,7 @@ export async function handleCustomerReply(
  */
 export async function handleInboundMessage(
   contactId: string,
-  input: { buttonId?: string; text?: string; flow?: { fields: Record<string, string> } }
+  input: { buttonId?: string; tappedWaId?: string; text?: string; flow?: { fields: Record<string, string> } }
 ) {
   const db = getDb();
   await ensureAutomationRunColumns(db);
