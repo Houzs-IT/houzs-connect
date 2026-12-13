@@ -18,6 +18,8 @@
 // exactly one binding here and nothing else does).
 
 import { runAsMember } from "@/lib/acting-member";
+import { getDb } from "@/db/client";
+import { auditActorOf, setAuditActor } from "@/db/audit-actor";
 import type { Changes } from "./write-catalog";
 
 type Adapter = (c: Changes) => Promise<unknown>;
@@ -88,7 +90,6 @@ export const BINDINGS: Record<string, Adapter> = {
   toggle_conversation_tag: async (c) => (await root()).toggleConversationTag(form({ conversationId: c.conversationId, tagId: c.tagId, ...(b(c.remove) ? { remove: "1" } : {}) })),
   set_payment_status: async (c) => (await root()).setPaymentStatus(form({ paymentId: c.paymentId, status: c.status })),
   mark_conversation_unread: async (c) => (await inbox()).markConversationUnread(form({ conversationId: c.conversationId })),
-  mark_conversation_read: async (c) => (await inbox()).markConversationRead(s(c.conversationId)),
   push_conversation_to_queue: async (c) => (await inbox()).pushConversationToQueue(form({ conversationId: c.conversationId })),
   enroll_conversation_in_drip: async (c) => (await inbox()).enrollConversationInDrip(form({ conversationId: c.conversationId, dripId: c.dripId })),
   set_contact_marketing_opt_in: async (c) => (await inbox()).setContactMarketingOptIn(form({ conversationId: c.conversationId, optIn: b(c.optIn) })),
@@ -260,6 +261,12 @@ export type BindingOutcome =
 export async function runBinding(id: string, changes: Changes, as: { memberId: string; confirmationId: string }): Promise<BindingOutcome> {
   const adapter = BINDINGS[id];
   if (!adapter) return { kind: "threw", message: `No binding for ${id}.` };
+  // The action stamps "this person, via ai_connector" on the request's client
+  // (current-member actingAs). Put back whoever was acting before, so a later
+  // write in the same request (the approver's own audit rows, a second action)
+  // records its real via, not the connector.
+  const db = getDb();
+  const prev = auditActorOf(db);
   try {
     const value = await runAsMember({ memberId: as.memberId, via: "ai_connector", confirmationId: as.confirmationId, actionId: id }, () => adapter(changes));
     if (value instanceof Response) {
@@ -277,5 +284,7 @@ export async function runBinding(id: string, changes: Changes, as: { memberId: s
     const to = redirectTarget(e);
     if (to !== null) return { kind: "redirect", to };
     return { kind: "threw", message: e instanceof Error ? e.message : String(e) };
+  } finally {
+    setAuditActor(db, prev);
   }
 }

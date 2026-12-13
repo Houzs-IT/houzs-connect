@@ -15,7 +15,6 @@ import { decideAction, decideDraft, type Decision } from "@/lib/ai-drafts";
 import { runBinding } from "@/lib/mcp/write-registry";
 import { catalogDeps, sessionIdentity } from "@/lib/mcp/server";
 import { runApproved } from "@/lib/mcp/catalog-actions";
-import { readSwitches, switchRefusal } from "@/lib/mcp/actions";
 import { catalogEntry, validateChanges } from "@/lib/mcp/write-catalog";
 
 const DRAFT_ID = /^aid_[a-f0-9]{32}$/;
@@ -50,9 +49,7 @@ async function decideHigh(id: string, decision: "approve" | "reject"): Promise<{
   const r = await decideAction(db, me, id, decision, async (d) => {
     const e = catalogEntry(d.actionId);
     if (!e) return { ok: false, status: 409, text: "That action is from an older version of the connector. Propose it again." };
-    // The admin may have switched it off since: refused, nothing runs.
-    const off = switchRefusal(await readSwitches(db), e);
-    if (off) return { ok: false, status: 403, text: off };
+    // The switches and the proposer's access are checked by decideAction itself.
     const v = validateChanges(e, d.changes);
     if (!v.ok) return { ok: false, status: 400, text: "Blocked by the AI connector's write fence." };
     // The same run as a normal confirm: module gate, BEFORE re-read and refused if it changed, the action, AFTER, audit.

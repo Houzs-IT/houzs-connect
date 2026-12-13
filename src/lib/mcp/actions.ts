@@ -180,9 +180,12 @@ export function pgActionStore(db: DB): ActionStore {
       // the last 24 hours, and the proposal is claimed only if that update
       // happened. Parallel confirms queue on the counter row's lock, and Postgres
       // re-checks the limit on the row as the previous confirm left it, so they
-      // can never pass the limit together.
+      // can never pass the limit together. `own` locks the proposal row first
+      // (FOR UPDATE): a second confirm of the SAME id waits, then finds it used
+      // (Postgres re-checks the row) and bumps nothing, so a lost claim never
+      // spends a slot (review of #266, item 6).
       const r = await rows(db, sql`
-        with own as (select email from connect.mcp_pending_actions where ${live}),
+        with own as (select email from connect.mcp_pending_actions where ${live} for update),
         bump as (
           insert into connect.mcp_daily_cap as c (email, tier, used)
           select email, ${cap.tier}, array[now()] from own

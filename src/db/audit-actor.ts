@@ -96,7 +96,7 @@ export function registerHolder(db: object, holder: ActorHolder): void {
 }
 
 /** Stamp who is acting on every later write of this request's client. Never throws. */
-export function setAuditActor(db: object, actor: AuditActor): void {
+export function setAuditActor(db: object, actor: AuditActor | null): void {
   const h = holders.get(db);
   if (h) h.actor = actor;
 }

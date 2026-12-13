@@ -164,21 +164,75 @@ const per = Object.entries(c.perModule)
   .sort()
   .map(([m, v]) => `${m} ${v.normal}/${v.high}/${v.excluded}`)
   .join(", ");
-// Owner rule + security review round 2: nothing that reaches a customer, and
-// nothing high risk, is completed from the chat. Every offered entry that sends
-// is either an AI reply draft (approved on the chat by its agent or a
-// supervisor) or high tier (approved by its proposer on /ai-actions); the confirm
-// path sends both there (catalog-actions confirmChange).
+// Owner rule + security reviews: nothing that reaches a customer or anyone
+// outside the company, and nothing high risk, is completed from the chat. An
+// offered entry that can do so is either an AI reply draft (approved on the chat
+// by its agent or a supervisor) or high tier (approved by its proposer on
+// /ai-actions); confirm_action sends both there (catalog-actions confirmChange).
 const rules = await load("../src/lib/ai-draft-rules.ts");
-for (const e of cat.WRITE_CATALOG) {
-  if (e.tier === "excluded" || e.effect !== "send") continue;
-  assert(rules.needsInAppApproval(e.id, {}) || e.tier === "high", `a send to a contact needs in-app approval: ${e.id}`);
+const inApp = (e) => e.tier === "high" || rules.needsInAppApproval(e.id, {});
+const offered = cat.WRITE_CATALOG.filter((e) => e.tier !== "excluded");
+for (const id of rules.DRAFTED_ACTIONS) {
+  const e = cat.catalogEntry(id);
+  assert(e && e.effect === "send" && e.tier === "normal", `an AI reply draft is a normal-tier catalog send (a high one goes to /ai-actions): ${id}`);
 }
-for (const id of rules.DRAFTED_ACTIONS) assert(cat.catalogEntry(id) && cat.catalogEntry(id).effect === "send", `an AI reply draft is a catalog send: ${id}`);
-// Review round 2 MED: publishing automations, auto-replies, templates and opt-ins are high (approved in the app).
-for (const id of ["save_automation_graph", "save_auto_replies", "submit_template", "edit_template", "set_contact_marketing_opt_in", "start_conversation"]) {
+// 1. Declared: every send and every openWorld entry.
+for (const e of offered) {
+  if (e.effect === "send") assert(inApp(e), `a send to a contact needs in-app approval: ${e.id}`);
+  if (e.openWorld) assert(inApp(e), `an entry that goes outside the company needs in-app approval: ${e.id}`);
+}
+// 2. Found: a function-level call graph from each offered action's export to the
+// network (fetch: WhatsApp / Meta / ERP / mail), the automation runner or drips.
+// A new write that reaches one fails here until it is high, a draft, or reviewed below.
+// Reviewed: reaches the network, but never a customer and changes nothing at Meta.
+const NETWORK_NOT_CUSTOMER = {
+  it_support_create_ticket: "posts to the company's own IT Support hub",
+  it_support_reply_ticket: "posts to the company's own IT Support hub",
+  it_support_confirm_fixed: "posts to the company's own IT Support hub",
+};
+const { buildReach } = await import("./lib/customer-reach.mjs");
+const sinksOf = buildReach(root);
+const fileOf = (e) =>
+  e.kind === "server_action"
+    ? [resolve(appDir, e.path.slice("action:".length).split("#")[0]), e.path.split("#")[1]]
+    : [resolve(appDir, ...e.path.replace(/^\//, "").split("/"), "route.ts"), e.method];
+const reached = new Map();
+for (const e of offered) {
+  const [f, x] = fileOf(e);
+  const kinds = [...new Set(sinksOf(f, x).map((k) => k.split(":")[0]))];
+  if (kinds.length) reached.set(e.id, kinds);
+  if (!kinds.length || inApp(e)) continue;
+  const onlyNetwork = kinds.every((k) => k === "network");
+  assert(onlyNetwork && NETWORK_NOT_CUSTOMER[e.id], `${e.id} reaches ${kinds.join(" + ")} (the outside / customer sends): make it high or excluded, or review it`);
+}
+for (const id of Object.keys(NETWORK_NOT_CUSTOMER)) assert(reached.has(id) && cat.catalogEntry(id)?.tier === "normal", `the reviewed list is current: ${id}`);
+// The walker itself: known paths must be seen, or the check above proves nothing.
+for (const [id, kind] of [["send_message", "network"], ["toggle_conversation_tag", "automation"], ["enroll_conversation_in_drip", "drip"], ["submit_template_with_binding", "network"], ["submit_starter_templates", "network"], ["test_run_automation", "automation"], ["review_payment", "network"]]) {
+  assert(reached.get(id)?.includes(kind), `the call graph finds ${id} → ${kind} (${reached.get(id)})`);
+}
+// 3. Listed: stored state that the automation sweeper, drips or campaigns act on
+// later (no call to a sender at the time, so the call graph cannot see it).
+const STATE_TRIGGERS = ["set_automation_run_paused", "restore_automation_version", "save_automation_graph", "set_drip_status", "approve_campaign", "prepare_campaign_send"];
+for (const id of STATE_TRIGGERS) assert(cat.catalogEntry(id)?.tier === "high", `${id} starts customer sends later: high`);
+// …and by default every offered write of the automations / drip / campaign / broadcast
+// modules is high, unless it only makes a draft that sends nothing until published.
+const DRAFT_ONLY = {
+  create_automation: "creates a DRAFT automation, not enabled",
+  rename_automation: "name and description only",
+  duplicate_automation: "the copy starts as a DRAFT",
+};
+for (const e of offered) {
+  if (!["automations", "drip", "campaigns", "broadcast"].includes(e.module) || e.tier === "high") continue;
+  assert(DRAFT_ONLY[e.id], `${e.id} (${e.module}) can start customer sends: make it high, or list why it cannot`);
+}
+// Review round 2 MED + review of #266: high tier (approved in the app).
+for (const id of ["save_automation_graph", "save_auto_replies", "submit_template", "edit_template", "set_contact_marketing_opt_in", "start_conversation", "submit_template_with_binding", "submit_starter_templates", "toggle_conversation_tag", "test_run_automation"]) {
   assert(cat.catalogEntry(id)?.tier === "high", `${id} is high tier (in-app approval)`);
 }
+assert(cat.catalogEntry("mark_conversation_read")?.tier === "excluded", "mark_conversation_read (a WhatsApp read receipt) is not offered");
+// Review of #266 item 6: the proposal row is locked before the counter is bumped (a timing race is not
+// reliably reproducible in a test, so the statement's shape is pinned here; smoke-mcp-db runs it for real).
+assert(/with own as \(select email from connect\.mcp_pending_actions where \$\{live\} for update\)/.test(readFileSync(resolve(root, "src/lib/mcp/actions.ts"), "utf8")), "the daily cap locks the proposal before counting");
 const caSrc = readFileSync(resolve(root, "src/lib/mcp/catalog-actions.ts"), "utf8");
 assert(/needsInAppApproval\(e\.id, changes\) \|\| e\.tier === "high"/.test(caSrc), "confirm_action routes every in-app-approval entry away from the run");
 

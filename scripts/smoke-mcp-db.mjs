@@ -582,6 +582,74 @@ await sql.unsafe(`update connect.conversation set assigned_agent_id = '${id("a")
 dv = await draftVia("ZZTEST approved by a supervisor.");
 d = await approve(owner, dv.body.draftId);
 assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(dv.body.draftId)).decided_by_member_id === id("own"), `a supervisor approves and it is sent as them (${JSON.stringify(d)})`);
+// Review of #266 item 4: a template draft shows (and sends) the approved body with
+// its variables filled, never the AI's own "preview"; a resend shows the original.
+{
+  const realBody = "Hi {{1}}, your order {{2}} is delivered on Monday.";
+  drafts.templateSource.body = async (n, l) => (n === "zztest_delivery" && l === "en" ? realBody : null);
+  let pt = J(await wcall(tok.access_token, "propose_send_template", { conversationId: id("v5"), template: "zztest_delivery", params: ["ZZTEST Wong", "HC-SO-ZZ1"], preview: "AI wording: anything at all" }));
+  let ct = await wcall(tok.access_token, "confirm_action", { confirmationId: pt.confirmationId });
+  const tdraft = J(ct);
+  assert(!ct.isError && tdraft.drafted === true, `template drafted (${ct.content[0].text.slice(0, 200)})`);
+  const filled = "Hi ZZTEST Wong, your order HC-SO-ZZ1 is delivered on Monday.";
+  dr = await draftRow(tdraft.draftId);
+  assert(dr.preview.includes(filled) && !dr.preview.includes("AI wording"), `the approver sees the real template, filled (${dr.preview})`);
+  d = await approve(agentA, tdraft.draftId);
+  const tsent = await sql.unsafe(`select body, type from connect.message where conversation_id = '${id("v5")}' and direction = 'OUT' order by created_at desc limit 1`);
+  assert(d.ok && tsent[0].body === filled && tsent[0].type === "TEMPLATE", `the chat log records the real sent text (${JSON.stringify(tsent[0])} ${JSON.stringify(d)})`);
+  pt = J(await wcall(tok.access_token, "propose_send_template", { conversationId: id("v5"), template: "zztest_delivery", params: ["only one"] }));
+  ct = await wcall(tok.access_token, "confirm_action", { confirmationId: pt.confirmationId });
+  assert(ct.isError && ct.content[0].text.includes("takes 2 variable"), `a wrong number of variables → no draft (${ct.content[0].text})`);
+  pt = J(await wcall(tok.access_token, "propose_send_template", { conversationId: id("v5"), template: "zztest_unknown" }));
+  ct = await wcall(tok.access_token, "confirm_action", { confirmationId: pt.confirmationId });
+  assert(ct.isError && ct.content[0].text.includes("no approved WhatsApp template"), "an unknown template → no draft");
+  await sql.unsafe(`insert into connect.message (id, conversation_id, direction, type, body, status, sent_by_member_id) values ('${id("mfail")}', '${id("v5")}', 'OUT', 'TEXT', 'ZZTEST the original words', 'FAILED', '${id("a")}')`);
+  await actions.setSwitch(appDb, "mcp.write.logs", true, owner.id);
+  const rs = await wcall(tok.access_token, "propose_resend_message", { messageId: id("mfail") });
+  assert(!rs.isError, `resend proposed (${rs.content[0].text.slice(0, 300)})`);
+  pt = J(rs);
+  ct = await wcall(tok.access_token, "confirm_action", { confirmationId: pt.confirmationId });
+  assert(!ct.isError && (await draftRow(J(ct).draftId)).preview.includes("ZZTEST the original words"), `a resend draft shows the original message (${ct.content[0].text.slice(0, 200)})`);
+  await sql.unsafe(`update connect.mcp_ai_approvals set status = 'REJECTED' where id = '${J(ct).draftId}'`);
+  await sql.unsafe(`delete from connect.message where id = '${id("mfail")}'`);
+}
+
+// Review of #266 item 5: approval re-checks the switches and the proposer's AI Connector access, now.
+{
+  const sw = await draftVia("ZZTEST waits while the switch is off.");
+  const sentBefore = await outCount(id("v5"));
+  await actions.setSwitch(appDb, "mcp.write.inbox", false, owner.id);
+  d = await approve(agentA, sw.body.draftId);
+  assert(!d.ok && d.error.includes("is switched off") && (await draftRow(sw.body.draftId)).status === "PENDING" && (await outCount(id("v5"))) === sentBefore, `module switch off at approval → refused, nothing sent (${d.error})`);
+  await actions.setSwitch(appDb, "mcp.write.inbox", true, owner.id);
+  // The access row only (removeAccess would also end A's connections, which the rest of this script uses).
+  const accessRow = await sql.unsafe(`delete from connect.mcp_access where email = '${agentA.email.toLowerCase()}' returning *`);
+  d = await approve(owner, sw.body.draftId);
+  assert(!d.ok && /access was removed/.test(d.error) && (await outCount(id("v5"))) === sentBefore, `the drafter's access removed → refused (${d.error})`);
+  await sql`insert into connect.mcp_access ${sql(accessRow[0])}`;
+  d = await approve(agentA, sw.body.draftId);
+  assert(d.ok && (await outCount(id("v5"))) === sentBefore + 1, "switched back on, access back: approved and sent");
+}
+
+// Review of #266 item 3: the connector's actor is put back after the action, so a
+// later write of the same request records its real via.
+{
+  const { setAuditActor, auditActorOf } = await import("../src/db/audit-actor.ts");
+  const { memberActor } = await import("../src/lib/audit-trail.ts");
+  const { sql: dsql } = await import("drizzle-orm");
+  const kept = (await sql.unsafe(`select name, attributes from connect.contact where id = '${id("c5")}'`))[0];
+  await inRequest(async () => {
+    setAuditActor(appDb, memberActor(owner, "web"));
+    const o = await registry.runBinding("set_contact_remarks", { contactId: id("c5"), remarks: "ZZTEST set through the connector" }, { memberId: owner.id, confirmationId: "mcpx_zztestactorrestore" });
+    assert(o.kind !== "threw", `the binding ran (${JSON.stringify(o)})`);
+    assert(auditActorOf(appDb)?.via === "web" && auditActorOf(appDb)?.memberId === owner.id, `the previous actor is back after the action (${JSON.stringify(auditActorOf(appDb))})`);
+    await appDb.execute(dsql`update connect.contact set name = 'ZZTEST After The Action' where id = ${id("c5")}`);
+  });
+  const viaOf = async (col) => (await sql.unsafe(`select via from connect.audit_trail where table_name = 'contact' and record_id = '${id("c5")}' and '${col}' = any(changed) order by id desc limit 1`))[0]?.via;
+  assert((await viaOf("attributes")) === "ai_connector" && (await viaOf("name")) === "web", `the action's write is via ai_connector, the later write via web (${await viaOf("attributes")}, ${await viaOf("name")})`);
+  await sql.unsafe(`update connect.contact set name = $1, attributes = $2::jsonb where id = $3`, [kept.name, JSON.stringify(kept.attributes), id("c5")]);
+}
+
 await sql.unsafe(`update connect.conversation set assigned_agent_id = null where id = '${id("v5")}'`);
 const logged = await sql.unsafe(`select tool, target, status from connect.mcp_calls where member_id = '${id("a")}' and tool in ('propose_chat_reply', 'confirm_action') order by created_at`);
 assert(logged.some((lg) => lg.tool === "confirm_action" && lg.status === 202) && logged.every((lg) => !String(lg.target).includes("sofa")), "propose / confirm logged in mcp_calls, never with the message text");
@@ -653,6 +721,10 @@ assert(ap.status === "PENDING" && ap.drafted_by_member_id === owner.id && ap.via
 assert((await drafts.listMyActions(appDb, owner)).some((x) => x.id === ap.id) && (await drafts.pendingActionCount(appDb, owner)) >= 1 && (await drafts.listMyActions(appDb, agentA)).every((x) => x.id !== ap.id), "the proposer's AI actions page lists it; nobody else's does");
 let hd = await decideHigh(agentA, ap.id, "approve");
 assert(!hd.ok && /Only the person who proposed/.test(hd.error) && (await exists(id("c6"))), "another person's approval is refused");
+await actions.setSwitch(appDb, "mcp.write.high", false, owner.id);
+hd = await decideHigh(owner, ap.id, "approve");
+assert(!hd.ok && hd.error.includes("High-risk actions") && (await exists(id("c6"))) && (await approvalOf(del.confirmationId)).status === "PENDING", `the high switch off at approval → refused, nothing run (${hd.error})`);
+await actions.setSwitch(appDb, "mcp.write.high", true, owner.id);
 const twice = await Promise.all([decideHigh(owner, ap.id, "approve"), decideHigh(owner, ap.id, "approve")]);
 assert(twice.filter((x) => x.ok).length === 1 && twice.some((x) => !x.ok && /already approved/.test(x.error)) && !(await exists(id("c6"))), `the proposer approves in the app: deleted once, a double click is harmless (${JSON.stringify(twice)})`);
 ar = await auditRow(del.confirmationId);
@@ -700,6 +772,12 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
   await sql.unsafe(`update connect.mcp_daily_cap set used = array[now() - interval '25 hours'] where email = '${email}'`);
   const later = await pg.consume(ids.find((cid, k) => !(got[k] && typeof got[k] === "object")), "zztest-cap", "zztest-cap", { tier: "normal", limit: actions.DAILY_LIMITS.normal });
   assert(later && typeof later === "object", "older than 24 hours no longer counts: a refused proposal can still be confirmed");
+  await sql.unsafe(`delete from connect.mcp_daily_cap where email = '${email}'`);
+  // Review of #266 item 6: two confirms of the SAME id at once: one claim, one slot used.
+  const one = await pg.create({ tokenId: "zztest-cap", memberId: "zztest-cap", email, kind: "set_conversation_status", payload: {}, summary: "ZZTEST" });
+  const pair = await Promise.all([1, 2, 3].map(() => pg.consume(one, "zztest-cap", "zztest-cap", { tier: "normal", limit: actions.DAILY_LIMITS.normal })));
+  const slots = (await sql.unsafe(`select cardinality(used) as n from connect.mcp_daily_cap where email = '${email}' and tier = 'normal'`))[0]?.n;
+  assert(pair.filter((g) => g && typeof g === "object").length === 1 && Number(slots) === 1, `one claim, one slot (${slots})`);
   await sql.unsafe(`delete from connect.mcp_daily_cap where email = '${email}'`);
   await sql.unsafe(`delete from connect.mcp_pending_actions where token_id = 'zztest-cap'`);
 }

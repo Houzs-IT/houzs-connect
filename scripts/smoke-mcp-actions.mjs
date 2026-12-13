@@ -464,6 +464,12 @@ p = await viaTool("propose_reopen_conversation", { conversationId: "v1" });
 assert(p.ok && store.rows.get(p.confirmationId).payload.changes.status === "OPEN", "reopen");
 p = await viaTool("propose_tag_conversation", { conversationId: "v1", tag: "zztest vip" });
 assert(p.ok && store.rows.get(p.confirmationId).payload.changes.tagId === "t1", "tag by name");
+{
+  // Review of #266: a tag can start a live TAG_ADDED automation that messages the customer: high, approved in the app.
+  const runsBefore = cx.runs.length;
+  const ct = await K.confirmChange(deps, p.confirmationId);
+  assert(ct.ok && ct.status === 202 && ct.structured.pendingApproval === true && cx.runs.length === runsBefore && cx.queued.at(-1).e.id === "toggle_conversation_tag", `tagging waits for in-app approval (${ct.text})`);
+}
 p = await viaTool("propose_contact_note", { contact: "Tan", note: "ZZTEST prefers mornings" });
 assert(p.ok && /\[2026-11-27 ZZTEST Agent A, via AI Connector\] ZZTEST prefers mornings$/.test(store.rows.get(p.confirmationId).payload.changes.remarks), "a Remarks line, dated");
 p = await viaTool("propose_contact_note", { conversationId: "v1", as: "internal_note", note: "ZZTEST staff note" });
@@ -593,6 +599,12 @@ assert(!C.CACHED_TOOLS.has("waiting_now") && !C.CACHED_TOOLS.has("daily_brief") 
   assert(pc.ok, `start_conversation proposed (${pc.text})`);
   const cs = await K.confirmChange(deps, pc.confirmationId);
   assert(cs.ok && cs.status === 202 && cx.runs.length === 1 && cx.queued.at(-1).e.id === "start_conversation", "start_conversation: queued for approval, nothing sent");
+  // Review of #266 item 5: a high-tier send on a chat (drip enrolment) goes to its proposer's /ai-actions, not the chat-draft flow.
+  const draftsBefore = cx.drafts.length;
+  const pe = await K.proposeChange(deps, "enroll_conversation_in_drip", "v1", { dripId: "d1" });
+  assert(pe.ok, `enrolment proposed (${pe.text})`);
+  const ce = await K.confirmChange(deps, pe.confirmationId);
+  assert(ce.ok && ce.status === 202 && cx.drafts.length === draftsBefore && cx.queued.at(-1).e.id === "enroll_conversation_in_drip" && ce.text.includes("/ai-actions"), `enrolment: queued for the proposer, never a chat draft (${ce.text})`);
 }
 
 // ── Security review 11: a reply is re-checked at confirm - a chat CLOSED since the proposal is refused ──

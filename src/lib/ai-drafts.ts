@@ -33,6 +33,11 @@ import { inboxScopes, unifiedConversationWhere } from "@/lib/inbox-group";
 import type { CurrentMember } from "@/lib/current-member";
 import { moodScanAllowed } from "@/lib/mcp/round3";
 import { draftPreview, editable } from "@/lib/ai-draft-rules";
+import { approvedTemplateBody, countPlaceholders } from "@/lib/whatsapp/templates";
+import { applyParams } from "@/lib/automation/vars";
+import { readSwitches, switchRefusal } from "@/lib/mcp/actions";
+import { hasMcpAccess } from "@/lib/mcp/store";
+import { catalogEntry } from "@/lib/mcp/write-catalog";
 
 export { DRAFTED_ACTIONS, draftPreview, editable, needsInAppApproval } from "@/lib/ai-draft-rules";
 
@@ -107,6 +112,59 @@ async function targetConversation(db: DB, actionId: string, c: Record<string, un
 export type CreatedDraft = { id: string; conversationId: string; approver: string };
 
 /**
+ * Where a template's approved body comes from (Meta's list, cached per isolate).
+ * A field, not a hard import, so the database smoke can give it bodies without
+ * a WhatsApp account.
+ */
+export const templateSource: { body: (name: string, language: string) => Promise<string | null> } = {
+  body: (name, language) => approvedTemplateBody(name, language),
+};
+
+/**
+ * What the approver reads, and what is sent, for a drafted action (review of
+ * #266, item 4): never the AI's own wording of it. A template is shown as its
+ * approved body with the variables filled, and that text is what the chat log
+ * records; a resend shows the original message.
+ */
+async function realDraft(db: DB, actionId: string, c: Record<string, unknown>): Promise<{ changes: Record<string, unknown>; preview: string } | { error: string }> {
+  if (actionId === "send_template_message") {
+    const name = str(c.templateName).trim();
+    const language = str(c.language).trim() || "en";
+    const body = await templateSource.body(name, language);
+    if (!body) return { error: `There is no approved WhatsApp template "${name}" (${language}) that Houzs Connect can read now, so the draft cannot show the real message.` };
+    const params = str(c.params).split("\n").map((x) => x.trim()).filter(Boolean);
+    const need = countPlaceholders(body);
+    if (params.length !== need) return { error: `The template "${name}" takes ${need} variable(s); ${params.length} were given.` };
+    const filled = applyParams(body, params);
+    // The AI's own "preview" is replaced: the send stores this text on the message row.
+    return { changes: { ...c, preview: filled }, preview: `Template "${name}" (${language}):\n${filled}` };
+  }
+  if (actionId === "resend_message") {
+    const m = await db.query.message.findFirst({ where: and(eq(message.id, str(c.messageId)), bypassReadCache()), columns: { body: true, type: true } });
+    if (!m) return { error: "That message was not found." };
+    return { changes: c, preview: `Send again (${m.type}): ${m.body ?? ""}` };
+  }
+  return { changes: c, preview: draftPreview(actionId, c) };
+}
+
+/**
+ * At the moment of approval (review of #266, item 5): the admin's switches for
+ * this action (main, module, high) and the proposer's AI Connector access, as
+ * they are NOW. Switched off or access removed since: refused, nothing runs.
+ */
+async function stillAllowed(db: DB, d: Draft): Promise<string | null> {
+  const e = catalogEntry(d.actionId);
+  if (!e) return "That action is from an older version of the connector. Propose it again.";
+  const off = switchRefusal(await readSwitches(db), e);
+  if (off) return off;
+  const who = (await rows(db, sql`select email, role, active from connect.member where id = ${d.draftedById}`))[0];
+  if (!who || who.active !== true || !(await hasMcpAccess(db, str(who.email), str(who.role)))) {
+    return `${d.draftedByName}'s AI Connector access was removed, so this AI proposal can no longer be carried out.`;
+  }
+  return null;
+}
+
+/**
  * confirm_action's half: store the draft (nothing goes to WhatsApp) and record
  * who drafted it via the AI connector. `drafter` is the confirming person.
  */
@@ -126,11 +184,13 @@ export async function createDraft(
   if (c.status === "CLOSED") return { error: "That conversation is CLOSED. Reopen it first, then propose the reply again." };
   const id = `aid_${crypto.randomUUID().replace(/-/g, "")}`;
   // In full: the connector refuses a proposal with a value too large to show (catalog-actions unshowable).
-  const preview = draftPreview(a.actionId, a.changes);
+  const real = await realDraft(db, a.actionId, a.changes);
+  if ("error" in real) return { error: real.error };
+  const preview = real.preview;
   await db.execute(sql`
     insert into connect.mcp_ai_approvals
       (id, kind, company_id, conversation_id, action_id, tier, changes, preview, drafted_by_member_id, drafted_by_name, drafted_by_email, via_app, confirmation_id, assigned_agent_id, expires_at)
-    values (${id}, 'reply', ${a.drafter.companyId}, ${c.id}, ${a.actionId}, ${a.tier}, ${JSON.stringify(a.changes)}::jsonb, ${preview}, ${a.drafter.id}, ${a.drafter.name},
+    values (${id}, 'reply', ${a.drafter.companyId}, ${c.id}, ${a.actionId}, ${a.tier}, ${JSON.stringify(real.changes)}::jsonb, ${preview}, ${a.drafter.id}, ${a.drafter.name},
       ${a.drafter.email}, ${a.viaApp}, ${a.confirmationId}, ${c.assignedAgentId ?? null}, now() + make_interval(secs => ${DRAFT_TTL_MS / 1000}))
   `);
   await recordAuditEvent(db, {
@@ -255,6 +315,8 @@ export async function decideDraft(
   if (text !== null && !text) return { ok: false, error: "The edited reply is empty.", conversationId: convId };
   const edited = text !== null && text !== str(d.changes.body);
   const changes = edited ? { ...d.changes, body: text } : d.changes;
+  const blocked = await stillAllowed(db, d);
+  if (blocked) return { ok: false, error: blocked, conversationId: convId };
 
   // The claim: one approval wins, a second click finds it SENDING / SENT.
   const claimed = await rows(db, sql`
@@ -275,7 +337,7 @@ export async function decideDraft(
     failed = str((outcome.value as Row).error) || "Houzs Connect refused it.";
   }
   // A void send says nothing: the thread decides - a new message from us since the claim.
-  if (!failed && d.actionId !== "enroll_conversation_in_drip" && outcome.kind === "returned" && (outcome.value === undefined || outcome.value === null)) {
+  if (!failed && outcome.kind === "returned" && (outcome.value === undefined || outcome.value === null)) {
     const sent = await db
       .select({ id: message.id })
       .from(message)
@@ -404,6 +466,10 @@ export async function decideAction(db: DB, me: CurrentMember, id: string, decisi
   const audit = (action: string, after: unknown, detail: Record<string, unknown> = {}) =>
     recordAuditEvent(db, { table: "mcp_ai_approvals", recordId: d.id, action, companyId: me.companyId, before: d.before, after, detail: { actionId: d.actionId, viaApp: d.viaApp, ...detail }, actor });
 
+  if (decision === "approve") {
+    const blocked = await stillAllowed(db, d);
+    if (blocked) return { ok: false, error: blocked };
+  }
   const status = decision === "reject" ? "REJECTED" : "RUNNING";
   const claimed = await rows(db, sql`
     update connect.mcp_ai_approvals set status = ${status}, decided_by_member_id = ${me.id}, decided_by_name = ${me.name}, decided_at = now()
