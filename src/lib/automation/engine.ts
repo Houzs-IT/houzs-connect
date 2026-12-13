@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
+import { recordAuditEvent } from "@/lib/audit-trail";
 import { ensureAutomationRunColumns } from "@/db/ensure-automation-run";
 import { setConversationClosedAt } from "@/db/ensure-conversation-closed-at";
 import {
@@ -440,6 +441,28 @@ async function execNode(
         ...(res.via ? { via: res.via } : {}),
         ...(res.responseHeaders ? { responseHeaders: res.responseHeaders } : {}),
       });
+      // Audit trail: a write to the ERP or a sheet (an order confirmed / amended by
+      // the customer's tap). Who: the staff who sent it from the ERP when known,
+      // otherwise the customer's reply that drove the flow.
+      if (res.method !== "GET") {
+        const order = (varCtx.attributes as Record<string, unknown> | null)?.ref_1;
+        await recordAuditEvent(db, {
+          table: "erp_order",
+          recordId: order ? String(order) : null,
+          action: "outbound_call",
+          companyId: ctx.companyId,
+          conversationId: ctx.conversationId,
+          contactId: ctx.contactId,
+          detail: {
+            method: res.method,
+            url: res.url,
+            ok: res.ok,
+            status: res.status,
+            automationRun: ctx.runId,
+            drivenBy: ctx.sentByMemberId ? `staff ${ctx.sentByMemberId} (ERP Send Now)` : `customer ${ctx.contactPhone}`,
+          },
+        });
+      }
       // Only a successful call may overwrite an attribute — persisting an error
       // page would poison later criteria_router branches on that key.
       if (res.ok && d.saveResponseTo) {

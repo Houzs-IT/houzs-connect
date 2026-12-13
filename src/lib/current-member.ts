@@ -6,6 +6,7 @@ import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
 import { SESSION_COOKIE, verifySession } from "@/lib/erp-auth";
 import { isAccessRemoved } from "@/lib/team-access";
+import { actAs, memberActor } from "@/lib/audit-trail";
 
 /**
  * The signed-in member, resolved from the session cookie (set at ERP login).
@@ -38,6 +39,8 @@ export const getCurrentMember = cache(async () => {
   if (!m || !m.active) return null;
   // Access removed on the Team page: signed out everywhere, not just at the next sign-in.
   if (await isAccessRemoved(db, m.email)) return null;
+  // Audit trail: every write of this request is stamped with this person.
+  await actAs(db, memberActor(m));
   return m;
 });
 

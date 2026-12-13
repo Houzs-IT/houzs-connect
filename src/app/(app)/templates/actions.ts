@@ -27,6 +27,24 @@ import { brandForSlug } from "@/lib/brand";
 import { company } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { starterSetForSlug } from "./starterTemplates";
+import { recordAuditEvent } from "@/lib/audit-trail";
+
+/** Audit trail: templates live at Meta, not in a Connect table, so each change is recorded here. */
+async function auditTemplate(action: "create" | "update" | "delete", name: string, before: unknown, after: unknown, outcome: string) {
+  await recordAuditEvent(getDb(), { table: "template", recordId: normaliseTemplateName(name) || name, action, before, after, detail: { outcome } });
+}
+
+/** What Meta holds for a template now (best-effort; null when it cannot be read). */
+async function templateNow(cfg: NonNullable<ReturnType<typeof templateConfig>>, name: string, language?: string) {
+  try {
+    const res = await listTemplates(cfg);
+    if (!res.ok) return null;
+    const t = res.templates.filter((x) => x.name === name && (!language || x.language === language));
+    return t.length ? t.map((x) => ({ language: x.language, category: x.category, status: x.status, header: x.header, body: x.body, footer: x.footer, buttons: x.buttons })) : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Auth gate. Templates steer what every customer receives (and submit /
  *  delete reach Meta), so a caller needs the SAME bar as the Templates pages:
@@ -82,6 +100,7 @@ export async function submitTemplate(draft: TemplateDraft): Promise<SubmitResult
     };
   }
   const res = await createTemplate(cfg, draft);
+  await auditTemplate("create", draft.name, null, { language: draft.language, category: draft.category, header: draft.header, body: draft.body, footer: draft.footer, buttons: draft.buttons, kind: draft.kind }, res.ok ? `submitted (${res.status})` : `refused: ${res.error}`);
   revalidatePath("/settings/templates");
   return res.ok ? { ok: true, id: res.id, status: res.status } : { ok: false, error: res.error };
 }
@@ -342,6 +361,7 @@ export async function editTemplateAction(
     };
   }
 
+  const before = await templateNow(cfg, payload.templateName, payload.language);
   const res = await updateTemplate(cfg, payload.templateId, payload.status, {
     name: payload.templateName,
     language: payload.language,
@@ -352,6 +372,13 @@ export async function editTemplateAction(
     examples: payload.examples,
     buttons: payload.buttons.slice(0, 3).map((text) => ({ type: "QUICK_REPLY" as const, text })),
   });
+  await auditTemplate(
+    "update",
+    payload.templateName,
+    before,
+    { language: payload.language, header: payload.header, body: payload.body, footer: payload.footer, buttons: payload.buttons },
+    res.ok ? "saved at Meta" : `refused: ${res.error}`
+  );
   if (!res.ok) return { ok: false, error: res.error };
 
   // The copy changed, so the mapping may have too (a new {{5}}, a reordered
@@ -372,7 +399,9 @@ export async function removeTemplate(formData: FormData): Promise<void> {
   if (!cfg) return;
   const name = String(formData.get("name") ?? "").trim();
   if (!name) return;
-  await deleteTemplate(cfg, name);
+  const before = await templateNow(cfg, name);
+  const res = await deleteTemplate(cfg, name);
+  await auditTemplate("delete", name, before, null, res.ok ? "deleted at Meta" : `refused: ${res.error}`);
   revalidatePath("/settings/templates");
 }
 
@@ -428,6 +457,7 @@ export async function submitStarterSet(): Promise<StarterResult[]> {
       continue;
     }
     const res = await createTemplate(cfg, t);
+    await auditTemplate("create", t.name, null, { language: t.language, category: t.category, body: t.body, starterSet: true }, res.ok ? `submitted (${res.status})` : `refused: ${res.error}`);
     out.push(
       res.ok
         ? { name: t.name, ok: true, status: res.status }

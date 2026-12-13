@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
+import { actAs } from "@/lib/audit-trail";
 import {
   automation as automationTable,
   automationRun as automationRunTable,
@@ -94,6 +95,9 @@ export async function handleErpWebhook(payload: ErpWebhookPayload) {
   const db = getDb();
   const company = await resolveErpCompany(payload);
   if (!company) return { ok: false, error: "no company" as const };
+  // Audit trail: the ERP's one shared secret, and the staff who pressed Send there (sent_by_email).
+  const sentByEmail = payload.attributes?.sent_by_email?.trim().toLowerCase() || null;
+  await actAs(db, { kind: "erp", name: "ERP", via: "erp_webhook", companyId: company.id, onBehalfOf: sentByEmail ? { email: sentByEmail } : null });
 
   const phone = payload.phone.replace(/[^\d]/g, "");
 
@@ -205,6 +209,9 @@ export async function handleErpWebhook(payload: ErpWebhookPayload) {
       })
     : undefined;
   const sentByMemberId = sender?.id ?? null;
+  if (sentByMemberId) {
+    await actAs(db, { kind: "erp", name: "ERP", via: "erp_webhook", companyId: company.id, onBehalfOf: { memberId: sentByMemberId, email: senderEmail } });
+  }
 
   // The order THIS send is about, pinned on each run it starts: the contact's
   // ref_1 / refs_all / amount are overwritten by the next ERP webhook for this
