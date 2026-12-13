@@ -180,21 +180,21 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(CONT, "setContactCols", "set_contact_columns", "contacts", "normal", "update", "Choose which columns the person's own Contacts list shows.", "Signed in (the person's own preference).", { cols: "arr!" }),
   no(CONT, "ensureContactColumns", "ensure_contact_columns", "contacts", "Self-heal the contact table's columns.", "Internal schema upkeep the page runs; not a user action."),
   no(CONT, "normalisePhone", "normalise_phone", "contacts", "Format a phone number.", READ_ONLY),
-  act(CONT, "addContact", "add_contact", "contacts", "normal", "create", "Add a contact (phone, name, email).", "Signed in; the contact goes into the person's company.", { phone: "str!", name: "str", email: "str" }),
-  act(CONT, "setContactBlocked", "set_contact_blocked", "contacts", "normal", "update", "Block or unblock a contact (a blocked contact gets no messages).", "Signed in; contact in the person's company.", { contactId: "id!", blocked: "bool!" }, { target: "contactId", read: "/contacts/:contactId" }),
+  act(CONT, "addContact", "add_contact", "contacts", "high", "create", "Add a contact (phone, name, email).", "Signed in; the contact goes into the person's company.", { phone: "str!", name: "str", email: "str" }),
+  act(CONT, "setContactBlocked", "set_contact_blocked", "contacts", "high", "update", "Block or unblock a contact (a blocked contact gets no messages).", "Signed in; contact in the person's company.", { contactId: "id!", blocked: "bool!" }, { target: "contactId", read: "/contacts/:contactId" }),
   act(CONT, "deleteContact", "delete_contact", "contacts", "high", "delete", "Delete a contact with their chats, messages, notes and payments (no undo).", "Contacts module and \"Manage settings\" (lib/contact-access.ts mayDeleteContacts); contact in the person's company.", { id: "id!" }, { target: "id", read: "/contacts/:id", caps: ["settings"] }),
-  act(CONT, "setContactRemarks", "set_contact_remarks", "contacts", "normal", "update", "Replace a contact's Remarks (at most 2,000 characters).", "Signed in; contact in the person's company.", { contactId: "id!", remarks: "text!" }, { target: "contactId", read: "/contacts/:contactId", modules: ["contacts", "inbox"] }),
+  act(CONT, "setContactRemarks", "set_contact_remarks", "contacts", "high", "update", "Replace a contact's Remarks (at most 2,000 characters).", "Signed in; contact in the person's company.", { contactId: "id!", remarks: "text!" }, { target: "contactId", read: "/contacts/:contactId", modules: ["contacts", "inbox"] }),
   act(CONT, "mergeContacts", "merge_contacts", "contacts", "high", "delete", "Merge two contacts: the second one's chats, tags and payments move to the first, then it is deleted (no undo).", "Signed in; both contacts in the person's company.", { keepId: "id!", mergeId: "id!" }, { target: "mergeId", read: "/contacts/:mergeId" }),
-  act(CONT, "updateContactProfile", "update_contact_profile", "contacts", "normal", "update", "Change a contact's name and email.", "Signed in; contact in the person's company.", { contactId: "id!", name: "str", email: "str" }, { target: "contactId", read: "/contacts/:contactId" }),
+  act(CONT, "updateContactProfile", "update_contact_profile", "contacts", "high", "update", "Change a contact's name and email.", "Signed in; contact in the person's company.", { contactId: "id!", name: "str", email: "str" }, { target: "contactId", read: "/contacts/:contactId" }),
   act(CONT, "setContactStarred", "set_contact_starred", "contacts", "normal", "update", "Star or unstar a contact.", "Signed in; contact in the person's company.", { contactId: "id!", starred: "bool!" }, { target: "contactId", read: "/contacts/:contactId" }),
   no(CONT, "previewImportPhones", "preview_import_phones", "contacts", "Check phone numbers before an import.", READ_ONLY),
   act(CONT, "importContactsChunk", "import_contacts_chunk", "contacts", "high", "create", "Import a chunk of contacts (up to hundreds of rows at once; may add tags that start automations).", "Signed in; rows go into the person's company.", { rows: "arr!", tagName: "str", final: "bool" }),
   act(CONT, "bulkTagContacts", "bulk_tag_contacts", "contacts", "high", "update", "Tag up to 500 contacts at once (tag automations may message each of them).", "Signed in; contacts and tag in the person's company.", { ids: "ids!", tagId: "id!" }),
   act(CONT, "bulkBlockContacts", "bulk_block_contacts", "contacts", "high", "update", "Block or unblock up to 500 contacts at once.", "Signed in; contacts in the person's company.", { ids: "ids!", blocked: "bool!" }),
   act(TAGS, "createTag", "create_tag", "contacts", "normal", "create", "Create a contact tag.", "\"Manage settings\".", { name: "str!", color: "str" }, { caps: ["settings"] }),
-  act(TAGS, "updateTag", "update_tag", "contacts", "normal", "update", "Rename or recolour a tag.", "\"Manage settings\"; tag in the person's company.", { id: "id!", name: "str!", color: "str" }, { target: "id", read: "/tags[tags]", caps: ["settings"] }),
+  act(TAGS, "updateTag", "update_tag", "contacts", "high", "update", "Rename or recolour a tag.", "\"Manage settings\"; tag in the person's company.", { id: "id!", name: "str!", color: "str" }, { target: "id", read: "/tags[tags]", caps: ["settings"] }),
   act(TAGS, "deleteTagEverywhere", "delete_tag_everywhere", "contacts", "high", "delete", "Delete a tag from every contact and conversation.", "\"Manage settings\"; tag in the person's company.", { id: "id!" }, { target: "id", read: "/tags[tags]", caps: ["settings"] }),
-  act(TAGS, "setContactTag", "set_contact_tag", "contacts", "normal", "update", "Put a tag on a contact or take it off (a tag automation may start).", "Signed in; contact and tag in the person's company.", { contactId: "id!", tagId: "id!", on: "bool!" }, { target: "contactId", read: "/contacts/:contactId" }),
+  act(TAGS, "setContactTag", "set_contact_tag", "contacts", "high", "update", "Put a tag on a contact or take it off (this changes which tag-based campaigns and drips reach the contact).", "Signed in; contact and tag in the person's company.", { contactId: "id!", tagId: "id!", on: "bool!" }, { target: "contactId", read: "/contacts/:contactId" }),
 
   // ── Automations ──
   act(AUTO, "saveAutomationGraph", "save_automation_graph", "automations", "high", "update", "Save an automation's flow (steps and trigger); optionally publish it live.", "\"Automations\"; automation in the person's company.", { automationId: "id!", graph: "obj!", opts: "obj" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
@@ -230,7 +230,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
 
   // ── WhatsApp forms (Settings → Forms) ──
   act(FORMS, "createForm", "create_form", "settings", "normal", "create", "Create a WhatsApp form (draft).", "Signed in; the form goes into the person's company.", { name: "str!", fields: "text" }, { successRedirect: "^/settings/forms\\?f=[A-Za-z0-9_-]+$" }),
-  act(FORMS, "updateForm", "update_form", "settings", "normal", "update", "Change a form's name and fields.", "Signed in; form in the person's company.", { formId: "id!", name: "str!", fields: "arr!" }, { target: "formId" }),
+  act(FORMS, "updateForm", "update_form", "settings", "high", "update", "Change a form's name and fields.", "Signed in; form in the person's company.", { formId: "id!", name: "str!", fields: "arr!" }, { target: "formId" }),
   act(FORMS, "setFormStatus", "set_form_status", "settings", "high", "update", "Publish a form to WhatsApp (Meta: publishing cannot be undone) or set it back to draft.", "Signed in; form in the person's company.", { formId: "id!", published: "bool!" }, { target: "formId", openWorld: true }),
   act(FORMS, "duplicateForm", "duplicate_form", "settings", "normal", "create", "Copy a form as a new draft.", "Signed in; form in the person's company.", { formId: "id!" }, { target: "formId" }),
   act(FORMS, "deleteForm", "delete_form", "settings", "high", "delete", "Delete a form.", "Signed in; form in the person's company.", { formId: "id!" }, { target: "formId" }),
@@ -319,7 +319,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(TEMPL, "submitMediaHeaderTemplate", "submit_media_header_template", "settings", "Submit a template with a header file.", UPLOAD),
   no(TEMPL, "setTemplateHeaderFile", "set_template_header_file", "settings", "Change a template's header file.", UPLOAD),
   no(TEMPL, "templateCurl", "template_curl", "settings", "Show a template as a curl command.", READ_ONLY),
-  act(TEMPL, "saveBindingAction", "save_template_binding", "settings", "normal", "update", "Save which contact fields fill a template's {{n}}.", "Signed in with the Settings module.", { templateName: "str!", language: "str!", bindings: "arr!" }, { target: "templateName" }),
+  act(TEMPL, "saveBindingAction", "save_template_binding", "settings", "high", "update", "Save which contact fields fill a template's {{n}}.", "Signed in with the Settings module.", { templateName: "str!", language: "str!", bindings: "arr!" }, { target: "templateName" }),
   act(TEMPL, "setTemplateOwnerAction", "set_template_owner", "settings", "normal", "update", "Set which company a template belongs to (or none = shared).", "Signed in with the Settings module.", { templateName: "str!", owner: "str" }, { target: "templateName" }),
   act(TEMPL, "editTemplateAction", "edit_template", "settings", "high", "update", "Edit a template at Meta (Meta reviews it again).", "Signed in with the Settings module.", { payload: "obj!" }, { openWorld: true }),
   act(TEMPL, "removeTemplate", "remove_template", "settings", "high", "delete", "Delete a template at Meta (every language of that name).", "Signed in with the Settings module.", { name: "str!" }, { target: "name", openWorld: true }),
@@ -477,7 +477,24 @@ export function validateChanges(e: WriteEntry, raw: unknown): { ok: true; change
     if (!fits(spec.replace(/!$/, ""), value)) return { ok: false, error: `${k} must be ${shapeWords(spec)}.` };
     changes[k] = value;
   }
+  if (hasLiteralBinding(changes)) {
+    return { ok: false, error: 'A template variable with fixed text (source "literal") cannot be set through the AI Connector: map it to a contact field, or set it in Houzs Connect yourself.' };
+  }
   return { ok: true, changes };
+}
+
+/**
+ * Re-review of #266: a template binding whose source is "literal" puts typed
+ * text into every message a campaign, drip or broadcast sends. Text the AI wrote
+ * must never become customer-facing that way, so the fence refuses it anywhere
+ * in a change (bindings, a campaign spec, a template payload, drip steps).
+ */
+export function hasLiteralBinding(v: unknown, depth = 0): boolean {
+  if (depth > 8 || v === null || typeof v !== "object") return false;
+  if (Array.isArray(v)) return v.some((x) => hasLiteralBinding(x, depth + 1));
+  const o = v as Record<string, unknown>;
+  if (o.source === "literal") return true;
+  return Object.values(o).some((x) => hasLiteralBinding(x, depth + 1));
 }
 
 // ── the record "before" ─────────────────────────────────────────────────────

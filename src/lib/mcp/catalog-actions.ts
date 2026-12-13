@@ -36,6 +36,7 @@
 
 import type { Module } from "@/lib/module-access";
 import { needsInAppApproval } from "@/lib/ai-draft-rules";
+import { withRealTemplates } from "./real-template";
 import type { Capability } from "@/lib/permissions";
 import { CONFIRMATION_ID, DAILY_LIMITS, dailyLimitRefusal, switchRefusal, usedToday, type ActionStore, type Switches } from "./actions";
 import { redactSecrets } from "./core";
@@ -358,7 +359,13 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
     // Security review round 2 A: a high-risk action is never completed from the
     // chat. It waits for the proposer's own click in the app; no code or phrase
     // is handed to the AI.
-    const q = deps.queue ? await deps.queue(e, changes, cid, peek.summary, b.view, fp) : { error: "In-app approval is not available here, so nothing was done." };
+    // Re-review of #266, S1: a template send is queued with the approved body
+    // Meta holds (not the AI's text), and the card shows it in full.
+    const rt = await withRealTemplates(e.id, changes);
+    if ("error" in rt) return done(`Not done — ${rt.error}`, 409);
+    const card = rt.shown ? `${peek.summary}\n\nThe message as WhatsApp will send it (approved template, not the AI's text):\n${rt.shown}` : peek.summary;
+    if (rt.shown && unshowable({ message: rt.shown })) return done("Not done — the message is too large to show in full on the approval screen.", 413);
+    const q = deps.queue ? await deps.queue(e, rt.changes, cid, card, b.view, fp) : { error: "In-app approval is not available here, so nothing was done." };
     if ("error" in q) return done(`Not done — ${q.error}`, 409);
     const msg = `Not done yet: high-risk actions are approved only inside Houzs Connect. Open Houzs Connect > AI actions (${APPROVALS_PAGE}) and click Approve. It waits there for 24 hours; nothing has been changed.`;
     await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: { approvalId: q.id, status: "PENDING_APPROVAL" }, changes, status: 202, outcome: msg });
@@ -367,6 +374,29 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
 
   const r = await runApproved(deps, e, changes, cid, fp, act.payload.before ?? null);
   return done(r.text, r.status, r.ok, r.structured);
+}
+
+/**
+ * The in-app Approve of a high-risk action (/ai-actions): the stored changes go
+ * through the write fence again, a template send is re-read from Meta (and
+ * refused if its approved text changed since the card was shown; re-review of
+ * #266, S1), then ONE run as the person. decideAction has already checked the
+ * proposer, the switches, their access, the expiry and the single-use claim.
+ */
+export async function runQueued(
+  deps: Parameters<typeof runApproved>[0],
+  d: { id: string; actionId: string; changes: Changes; preview: string; beforeFp: string | null; before: unknown }
+): Promise<{ ok: boolean; text: string; status: number; structured?: Obj }> {
+  const e = catalogEntry(d.actionId);
+  if (!e) return { ok: false, status: 409, text: "That action is from an older version of the connector. Propose it again." };
+  const v = validateChanges(e, d.changes);
+  if (!v.ok) return { ok: false, status: 400, text: "Blocked by the AI connector's write fence." };
+  const rt = await withRealTemplates(e.id, v.changes);
+  if ("error" in rt) return { ok: false, status: 409, text: rt.error };
+  if (rt.shown !== null && !d.preview.includes(rt.shown)) {
+    return { ok: false, status: 409, text: "The approved template changed at WhatsApp since this was proposed, so nothing was run. Reject it and propose it again." };
+  }
+  return runApproved(deps, e, rt.changes, d.id, d.beforeFp, d.before);
 }
 
 /**

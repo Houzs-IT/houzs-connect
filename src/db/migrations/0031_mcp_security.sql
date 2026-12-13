@@ -47,6 +47,9 @@ CREATE INDEX IF NOT EXISTS "mcp_ai_approvals_conversation_idx" ON "connect"."mcp
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "mcp_ai_approvals_member_idx" ON "connect"."mcp_ai_approvals" ("drafted_by_member_id", "status");
 --> statement-breakpoint
+-- The approval rules a row was made under; rows from older rules (1) are expired, never approved.
+ALTER TABLE "connect"."mcp_ai_approvals" ADD COLUMN IF NOT EXISTS "rules_version" integer DEFAULT 1 NOT NULL;
+--> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "connect"."mcp_daily_cap" (
   "email" text NOT NULL,
   "tier" text NOT NULL,

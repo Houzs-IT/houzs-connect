@@ -31,6 +31,10 @@ const A = await load("../src/lib/mcp/actions.ts");
 const K = await load("../src/lib/mcp/catalog-actions.ts");
 const W = await load("../src/lib/mcp/write-actions.ts");
 const CAT = await load("../src/lib/mcp/write-catalog.ts");
+// Template sends are queued with Meta's approved body (lib/mcp/real-template.ts); these are the approved ones here.
+const RT = await load("../src/lib/mcp/real-template.ts");
+const APPROVED = { "zztest_hello|en": "Hello {{1}}, this is Houzs.", "zztest_plain|en": "Your delivery is confirmed." };
+RT.templateSource.body = async (n, l) => APPROVED[`${n}|${l}`] ?? null;
 const C = await load("../src/lib/mcp/round4c.ts");
 const srv = await load("../src/lib/mcp/server.ts");
 const { MODULES } = await load("../src/lib/module-access.ts");
@@ -595,10 +599,38 @@ assert(!C.CACHED_TOOLS.has("waiting_now") && !C.CACHED_TOOLS.has("daily_brief") 
   for (const id of ["start_conversation", "send_broadcast", "send_campaign_now", "approve_campaign", "set_drip_status", "send_campaign_test"]) {
     assert(CAT.catalogEntry(id).tier === "high", `${id} is high tier (approved in the app)`);
   }
-  const pc = await K.proposeChange(deps, "start_conversation", "c1", { templateName: "zztest_hello", language: "en" });
+  const pc = await K.proposeChange(deps, "start_conversation", "c1", { templateName: "zztest_hello", language: "en", params: "ZZTEST Wong", preview: "AI wording: buy now" });
   assert(pc.ok, `start_conversation proposed (${pc.text})`);
   const cs = await K.confirmChange(deps, pc.confirmationId);
-  assert(cs.ok && cs.status === 202 && cx.runs.length === 1 && cx.queued.at(-1).e.id === "start_conversation", "start_conversation: queued for approval, nothing sent");
+  assert(cs.ok && cs.status === 202 && cx.runs.length === 1 && cx.queued.at(-1).e.id === "start_conversation", `start_conversation: queued for approval, nothing sent (${cs.text})`);
+  // Re-review S1: queued with the approved body filled, never the AI's text; the card shows it.
+  const sq = cx.queued.at(-1);
+  assert(sq.changes.preview === "Hello ZZTEST Wong, this is Houzs." && sq.summary.includes("Hello ZZTEST Wong, this is Houzs.") && sq.summary.includes("approved template, not the AI's text"), `the real body is queued and shown (${sq.summary})`);
+  let bad = await K.proposeChange(deps, "start_conversation", "c1", { templateName: "zztest_hello", language: "en" });
+  let bc = await K.confirmChange(deps, bad.confirmationId);
+  assert(!bc.ok && bc.status === 409 && bc.text.includes("takes 1 variable"), `a wrong variable count → not queued (${bc.text})`);
+  bad = await K.proposeChange(deps, "start_conversation", "c1", { templateName: "zztest_nope", language: "en" });
+  bc = await K.confirmChange(deps, bad.confirmationId);
+  assert(!bc.ok && bc.text.includes("no approved WhatsApp template"), "an unknown template → not queued");
+  // At the in-app run: re-read; the fake run sees the approved body. If Meta's text changed since the card, nothing runs.
+  const runsAt = cx.runs.length;
+  let rq = await K.runQueued(deps, { id: "aia_x", actionId: "start_conversation", changes: { ...sq.changes, preview: "AI tampered" }, preview: sq.summary, beforeFp: sq.beforeFp, before: sq.before });
+  assert(rq.ok && cx.runs.length === runsAt + 1 && cx.runs.at(-1).changes.preview === "Hello ZZTEST Wong, this is Houzs.", `the run sends the approved body (${rq.text})`);
+  APPROVED["zztest_hello|en"] = "Hello {{1}}, NEW wording.";
+  rq = await K.runQueued(deps, { id: "aia_y", actionId: "start_conversation", changes: sq.changes, preview: sq.summary, beforeFp: sq.beforeFp, before: sq.before });
+  assert(!rq.ok && rq.status === 409 && rq.text.includes("changed at WhatsApp") && cx.runs.length === runsAt + 1, "the approved text changed since the card → nothing runs");
+  APPROVED["zztest_hello|en"] = "Hello {{1}}, this is Houzs.";
+  // Broadcasts, campaigns, campaign tests and drips: the AI's templateBody becomes the approved one.
+  let w = await RT.withRealTemplates("send_broadcast", { contactIds: ["c1"], templateName: "zztest_plain", templateLang: "en", templateBody: "AI wrote this" });
+  assert(w.changes.templateBody === "Your delivery is confirmed." && w.shown.includes("Your delivery is confirmed."), "broadcast: the approved body");
+  w = await RT.withRealTemplates("save_campaign", { name: "zz", channelId: "ch1", spec: { templateName: "zztest_hello", templateLang: "en", templateBody: "AI", bindings: [{ index: 1, source: "field", key: "name" }] } });
+  assert(w.changes.spec.templateBody === "Hello {{1}}, this is Houzs." && w.shown.includes("{{1}} = field name"), "campaign: the approved body and the variable mapping");
+  w = await RT.withRealTemplates("send_campaign_test", { channelId: "ch1", phone: "60100000000", spec: { templateName: "zztest_hello", templateLang: "en", templateBody: "AI", bindings: [{ index: 2, source: "field", key: "name" }] } });
+  assert("error" in w && w.error.includes("takes 1 variable"), "a binding to a variable the template does not have → refused");
+  w = await RT.withRealTemplates("save_drip", { dripId: "d1", name: "zz", steps: [{ templateName: "zztest_plain", templateLang: "en", templateBody: "AI" }, { templateName: "zztest_nope", templateLang: "en", templateBody: "AI" }] });
+  assert("error" in w && w.error.startsWith("Step 2:"), "a drip step with no approved template → refused");
+  w = await RT.withRealTemplates("save_campaign", { name: "zz", channelId: "ch1", spec: { templateName: "" } });
+  assert(!("error" in w) && w.shown === null, "an unfinished campaign draft (no template yet) passes unchanged");
   // Review of #266 item 5: a high-tier send on a chat (drip enrolment) goes to its proposer's /ai-actions, not the chat-draft flow.
   const draftsBefore = cx.drafts.length;
   const pe = await K.proposeChange(deps, "enroll_conversation_in_drip", "v1", { dripId: "d1" });

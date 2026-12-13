@@ -40,6 +40,8 @@ export const MCP_DDL: string[] = [
   "CREATE TABLE IF NOT EXISTS \"connect\".\"mcp_ai_approvals\" (\n  \"id\" text PRIMARY KEY NOT NULL,\n  \"kind\" text NOT NULL,\n  \"company_id\" text NOT NULL,\n  \"conversation_id\" text,\n  \"action_id\" text NOT NULL,\n  \"tier\" text NOT NULL,\n  \"target\" text,\n  \"changes\" jsonb NOT NULL,\n  \"preview\" text NOT NULL,\n  \"before\" jsonb,\n  \"before_fp\" text,\n  \"drafted_by_member_id\" text NOT NULL,\n  \"drafted_by_name\" text,\n  \"drafted_by_email\" text,\n  \"via_app\" text,\n  \"confirmation_id\" text,\n  \"assigned_agent_id\" text,\n  \"status\" text DEFAULT 'PENDING' NOT NULL,\n  \"created_at\" timestamp with time zone DEFAULT now() NOT NULL,\n  \"expires_at\" timestamp with time zone NOT NULL,\n  \"decided_by_member_id\" text,\n  \"decided_by_name\" text,\n  \"decided_at\" timestamp with time zone,\n  \"sent_text\" text,\n  \"note\" text\n)",
   "CREATE INDEX IF NOT EXISTS \"mcp_ai_approvals_conversation_idx\" ON \"connect\".\"mcp_ai_approvals\" (\"conversation_id\", \"status\")",
   "CREATE INDEX IF NOT EXISTS \"mcp_ai_approvals_member_idx\" ON \"connect\".\"mcp_ai_approvals\" (\"drafted_by_member_id\", \"status\")",
+  // Re-review of #266, S2: the approval rules a row was made under; older rows (1) are never approved.
+  "ALTER TABLE \"connect\".\"mcp_ai_approvals\" ADD COLUMN IF NOT EXISTS \"rules_version\" integer DEFAULT 1 NOT NULL",
   "CREATE TABLE IF NOT EXISTS \"connect\".\"mcp_daily_cap\" (\n  \"email\" text NOT NULL,\n  \"tier\" text NOT NULL,\n  \"used\" timestamp with time zone[] DEFAULT '{}' NOT NULL,\n  PRIMARY KEY (\"email\", \"tier\")\n)",
 ];
 

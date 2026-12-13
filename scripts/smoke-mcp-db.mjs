@@ -604,6 +604,32 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
   ct = await wcall(tok.access_token, "confirm_action", { confirmationId: pt.confirmationId });
   assert(ct.isError && ct.content[0].text.includes("no approved WhatsApp template"), "an unknown template → no draft");
   await sql.unsafe(`insert into connect.message (id, conversation_id, direction, type, body, status, sent_by_member_id) values ('${id("mfail")}', '${id("v5")}', 'OUT', 'TEXT', 'ZZTEST the original words', 'FAILED', '${id("a")}')`);
+  // Re-review S1: Meta's approved text changed after the draft was shown → not sent.
+  pt = J(await wcall(tok.access_token, "propose_send_template", { conversationId: id("v5"), template: "zztest_delivery", params: ["ZZTEST Wong", "HC-SO-ZZ2"] }));
+  ct = await wcall(tok.access_token, "confirm_action", { confirmationId: pt.confirmationId });
+  const before2 = await outCount(id("v5"));
+  drafts.templateSource.body = async (n, l) => (n === "zztest_delivery" && l === "en" ? "Hi {{1}}, order {{2}}: NEW wording." : null);
+  d = await approve(agentA, J(ct).draftId);
+  assert(!d.ok && /changed at WhatsApp/.test(d.error) && (await outCount(id("v5"))) === before2, `the template changed since the draft → refused, nothing sent (${d.error})`);
+  await sql.unsafe(`update connect.mcp_ai_approvals set status = 'REJECTED' where id = '${J(ct).draftId}'`);
+  drafts.templateSource.body = async (n, l) => (n === "zztest_delivery" && l === "en" ? realBody : null);
+  // Re-review S2: drafts made under older rules, or for an action that is no longer a chat draft, expire and are never sent.
+  const legacy = [`aid_${"1".repeat(32)}`, `aid_${"2".repeat(32)}`];
+  await sql.unsafe(`insert into connect.mcp_ai_approvals (id, kind, company_id, conversation_id, action_id, tier, changes, preview, drafted_by_member_id, drafted_by_name, assigned_agent_id, expires_at, rules_version)
+    values ('${legacy[0]}', 'reply', '${id("co")}', '${id("v5")}', 'send_message', 'normal', '{"conversationId":"${id("v5")}","kind":"reply","body":"ZZTEST legacy"}'::jsonb, 'ZZTEST legacy', '${id("a")}', 'Agent A', '${id("a")}', now() + interval '1 hour', 1),
+           ('${legacy[1]}', 'reply', '${id("co")}', '${id("v5")}', 'enroll_conversation_in_drip', 'high', '{"conversationId":"${id("v5")}","dripId":"x"}'::jsonb, 'ZZTEST enrol', '${id("a")}', 'Agent A', '${id("a")}', now() + interval '1 hour', 2)`);
+  const before3 = await outCount(id("v5"));
+  for (const lid of legacy) {
+    d = await approve(agentA, lid);
+    assert(!d.ok && (await outCount(id("v5"))) === before3, `a legacy draft is refused (${d.error})`);
+    const lr = await draftRow(lid);
+    assert(lr.status === "EXPIRED" && /older rules/.test(lr.note), `…and shown as expired (${JSON.stringify(lr)})`);
+  }
+  const legacyAction = `aia_${"3".repeat(32)}`;
+  await sql.unsafe(`insert into connect.mcp_ai_approvals (id, kind, company_id, action_id, tier, changes, preview, drafted_by_member_id, drafted_by_name, expires_at, rules_version)
+    values ('${legacyAction}', 'action', '${id("co")}', 'delete_contact', 'high', '{"contactId":"${id("c5")}"}'::jsonb, 'ZZTEST legacy action', '${id("own")}', 'Owner', now() + interval '1 hour', 1)`);
+  const mine = await drafts.listMyActions(appDb, owner);
+  assert(mine.find((x) => x.id === legacyAction)?.status === "EXPIRED", "a legacy AI action expires on the AI actions page");
   await actions.setSwitch(appDb, "mcp.write.logs", true, owner.id);
   const rs = await wcall(tok.access_token, "propose_resend_message", { messageId: id("mfail") });
   assert(!rs.isError, `resend proposed (${rs.content[0].text.slice(0, 300)})`);
@@ -686,10 +712,37 @@ assert(!t.isError && (await conv(id("v5"))).assigned_agent_id === id("b"), `allo
 
 // Remarks through the Contacts action (contacts module on).
 await actions.setSwitch(appDb, "mcp.write.contacts", true, owner.id);
+// Re-review of #266 B1: Remarks can fill template variables, so the write is high (approved in the app).
 t = await wcall(tok.access_token, "propose_contact_note", { contact: id("c5"), note: "ZZTEST prefers weekday mornings" });
-t = await wcall(tok.access_token, "confirm_action", { confirmationId: J(t).confirmationId });
-const rem = (await sql.unsafe(`select attributes from connect.contact where id = '${id("c5")}'`))[0].attributes;
-assert(!t.isError && rem.remarks.startsWith("Existing remark\n[") && rem.remarks.endsWith("via AI Connector] ZZTEST prefers weekday mornings"), `remarks appended (${JSON.stringify(rem)} ${t.content[0].text.slice(0, 200)})`);
+assert(t.isError && t.content[0].text.includes('"High-risk actions"'), `remarks need the high switch (${t.content[0].text})`);
+await actions.setSwitch(appDb, "mcp.write.high", true, owner.id);
+t = await wcall(tok.access_token, "propose_contact_note", { contact: id("c5"), note: "ZZTEST prefers weekday mornings" });
+const remProp = J(t);
+t = await wcall(tok.access_token, "confirm_action", { confirmationId: remProp.confirmationId });
+let rem = (await sql.unsafe(`select attributes from connect.contact where id = '${id("c5")}'`))[0].attributes;
+assert(!t.isError && J(t).pendingApproval === true && rem.remarks === "Existing remark", `confirm only queues it; Remarks unchanged (${t.content[0].text.slice(0, 200)})`);
+{
+  const ca0 = await import("../src/lib/mcp/catalog-actions.ts");
+  const depsA = server.catalogDeps(appDb, server.sessionIdentity(agentA, (await server.mcpIdentity(appDb, tok.access_token)).modules));
+  const aid = (await sql.unsafe(`select id from connect.mcp_ai_approvals where confirmation_id = '${remProp.confirmationId}'`))[0].id;
+  const ok = await drafts.decideAction(appDb, agentA, aid, "approve", (d) => inRequest(() => ca0.runQueued(depsA, d)));
+  rem = (await sql.unsafe(`select attributes from connect.contact where id = '${id("c5")}'`))[0].attributes;
+  assert(ok.ok && rem.remarks.startsWith("Existing remark\n[") && rem.remarks.endsWith("via AI Connector] ZZTEST prefers weekday mornings"), `approved in the app: remarks appended (${JSON.stringify(rem)} ${JSON.stringify(ok)})`);
+  // A tag on a contact changes who tag-based campaigns and drips reach: queued, not done.
+  await sql.unsafe(`insert into connect.tag (id, company_id, name) values ('${id("tg9")}', '${id("co")}', 'ZZTEST VIP') on conflict do nothing`);
+  t = await wcall(tok.access_token, "propose_change", { action_id: "set_contact_tag", target: id("c5"), changes: { tagId: id("tg9"), on: true } });
+  assert(!t.isError && J(t).tier === "high", `set_contact_tag is high (${t.content[0].text.slice(0, 200)})`);
+  t = await wcall(tok.access_token, "confirm_action", { confirmationId: J(t).confirmationId });
+  const tagged = (await sql.unsafe(`select count(*)::int as n from connect.contact_tag where contact_id = '${id("c5")}' and tag_id = '${id("tg9")}'`))[0].n;
+  assert(!t.isError && J(t).pendingApproval === true && tagged === 0, "tagging waits for the Approve click; no tag yet");
+  // A literal (typed) variable binding never comes through the connector.
+  await actions.setSwitch(appDb, "mcp.write.settings", true, owner.id);
+  t = await wcall(ownerTry.access_token, "propose_change", { action_id: "save_template_binding", target: "zztest_delivery", changes: { language: "en", bindings: [{ index: 1, source: "literal", value: "ZZTEST AI text" }] } });
+  assert(t.isError && t.content[0].text.includes("literal"), `a literal binding is refused (${t.content[0].text.slice(0, 200)})`);
+  await actions.setSwitch(appDb, "mcp.write.settings", false, owner.id);
+  await sql.unsafe(`delete from connect.tag where id = '${id("tg9")}'`);
+}
+await actions.setSwitch(appDb, "mcp.write.high", false, owner.id);
 
 // High tier, as the Super Admin (security review round 2 A): confirm_action runs nothing and
 // hands the AI no secret; only the proposer's own click in the app (/ai-actions) runs it.
@@ -701,10 +754,9 @@ const exists = async (cid) => (await sql.unsafe(`select count(*)::int as n from 
 const approvalOf = async (cid) => (await sql.unsafe(`select id, status, drafted_by_member_id, via_app, preview from connect.mcp_ai_approvals where confirmation_id = '${cid}'`))[0];
 const ownerIdentity = await server.mcpIdentity(appDb, ownerTry.access_token);
 const ca = await import("../src/lib/mcp/catalog-actions.ts");
-const W = await import("../src/lib/mcp/write-catalog.ts");
 const inApp = (who, mods) => {
   const deps = server.catalogDeps(appDb, server.sessionIdentity(who, mods));
-  return (d) => inRequest(() => ca.runApproved(deps, W.catalogEntry(d.actionId), W.validateChanges(W.catalogEntry(d.actionId), d.changes).changes, d.id, d.beforeFp, d.before));
+  return (d) => inRequest(() => ca.runQueued(deps, d));
 };
 const decideHigh = (who, aid, decision) => drafts.decideAction(appDb, who, aid, decision, inApp(who, ownerIdentity.modules));
 const proposeDelete = async (cid) => J(await wcall(ownerTry.access_token, "propose_change", { action_id: "delete_contact", target: cid }));

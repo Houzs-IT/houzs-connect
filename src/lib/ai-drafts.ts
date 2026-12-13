@@ -32,9 +32,8 @@ import { recordAuditEvent } from "@/lib/audit-trail";
 import { inboxScopes, unifiedConversationWhere } from "@/lib/inbox-group";
 import type { CurrentMember } from "@/lib/current-member";
 import { moodScanAllowed } from "@/lib/mcp/round3";
-import { draftPreview, editable } from "@/lib/ai-draft-rules";
-import { approvedTemplateBody, countPlaceholders } from "@/lib/whatsapp/templates";
-import { applyParams } from "@/lib/automation/vars";
+import { DRAFTED_ACTIONS, draftPreview, editable } from "@/lib/ai-draft-rules";
+import { withRealTemplates } from "@/lib/mcp/real-template";
 import { readSwitches, switchRefusal } from "@/lib/mcp/actions";
 import { hasMcpAccess } from "@/lib/mcp/store";
 import { catalogEntry } from "@/lib/mcp/write-catalog";
@@ -54,6 +53,8 @@ export type Draft = {
   preview: string;
   draftedById: string;
   draftedByName: string;
+  /** The approval rules it was made under (APPROVAL_RULES). */
+  rulesVersion: number;
   /** The AI app it was proposed through (its verified name, or "… (unverified name)"). */
   viaApp: string;
   kind: "reply" | "action";
@@ -84,6 +85,7 @@ const toDraft = (r: Row): Draft => ({
   changes: asObj(r.changes),
   preview: str(r.preview),
   draftedById: str(r.drafted_by_member_id),
+  rulesVersion: Number(r.rules_version ?? 1),
   draftedByName: str(r.drafted_by_name),
   viaApp: str(r.via_app) || "AI app",
   kind: str(r.kind) === "action" ? "action" : "reply",
@@ -111,40 +113,33 @@ async function targetConversation(db: DB, actionId: string, c: Record<string, un
 
 export type CreatedDraft = { id: string; conversationId: string; approver: string };
 
-/**
- * Where a template's approved body comes from (Meta's list, cached per isolate).
- * A field, not a hard import, so the database smoke can give it bodies without
- * a WhatsApp account.
- */
-export const templateSource: { body: (name: string, language: string) => Promise<string | null> } = {
-  body: (name, language) => approvedTemplateBody(name, language),
-};
+export { templateSource } from "@/lib/mcp/real-template";
 
 /**
- * What the approver reads, and what is sent, for a drafted action (review of
- * #266, item 4): never the AI's own wording of it. A template is shown as its
- * approved body with the variables filled, and that text is what the chat log
- * records; a resend shows the original message.
+ * The rules a pending approval was created under. Bumped when what an approval
+ * may contain changes, so nothing stored under older rules can be approved
+ * (re-review of #266, S2): version 2 = real template bodies, high tier only on
+ * /ai-actions. Rows from before the column existed read as 1.
+ */
+export const APPROVAL_RULES = 2;
+// Constant ids from ai-draft-rules (snake_case, no quotes), so a literal list is safe here.
+const draftedList = `(${DRAFTED_ACTIONS.map((x) => `'${x}'`).join(", ")})`;
+
+/**
+ * What the approver reads, and what is sent, for a drafted action (reviews of
+ * #266, item 4 and S1): never the AI's own wording of it. A template is shown as
+ * its approved body with the variables filled, and that text is what the chat
+ * log records; a resend shows the original message.
  */
 async function realDraft(db: DB, actionId: string, c: Record<string, unknown>): Promise<{ changes: Record<string, unknown>; preview: string } | { error: string }> {
-  if (actionId === "send_template_message") {
-    const name = str(c.templateName).trim();
-    const language = str(c.language).trim() || "en";
-    const body = await templateSource.body(name, language);
-    if (!body) return { error: `There is no approved WhatsApp template "${name}" (${language}) that Houzs Connect can read now, so the draft cannot show the real message.` };
-    const params = str(c.params).split("\n").map((x) => x.trim()).filter(Boolean);
-    const need = countPlaceholders(body);
-    if (params.length !== need) return { error: `The template "${name}" takes ${need} variable(s); ${params.length} were given.` };
-    const filled = applyParams(body, params);
-    // The AI's own "preview" is replaced: the send stores this text on the message row.
-    return { changes: { ...c, preview: filled }, preview: `Template "${name}" (${language}):\n${filled}` };
-  }
   if (actionId === "resend_message") {
     const m = await db.query.message.findFirst({ where: and(eq(message.id, str(c.messageId)), bypassReadCache()), columns: { body: true, type: true } });
     if (!m) return { error: "That message was not found." };
     return { changes: c, preview: `Send again (${m.type}): ${m.body ?? ""}` };
   }
-  return { changes: c, preview: draftPreview(actionId, c) };
+  const r = await withRealTemplates(actionId, c);
+  if ("error" in r) return r;
+  return { changes: r.changes, preview: r.shown ?? draftPreview(actionId, r.changes) };
 }
 
 /**
@@ -189,9 +184,9 @@ export async function createDraft(
   const preview = real.preview;
   await db.execute(sql`
     insert into connect.mcp_ai_approvals
-      (id, kind, company_id, conversation_id, action_id, tier, changes, preview, drafted_by_member_id, drafted_by_name, drafted_by_email, via_app, confirmation_id, assigned_agent_id, expires_at)
+      (id, kind, company_id, conversation_id, action_id, tier, changes, preview, drafted_by_member_id, drafted_by_name, drafted_by_email, via_app, confirmation_id, assigned_agent_id, expires_at, rules_version)
     values (${id}, 'reply', ${a.drafter.companyId}, ${c.id}, ${a.actionId}, ${a.tier}, ${JSON.stringify(real.changes)}::jsonb, ${preview}, ${a.drafter.id}, ${a.drafter.name},
-      ${a.drafter.email}, ${a.viaApp}, ${a.confirmationId}, ${c.assignedAgentId ?? null}, now() + make_interval(secs => ${DRAFT_TTL_MS / 1000}))
+      ${a.drafter.email}, ${a.viaApp}, ${a.confirmationId}, ${c.assignedAgentId ?? null}, now() + make_interval(secs => ${DRAFT_TTL_MS / 1000}), ${APPROVAL_RULES})
   `);
   await recordAuditEvent(db, {
     table: "mcp_ai_approvals",
@@ -217,12 +212,14 @@ export async function expireStale(db: DB, conversationId: string): Promise<numbe
   const gone = await rows(db, sql`
     update connect.mcp_ai_approvals d set status = 'EXPIRED', decided_at = now(),
       note = case
+        when d.rules_version < ${APPROVAL_RULES} or d.action_id not in ${sql.raw(draftedList)} then 'Made under older rules for AI drafts; propose it again.'
         when c.status = 'CLOSED' then 'The chat was closed.'
         when c.assigned_agent_id is distinct from d.assigned_agent_id then 'The chat was handed to another agent.'
         else 'Not approved within 24 hours.' end
     from connect.conversation c
     where d.conversation_id = ${conversationId} and d.kind = 'reply' and c.id = d.conversation_id and d.status = 'PENDING'
-      and (d.expires_at <= now() or c.status = 'CLOSED' or c.assigned_agent_id is distinct from d.assigned_agent_id)
+      and (d.expires_at <= now() or c.status = 'CLOSED' or c.assigned_agent_id is distinct from d.assigned_agent_id
+        or d.rules_version < ${APPROVAL_RULES} or d.action_id not in ${sql.raw(draftedList)})
     returning d.id, d.company_id, d.preview, d.note
   `);
   for (const g of gone) {
@@ -314,9 +311,21 @@ export async function decideDraft(
   if (text !== null && !editable(d.actionId)) return { ok: false, error: "Only a plain reply can be edited; reject this one and send your own.", conversationId: convId };
   if (text !== null && !text) return { ok: false, error: "The edited reply is empty.", conversationId: convId };
   const edited = text !== null && text !== str(d.changes.body);
-  const changes = edited ? { ...d.changes, body: text } : d.changes;
   const blocked = await stillAllowed(db, d);
   if (blocked) return { ok: false, error: blocked, conversationId: convId };
+  // Re-review of #266, S2: only what is a chat draft under today's rules (a
+  // high-tier action is approved by its proposer on /ai-actions instead).
+  if (!(DRAFTED_ACTIONS as readonly string[]).includes(d.actionId) || catalogEntry(d.actionId)?.tier !== "normal" || d.rulesVersion < APPROVAL_RULES) {
+    return { ok: false, error: "This AI draft was made under older rules and cannot be sent. Reject it and propose it again.", conversationId: convId };
+  }
+  // The real template again, now (S1): if Meta's approved text changed since the
+  // draft was shown, the approver has not seen what would go out.
+  const rt = await withRealTemplates(d.actionId, edited ? { ...d.changes, body: text } : d.changes);
+  if ("error" in rt) return { ok: false, error: rt.error, conversationId: convId };
+  if (rt.shown !== null && rt.shown !== d.preview) {
+    return { ok: false, error: "The approved template changed at WhatsApp since this draft was made, so it was not sent. Reject it and propose it again.", conversationId: convId };
+  }
+  const changes = rt.changes;
 
   // The claim: one approval wins, a second click finds it SENDING / SENT.
   const claimed = await rows(db, sql`
@@ -396,10 +405,10 @@ export async function queueAction(
   const id = `aia_${crypto.randomUUID().replace(/-/g, "")}`;
   await db.execute(sql`
     insert into connect.mcp_ai_approvals
-      (id, kind, company_id, action_id, tier, target, changes, preview, before, before_fp, drafted_by_member_id, drafted_by_name, drafted_by_email, via_app, confirmation_id, expires_at)
+      (id, kind, company_id, action_id, tier, target, changes, preview, before, before_fp, drafted_by_member_id, drafted_by_name, drafted_by_email, via_app, confirmation_id, expires_at, rules_version)
     values (${id}, 'action', ${a.proposer.companyId}, ${a.actionId}, ${a.tier}, ${a.target}, ${JSON.stringify(a.changes)}::jsonb, ${a.summary},
       ${a.before === null ? null : JSON.stringify(a.before)}::jsonb, ${a.beforeFp}, ${a.proposer.id}, ${a.proposer.name}, ${a.proposer.email}, ${a.viaApp},
-      ${a.confirmationId}, now() + make_interval(secs => ${DRAFT_TTL_MS / 1000}))
+      ${a.confirmationId}, now() + make_interval(secs => ${DRAFT_TTL_MS / 1000}), ${APPROVAL_RULES})
   `);
   await recordAuditEvent(db, {
     table: "mcp_ai_approvals",
@@ -418,8 +427,9 @@ export async function queueAction(
 export async function expireActions(db: DB, memberId: string): Promise<number> {
   await ensureMcpTables(db);
   const gone = await rows(db, sql`
-    update connect.mcp_ai_approvals set status = 'EXPIRED', decided_at = now(), note = 'Not approved within 24 hours.'
-    where kind = 'action' and drafted_by_member_id = ${memberId} and status = 'PENDING' and expires_at <= now()
+    update connect.mcp_ai_approvals set status = 'EXPIRED', decided_at = now(),
+      note = case when rules_version < ${APPROVAL_RULES} then 'Made under older rules for AI actions; propose it again.' else 'Not approved within 24 hours.' end
+    where kind = 'action' and drafted_by_member_id = ${memberId} and status = 'PENDING' and (expires_at <= now() or rules_version < ${APPROVAL_RULES})
     returning id, company_id, action_id
   `);
   for (const g of gone) {
@@ -469,6 +479,7 @@ export async function decideAction(db: DB, me: CurrentMember, id: string, decisi
   if (decision === "approve") {
     const blocked = await stillAllowed(db, d);
     if (blocked) return { ok: false, error: blocked };
+    if (d.rulesVersion < APPROVAL_RULES) return { ok: false, error: "This AI action was made under older rules and cannot be run. Reject it and propose it again." };
   }
   const status = decision === "reject" ? "REJECTED" : "RUNNING";
   const claimed = await rows(db, sql`

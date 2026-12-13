@@ -191,7 +191,7 @@ const NETWORK_NOT_CUSTOMER = {
   it_support_confirm_fixed: "posts to the company's own IT Support hub",
 };
 const { buildReach } = await import("./lib/customer-reach.mjs");
-const sinksOf = buildReach(root);
+const { sinksOf, writesOf, readsOfFiles } = buildReach(root);
 const fileOf = (e) =>
   e.kind === "server_action"
     ? [resolve(appDir, e.path.slice("action:".length).split("#")[0]), e.path.split("#")[1]]
@@ -210,6 +210,68 @@ for (const id of Object.keys(NETWORK_NOT_CUSTOMER)) assert(reached.has(id) && ca
 for (const [id, kind] of [["send_message", "network"], ["toggle_conversation_tag", "automation"], ["enroll_conversation_in_drip", "drip"], ["submit_template_with_binding", "network"], ["submit_starter_templates", "network"], ["test_run_automation", "automation"], ["review_payment", "network"]]) {
   assert(reached.get(id)?.includes(kind), `the call graph finds ${id} → ${kind} (${reached.get(id)})`);
 }
+// 2b. Tables (re-review of #266, B1): a write that changes WHO a scheduled campaign,
+// a drip or an automation reaches, or WHAT it says, changes customer sends later
+// without calling a sender. The senders' own code (and all it calls) gives the
+// tables they read; the reviewed list below is the audience / content part of
+// that set (not routing state such as conversation status or assignment, which
+// no sender filters on). Any offered normal write to one of them is high.
+const SENDER_FILES = ["src/lib/automation/sweeper.ts", "src/lib/automation/dispatch.ts", "src/lib/automation/engine.ts", "src/lib/drip.ts", "src/app/(app)/campaigns/send.ts", "src/app/(app)/campaigns/audience.ts"].map((f) => resolve(root, f));
+const senderReads = new Set(readsOfFiles(SENDER_FILES));
+const AUDIENCE_TABLES = ["contact", "contact_tag", "tag", "conversation_tag", "template_binding", "template_media", "campaign", "drip_campaign", "drip_step", "drip_enrollment", "automation", "form", "payment", "channel"];
+assert(AUDIENCE_TABLES.length >= 10, "the audience / content table list is not empty");
+for (const t of ["contact", "contact_tag", "tag", "template_binding", "drip_enrollment", "campaign", "automation"]) assert(AUDIENCE_TABLES.includes(t), `the list covers ${t}`);
+for (const t of AUDIENCE_TABLES) assert(senderReads.has(t), `the senders' code really reads ${t} (${[...senderReads].join(",")})`);
+// Reviewed: writes one of those tables, but cannot change a send.
+const AUDIENCE_SAFE = {
+  set_contact_starred: "only the starred flag; no sender reads it",
+  create_tag: "a new tag on nobody",
+  add_tag: "a new tag on nobody",
+  create_automation: "a DRAFT automation, not enabled",
+  rename_automation: "name and description only",
+  duplicate_automation: "the copy starts as a DRAFT",
+  create_form: "a new draft form",
+  duplicate_form: "a copy as a new draft",
+};
+const writes = new Map();
+for (const e of offered) {
+  const [f, x] = fileOf(e);
+  const w = writesOf(f, x);
+  writes.set(e.id, w);
+  const hit = w.filter((t) => AUDIENCE_TABLES.includes(t));
+  if (!hit.length || inApp(e)) continue;
+  assert(AUDIENCE_SAFE[e.id], `${e.id} writes ${hit.join(", ")}, which campaigns / drips / automations read for who or what they send: make it high, or review it`);
+}
+for (const id of Object.keys(AUDIENCE_SAFE)) assert(cat.catalogEntry(id)?.tier === "normal" && writes.get(id)?.some((t) => AUDIENCE_TABLES.includes(t)), `the reviewed table list is current: ${id}`);
+for (const [id, t] of [["set_contact_tag", "contact_tag"], ["add_contact", "contact"], ["save_template_binding", "template_binding"], ["update_tag", "tag"], ["set_contact_blocked", "contact"]]) {
+  assert(writes.get(id)?.includes(t), `the walker finds ${id} → ${t} (${writes.get(id)})`);
+}
+for (const id of ["set_contact_tag", "update_tag", "add_contact", "save_template_binding", "set_contact_blocked", "update_contact_profile", "set_contact_remarks", "update_form"]) {
+  assert(cat.catalogEntry(id)?.tier === "high", `${id} changes who or what scheduled sends reach: high`);
+}
+// Literal (typed) template variables never come through the connector.
+assert(!cat.validateChanges(cat.catalogEntry("save_template_binding"), { templateName: "zz", language: "en", bindings: [{ index: 1, source: "literal", value: "AI text" }] }).ok, "a literal binding is refused");
+assert(!cat.validateChanges(cat.catalogEntry("send_broadcast"), { contactIds: ["c1"], templateName: "zz", templateLang: "en", templateBody: "x", bindings: [{ index: 1, source: "literal", value: "AI text" }] }).ok, "a literal binding in a broadcast is refused");
+assert(!cat.validateChanges(cat.catalogEntry("save_campaign"), { name: "zz", channelId: "ch1", spec: { templateName: "zz", bindings: [{ index: 1, source: "literal", value: "AI" }] } }).ok, "…and in a campaign spec");
+assert(cat.validateChanges(cat.catalogEntry("save_template_binding"), { templateName: "zz", language: "en", bindings: [{ index: 1, source: "field", key: "name" }] }).ok, "a contact-field binding is fine");
+
+// 2c. Template text (re-review of #266, S1): every offered entry that carries a
+// template's text has it replaced by Meta's approved body (lib/mcp/real-template.ts).
+const RT = await load("../src/lib/mcp/real-template.ts");
+const TEMPLATE_KEYS = ["templateName", "templateBody", "preview", "spec", "steps"];
+const NOT_A_SEND = {
+  submit_template: "defines a new template for Meta to review; nothing is sent",
+  edit_template: "edits a template for Meta to review; nothing is sent",
+  remove_template: "deletes a template",
+  save_template_binding: "which contact fields fill the variables; no text",
+  set_template_owner: "which company may use it",
+};
+for (const e of offered) {
+  if (!Object.keys(e.body).some((k) => TEMPLATE_KEYS.includes(k))) continue;
+  assert(RT.REAL_TEMPLATE_ACTIONS.includes(e.id) || NOT_A_SEND[e.id], `${e.id} carries template text: add it to REAL_TEMPLATE_ACTIONS (or review it)`);
+}
+for (const id of RT.REAL_TEMPLATE_ACTIONS) assert(cat.catalogEntry(id) && inApp(cat.catalogEntry(id)), `${id}: template sends are approved in the app`);
+
 // 3. Listed: stored state that the automation sweeper, drips or campaigns act on
 // later (no call to a sender at the time, so the call graph cannot see it).
 const STATE_TRIGGERS = ["set_automation_run_paused", "restore_automation_version", "save_automation_graph", "set_drip_status", "approve_campaign", "prepare_campaign_send"];
@@ -226,7 +288,7 @@ for (const e of offered) {
   assert(DRAFT_ONLY[e.id], `${e.id} (${e.module}) can start customer sends: make it high, or list why it cannot`);
 }
 // Review round 2 MED + review of #266: high tier (approved in the app).
-for (const id of ["save_automation_graph", "save_auto_replies", "submit_template", "edit_template", "set_contact_marketing_opt_in", "start_conversation", "submit_template_with_binding", "submit_starter_templates", "toggle_conversation_tag", "test_run_automation"]) {
+for (const id of ["save_automation_graph", "save_auto_replies", "submit_template", "edit_template", "set_contact_marketing_opt_in", "start_conversation", "submit_template_with_binding", "submit_starter_templates", "toggle_conversation_tag", "test_run_automation", "set_automation_run_paused", "restore_automation_version"]) {
   assert(cat.catalogEntry(id)?.tier === "high", `${id} is high tier (in-app approval)`);
 }
 assert(cat.catalogEntry("mark_conversation_read")?.tier === "excluded", "mark_conversation_read (a WhatsApp read receipt) is not offered");

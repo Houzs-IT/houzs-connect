@@ -14,8 +14,7 @@ import { myModules } from "@/lib/full-access";
 import { decideAction, decideDraft, type Decision } from "@/lib/ai-drafts";
 import { runBinding } from "@/lib/mcp/write-registry";
 import { catalogDeps, sessionIdentity } from "@/lib/mcp/server";
-import { runApproved } from "@/lib/mcp/catalog-actions";
-import { catalogEntry, validateChanges } from "@/lib/mcp/write-catalog";
+import { runQueued } from "@/lib/mcp/catalog-actions";
 
 const DRAFT_ID = /^aid_[a-f0-9]{32}$/;
 
@@ -46,15 +45,7 @@ async function decideHigh(id: string, decision: "approve" | "reject"): Promise<{
   if (!ACTION_ID.test(String(id ?? ""))) return { ok: false, error: "That AI action was not found." };
   const db = getDb();
   const deps = catalogDeps(db, sessionIdentity(me, await myModules()));
-  const r = await decideAction(db, me, id, decision, async (d) => {
-    const e = catalogEntry(d.actionId);
-    if (!e) return { ok: false, status: 409, text: "That action is from an older version of the connector. Propose it again." };
-    // The switches and the proposer's access are checked by decideAction itself.
-    const v = validateChanges(e, d.changes);
-    if (!v.ok) return { ok: false, status: 400, text: "Blocked by the AI connector's write fence." };
-    // The same run as a normal confirm: module gate, BEFORE re-read and refused if it changed, the action, AFTER, audit.
-    return runApproved(deps, e, v.changes, d.id, d.beforeFp, d.before);
-  });
+  const r = await decideAction(db, me, id, decision, (d) => runQueued(deps, d));
   revalidatePath("/ai-actions");
   return r;
 }

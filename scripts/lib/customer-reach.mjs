@@ -1,16 +1,18 @@
-// Which writes can reach outside the company, directly or through helpers
-// (security review of #266, blockers 1-2). A function-level call graph built
-// with the TypeScript checker: from an action's export, every function it
-// references (called, passed as a callback, or reached through a lazy
-// import()) is followed, across files, until one of the sinks below.
+// What a write can reach, directly or through helpers (security reviews of
+// #266). A function-level call graph built with the TypeScript checker: from an
+// action's export, every function it references (called, passed as a callback,
+// or reached through a lazy import()) is followed, across files.
 //
-// Sinks:
+// sinksOf(file, export): the outside it can reach.
 //   - "network": the global fetch (WhatsApp / Meta, the ERP, mail, any API);
 //   - "automation": the automation runner (src/lib/automation/dispatch.ts,
 //     engine.ts, sweeper.ts: starting or continuing runs that message customers);
 //   - "drip": src/lib/drip.ts (timed customer messages).
-// Over-approximate on purpose: a reference counts as a call, so a write that
-// could reach a sink is listed, and the catalog must say why that is safe.
+// writesOf(file, export): the connect.* tables it can insert into, update or
+//   delete from (drizzle insert / update / delete, and raw SQL text).
+// readsOfFiles(files): every connect.* table the code of those files (and all it
+//   calls) reads or writes: used for what the senders look at.
+// Over-approximate on purpose: a reference counts as a call.
 
 import ts from "typescript";
 import { dirname, resolve, sep } from "node:path";
@@ -21,6 +23,9 @@ const SINK_FILES = [
   ["automation", `${sep}src${sep}lib${sep}automation${sep}sweeper.ts`],
   ["drip", `${sep}src${sep}lib${sep}drip.ts`],
 ];
+const SCHEMA = `${sep}src${sep}db${sep}schema.ts`;
+const RAW_WRITE = /\b(?:insert\s+into|update|delete\s+from)\s+"?connect"?\s*\.\s*"?(\w+)"?/gi;
+const RAW_ANY = /"?connect"?\s*\.\s*"?([a-z_][a-z0-9_]*)"?/gi;
 
 export function buildReach(root) {
   const cfgPath = resolve(root, "tsconfig.json");
@@ -29,11 +34,30 @@ export function buildReach(root) {
   const program = ts.createProgram(parsed.fileNames, { ...parsed.options, noEmit: true });
   const checker = program.getTypeChecker();
   const srcRoot = resolve(root, "src") + sep;
-  const memo = new Map(); // node -> Set<sink>
+  const memo = { sinks: new Map(), all: new Map() };
+
+  // schema export name -> table name (connect.table("contact_tag", …)).
+  const tableOfExport = new Map();
+  const schemaSf = program.getSourceFiles().find((f) => f.fileName.endsWith(SCHEMA));
+  const tableOfDecl = (d) => {
+    if (!d || !ts.isVariableDeclaration(d) || !d.initializer || !ts.isCallExpression(d.initializer)) return null;
+    const c = d.initializer;
+    if (!ts.isPropertyAccessExpression(c.expression) || c.expression.name.text !== "table") return null;
+    const a = c.arguments[0];
+    return a && ts.isStringLiteral(a) ? a.text : null;
+  };
+  if (schemaSf) {
+    ts.forEachChild(schemaSf, function v(n) {
+      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name)) {
+        const t = tableOfDecl(n);
+        if (t) tableOfExport.set(n.name.text, t);
+      }
+      ts.forEachChild(n, v);
+    });
+  }
 
   const isFn = (d) =>
     ts.isFunctionDeclaration(d) || ts.isMethodDeclaration(d) || ts.isFunctionExpression(d) || ts.isArrowFunction(d);
-  // The function-like node behind a declaration (const x = async () => …, too).
   function fnOf(d) {
     if (!d) return null;
     if (isFn(d)) return d;
@@ -41,7 +65,7 @@ export function buildReach(root) {
       let i = d.initializer;
       while (ts.isCallExpression(i) && i.arguments.length && (isFn(i.arguments[0]) || ts.isCallExpression(i.arguments[0]))) i = i.arguments[0]; // cache(fn), wrap(fn)
       if (isFn(i)) return i;
-      if (ts.isCallExpression(i) || ts.isIdentifier(i)) return d; // walk the initializer as a body
+      if (ts.isCallExpression(i) || ts.isIdentifier(i)) return d;
     }
     return null;
   }
@@ -56,46 +80,77 @@ export function buildReach(root) {
     }
     return s;
   }
-  function sinkOfFile(f) {
+  const sinkOfFile = (f) => {
     for (const [name, frag] of SINK_FILES) if (f.includes(frag)) return name;
     return null;
-  }
+  };
+  const tableOfNode = (n) => {
+    if (!ts.isIdentifier(n)) return null;
+    const s = resolveSym(n);
+    for (const d of s?.declarations ?? []) if (d.getSourceFile().fileName.endsWith(SCHEMA)) return tableOfDecl(d);
+    return null;
+  };
 
-  function reach(fnNode, stack = new Set()) {
-    if (memo.has(fnNode)) return memo.get(fnNode);
-    if (stack.has(fnNode)) return new Set();
+  // mode "sinks": stop at the sink files and report them; mode "all": walk everything (tables only).
+  function reach(fnNode, mode, stack = new Set()) {
+    const m = memo[mode];
+    if (m.has(fnNode)) return m.get(fnNode);
+    const out = { sinks: new Set(), writes: new Set(), reads: new Set() };
+    if (stack.has(fnNode)) return out;
     stack.add(fnNode);
-    const out = new Set();
+    const merge = (o) => {
+      for (const k of ["sinks", "writes", "reads"]) for (const x of o[k]) out[k].add(x);
+    };
     const visit = (n) => {
+      // Raw SQL text.
+      if (ts.isNoSubstitutionTemplateLiteral(n) || ts.isTemplateHead(n) || ts.isTemplateMiddle(n) || ts.isTemplateTail(n) || ts.isStringLiteral(n)) {
+        const text = n.text;
+        for (const x of text.matchAll(RAW_WRITE)) out.writes.add(x[1]);
+        for (const x of text.matchAll(RAW_ANY)) out.reads.add(x[1]);
+      }
+      // Drizzle: db.insert(table) / db.update(table) / db.delete(table).
+      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ["insert", "update", "delete"].includes(n.expression.name.text) && n.arguments[0]) {
+        const t = tableOfNode(n.arguments[0]);
+        if (t) out.writes.add(t);
+      }
+      // Drizzle relational queries: db.query.<export>.findMany(…).
+      if (ts.isPropertyAccessExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "query") {
+        const t = tableOfExport.get(n.name.text);
+        if (t) out.reads.add(t);
+      }
       if (ts.isIdentifier(n)) {
-        if (n.text === "fetch") {
+        if (mode === "sinks" && n.text === "fetch") {
           const s = checker.getSymbolAtLocation(n);
           const decl = s?.declarations?.[0];
-          if (decl && !decl.getSourceFile().fileName.startsWith(srcRoot)) out.add("network");
+          if (decl && !decl.getSourceFile().fileName.startsWith(srcRoot)) out.sinks.add("network");
         }
         const s = resolveSym(n);
         for (const d of s?.declarations ?? []) {
           const f = d.getSourceFile().fileName;
           if (!f.startsWith(srcRoot)) continue;
-          const sink = sinkOfFile(f);
+          if (f.endsWith(SCHEMA)) {
+            const t = tableOfDecl(d);
+            if (t) out.reads.add(t);
+            continue;
+          }
+          const sink = mode === "sinks" ? sinkOfFile(f) : null;
           if (sink) {
-            out.add(`${sink}:${s.name}`);
+            out.sinks.add(`${sink}:${s.name}`);
             continue;
           }
           const fn = fnOf(d);
-          if (fn && fn !== fnNode) for (const x of reach(fn, stack)) out.add(x);
+          if (fn && fn !== fnNode) merge(reach(fn, mode, stack));
         }
       }
       ts.forEachChild(n, visit);
     };
     ts.forEachChild(fnNode, visit);
     stack.delete(fnNode);
-    memo.set(fnNode, out);
+    m.set(fnNode, out);
     return out;
   }
 
-  /** Sinks reachable from an export of a file (absolute path). */
-  return function sinksOf(file, exportName) {
+  function exportNodes(file, exportName) {
     const sf = program.getSourceFile(file);
     if (!sf) throw new Error(`not in the program: ${file}`);
     const modSym = checker.getSymbolAtLocation(sf);
@@ -103,11 +158,33 @@ export function buildReach(root) {
     if (!ex) throw new Error(`no export ${exportName} in ${file}`);
     let s = ex;
     if (s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s);
+    return (s.declarations ?? []).map((d) => fnOf(d) ?? d);
+  }
+  const union = (nodes, mode, key) => {
     const out = new Set();
-    for (const d of s.declarations ?? []) {
-      const fn = fnOf(d) ?? d;
-      for (const x of reach(fn)) out.add(x);
-    }
+    for (const n of nodes) for (const x of reach(n, mode)[key]) out.add(x);
     return [...out].sort();
+  };
+
+  return {
+    /** The outside an export can reach (see the header). */
+    sinksOf: (file, exportName) => union(exportNodes(file, exportName), "sinks", "sinks"),
+    /** The connect.* tables an export can write, through everything it calls. */
+    writesOf: (file, exportName) => union(exportNodes(file, exportName), "all", "writes"),
+    /** Every connect.* table the code of these files touches, through everything it calls. */
+    readsOfFiles: (files) => {
+      const nodes = files.map((f) => {
+        const sf = program.getSourceFile(f);
+        if (!sf) throw new Error(`not in the program: ${f}`);
+        return sf;
+      });
+      const out = new Set();
+      for (const n of nodes) {
+        const r = reach(n, "all");
+        for (const x of r.reads) out.add(x);
+        for (const x of r.writes) out.add(x);
+      }
+      return [...out].sort();
+    },
   };
 }
