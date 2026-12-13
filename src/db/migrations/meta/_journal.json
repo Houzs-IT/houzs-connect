@@ -211,6 +211,13 @@
       "when": 1793100000000,
       "tag": "0029_mcp_proactive",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1793200000000,
+      "tag": "0030_audit_trail",
+      "breakpoints": true
     }
   ]
 }

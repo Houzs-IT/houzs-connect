@@ -12,6 +12,8 @@ import { company, member } from "@/db/schema";
 import { brandForCompany, brandForHost, companyOrigin, pickLoginRow } from "@/lib/company-brand";
 import { askErp, configuredErps, erpOrder, OTHER_ERPS, type OtherErp } from "@/lib/erp-logins";
 import { MCP_RETURN_COOKIE } from "@/lib/mcp/core";
+import { actAs, recordAuditEvent } from "@/lib/audit-trail";
+import { getCurrentMember } from "@/lib/current-member";
 import {
   verifyErpPassword,
   roleFromErp,
@@ -20,6 +22,18 @@ import {
   SESSION_COOKIE,
   SESSION_COOKIE_OPTIONS,
 } from "@/lib/erp-auth";
+
+/** Audit trail: a refused sign-in, by the email typed (never the password or code). */
+async function signInRefused(db: ReturnType<typeof getDb>, email: string, reason: string, system?: string): Promise<void> {
+  const h = await headers();
+  await recordAuditEvent(db, {
+    table: "auth",
+    recordId: email || null,
+    action: "sign_in_failed",
+    actor: { kind: "system", email: email || null, via: "web" },
+    detail: { reason, system: system ?? null, ip: h.get("cf-connecting-ip"), host: h.get("host") },
+  });
+}
 
 type LoginState = {
   error?: string;
@@ -61,7 +75,10 @@ export async function login(
     if (!code) return { error: "Enter the code from your authenticator app.", twoStep: prev.twoStep };
     const a = await askErp(env, system, { challenge, code });
     if (a.kind === "ok") who = { email: a.email, name: a.name, houzs: null };
-    else if (a.kind === "wrong") return { error: a.message || "That code is not right.", twoStep: prev.twoStep };
+    else if (a.kind === "wrong") {
+      await signInRefused(db, "", "wrong two-step code", system);
+      return { error: a.message || "That code is not right.", twoStep: prev.twoStep };
+    }
     else if (a.kind === "stopped") return { error: a.message };
     else return { error: `Cannot reach ${OTHER_ERPS[system].name} right now. Try again in a moment.`, twoStep: prev.twoStep };
   } else {
@@ -114,6 +131,7 @@ export async function login(
       if (a.kind === "unreachable") unreachable ??= k;
     }
     if (!who) {
+      await signInRefused(db, email, unreachable ? "wrong email or password, or an ERP unreachable" : "wrong email or password");
       return {
         error: unreachable
           ? `Wrong email or password, or ${OTHER_ERPS[unreachable].name} could not be reached. Try again in a moment.`
@@ -129,17 +147,22 @@ export async function login(
   // Connect's own decisions (lib/team-access.ts): access removed here, or a
   // role an admin picked here instead of the one the ERP maps to.
   if (await isAccessRemoved(db, email)) {
+    await signInRefused(db, email, "access removed");
     return { error: "Your access to Houzs Connect was removed. Ask an admin to restore it." };
   }
   const rows = await db
-    .select({ id: member.id, erpUserId: member.erpUserId, companyName: company.name })
+    .select({ id: member.id, erpUserId: member.erpUserId, companyName: company.name, companyId: member.companyId })
     .from(member)
     .innerJoin(company, eq(company.id, member.companyId))
     // Fresh (db/fresh.ts): access given or taken a moment ago must count now.
     .where(and(sql`lower(${member.email}) = ${email}`, eq(member.active, true), eq(company.active, true), bypassReadCache()))
     .orderBy(asc(company.createdAt));
   const m = pickLoginRow(rows, host);
-  if (!m) return { error: "Your account has no company access in Connect yet. Ask a Super Admin." };
+  if (!m) {
+    await signInRefused(db, email, "no company access");
+    return { error: "Your account has no company access in Connect yet. Ask a Super Admin." };
+  }
+  await actAs(db, { kind: "member", memberId: m.id, name: who.name, email, companyId: m.companyId, via: "web" });
 
   // A row synced from the Houzs ERP follows it. A manual grant keeps the role set on it.
   if (who.houzs && m.erpUserId != null) {
@@ -155,6 +178,14 @@ export async function login(
       })
       .where(eq(member.id, m.id));
   }
+
+  const h = await headers();
+  await recordAuditEvent(db, {
+    table: "auth",
+    recordId: m.id,
+    action: "sign_in",
+    detail: { company: m.companyName, ip: h.get("cf-connecting-ip"), host: h.get("host"), system: system || "houzs" },
+  });
 
   // Landed in a company with its own address (say, signed in on Houzs's with only
   // Hookka): move there, carrying the session over.
@@ -176,6 +207,8 @@ export async function login(
 }
 
 export async function logout() {
+  const me = await getCurrentMember();
+  if (me) await recordAuditEvent(getDb(), { table: "auth", recordId: me.id, action: "sign_out" });
   const jar = await cookies();
   jar.delete(SESSION_COOKIE);
   redirect("/login");

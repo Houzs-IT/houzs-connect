@@ -71,6 +71,8 @@ import { capsFor, type Viewer } from "./howto-types";
 import { runScreenTool, SCREEN_TOOLS } from "./howto-screen";
 import { hasShot, resolveShot, SHOW_ME_TOOL, showMeText, type ShotHit } from "./howto-shots";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { AUDIT_TRAIL_TOOL, runAuditTrail } from "./audit-trail";
+import { actAs, memberActor, readTrail } from "@/lib/audit-trail";
 import { AnswerCache, CACHED_TOOLS, parseAnswer, PROMPT_TOOL, QUICK_OUTPUT_SCHEMA, ROLE_PROMPTS, rolePromptText, STRUCTURED_TOOLS, withLinks } from "./round4c";
 
 export const SERVER_INFO = { name: "houzs-connect", title: "Houzs Connect", version: "1.0.0" };
@@ -106,6 +108,7 @@ ANSWER FAST — use a quick answer first; it is one call and already summarised:
 - A list as an Excel file: export_excel {list, filters?, fields?} returns the .xlsx file itself in the reply.
 - A customer, phone or order number: search {query}, then fetch {id} for the conversation or contact.
 - When a person asks for a record by its number or name ("send me SO-1234", "the chat with 0123456789", "Wong's payment slip"): call get_document {number}. It returns the record and a LIST of its files (photos, voice notes, videos, documents, payment slips) with fileIds; call get_file {id} for the file the person wants (a picture comes back as an image, anything else as the file itself).
+- Who changed a record, when, and what it was before and after (assignment, replies, status, payments confirmed, contact edits): audit_trail {number, from?, to?} with the same number or name get_document takes.
 - FILES: every tool that gives a file returns the file itself in the reply, never a download link. A file over 10 MB comes in parts: call the same tool again with part=2..N as the reply's next says (a PDF in parts of whole pages, anything else in byte parts to join in order). Over 100 MB a file is not sent; say its name and size.
 Only when no quick answer fits: connect_get with a path from list_endpoints (e.g. /conversations?status=OPEN, /messages?from=YYYY-MM-DD&to=YYYY-MM-DD for the actual chat messages, /conversations/{id}?before=<oldest at> for older messages of one chat, /payments?status=PENDING). Pass q / status / days / limit to keep replies small; all_pages: true reads a whole list in one call.
 A field missing from a reply means it is empty. Times are UTC ISO unless a reply says Malaysia time.
@@ -324,6 +327,7 @@ export const TOOLS: ToolDef[] = [
     inputSchema: { type: "object", properties: { id: { type: "string", description: "A fileId from get_document" }, part: PART_SCHEMA }, required: ["id"], additionalProperties: false },
     annotations: RO,
   },
+  { ...AUDIT_TRAIL_TOOL } as ToolDef,
   // Round 5: process help — no Connect data, every person (canDo follows their own access).
   ...HOWTO_TOOLS.map((t) => ({ ...t }) as ToolDef),
   ...SCREEN_TOOLS.map((t) => ({ ...t }) as ToolDef),
@@ -488,6 +492,7 @@ export async function mcpIdentity(db: DB, token: string): Promise<Identity | nul
   // Connector admins always may; everyone else needs an approval (store.hasMcpAccess's rule).
   if (!isMcpAdminRole(me.role) && !t.approved) return null;
   const modules = resolveModules(me.role, t.moduleChoices);
+  await actAs(db, memberActor(me, "ai_connector"));
   return { tokenId: t.tokenId, clientId: t.clientId, me, modules, memo: new Map() };
 }
 
@@ -1017,6 +1022,13 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
       const deps = documentDeps(db, id, origin);
       const o = name === "get_document" ? await runGetDocument(deps, args.number, args.attachments !== false) : await runGetFile(deps, args.id, args.part);
       result = docResult(o);
+      status = o.status;
+      note = o.note;
+      target = o.target;
+    } else if (name === "audit_trail") {
+      const deps = { ...documentDeps(db, id, origin), trail: (scope: Parameters<typeof readTrail>[1]["scope"], from: Date | null, to: Date | null, limit: number) => readTrail(db, { scope, companyId: id.me.companyId, from, to, limit }) };
+      const o = await runAuditTrail(deps, args);
+      result = text(o.text, o.isError);
       status = o.status;
       note = o.note;
       target = o.target;

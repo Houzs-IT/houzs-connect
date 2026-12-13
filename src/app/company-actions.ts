@@ -4,6 +4,7 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
+import { recordAuditEvent } from "@/lib/audit-trail";
 import { member } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { companyChoices, isSuperAdmin } from "@/lib/companies";
@@ -67,6 +68,7 @@ export async function switchCompany(formData: FormData): Promise<{ go: string } 
     .returning({ id: member.id, active: member.active });
 
   if (!row?.active) redirect("/inbox");
+  await recordAuditEvent(db, { table: "auth", recordId: row.id, action: "switch_company", companyId: choice.id, detail: { from: me.companyId, to: choice.id, company: choice.name } });
 
   // Each company has its own address (CONNECT-0003): move there, carrying the
   // session over, and leave this address signed in where it was.

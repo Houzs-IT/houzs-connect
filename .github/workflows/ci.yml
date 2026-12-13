@@ -99,6 +99,14 @@ jobs:
       - name: Campaign send lease smoke test (real Postgres)
         run: node scripts/smoke-campaign-lease.mjs
 
+      # Audit trail (owner 2026-12-13): an update records the person and the
+      # fields before / after, a delete the row before, status / approval /
+      # reply / sign-in rows, secrets masked at write time, the trail append-only,
+      # a broken trail never breaks the action, and audit_trail answers only for
+      # a record the person can open.
+      - name: Audit trail smoke test (real Postgres)
+        run: node scripts/smoke-audit-trail.mjs
+
       # Audit 2026-11-28: inbox writes need the rail's visibility + the Roles
       # page's "Reply to customers" / "Assign chats"; templates need Settings;
       # contact delete needs Manage settings; pages are module-gated by URL.
