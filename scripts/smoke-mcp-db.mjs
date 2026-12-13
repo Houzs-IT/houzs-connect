@@ -16,6 +16,9 @@ import { register as registerEsm } from "tsx/esm/api";
 
 registerCjs();
 registerEsm();
+// Next's request stores need the global AsyncLocalStorage the Next / Workers runtimes
+// provide; set before any Next module loads (the write actions run the app's own code).
+globalThis.AsyncLocalStorage ??= (await import("node:async_hooks")).AsyncLocalStorage;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 let n = 0;
@@ -371,94 +374,147 @@ assert(!x.body.result.tools.some((tl) => tl.name === "service_performance") && x
 t = await call(tok.access_token, "service_performance");
 assert(t.isError && t.content[0].text.startsWith("Not available to your role"), "and refuses it if called anyway");
 
-// ── Round 4b write actions, end to end as Agent A (owner 2026-11-26) ──
+// ── Write actions over the catalog, end to end as Agent A (owner 2026-12-13) ──
+// The REAL path: tools/call → propose_change / a named tool → confirm_action →
+// write-registry.ts → the app's own server action (src/app/actions.ts …), run as
+// the person. Next's revalidatePath needs the request's work store, which a
+// route handler always has in production; here every call runs inside one.
 // A separate chat (v5, Delivery — Agent A sees it) so the later chat_review /
-// mood-scan figures are untouched; it is removed again at the end.
+// mood-scan figures are untouched; it is removed again at the end. ZZTEST data only.
 const actions = await import("../src/lib/mcp/actions.ts");
-await sql.unsafe(`insert into connect.contact (id, company_id, name, phone, attributes) values ('${id("c5")}', '${id("co")}', 'Chan Write', '60155555555', '{"remarks":"Existing remark"}')`);
+const { workAsyncStorage } = await import("next/dist/server/app-render/work-async-storage.external.js");
+const inRequest = (fn) => workAsyncStorage.run({ route: "/api/mcp", incrementalCache: {}, isStaticGeneration: false, forceStatic: false, pendingRevalidates: {}, pendingRevalidateWrites: [] }, fn);
+const wcall = (token, name, args = {}) => inRequest(() => call(token, name, args));
+await sql.unsafe(`insert into connect.contact (id, company_id, name, phone, attributes) values ('${id("c5")}', '${id("co")}', 'ZZTEST Chan', '60155555555', '{"remarks":"Existing remark"}'), ('${id("c6")}', '${id("co")}', 'ZZTEST Delete Me', '60166666666', '{}')`);
 await sql.unsafe(`insert into connect.conversation (id, channel_id, contact_id, assigned_department_id, last_message_at) values ('${id("v5")}', '${id("ch")}', '${id("c5")}', '${id("d1")}', now())`);
+// Another company with a chat of its own.
+await sql.unsafe(`insert into connect.company (id, name, slug) values ('${id("co2")}', 'ZZTEST Other ${tag}', '${id("co2")}')`);
+await sql.unsafe(`insert into connect.channel (id, company_id, display_name, phone) values ('${id("ch2")}', '${id("co2")}', 'Other', '+60200${Date.now() % 1000000}')`);
+await sql.unsafe(`insert into connect.contact (id, company_id, name, phone) values ('${id("cx")}', '${id("co2")}', 'ZZTEST Other Co', '60177777777')`);
+await sql.unsafe(`insert into connect.conversation (id, channel_id, contact_id, last_message_at) values ('${id("vx")}', '${id("ch2")}', '${id("cx")}', now())`);
 const outCount = async (cv) => (await sql.unsafe(`select count(*)::int as n from connect.message where conversation_id = '${cv}' and direction = 'OUT'`))[0].n;
 const pendingCount = async () => (await sql.unsafe(`select count(*)::int as n from connect.mcp_pending_actions where member_id = '${id("a")}'`))[0].n;
 const listNames = async (token) => (await rpc(token, { jsonrpc: "2.0", id: 2, method: "tools/list" })).body.result.tools.map((tl) => tl.name);
+const conv = async (cv) => (await sql.unsafe(`select status, assigned_agent_id from connect.conversation where id = '${cv}'`))[0];
+const auditRow = async (cid) => (await sql.unsafe(`select actor_member_id, via, action, before, after, detail from connect.audit_trail where table_name = 'mcp_action' and record_id = '${cid}'`))[0];
 
 // Off by default: nothing listed, a direct call refused, nothing stored.
-assert(!(await listNames(tok.access_token)).some((nm) => nm.startsWith("propose_") || nm === "confirm_action"), "actions off by default → no write tool listed");
-t = await call(tok.access_token, "propose_chat_reply", { conversationId: id("v5"), text: "Hello" });
+assert(!(await listNames(tok.access_token)).some((nm) => nm.startsWith("propose_") || nm === "confirm_action" || nm === "list_write_actions"), "actions off by default → no write tool listed");
+t = await wcall(tok.access_token, "propose_change", { action_id: "set_conversation_status", target: id("v5"), changes: { status: "CLOSED" } });
 assert(t.isError && t.content[0].text.startsWith("AI actions are switched off"), `switched off → refused (${t.content[0].text})`);
 assert((await pendingCount()) === 0, "a refused proposal stores nothing");
 
-// Main switch + the reply switch only.
+// The main switch + the inbox module only.
 await actions.setSwitch(appDb, "actions", true, owner.id);
-await actions.setSwitch(appDb, "chat_reply", true, owner.id);
+await actions.setSwitch(appDb, "mcp.write.inbox", true, owner.id);
 let wl = await listNames(tok.access_token);
-assert(wl.includes("propose_chat_reply") && wl.includes("confirm_action") && !wl.includes("propose_conversation_assign") && !wl.includes("propose_contact_note"), `only switched-on actions are listed (${wl.filter((x) => x.startsWith("propose") || x.endsWith("_action")).join()})`);
-t = await call(tok.access_token, "propose_conversation_assign", { conversationId: id("v5"), status: "resolved" });
-assert(t.isError && t.content[0].text.includes("switched off"), "a switched-off action called directly is refused");
+assert(wl.includes("propose_chat_reply") && wl.includes("propose_close_conversation") && wl.includes("confirm_action") && wl.includes("list_write_actions") && !wl.includes("propose_update_contact"), `only switched-on modules' tools are listed`);
+t = await wcall(tok.access_token, "list_write_actions", {});
+const offered = J(t).actions.map((a) => a.action_id);
+assert(offered.includes("send_message") && offered.includes("set_conversation_status") && !offered.includes("delete_contact") && !offered.includes("new_api_key"), "list_write_actions: the switched-on module only, never an excluded action");
+t = await wcall(tok.access_token, "propose_change", { action_id: "set_contact_starred", target: id("c5"), changes: { starred: true } });
+assert(t.isError && t.content[0].text.includes('"AI actions: Contacts"'), `a switched-off module → refused, naming its switch (${t.content[0].text})`);
 
 // Connect's own rules: the 24-hour window, and only chats this person can see.
-t = await call(tok.access_token, "propose_chat_reply", { conversationId: id("v5"), text: "Hello" });
+t = await wcall(tok.access_token, "propose_chat_reply", { conversationId: id("v5"), text: "Hello" });
 assert(t.isError && t.content[0].text.includes("24-hour reply window"), `window closed → refused (${t.content[0].text})`);
 await sql.unsafe(`update connect.conversation set window_expires_at = now() + interval '3 hours' where id in ('${id("v5")}', '${id("v2")}')`);
-t = await call(tok.access_token, "propose_chat_reply", { conversationId: id("v2"), text: "Not my chat" });
+t = await wcall(tok.access_token, "propose_chat_reply", { conversationId: id("v2"), text: "Not my chat" });
 assert(t.isError && t.content[0].text.includes("not one this person can see"), `another department's chat → Connect's own refusal (${t.content[0].text})`);
-assert((await pendingCount()) === 0 && (await outCount(id("v2"))) === 0, "nothing proposed, nothing sent on v2");
+t = await wcall(tok.access_token, "propose_change", { action_id: "set_conversation_status", target: id("vx"), changes: { status: "CLOSED" } });
+assert(t.isError, `another company's chat → refused (${t.content[0].text})`);
+assert((await pendingCount()) === 0 && (await outCount(id("v2"))) === 0 && (await conv(id("vx"))).status === "OPEN", "nothing proposed, nothing sent or changed");
 
-// Propose writes nothing; confirm writes once.
+// Propose writes nothing; confirm runs the inbox's own sendMessage ONCE, as Agent A.
 const beforeOut = await outCount(id("v5"));
-t = await call(tok.access_token, "propose_chat_reply", { conversationId: id("v5"), text: "Your sofa arrives on Monday." });
+t = await wcall(tok.access_token, "propose_chat_reply", { conversationId: id("v5"), text: "ZZTEST your sofa arrives on Monday." });
 const prop = J(t);
-assert(!t.isError && /^mcpx_/.test(prop.confirmationId) && prop.summary.includes("Your sofa arrives on Monday.") && prop.summary.includes("Chan Write"), `proposal: exact text + the conversation (${t.content[0].text.slice(0, 300)})`);
+assert(!t.isError && /^mcpx_/.test(prop.confirmationId) && prop.summary.includes("ZZTEST your sofa arrives on Monday.") && prop.summary.includes("ZZTEST CHAN") && prop.tier === "normal", `proposal: exact text + the customer (${t.content[0].text.slice(0, 300)})`);
 assert((await outCount(id("v5"))) === beforeOut && (await pendingCount()) === 1, "a proposal writes nothing to Connect");
 const ownerTry = await (await oauth.handleToken(appDb, tokenReq({ grant_type: "authorization_code", client_id: client.client_id, code: new URL((await codeFor(owner)).res.headers.get("location")).searchParams.get("code"), code_verifier: verifier }))).json();
-t = await call(ownerTry.access_token, "confirm_action", { confirmationId: prop.confirmationId });
+t = await wcall(ownerTry.access_token, "confirm_action", { confirmationId: prop.confirmationId });
 assert(t.isError && t.content[0].text.includes("not yours") && (await outCount(id("v5"))) === beforeOut, "another person cannot confirm it");
-t = await call(tok.access_token, "confirm_action", { confirmationId: prop.confirmationId });
-assert(!t.isError && t.content[0].text.startsWith("Reply sent"), `confirm sends (${t.content[0].text})`);
+t = await wcall(tok.access_token, "confirm_action", { confirmationId: prop.confirmationId });
+assert(!t.isError && J(t).done === true, `confirm runs it (${t.content[0].text.slice(0, 300)})`);
 const sent = await sql.unsafe(`select body, sent_by_member_id, is_bot from connect.message where conversation_id = '${id("v5")}' and direction = 'OUT'`);
-assert(sent.length === beforeOut + 1 && sent[0].body === "Your sofa arrives on Monday." && sent[0].sent_by_member_id === id("a") && sent[0].is_bot === false, "exactly one message, as Agent A, through the inbox's own send");
-t = await call(tok.access_token, "confirm_action", { confirmationId: prop.confirmationId });
+assert(sent.length === beforeOut + 1 && sent[0].body === "ZZTEST your sofa arrives on Monday." && sent[0].sent_by_member_id === id("a") && sent[0].is_bot === false, "exactly one message, as Agent A, through the inbox's own send");
+t = await wcall(tok.access_token, "confirm_action", { confirmationId: prop.confirmationId });
 assert(t.isError && (await outCount(id("v5"))) === beforeOut + 1, "a confirmation is single use");
-const act = await sql.unsafe(`select action, actor_member_id, detail from connect.activity_log where entity_id = '${id("v5")}' order by created_at desc limit 1`);
-assert(act[0]?.action === "replied" && act[0].actor_member_id === id("a") && JSON.stringify(act[0].detail).includes("AI Connector"), "the reply is in Connect's activity log");
+let ar = await auditRow(prop.confirmationId);
+assert(ar && ar.via === "ai_connector" && ar.actor_member_id === id("a") && ar.action === "send_message" && ar.before && ar.after && ar.detail.confirmationId === prop.confirmationId && ar.detail.action_id === "send_message", `audit row: who, via, before / after, confirmationId, action_id (${JSON.stringify(ar)})`);
 const logged = await sql.unsafe(`select tool, target, status from connect.mcp_calls where member_id = '${id("a")}' and tool in ('propose_chat_reply', 'confirm_action') order by created_at`);
 assert(logged.some((lg) => lg.tool === "confirm_action" && lg.status === 200) && logged.every((lg) => !String(lg.target).includes("sofa")), "propose / confirm logged in mcp_calls, never with the message text");
 
-// Switched off between proposal and confirm → refused, nothing sent, the confirmation not used up.
-t = await call(tok.access_token, "propose_chat_reply", { conversationId: id("v5"), text: "Second message" });
-const prop2 = J(t);
-await actions.setSwitch(appDb, "chat_reply", false, owner.id);
-t = await call(tok.access_token, "confirm_action", { confirmationId: prop2.confirmationId });
-assert(t.isError && t.content[0].text.includes("switched off") && (await outCount(id("v5"))) === beforeOut + 1, "switched off → confirm refused, nothing sent");
-t = await call(tok.access_token, "cancel_action", { confirmationId: prop2.confirmationId });
-assert(!t.isError && t.content[0].text.startsWith("Cancelled"), "cancel_action");
+// A status change: the action's own row change is audited via ai_connector, before → after.
+t = await wcall(tok.access_token, "propose_close_conversation", { conversationId: id("v5") });
+const close = J(t);
+assert(!t.isError && close.summary.includes('"OPEN" → "CLOSED"'), `close: before → after (${close.summary})`);
+t = await wcall(tok.access_token, "confirm_action", { confirmationId: close.confirmationId });
+assert(!t.isError && (await conv(id("v5"))).status === "CLOSED", `closed through setConversationStatus (${t.content[0].text.slice(0, 200)})`);
+const rowAudit = await sql.unsafe(`select via, actor_member_id, before->>'status' as b, after->>'status' as a from connect.audit_trail where table_name = 'conversation' and record_id = '${id("v5")}' and 'status' = any(changed) order by id desc limit 1`);
+assert(rowAudit[0]?.via === "ai_connector" && rowAudit[0].actor_member_id === id("a") && rowAudit[0].b === "OPEN" && rowAudit[0].a === "CLOSED", `the row change is in the trail via ai_connector (${JSON.stringify(rowAudit[0])})`);
+ar = await auditRow(close.confirmationId);
+assert(ar.before.status === "OPEN" && ar.after.status === "CLOSED", "and the action's audit row has before / after");
 
-// Assign / resolve and a contact note, through the inbox's own cores.
-await actions.setSwitch(appDb, "conversation_assign", true, owner.id);
-await actions.setSwitch(appDb, "contact_note", true, owner.id);
-// Audit 2026-11-28: the Roles page's "Assign chats" is enforced. AGENT has it by default
-// (owner 2026-11-28); a company that unticks it on Settings → Roles takes it away.
+// Stale: changed by someone else after the proposal → refused, nothing run.
+t = await wcall(tok.access_token, "propose_reopen_conversation", { conversationId: id("v5") });
+const reopen = J(t);
+await sql.unsafe(`update connect.conversation set assigned_agent_id = '${id("b")}' where id = '${id("v5")}'`);
+t = await wcall(tok.access_token, "confirm_action", { confirmationId: reopen.confirmationId });
+assert(t.isError && t.content[0].text.includes("changed since the proposal") && (await conv(id("v5"))).status === "CLOSED", `stale before → refused (${t.content[0].text.slice(0, 200)})`);
+await sql.unsafe(`update connect.conversation set assigned_agent_id = null where id = '${id("v5")}'`);
+
+// No permission: the Roles page's "Assign chats" unticked → the action's OWN check refuses it at confirm.
+t = await wcall(tok.access_token, "propose_conversation_assign", { conversationId: id("v5"), assign_to: "Agent B" });
+const asg = J(t);
+assert(!t.isError && asg.summary.includes("Agent B"), `assign proposal (${t.content[0].text.slice(0, 200)})`);
 await sql.unsafe(`insert into connect.role_permission (company_id, role, capability, allowed) values ('${id("co")}', 'AGENT', 'assign', false)`);
-t = await call(tok.access_token, "propose_conversation_assign", { conversationId: id("v5"), assign_to: "Agent B", status: "resolved" });
-assert(t.isError && t.content[0].text.includes("Assign chats"), `an AGENT whose company unticked "Assign chats" cannot propose an assignment (${t.content[0].text.slice(0, 200)})`);
+t = await wcall(tok.access_token, "confirm_action", { confirmationId: asg.confirmationId });
+assert(t.isError && t.content[0].text.includes("refused") && (await conv(id("v5"))).assigned_agent_id === null, `the action's own permission check refuses it (${t.content[0].text.slice(0, 200)})`);
 await sql.unsafe(`delete from connect.role_permission where company_id = '${id("co")}'`);
-t = await call(tok.access_token, "propose_conversation_assign", { conversationId: id("v5"), assign_to: "Agent B", status: "resolved" });
-assert(!t.isError && J(t).summary.includes("→ Agent B"), `assign proposal once the Roles page allows it (${t.content[0].text.slice(0, 200)})`);
-let cv5 = (await sql.unsafe(`select status, assigned_agent_id from connect.conversation where id = '${id("v5")}'`))[0];
-assert(cv5.status === "OPEN" && cv5.assigned_agent_id === null, "the proposal changed nothing");
-t = await call(tok.access_token, "confirm_action", { confirmationId: J(await call(tok.access_token, "propose_conversation_assign", { conversationId: id("v5"), assign_to: "Agent B", status: "resolved" })).confirmationId });
-cv5 = (await sql.unsafe(`select status, assigned_agent_id from connect.conversation where id = '${id("v5")}'`))[0];
-assert(!t.isError && cv5.status === "CLOSED" && cv5.assigned_agent_id === id("b"), `assigned + resolved (${t.content[0].text})`);
-t = await call(tok.access_token, "propose_contact_note", { conversationId: id("v5"), note: "Prefers weekday mornings" });
-t = await call(tok.access_token, "confirm_action", { confirmationId: J(t).confirmationId });
-const rem = (await sql.unsafe(`select attributes from connect.contact where id = '${id("c5")}'`))[0].attributes;
-assert(!t.isError && rem.remarks.startsWith("Existing remark\n[") && rem.remarks.endsWith("via AI Connector] Prefers weekday mornings"), `remarks appended (${JSON.stringify(rem)})`);
+t = await wcall(tok.access_token, "confirm_action", { confirmationId: J(await wcall(tok.access_token, "propose_conversation_assign", { conversationId: id("v5"), assign_to: "Agent B" })).confirmationId });
+assert(!t.isError && (await conv(id("v5"))).assigned_agent_id === id("b"), `allowed again → assigned (${t.content[0].text.slice(0, 200)})`);
 
-// Back to the default (all off) and remove the extra chat.
-await sql.unsafe(`delete from connect.role_permission where company_id = '${id("co")}'`);
-for (const k of ["actions", "chat_reply", "conversation_assign", "contact_note"]) await actions.setSwitch(appDb, k, false, owner.id);
-await sql.unsafe(`delete from connect.message where conversation_id = '${id("v5")}'`);
-await sql.unsafe(`delete from connect.conversation where id = '${id("v5")}'`);
-await sql.unsafe(`delete from connect.contact where id = '${id("c5")}'`);
+// Remarks through the Contacts action (contacts module on).
+await actions.setSwitch(appDb, "mcp.write.contacts", true, owner.id);
+t = await wcall(tok.access_token, "propose_contact_note", { contact: id("c5"), note: "ZZTEST prefers weekday mornings" });
+t = await wcall(tok.access_token, "confirm_action", { confirmationId: J(t).confirmationId });
+const rem = (await sql.unsafe(`select attributes from connect.contact where id = '${id("c5")}'`))[0].attributes;
+assert(!t.isError && rem.remarks.startsWith("Existing remark\n[") && rem.remarks.endsWith("via AI Connector] ZZTEST prefers weekday mornings"), `remarks appended (${JSON.stringify(rem)} ${t.content[0].text.slice(0, 200)})`);
+
+// High tier, as the Super Admin: two confirmations; the first writes nothing, a wrong phrase is refused.
+t = await wcall(ownerTry.access_token, "propose_change", { action_id: "delete_contact", target: id("c6") });
+assert(t.isError && t.content[0].text.includes('"High-risk actions"'), `high switch off → refused (${t.content[0].text})`);
+await actions.setSwitch(appDb, "mcp.write.high", true, owner.id);
+t = await wcall(ownerTry.access_token, "propose_change", { action_id: "delete_contact", target: id("c6") });
+const del = J(t);
+assert(!t.isError && del.tier === "high" && del.summary.includes(`DELETE CONTACT ${id("c6")}`), `high proposal (${t.content[0].text.slice(0, 300)})`);
+const contactCount = async () => (await sql.unsafe(`select count(*)::int as n from connect.contact where id = '${id("c6")}'`))[0].n;
+t = await wcall(ownerTry.access_token, "confirm_action", { confirmationId: del.confirmationId });
+assert(!t.isError && J(t).needsSecondConfirmation === true && (await contactCount()) === 1, "first confirm: nothing deleted, the phrase returned");
+t = await wcall(ownerTry.access_token, "confirm_action", { confirmationId: del.confirmationId, second_confirmation: "DELETE CONTACT somebody-else" });
+assert(t.isError && (await contactCount()) === 1, "a wrong phrase → refused");
+t = await wcall(ownerTry.access_token, "confirm_action", { confirmationId: del.confirmationId, second_confirmation: `DELETE CONTACT ${id("c6")}` });
+assert(!t.isError && (await contactCount()) === 0, `the right phrase deletes it (${t.content[0].text.slice(0, 200)})`);
+ar = await auditRow(del.confirmationId);
+assert(ar.via === "ai_connector" && ar.actor_member_id === owner.id && ar.after.deleted === true && ar.detail.tier === "high", "the delete is audited");
+
+// Daily limit: 30 confirmed normal actions in 24 h → refused.
+await sql.unsafe(`insert into connect.mcp_pending_actions (id, token_id, member_id, email, kind, payload, summary, expires_at, used_at)
+  select 'mcpx_zztestlimit' || lpad(g::text, 8, '0') || 'xxxxxxx', 'zztest', '${id("a")}', '${agentA.email.toLowerCase()}', 'set_conversation_status', null, 'ZZTEST', now(), now() from generate_series(1, 30) g`);
+t = await wcall(tok.access_token, "propose_reopen_conversation", { conversationId: id("v5") });
+t = await wcall(tok.access_token, "confirm_action", { confirmationId: J(t).confirmationId });
+assert(t.isError && t.content[0].text.includes("limit of 30") && (await conv(id("v5"))).status === "CLOSED", `daily limit → refused (${t.content[0].text})`);
+await sql.unsafe(`delete from connect.mcp_pending_actions where id like 'mcpx_zztestlimit%'`);
+
+// Back to the default (all off) and remove the extra rows.
+for (const k of actions.SWITCH_KEYS) await actions.setSwitch(appDb, k, false, owner.id);
+await sql.unsafe(`delete from connect.message where conversation_id in ('${id("v5")}', '${id("vx")}')`);
+await sql.unsafe(`delete from connect.note where conversation_id = '${id("v5")}'`).catch(() => {});
+await sql.unsafe(`delete from connect.conversation where id in ('${id("v5")}', '${id("vx")}')`);
+await sql.unsafe(`delete from connect.contact where id in ('${id("c5")}', '${id("cx")}')`);
+await sql.unsafe(`delete from connect.channel where id = '${id("ch2")}'`);
+await sql.unsafe(`delete from connect.company where id = '${id("co2")}'`);
 await sql.unsafe(`update connect.conversation set window_expires_at = null where id = '${id("v2")}'`);
 
 // Round 4c P4: a heavy summary is reused for 60 s per person (logged as cached); callNow skips the cache reset.

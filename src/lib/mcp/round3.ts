@@ -399,8 +399,6 @@ export function buildDailyBrief(
 
 // ── export_excel ────────────────────────────────────────────────────────────
 
-export const EXPORT_ROW_CAP = 5000;
-
 export type ExportColumn = { key: string; header: string; kind?: "text" | "number" | "money" | "date"; get?: (r: Obj) => unknown };
 
 /**

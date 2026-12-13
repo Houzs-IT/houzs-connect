@@ -49,7 +49,6 @@ import {
   DAILY_BRIEF_PROMPT,
   DAILY_BRIEF_TEXT,
   EXPORT_LISTS,
-  EXPORT_ROW_CAP,
   exportFileName,
   exportRows,
   MOOD_SCAN_REFUSAL,
@@ -63,9 +62,12 @@ import {
 import { BAD_PART, base64, filePart, PART_SCHEMA, partArg } from "./file-parts";
 import { addConversationLinks, buildDataGaps, CHAT_SUMMARY_MESSAGES, chatContentRefusal, PERIOD_SCHEMA, summariseCustomerChat } from "./round4";
 import { buildXlsx, XLSX_TYPE } from "./xlsx";
-import { ACTION_TTL_MS, ACTIONS_PER_DAY, pgActionStore, readSwitches, WRITE_KINDS, WRITE_LABELS, type Switches, type WriteKind } from "./actions";
-import { cancelWrite, confirmWrite, KIND_MODULES, proposeWrite, type WriteDeps } from "./write-actions";
+import { ACTION_TTL_MS, CONFIRMATION_ID, DAILY_LIMITS, pgActionStore, readSwitches, switchRefusal, type Switches } from "./actions";
+import { confirmChange, listWriteActions, proposeChange, type CatalogDeps } from "./catalog-actions";
+import { catalogEntry, entryModules, WRITE_CATALOG, type WriteEntry } from "./write-catalog";
+import { planWrapper, WRAPPER_ACTION } from "./write-actions";
 import { connectExec } from "./write-exec";
+import { recordAuditEvent } from "@/lib/audit-trail";
 import { HOWTO_INSTRUCTIONS, HOWTO_PROMPT_TOOL, HOWTO_PROMPTS, HOWTO_TOOLS, howtoPromptText, isHowtoTool, runHowtoTool } from "./howto";
 import { capsFor, type Viewer } from "./howto-types";
 import { runScreenTool, SCREEN_TOOLS } from "./howto-screen";
@@ -115,7 +117,7 @@ A field missing from a reply means it is empty. Times are UTC ISO unless a reply
 If a call says "Not available to your role", tell the person they do not have access to that part of Houzs Connect.
 Message templates live in Settings, which the connector never reads.
 Each person may make ${RATE_LIMITS.perMinute} tool calls a minute and ${RATE_LIMITS.perDay} a day; over that a call says so — wait instead of retrying at once.
-ACTIONS (only the ones the admin switched on are listed): propose_chat_reply (a WhatsApp reply — it SENDS TO THE CUSTOMER), propose_conversation_assign (assign / reassign / resolve a chat), propose_contact_note (a line in a contact's Remarks, or a staff-only note on a chat). They do NOTHING yet — they return a summary and a confirmationId. Show the person that summary word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; if they say no or want changes, call cancel_action (and propose again). Never confirm on your own, never confirm something the person has not seen. A confirmation is single use and expires after ${ACTION_TTL_MS / 60_000} minutes; each person may confirm ${ACTIONS_PER_DAY} actions a day. Connect's own rules still apply: a typed reply only inside the 24-hour window (otherwise a template is sent from the inbox), only chats this person can see. Nothing else can be changed: no campaigns, broadcasts, deletes or contact imports.
+ACTIONS (only while the admin switched them on; list_write_actions shows what this person can do): named tools for the common ones — propose_chat_reply and propose_send_template (they SEND TO THE CUSTOMER), propose_conversation_assign, propose_unassign_conversation, propose_close_conversation, propose_reopen_conversation, propose_tag_conversation, propose_contact_note, propose_update_contact, propose_block_contact, propose_confirm_payment / propose_reject_payment / propose_record_payment (high risk), propose_resend_message — and propose_change {action_id, target, changes} for any other action in list_write_actions. They do NOTHING yet — they return a summary (before → after) and a confirmationId. Show the person that summary word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; if they say no or want changes, call cancel_action (and propose again). Never confirm on your own, never confirm something the person has not seen. A HIGH-RISK action (deletes, money, people and access, campaigns and mass sends) needs two confirmations: the first confirm_action does nothing and answers a phrase; the person must type it, and only a second confirm_action with second_confirmation equal to that phrase runs it. A confirmation is single use and expires after ${ACTION_TTL_MS / 60_000} minutes; each person may confirm ${DAILY_LIMITS.normal} actions and ${DAILY_LIMITS.high} high-risk actions in 24 hours. The action runs as the person, through Houzs Connect's own code, so its own permission, company and state checks still apply (a typed reply only inside the 24-hour window, only chats this person can see).
 ${HOWTO_INSTRUCTIONS}`;
 
 const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
@@ -123,11 +125,17 @@ const NO_ARGS = { type: "object", properties: {}, additionalProperties: false };
 /**
  * Tools tied to one module are only listed to a person who has it (`module`);
  * a composite tool needs at least one of `anyModule` (round 4c P1). Write
- * actions (`writeKind`) and confirm / cancel (`actionTool`) are listed only
+ * tools (`wrapper`: the catalog action a named tool proposes) and confirm / cancel (`actionTool`) are listed only
  * while the admin's switches allow them. These keys are stripped from tools/list.
  */
-export type ToolDef = { name: string; module?: Module; anyModule?: Module[]; supervisorOnly?: boolean; writeKind?: WriteKind; actionTool?: boolean } & Record<string, unknown>;
-const WRITE_ANN = (openWorld: boolean) => ({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: openWorld });
+export type ToolDef = { name: string; module?: Module; anyModule?: Module[]; supervisorOnly?: boolean; wrapper?: string; actionTool?: boolean } & Record<string, unknown>;
+/** A write tool's annotations: destructive for the high tier (and confirm_action), open-world when it reaches outside the company. */
+const WRITE_ANN = (openWorld: boolean, destructive = false) => ({ readOnlyHint: false, destructiveHint: destructive, idempotentHint: false, openWorldHint: openWorld });
+/** A named tool's annotations follow the catalog entry it proposes. */
+const WRAP_ANN = (actionId: string) => {
+  const e = catalogEntry(actionId);
+  return WRITE_ANN(!!e?.openWorld, e?.tier === "high");
+};
 const NEXT_STEP = "Nothing is done yet: it returns a summary and a confirmationId. Show the summary to the person word for word and ask them to confirm. Only call confirm_action after they explicitly say yes.";
 const CONVO_ARGS = {
   conversationId: { type: "string", description: "The conversation id (from waiting_now, search, customer_chat_summary or another answer)" },
@@ -271,7 +279,7 @@ export const TOOLS: ToolDef[] = [
     name: "export_excel",
     anyModule: ["inbox", "contacts", "payments", "logs", "campaigns"],
     title: "Export a list to Excel",
-    description: `Build an .xlsx of a list as this person sees it and return the file itself (no link; over 10 MB in parts, part=1..N), the row count and whether it was cut at ${EXPORT_ROW_CAP} rows. Lists: conversations (q, status, unread, assigned=me), contacts (q, segment, tag), payments (q, status), logs (q, status, direction, days), campaigns. Customer message text is never exported. "fields" picks columns (keys or headers).`,
+    description: `Build an .xlsx of a list as this person sees it and return the file itself (no link; over 10 MB in parts, part=1..N), the row count and whether it was cut at ${ALL_PAGES_MAX_ROWS} rows. Lists: conversations (q, status, unread, assigned=me), contacts (q, segment, tag), payments (q, status), logs (q, status, direction, days), campaigns. Customer message text is never exported. "fields" picks columns (keys or headers).`,
     inputSchema: {
       type: "object",
       properties: {
@@ -357,25 +365,68 @@ export const TOOLS: ToolDef[] = [
     },
     annotations: RO,
   },
-  // ── round 4b write actions (owner 2026-11-26), each behind its own admin switch ──
+  // ── write actions (round 4b; the whole catalog since 2026-12-13): behind the admin's switches ──
+  {
+    name: "list_write_actions",
+    actionTool: true,
+    title: "List the actions this person can propose",
+    description: "The Houzs Connect actions this person may propose now (the admin's switches, their modules and role), with what each takes, its tier (high-risk ones need two confirmations) and whether it sends outside the company. Use an action_id with propose_change.",
+    inputSchema: { type: "object", properties: { module: { type: "string", description: "Only this module (e.g. inbox, contacts, campaigns, payments, settings)" } }, additionalProperties: false },
+    annotations: RO,
+  },
+  {
+    name: "propose_change",
+    actionTool: true,
+    title: "Propose any Houzs Connect action (needs a yes)",
+    description: `Propose ONE action from list_write_actions: action_id, the target record (its id) and the changes. It checks the switches, the person's access and the record as they see it, and returns before → after per field, the tier and a confirmationId. ${"Nothing is done yet: it returns a summary and a confirmationId. Show the summary to the person word for word and ask them to confirm. Only call confirm_action after they explicitly say yes."}`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        action_id: { type: "string", description: "An action_id from list_write_actions" },
+        target: { type: "string", description: "The record's id (the action's target key), if not given inside changes" },
+        changes: { type: "object", description: "The action's fields, as list_write_actions shows them" },
+      },
+      required: ["action_id"],
+      additionalProperties: false,
+    },
+    annotations: WRITE_ANN(false),
+  },
   {
     name: "propose_chat_reply",
-    writeKind: "chat_reply",
+    wrapper: WRAPPER_ACTION.propose_chat_reply,
     title: "Propose a reply to a customer (SENDS TO THE CUSTOMER after a yes)",
-    description: `Draft a WhatsApp reply in a customer conversation this person can see. On confirm it is SENT TO THE CUSTOMER from Houzs Connect, as this person — the inbox's own send. Only inside the 24-hour reply window (outside it WhatsApp refuses typed text; a template is sent from the inbox instead). If a colleague replies first, it is not sent. ${NEXT_STEP}`,
+    description: `Draft a WhatsApp reply in a customer conversation this person can see. On confirm it is SENT TO THE CUSTOMER from Houzs Connect, as this person — the inbox's own send. Only inside the 24-hour reply window (outside it WhatsApp refuses typed text; use propose_send_template). If anyone replies first, it is not sent. ${NEXT_STEP}`,
     inputSchema: {
       type: "object",
       properties: { ...CONVO_ARGS, text: { type: "string", description: `The reply, plain text, at most 4096 characters` } },
       required: ["text"],
       additionalProperties: false,
     },
-    annotations: WRITE_ANN(true),
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_chat_reply),
+  },
+  {
+    name: "propose_send_template",
+    wrapper: WRAPPER_ACTION.propose_send_template,
+    title: "Propose sending an approved template (SENDS TO THE CUSTOMER after a yes)",
+    description: `Send an approved WhatsApp template in a conversation this person can see (works outside the 24-hour window). ${NEXT_STEP}`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...CONVO_ARGS,
+        template: { type: "string", description: "The approved template's name" },
+        language: { type: "string", description: "Its language code, default en" },
+        params: { type: "array", items: { type: "string" }, description: "The template's {{1}}, {{2}} … values in order" },
+      },
+      required: ["template"],
+      additionalProperties: false,
+    },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_send_template),
   },
   {
     name: "propose_conversation_assign",
-    writeKind: "conversation_assign",
-    title: "Propose assigning or resolving a conversation (needs a yes)",
-    description: `Assign or reassign a conversation this person can see (to a person of the company, "me" or "nobody", and/or a department), and/or change its status (open, pending, resolved) — the inbox's Assign and Resolve buttons. Nothing is sent to the customer. ${NEXT_STEP}`,
+    wrapper: WRAPPER_ACTION.propose_conversation_assign,
+    title: "Propose assigning a conversation, or changing its status (needs a yes)",
+    description: `Assign or reassign a conversation this person can see (to a person of the company, "me" or "nobody", and/or a department) — the inbox's Assign button — OR change its status (open, pending, resolved). One change per proposal. Nothing is sent to the customer. ${NEXT_STEP}`,
     inputSchema: {
       type: "object",
       properties: {
@@ -386,12 +437,44 @@ export const TOOLS: ToolDef[] = [
       },
       additionalProperties: false,
     },
-    annotations: WRITE_ANN(false),
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_conversation_assign),
+  },
+  {
+    name: "propose_unassign_conversation",
+    wrapper: WRAPPER_ACTION.propose_unassign_conversation,
+    title: "Propose putting a conversation back in the queue (needs a yes)",
+    description: `Unassign a conversation this person can see (the inbox's Unassign). ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { ...CONVO_ARGS }, additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_unassign_conversation),
+  },
+  {
+    name: "propose_close_conversation",
+    wrapper: WRAPPER_ACTION.propose_close_conversation,
+    title: "Propose resolving (closing) a conversation (needs a yes)",
+    description: `Resolve a conversation this person can see (the inbox's Resolve). ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { ...CONVO_ARGS }, additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_close_conversation),
+  },
+  {
+    name: "propose_reopen_conversation",
+    wrapper: WRAPPER_ACTION.propose_reopen_conversation,
+    title: "Propose reopening a conversation (needs a yes)",
+    description: `Reopen a resolved conversation this person can see. ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { ...CONVO_ARGS }, additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_reopen_conversation),
+  },
+  {
+    name: "propose_tag_conversation",
+    wrapper: WRAPPER_ACTION.propose_tag_conversation,
+    title: "Propose adding or removing a tag on a conversation (needs a yes)",
+    description: `Add (or with remove=true take off) one of the company's tags on a conversation this person can see. ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { ...CONVO_ARGS, tag: { type: "string", description: "The tag's name" }, remove: { type: "boolean" } }, required: ["tag"], additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_tag_conversation),
   },
   {
     name: "propose_contact_note",
-    writeKind: "contact_note",
-    title: "Propose a note on a contact (needs a yes)",
+    wrapper: WRAPPER_ACTION.propose_contact_note,
+    title: "Propose a note on a contact or a chat (needs a yes)",
     description: `Add a dated line to a contact's Remarks (as="remarks", the default) or a staff-only internal note on a chat (as="internal_note"). Never sent to the customer. Give a conversationId (a chat this person can see), or for Remarks a contact (name, phone or id) from the Contacts page. ${NEXT_STEP}`,
     inputSchema: {
       type: "object",
@@ -404,15 +487,84 @@ export const TOOLS: ToolDef[] = [
       required: ["note"],
       additionalProperties: false,
     },
-    annotations: WRITE_ANN(false),
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_contact_note),
+  },
+  {
+    name: "propose_update_contact",
+    wrapper: WRAPPER_ACTION.propose_update_contact,
+    title: "Propose changing a contact's name or email (needs a yes)",
+    description: `Change a contact's name and/or email (the Contacts page's edit). ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { contact: { type: "string", description: "The contact's name, phone or id" }, name: { type: "string" }, email: { type: "string" } }, required: ["contact"], additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_update_contact),
+  },
+  {
+    name: "propose_block_contact",
+    wrapper: WRAPPER_ACTION.propose_block_contact,
+    title: "Propose blocking or unblocking a contact (needs a yes)",
+    description: `Block a contact (blocked=true, the default) or unblock them (blocked=false). ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { contact: { type: "string", description: "The contact's name, phone or id" }, blocked: { type: "boolean" } }, required: ["contact"], additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_block_contact),
+  },
+  {
+    name: "propose_confirm_payment",
+    wrapper: WRAPPER_ACTION.propose_confirm_payment,
+    title: "Propose confirming a payment (HIGH RISK: updates the ERP Sales Order; two confirmations)",
+    description: `Mark a payment VERIFIED — Payments' own Confirm, which records it on the ERP Sales Order. High risk: confirm_action twice (the second time with the phrase it gives). ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { payment: { type: "string", description: "The payment's id, reference, order number or customer" } }, required: ["payment"], additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_confirm_payment),
+  },
+  {
+    name: "propose_reject_payment",
+    wrapper: WRAPPER_ACTION.propose_reject_payment,
+    title: "Propose rejecting a payment (HIGH RISK; two confirmations)",
+    description: `Mark a payment REJECTED (Payments' own Reject). ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { payment: { type: "string", description: "The payment's id, reference, order number or customer" } }, required: ["payment"], additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_reject_payment),
+  },
+  {
+    name: "propose_record_payment",
+    wrapper: WRAPPER_ACTION.propose_record_payment,
+    title: "Propose recording a payment (HIGH RISK; two confirmations)",
+    description: `Record a payment a customer made (Payments' Record payment). ${NEXT_STEP}`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        contact: { type: "string", description: "The customer: name, phone or id" },
+        amount: { type: "string" },
+        method: { type: "string" },
+        reference: { type: "string" },
+        order: { type: "string", description: "The Sales Order number" },
+        confirmed: { type: "boolean", description: "Record it as already confirmed" },
+      },
+      required: ["contact", "amount"],
+      additionalProperties: false,
+    },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_record_payment),
+  },
+  {
+    name: "propose_resend_message",
+    wrapper: WRAPPER_ACTION.propose_resend_message,
+    title: "Propose resending a failed message (SENDS TO THE CUSTOMER after a yes)",
+    description: `Resend one failed outbound message (System Logs' Resend). ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { messageId: { type: "string" } }, required: ["messageId"], additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_resend_message),
   },
   {
     name: "confirm_action",
     actionTool: true,
     title: "Confirm a proposed action (only after the person said yes)",
-    description: "Carry out ONE proposed action (propose_chat_reply / propose_conversation_assign / propose_contact_note) after the person explicitly said yes to its summary. Single use; expires 10 minutes after the proposal.",
-    inputSchema: { type: "object", properties: { confirmationId: { type: "string", description: "The confirmationId from the propose_… tool" } }, required: ["confirmationId"], additionalProperties: false },
-    annotations: WRITE_ANN(true),
+    description:
+      "Carry out ONE proposed action after the person explicitly said yes to its summary. Single use; expires 10 minutes after the proposal. A high-risk action needs two calls: the first does nothing and answers a phrase; ask the person to type it, then call again with second_confirmation set to exactly what they typed.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        confirmationId: { type: "string", description: "The confirmationId from propose_change (or a propose_… tool)" },
+        second_confirmation: { type: "string", description: "High-risk actions only, on the second call: the phrase the first call gave, as the person typed it" },
+      },
+      required: ["confirmationId"],
+      additionalProperties: false,
+    },
+    annotations: WRITE_ANN(true, true),
   },
   {
     name: "cancel_action",
@@ -429,13 +581,19 @@ const answerCache = new AnswerCache<ToolResult>();
 /** For scripts: forget every cached answer. */
 export const clearAnswerCache = () => answerCache.clear();
 
+/** Is this catalog entry switched on, and in one of the person's modules? (The role rules are the action's own.) */
+const entryOpen = (e: WriteEntry, modules: Module[], sw: Switches) => !switchRefusal(sw, e) && (entryModules(e).length === 0 || entryModules(e).some((m) => modules.includes(m)));
+
 /** Round 4c P1: may this person use this tool now? The same answer tools/list gives. */
 export function toolAllowed(t: ToolDef, modules: Module[], role: string | null | undefined, sw: Switches | null): boolean {
   if (t.module && !modules.includes(t.module)) return false;
   if (t.anyModule && !t.anyModule.some((m) => modules.includes(m))) return false;
   if (t.supervisorOnly && !moodScanAllowed(role)) return false;
-  if (t.writeKind) return !!sw && sw.main && sw[t.writeKind] && KIND_MODULES[t.writeKind].some((m) => modules.includes(m));
-  if (t.actionTool) return !!sw && sw.main && WRITE_KINDS.some((k) => sw[k] && KIND_MODULES[k].some((m) => modules.includes(m)));
+  if (t.wrapper) {
+    const e = catalogEntry(t.wrapper);
+    return !!sw && !!e && entryOpen(e, modules, sw);
+  }
+  if (t.actionTool) return !!sw && sw.main && WRITE_CATALOG.some((e) => entryOpen(e, modules, sw));
   return true;
 }
 
@@ -451,20 +609,54 @@ function structured(name: string, r: ToolResult, origin: string): ToolResult {
   return { ...r, content: [{ type: "text", text: head + body }], structuredContent: value };
 }
 
-function writeDeps(db: DB, id: Identity): WriteDeps {
+/** A catalogue read as the person, in the shape the write code takes. */
+const readAs = (db: DB, id: Identity) => async (path: string, query?: Record<string, unknown>) => {
+  const r = await readEndpoint(db, id, path, query ?? {});
+  return { status: r.status, body: r.body, message: firstText(r.result) };
+};
+
+/**
+ * The write path's I/O (catalog-actions.ts): the store, reads as the person,
+ * the role matrix, ONE call of the app's own action as the person
+ * (write-registry.ts, loaded only when a person confirms), and the audit row.
+ */
+function catalogDeps(db: DB, id: Identity): CatalogDeps {
   return {
     store: pgActionStore(db),
     tokenId: id.tokenId,
-    me: { id: id.me.id, email: id.me.email, name: id.me.name },
+    me: { id: id.me.id, email: id.me.email, name: id.me.name, role: String(id.me.role), companyId: id.me.companyId },
     modules: id.modules,
-    read: async (path, query) => {
-      const r = await readEndpoint(db, id, path, query ?? {});
-      return { status: r.status, body: r.body, message: firstText(r.result) };
+    read: readAs(db, id),
+    can: (cap) => can(id.me, cap),
+    run: async (e, changes, confirmationId) => (await import("./write-registry")).runBinding(e.id, changes, { memberId: id.me.id, confirmationId }),
+    clock: async () => {
+      const r = (await db.execute(sql`select clock_timestamp() as now`)) as unknown as { now: Date | string }[];
+      const v = r[0]?.now;
+      return v instanceof Date ? v.toISOString() : String(v);
     },
-    exec: connectExec(db, id.me),
-    caps: async () => {
-      const [reply, assign] = await Promise.all([can(id.me, "reply"), can(id.me, "assign")]);
-      return { reply, assign };
+    writesSince: async (sinceIso) => {
+      try {
+        const r = (await db.execute(sql`
+          select count(*)::int as n from connect.audit_trail
+          where actor_member_id = ${id.me.id} and via = 'ai_connector' and at >= ${sinceIso}::timestamptz and table_name <> 'mcp_action'
+        `)) as unknown as { n: number }[];
+        return Number(r[0]?.n ?? 0);
+      } catch {
+        return null;
+      }
+    },
+    audit: async (a) => {
+      // The action's own row changes are already in the trail (the trigger, via ai_connector);
+      // this row ties them to the proposal: who, before, after, confirmationId, action_id.
+      await recordAuditEvent(db, {
+        table: "mcp_action",
+        recordId: a.confirmationId,
+        action: a.entry.id,
+        companyId: id.me.companyId,
+        before: a.before ?? null,
+        after: a.after ?? null,
+        detail: { via: "ai_connector", confirmationId: a.confirmationId, action_id: a.entry.id, tier: a.entry.tier, module: a.entry.module, status: a.status, outcome: a.outcome.slice(0, 300) },
+      });
     },
   };
 }
@@ -472,8 +664,9 @@ function writeDeps(db: DB, id: Identity): WriteDeps {
 /** Which actions are on, in words (whoami / list_modules). */
 function actionsInWords(sw: Switches): string {
   if (!sw.main) return "switched off";
-  const on = WRITE_KINDS.filter((k) => sw[k]).map((k) => WRITE_LABELS[k].title);
-  return on.length ? `${on.join("; ")} — each only after the person confirms` : "switched on, but no action is turned on";
+  const on = Object.entries(sw.modules).filter(([, v]) => v).map(([m]) => m);
+  if (!on.length) return "switched on, but no module's actions are turned on";
+  return `${on.join(", ")}${sw.high ? " (including high-risk actions)" : ""} — each only after the person confirms; list_write_actions shows them`;
 }
 
 /**
@@ -665,7 +858,7 @@ async function dailyBrief(db: DB, id: Identity, origin: string): Promise<unknown
   );
 }
 
-/** export_excel: page through one catalogue list as the person, up to EXPORT_ROW_CAP rows, into an .xlsx returned in the reply itself. */
+/** export_excel: page through one catalogue list as the person, through the one all_pages rule (readAllPages, ALL_PAGES_MAX_ROWS), into an .xlsx returned in the reply itself. */
 async function exportExcel(db: DB, id: Identity, args: Record<string, unknown>): Promise<ReadOutcome> {
   const listName = String(args.list ?? "");
   const cfg = EXPORT_LISTS[listName];
@@ -677,27 +870,19 @@ async function exportExcel(db: DB, id: Identity, args: Record<string, unknown>):
   const filters: Record<string, unknown> = {};
   for (const k of cfg.filters) if (given[k] !== undefined && given[k] !== null && typeof given[k] !== "object") filters[k] = given[k];
   const target = `${target0}${Object.keys(filters).length ? `?${new URLSearchParams(Object.entries(filters).map(([k, v]) => [k, String(v)])).toString()}` : ""}`.slice(0, 480);
-  const rows: Record<string, unknown>[] = [];
   const removed = new Set<string>();
-  let truncated = false;
-  for (let offset = 0; ; offset += cfg.page) {
+  let offset = 0;
+  const pages = await readAllPages(async () => {
     const r = await readEndpoint(db, id, cfg.path, { ...filters, limit: cfg.page, offset });
-    if (r.result.isError) {
-      if (offset === 0) return { ...r, target };
-      truncated = true;
-      break;
-    }
+    if (r.result.isError) return { ok: false, status: r.status, message: firstText(r.result), note: r.note };
     for (const k of r.removed) removed.add(k);
-    const got = ((r.body as Record<string, unknown>)?.[cfg.rowsKey] as Record<string, unknown>[] | undefined) ?? [];
-    for (const row of got) {
-      if (rows.length >= EXPORT_ROW_CAP) {
-        truncated = true;
-        break;
-      }
-      rows.push(row);
-    }
-    if (truncated || got.length < cfg.page) break;
-  }
+    const got = ((r.body as Record<string, unknown>)?.[cfg.rowsKey] as unknown[] | undefined) ?? [];
+    offset += got.length;
+    return { ok: true, value: { [cfg.rowsKey]: got } };
+  }, 1);
+  if (!pages.ok) return { result: text(pages.message, true), status: pages.status, note: pages.note, target, body: null, removed: [] };
+  const rows = pages.rows as Record<string, unknown>[];
+  const truncated = /cap|failed/.test(pages.stoppedBecause);
   const columns = pickColumns(cfg.columns, args.fields);
   const fileName = exportFileName(listName, myToday());
   const bytes = await buildXlsx(cfg.title, columns, exportRows(rows, columns));
@@ -708,7 +893,7 @@ async function exportExcel(db: DB, id: Identity, args: Record<string, unknown>):
     ...fp.meta,
     rows: rows.length,
     truncated,
-    ...(truncated ? { note: `Cut at ${EXPORT_ROW_CAP} rows — narrow the filters for the rest.` } : {}),
+    ...(truncated ? { note: `Stopped early (${pages.stoppedBecause}) — narrow the filters for the rest.` } : {}),
     columns: columns.map((c) => c.header),
     ...(removed.size ? { credentialFieldsRemoved: [...removed] } : {}),
   };
@@ -888,33 +1073,51 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
       status = 403;
       note = "no permission";
       target = name;
-    } else if (def?.writeKind) {
-      // Round 4b: propose only — nothing is written to Connect here.
-      const o = await proposeWrite(writeDeps(db, id), def.writeKind, args);
+    } else if (def?.wrapper || name === "propose_change") {
+      // Propose only: nothing is written to Connect here. A named tool turns the request into
+      // ONE catalog action (write-actions.ts), then the same propose_change runs.
+      const deps = catalogDeps(db, id);
+      let o: Awaited<ReturnType<typeof proposeChange>>;
+      if (def?.wrapper) {
+        const plan = await planWrapper({ me: id.me, modules: id.modules, read: readAs(db, id), exec: connectExec(db, id.me) }, name, args);
+        o = plan.ok ? await proposeChange(deps, plan.actionId, undefined, plan.changes, plan.labels, plan.warnings) : { ok: false, text: plan.error, status: plan.status, target: name };
+      } else {
+        o = await proposeChange(deps, args.action_id, args.target, args.changes);
+      }
       status = o.status;
       target = o.target;
-      note = o.ok ? "proposed" : o.text.slice(0, 120);
+      note = o.ok ? `proposed (${o.tier})` : o.text.slice(0, 120);
       result = o.ok
         ? asJson({
             confirmationId: o.confirmationId,
             summary: o.summary,
-            warnings: o.warnings ?? [],
+            tier: o.tier,
+            ...(o.structured ?? {}),
             expiresInMinutes: ACTION_TTL_MS / 60_000,
-            next: "Nothing has been done yet. Show this summary to the person word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; otherwise call cancel_action.",
+            next:
+              o.tier === "high"
+                ? "Nothing has been done yet. Show this summary to the person word for word. If they say yes, call confirm_action: it answers a phrase they must type; then call confirm_action again with second_confirmation. Otherwise call cancel_action."
+                : "Nothing has been done yet. Show this summary to the person word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; otherwise call cancel_action.",
           })
         : text(o.text, true);
+    } else if (name === "list_write_actions") {
+      const o = await listWriteActions(catalogDeps(db, id), args.module);
+      status = o.status;
+      target = o.target;
+      result = text(o.text, !o.ok);
     } else if (name === "confirm_action") {
-      const o = await confirmWrite(writeDeps(db, id), args.confirmationId);
+      const o = await confirmChange(catalogDeps(db, id), args.confirmationId, args.second_confirmation);
       status = o.status;
       target = o.target;
-      note = o.ok ? "confirmed" : o.text.slice(0, 120);
-      result = text(o.text, !o.ok);
-      if (o.ok) answerCache.clearMember(id.me.id); // the person's summaries are stale now
+      note = o.ok ? (o.status === 202 ? "armed" : "confirmed") : o.text.slice(0, 120);
+      result = o.structured ? { content: [{ type: "text", text: JSON.stringify({ message: o.text, ...o.structured }) }], structuredContent: { message: o.text, ...o.structured }, ...(o.ok ? {} : { isError: true }) } : text(o.text, !o.ok);
+      if (o.ok && o.status === 200) answerCache.clearMember(id.me.id); // the person's summaries are stale now
     } else if (name === "cancel_action") {
-      const o = await cancelWrite({ store: pgActionStore(db), tokenId: id.tokenId, me: id.me }, args.confirmationId);
-      status = o.status;
-      target = o.target;
-      result = text(o.text, !o.ok);
+      const cid = String(args.confirmationId ?? "").trim();
+      const ok = CONFIRMATION_ID.test(cid) && (await pgActionStore(db).cancel(cid, id.tokenId, id.me.id));
+      status = ok ? 200 : 404;
+      target = `cancel:${cid.slice(0, 40)}`;
+      result = text(ok ? "Cancelled. Nothing was sent or changed." : "That confirmation is unknown, already used, cancelled or not yours.", !ok);
     } else if (isHowtoTool(name)) {
       // Round 5: pure help — no Connect data; a question no guide answers is logged (note "no-guide").
       const o = runHowtoTool({ viewer: await howtoViewer(db, id), origin, hasShot }, name, args);
@@ -1073,7 +1276,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
 export function toolsFor(modules: Module[], role?: string | null, sw: Switches | null = null) {
   return TOOLS.filter((t) => toolAllowed(t, modules, role, sw)).map((t) => {
     const out: Record<string, unknown> = { ...t };
-    for (const k of ["module", "anyModule", "supervisorOnly", "writeKind", "actionTool"]) delete out[k];
+    for (const k of ["module", "anyModule", "supervisorOnly", "wrapper", "actionTool"]) delete out[k];
     if (STRUCTURED_TOOLS.has(t.name)) out.outputSchema = QUICK_OUTPUT_SCHEMA;
     return out;
   });

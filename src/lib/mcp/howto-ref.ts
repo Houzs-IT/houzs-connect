@@ -345,12 +345,12 @@ export const ERRORS: ErrorEntry[] = [
   },
   {
     id: "action-switched-off",
-    match: ["is switched off by your admin", "AI actions are switched off"],
+    match: ["is switched off. An admin must turn on", "AI actions are switched off"],
     module: "AI Connector",
-    meaning: "The AI tried an action (reply, assign, note) the connector admin has not switched on.",
-    cause: "The AI actions switch is off (the default).",
-    fix: "Do it yourself in Connect, or ask the connector admin (Settings → AI Connector → \"AI actions\").",
-    source: "lib/mcp/actions.ts, write-actions.ts",
+    meaning: "The AI tried an action the connector admin has not switched on: the main switch, the module's switch, or (for deletes, money, access and mass sends) the high-risk switch.",
+    cause: "That switch is off (all are off by default). The message names the switch.",
+    fix: "Do it yourself in Connect, or ask the connector admin to turn on the named switch (Settings → AI Connector → \"AI actions\").",
+    source: "lib/mcp/actions.ts switchRefusal",
   },
   {
     id: "confirmation-expired",

@@ -550,8 +550,12 @@ for (const entry of [
 for (const gone of ["src/app/api/mcp/export/[token]/route.ts", "src/app/api/mcp/shot/route.ts", "src/lib/mcp/export-store.ts"]) assert(!existsSync(resolve(root, gone)), `${gone} is gone: files come back in the reply, never behind a link`);
 assert(seen.size > 10, `the import walk found the MCP modules (${seen.size} files)`);
 assert(offenders.length === 0, `no "use server" module is reachable from the connector: ${offenders.join(", ")}`);
-// Round 4b: the connector writes only through lib/inbox-writes.ts; no campaign / broadcast sender or contact import is reachable.
-assert(seen.has(resolve(root, "src/lib/inbox-writes.ts")), "the confirmed actions use the inbox write cores");
+// Since 2026-12-13 the connector writes only by calling the app's own server actions as the person,
+// through write-registry.ts, which loads them lazily (import()) once a person confirms: so the static
+// walk still reaches no "use server" module, and no campaign / broadcast sender or contact import.
+// scripts/smoke-mcp-write-catalog.mjs pins that the registry is the only module that loads one.
+const registrySrc = readFileSync(resolve(root, "src/lib/mcp/write-registry.ts"), "utf8");
+assert(!/^import\s+(?!type\b)[^;]*from\s+["']@\/app\//m.test(registrySrc), "the write registry imports no app module statically");
 const senders = [...seen].map((f) => f.slice(root.length + 1).split(String.fromCharCode(92)).join("/")).filter((f) => /campaigns\/(send|audience|actions)|broadcast|drip-campaigns|contacts\/(csv|actions)/.test(f));
 assert(senders.length === 0, `no campaign / broadcast / import module reachable: ${senders.join(", ")}`);
 // The app's own auth never accepts a connector token.

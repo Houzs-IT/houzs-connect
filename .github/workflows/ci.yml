@@ -66,6 +66,12 @@ jobs:
       - name: AI Connector actions smoke test (pure, no DB)
         run: node scripts/smoke-mcp-actions.mjs
 
+      # The write catalog ratchet: every server action and every non-GET route has
+      # exactly one entry in src/lib/mcp/write-catalog.ts, every offered entry one
+      # binding in write-registry.ts, and docs/mcp-write-catalog.csv matches.
+      - name: AI Connector write catalog ratchet (pure, no DB)
+        run: node scripts/smoke-mcp-write-catalog.mjs
+
       # AI Connector round 4d: opt-in off by default, brief due times, bounded
       # ticks, alerts per role (agents never get supervisor alerts), the once-a-day
       # debounce, the email HTML (escaped, no phone numbers, unsubscribe link) and

@@ -1,15 +1,20 @@
-// AI Connector round 4b — the switches and the single-use proposals
-// (migration 0028, src/db/ensure-mcp.ts). Same design as Hookka's
-// mcp-actions.ts (hookka-erp-testing PR #1633):
+// AI Connector actions: the switches, the daily limits and the single-use
+// proposals (migration 0028, src/db/ensure-mcp.ts). Same design as Hookka's
+// mcp-actions.ts (hookka-erp-testing PR #1633), widened on 2026-12-13 from
+// three actions to the whole write catalog (write-catalog.ts):
 //
-//   - a main "Allow AI actions" switch, and one switch per action, all OFF
-//     until a connector admin (Super Admin) turns them on in Settings →
-//     AI Connector. A missing row is OFF.
+//   - the main "Allow AI actions" switch, one switch per module
+//     (mcp.write.<module>) and one for the high tier (mcp.write.high), all OFF
+//     until a connector admin (Super Admin) turns them on in Settings → AI
+//     Connector. A missing row is OFF. A high-tier action needs its module
+//     switch AND the high switch.
 //   - propose_* stores ONE pending action (nothing is written to Connect) and
 //     returns its confirmationId; confirm_action claims it with a single UPDATE
 //     … RETURNING (used once, 10 minutes, same token and same person), then the
-//     action runs ONCE as the person.
-//   - a daily cap per person on confirmed actions.
+//     action runs ONCE as the person. A high-tier proposal is first "armed" by
+//     a confirm that writes nothing, then claimed by a second confirm that
+//     repeats its phrase.
+//   - ONE daily limit rule per person (DAILY_LIMITS, dailyLimitRefusal).
 //
 // Every comparison against time uses Postgres now() (a stable function), so
 // Hyperdrive never answers it from its read cache (src/db/fresh.ts).
@@ -18,61 +23,56 @@ import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { ensureMcpTables } from "@/db/ensure-mcp";
 import { randomToken } from "./core";
+import { catalogEntry, WRITE_MODULES, type Tier, type WriteEntry, type WriteModule } from "./write-catalog";
 
 type Row = Record<string, unknown>;
 const rows = async (db: DB, q: ReturnType<typeof sql>): Promise<Row[]> => (await db.execute(q)) as unknown as Row[];
 
 export const ACTION_TTL_MS = 10 * 60 * 1000;
-export const ACTIONS_PER_DAY = 30;
 export const MAIN_SWITCH = "actions";
-export const ACTIONS_OFF_MESSAGE = "AI actions are switched off by your admin (Settings → AI Connector).";
+export const HIGH_SWITCH = "mcp.write.high";
+export const moduleSwitchKey = (m: WriteModule) => `mcp.write.${m}`;
+export const ACTIONS_OFF_MESSAGE = 'AI actions are switched off by your admin (Settings → AI Connector: "Allow AI actions").';
 
-/** The write actions (owner approved 2026-11-26). Never: campaigns / broadcasts, deletes, contact imports. */
-export const WRITE_KINDS = ["chat_reply", "conversation_assign", "contact_note"] as const;
-export type WriteKind = (typeof WRITE_KINDS)[number];
-export const isWriteKind = (v: unknown): v is WriteKind => typeof v === "string" && (WRITE_KINDS as readonly string[]).includes(v);
+/** The only daily limit on confirmed actions: per person, over the last 24 hours, by tier. */
+export const DAILY_LIMITS: Record<Exclude<Tier, "excluded">, number> = { normal: 30, high: 10 };
+const DAY_MS = 24 * 3600_000;
 
-/** What each switch is called on the admin page. The reply one says plainly that it reaches the customer. */
-export const WRITE_LABELS: Record<WriteKind, { title: string; sub: string }> = {
-  chat_reply: {
-    title: "Reply to customers — SENDS TO THE CUSTOMER",
-    sub: "The AI drafts a WhatsApp reply; after the person says yes it is sent to the customer from Houzs Connect, as that person. Only inside the 24-hour reply window.",
-  },
-  conversation_assign: {
-    title: "Assign, reassign or resolve conversations",
-    sub: "Change who has a chat (person / department) or its status (open, pending, resolved), after the person says yes.",
-  },
-  contact_note: {
-    title: "Add notes to contacts",
-    sub: "Add a line to a contact's Remarks, or an internal note on a chat (never sent to the customer), after the person says yes.",
-  },
+/** The admin page's words for each module switch. */
+export const MODULE_LABELS: Record<WriteModule, string> = {
+  dashboard: "Dashboard",
+  inbox: "Service (inbox): replies, assignment, status, tags, notes",
+  internal: "Internal chat",
+  contacts: "Contacts",
+  automations: "Automations",
+  campaigns: "Campaigns",
+  broadcast: "Broadcast",
+  drip: "Drip campaigns",
+  payments: "Payments",
+  logs: "System Logs (resend a failed message)",
+  settings: "Settings (templates, forms, quick replies, team and access)",
+  account: "Each person's own settings (photo, notifications)",
+  it_support: "IT Support requests",
+  system: "System",
 };
 
-export const actionOffMessage = (k: WriteKind) => `"${WRITE_LABELS[k].title}" is switched off by your admin (Settings → AI Connector).`;
-
-/** The day (Malaysia time, UTC+8) a timestamp falls in, as the UTC instant of its midnight. */
-export function myDayStartIso(now = Date.now()): string {
-  const my = new Date(now + 8 * 3600_000);
-  return new Date(Date.UTC(my.getUTCFullYear(), my.getUTCMonth(), my.getUTCDate()) - 8 * 3600_000).toISOString();
-}
-
-export type Switches = { main: boolean } & Record<WriteKind, boolean>;
+export type Switches = { main: boolean; high: boolean; modules: Partial<Record<WriteModule, boolean>> };
 
 export async function readSwitches(db: DB): Promise<Switches> {
   await ensureMcpTables(db);
   const r = await rows(db, sql`select key, enabled from connect.mcp_settings where now() is not null`);
   const on = new Map(r.map((x) => [String(x.key), x.enabled === true]));
-  return {
-    main: on.get(MAIN_SWITCH) === true,
-    chat_reply: on.get("chat_reply") === true,
-    conversation_assign: on.get("conversation_assign") === true,
-    contact_note: on.get("contact_note") === true,
-  };
+  const modules: Partial<Record<WriteModule, boolean>> = {};
+  for (const m of WRITE_MODULES) modules[m] = on.get(moduleSwitchKey(m)) === true;
+  return { main: on.get(MAIN_SWITCH) === true, high: on.get(HIGH_SWITCH) === true, modules };
 }
+
+/** Every switch key the admin page may set. */
+export const SWITCH_KEYS: string[] = [MAIN_SWITCH, HIGH_SWITCH, ...WRITE_MODULES.map(moduleSwitchKey)];
 
 /** Admin only — the caller (Settings → AI Connector actions.ts) checks the role. */
 export async function setSwitch(db: DB, key: string, enabled: boolean, byMemberId: string): Promise<boolean> {
-  if (key !== MAIN_SWITCH && !isWriteKind(key)) return false;
+  if (!SWITCH_KEYS.includes(key)) return false;
   await ensureMcpTables(db);
   await db.execute(sql`
     insert into connect.mcp_settings (key, enabled, updated_by_member_id, updated_at) values (${key}, ${enabled}, ${byMemberId}, now())
@@ -81,32 +81,66 @@ export async function setSwitch(db: DB, key: string, enabled: boolean, byMemberI
   return true;
 }
 
-/** May an action of this kind run now? null = yes; otherwise the plain refusal. */
-export function kindRefusal(sw: Switches, kind: WriteKind): string | null {
+/** The switch's name as the admin sees it. */
+export function switchLabel(key: string): string {
+  if (key === MAIN_SWITCH) return "Allow AI actions";
+  if (key === HIGH_SWITCH) return "High-risk actions";
+  const m = key.replace(/^mcp\.write\./, "") as WriteModule;
+  return `AI actions: ${MODULE_LABELS[m]?.split(":")[0] ?? m}`;
+}
+
+/** May this catalog entry be proposed / confirmed now? null = yes; otherwise which switch an admin must turn on. */
+export function switchRefusal(sw: Switches, e: WriteEntry): string | null {
+  if (e.tier === "excluded") return `${e.id} is never available through the AI Connector: ${e.reason ?? "excluded"}`;
   if (!sw.main) return ACTIONS_OFF_MESSAGE;
-  if (!sw[kind]) return actionOffMessage(kind);
+  const off: string[] = [];
+  if (!sw.modules[e.module]) off.push(`"${switchLabel(moduleSwitchKey(e.module))}"`);
+  if (e.tier === "high" && !sw.high) off.push(`"${switchLabel(HIGH_SWITCH)}"`);
+  if (off.length) return `${e.id} is switched off. An admin must turn on ${off.join(" and ")} in Settings → AI Connector.`;
   return null;
+}
+
+/** Confirmed actions per tier over the last 24 hours → the refusal, or null. */
+export function dailyLimitRefusal(tier: Tier, used: { normal: number; high: number }): string | null {
+  if (tier === "excluded") return null;
+  if (used[tier] < DAILY_LIMITS[tier]) return null;
+  return `You have reached the limit of ${DAILY_LIMITS[tier]} ${tier === "high" ? "high-risk " : ""}AI actions in 24 hours. Do it in Houzs Connect instead, or try again later.`;
+}
+
+/** The tier of a stored kind (a catalog id; anything else counted as normal). */
+export const tierOfKind = (kind: string): "normal" | "high" => (catalogEntry(kind)?.tier === "high" ? "high" : "normal");
+
+/** Confirmed actions per tier since now - 24 h. */
+export async function usedToday(store: ActionStore, email: string, now = Date.now()): Promise<{ normal: number; high: number }> {
+  const kinds = await store.confirmedKindsSince(email, new Date(now - DAY_MS).toISOString());
+  const used = { normal: 0, high: 0 };
+  for (const [k, n] of Object.entries(kinds)) used[tierOfKind(k)] += n;
+  return used;
 }
 
 const newId = () => `mcpx_${randomToken(18).replace(/[^A-Za-z0-9]/g, "").slice(0, 24).padEnd(24, "0")}`;
 export const CONFIRMATION_ID = /^mcpx_[A-Za-z0-9]{24}$/;
 
-export type Pending = { kind: WriteKind; payload: Record<string, unknown>; summary: string };
+export type Pending = { kind: string; payload: Record<string, unknown>; summary: string };
 
 /** The store a propose → confirm round trip needs; Postgres here, an in-memory fake in scripts/smoke-mcp-actions.mjs. */
 export type ActionStore = {
   switches(): Promise<Switches>;
-  create(a: { tokenId: string; memberId: string; email: string; kind: WriteKind; payload: Record<string, unknown>; summary: string }): Promise<string>;
-  /** The kind of a pending action this token + person may still confirm, without claiming it. */
-  peek(id: string, tokenId: string, memberId: string): Promise<WriteKind | null>;
+  create(a: { tokenId: string; memberId: string; email: string; kind: string; payload: Record<string, unknown>; summary: string }): Promise<string>;
+  /** A pending action this token + person may still confirm, without claiming it. */
+  peek(id: string, tokenId: string, memberId: string): Promise<Pending | null>;
+  /** High tier, first confirm: mark the proposal armed (nothing else changes); the pending action, or null. */
+  arm(id: string, tokenId: string, memberId: string): Promise<Pending | null>;
   /** Single use: claims the row; a second call finds it used. */
   consume(id: string, tokenId: string, memberId: string): Promise<Pending | null>;
-  /** Keep the outcome, drop the payload (the message text). */
+  /** Keep the outcome, drop the payload. */
   finish(id: string, status: number, note: string): Promise<void>;
   cancel(id: string, tokenId: string, memberId: string): Promise<boolean>;
-  /** Confirmed actions by this person (email) since `sinceIso`. */
-  confirmedSince(email: string, sinceIso: string): Promise<number>;
+  /** Confirmed actions by this person (email) since `sinceIso`, per kind. */
+  confirmedKindsSince(email: string, sinceIso: string): Promise<Record<string, number>>;
 };
+
+const asPayload = (v: unknown): Record<string, unknown> => (typeof v === "string" ? (JSON.parse(v) as Record<string, unknown>) : ((v ?? {}) as Record<string, unknown>));
 
 export function pgActionStore(db: DB): ActionStore {
   return {
@@ -124,11 +158,21 @@ export function pgActionStore(db: DB): ActionStore {
     async peek(id, tokenId, memberId) {
       await ensureMcpTables(db);
       const r = await rows(db, sql`
-        select kind from connect.mcp_pending_actions
+        select kind, payload, summary from connect.mcp_pending_actions
         where id = ${id} and token_id = ${tokenId} and member_id = ${memberId} and used_at is null and cancelled_at is null and expires_at > now()
       `);
-      const k = r[0]?.kind;
-      return isWriteKind(k) ? k : null;
+      const x = r[0];
+      return x ? { kind: String(x.kind), payload: asPayload(x.payload), summary: String(x.summary ?? "") } : null;
+    },
+    async arm(id, tokenId, memberId) {
+      await ensureMcpTables(db);
+      const r = await rows(db, sql`
+        update connect.mcp_pending_actions set payload = coalesce(payload, '{}'::jsonb) || '{"armed":true}'::jsonb
+        where id = ${id} and token_id = ${tokenId} and member_id = ${memberId} and used_at is null and cancelled_at is null and expires_at > now()
+        returning kind, payload, summary
+      `);
+      const x = r[0];
+      return x ? { kind: String(x.kind), payload: asPayload(x.payload), summary: String(x.summary ?? "") } : null;
     },
     async consume(id, tokenId, memberId) {
       await ensureMcpTables(db);
@@ -138,9 +182,7 @@ export function pgActionStore(db: DB): ActionStore {
         returning kind, payload, summary
       `);
       const x = r[0];
-      if (!x || !isWriteKind(x.kind)) return null;
-      const payload = typeof x.payload === "string" ? (JSON.parse(x.payload) as Record<string, unknown>) : ((x.payload ?? {}) as Record<string, unknown>);
-      return { kind: x.kind, payload, summary: String(x.summary ?? "") };
+      return x ? { kind: String(x.kind), payload: asPayload(x.payload), summary: String(x.summary ?? "") } : null;
     },
     async finish(id, status, note) {
       try {
@@ -158,13 +200,14 @@ export function pgActionStore(db: DB): ActionStore {
       `);
       return r.length > 0;
     },
-    async confirmedSince(email, sinceIso) {
+    async confirmedKindsSince(email, sinceIso) {
       await ensureMcpTables(db);
       const r = await rows(db, sql`
-        select count(*)::int as n from connect.mcp_pending_actions
+        select kind, count(*)::int as n from connect.mcp_pending_actions
         where email = ${email.toLowerCase()} and used_at is not null and used_at >= ${sinceIso}::timestamptz
+        group by kind
       `);
-      return Number(r[0]?.n ?? 0);
+      return Object.fromEntries(r.map((x) => [String(x.kind), Number(x.n ?? 0)]));
     },
   };
 }

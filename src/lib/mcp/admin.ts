@@ -5,12 +5,14 @@ import type { DB } from "@/db/client";
 import { ensureAccessTables } from "@/db/ensure-access";
 import { INTERNAL_CLIENT_IDS, LEAK_CLIENT_ID, SECRET_KEY, SENSITIVE_KEY, appLabel, isMcpAdminRole, jsonKeys } from "./core";
 import { listEndpointPaths } from "./reads";
-import { EXPORT_ROW_CAP, RATE_LIMITS } from "./round3";
+import { RATE_LIMITS } from "./round3";
+import { ALL_PAGES_MAX_ROWS } from "./all-pages";
 import { FILE_MAX_BYTES, PART_MAX_BYTES } from "./file-parts";
 import { mcpIdentity, readEndpoint } from "./server";
 import { hasMcpAccess, issueTokens, mcpDb, revokeToken } from "./store";
 import { NO_GUIDE_NOTE } from "./howto";
-import { ACTION_TTL_MS, ACTIONS_PER_DAY, readSwitches, WRITE_KINDS, WRITE_LABELS, type Switches, type WriteKind } from "./actions";
+import { ACTION_TTL_MS, DAILY_LIMITS, HIGH_SWITCH, MODULE_LABELS, moduleSwitchKey, readSwitches, type Switches } from "./actions";
+import { catalogCounts, WRITE_MODULES, type WriteModule } from "./write-catalog";
 
 type Row = Record<string, unknown>;
 const q = async (db: DB, x: ReturnType<typeof sql>): Promise<Row[]> => (await db.execute(x)) as unknown as Row[];
@@ -59,9 +61,18 @@ export type AdminOverview = {
   staff: { email: string; name: string; companies: string; admin: boolean }[];
   /** Round 5: questions the help tools had no guide for (redacted), last 30 days, most asked first. */
   gaps: { tool: string; question: string; times: number; lastAt: string | null }[];
-  /** Round 4b: the action switches (all off until turned on here). */
-  actions: { switches: Switches; kinds: { kind: WriteKind; title: string; sub: string }[]; perDay: number; ttlMinutes: number; confirmedToday: number };
+  /** The action switches (all off until turned on here): the main one, one per module, and the high tier's. */
+  actions: {
+    switches: Switches;
+    modules: { module: WriteModule; key: string; title: string; normal: number; high: number }[];
+    highKey: string;
+    perDay: { normal: number; high: number };
+    ttlMinutes: number;
+    confirmedToday: number;
+  };
 };
+
+const COUNTS = catalogCounts();
 
 export async function adminOverview(db: DB): Promise<AdminOverview> {
   await mcpDb(db);
@@ -118,7 +129,7 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
   ]);
   return {
     stats: { connectedPeople: n(stats[0], "people"), callsToday: n(stats[0], "calls"), refusedToday: n(stats[0], "refused"), waiting: n(stats[0], "waiting") },
-    limits: { perMinute: RATE_LIMITS.perMinute, perDay: RATE_LIMITS.perDay, exportRows: EXPORT_ROW_CAP, partMB: PART_MAX_BYTES / 1024 / 1024, fileMaxMB: FILE_MAX_BYTES / 1024 / 1024 },
+    limits: { perMinute: RATE_LIMITS.perMinute, perDay: RATE_LIMITS.perDay, exportRows: ALL_PAGES_MAX_ROWS, partMB: PART_MAX_BYTES / 1024 / 1024, fileMaxMB: FILE_MAX_BYTES / 1024 / 1024 },
     requests: requests.map((r) => ({ id: s(r, "id"), email: s(r, "email"), name: s(r, "name") || s(r, "email"), company: s(r, "company"), reason: s(r, "reason"), createdAt: iso(r.created_at) })),
     connected: connected.map((r) => ({
       tokenId: s(r, "id"),
@@ -147,8 +158,9 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
     staff: staff.map((r) => ({ email: s(r, "email"), name: s(r, "name"), companies: s(r, "companies"), admin: r.admin === true })),
     actions: {
       switches,
-      kinds: WRITE_KINDS.map((kind) => ({ kind, ...WRITE_LABELS[kind] })),
-      perDay: ACTIONS_PER_DAY,
+      modules: WRITE_MODULES.map((m) => ({ module: m, key: moduleSwitchKey(m), title: MODULE_LABELS[m], normal: COUNTS.perModule[m]?.normal ?? 0, high: COUNTS.perModule[m]?.high ?? 0 })).filter((m) => m.normal + m.high > 0),
+      highKey: HIGH_SWITCH,
+      perDay: DAILY_LIMITS,
       ttlMinutes: ACTION_TTL_MS / 60_000,
       confirmedToday: n(confirmed[0], "n"),
     },
