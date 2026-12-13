@@ -67,9 +67,16 @@ function fakeStore(sw) {
       r.payload = { ...r.payload, armed: true };
       return out(r);
     },
-    async consume(id, tokenId, memberId) {
+    // The same contract as pgActionStore.consume: the daily cap is counted with
+    // the claim (one synchronous step here, one transaction there).
+    async consume(id, tokenId, memberId, cap) {
       const r = rows.get(id);
       if (!live(r, tokenId, memberId)) return null;
+      if (cap) {
+        let used = s.extra[cap.tier] ?? 0;
+        for (const x of rows.values()) if (x.email === r.email && x.usedAt && x.usedAt >= clock - 86_400_000 && A.tierOfKind(x.kind) === cap.tier) used++;
+        if (used >= cap.limit) return "limit";
+      }
       r.usedAt = clock;
       return out(r);
     },
@@ -108,6 +115,8 @@ function fakeConnect() {
   const contacts = { c1: { id: "c1", name: "ZZTEST Wong", remarks: "VIP" }, c9: { id: "c9", name: "ZZTEST Tan", remarks: "" } };
   const payments = { p1: { id: "p1", status: "PENDING", amount: "100.00", customer: "ZZTEST Wong", orderRef: "ZZTEST-SO-1" } };
   const runs = [];
+  const drafts = [];
+  const queued = [];
   const trail = [];
   const audits = [];
   let outcome = null; // force the next action's outcome (e.g. its own refusal)
@@ -122,6 +131,8 @@ function fakeConnect() {
     contacts,
     payments,
     runs,
+    drafts,
+    queued,
     trail,
     audits,
     forceOutcome: (o) => (outcome = o),
@@ -205,6 +216,17 @@ function setup(switches = ALL_ON, modules = [...MODULES], role = "ADMIN") {
     clock: async () => new Date(clock).toISOString(),
     writesSince: async (since) => cx.trail.filter((t) => t.at >= Date.parse(since)).length,
     audit: async (a) => void cx.audits.push(a),
+    // lib/ai-drafts.ts queueAction: stored for the proposer's click in the app, nothing run.
+    queue: async (e, changes, confirmationId, summary, before, beforeFp) => {
+      cx.queued.push({ e, changes, confirmationId, summary, before, beforeFp });
+      return { id: `aia_${cx.queued.length}` };
+    },
+    // lib/ai-drafts.ts createDraft: stored for approval in the app, nothing sent.
+    draft: async (e, changes, confirmationId) => {
+      if (cx.convos[changes.conversationId]?.status === "CLOSED") return { error: "That conversation is CLOSED." };
+      cx.drafts.push({ id: `aid_${cx.drafts.length + 1}`, actionId: e.id, changes, confirmationId });
+      return { id: `aid_${cx.drafts.length}`, approver: "ZZTEST Agent A (the chat's agent) or a supervisor" };
+    },
     now: () => clock,
   };
   const wdeps = { me: deps.me, modules, read: cx.read, exec: cx.exec, now: () => clock };
@@ -315,41 +337,69 @@ assert(!c.ok && c.status === 403, "a redirect to sign-in → refused");
 const e0 = CAT.catalogEntry("create_form");
 assert(K.interpretOutcome(e0, { kind: "redirect", to: "/settings/forms?f=x1" }, null).ok, "a success redirect is done");
 assert(!K.interpretOutcome(e0, { kind: "threw", message: "boom" }, null).ok, "a thrown error is not done");
+{
+  // Security review 13: a 5xx answers generic text only; the details go to the server log.
+  const t = K.interpretOutcome(e0, { kind: "threw", message: 'relation "connect.secret_table" does not exist at /app/src/x.ts:12' }, null);
+  assert(t.status === 500 && !/relation|secret_table|\.ts/.test(t.text), `a thrown error's details are not returned (${t.text})`);
+  const r5 = K.interpretOutcome(e0, { kind: "response", status: 502, body: { error: "upstream db host 10.0.0.5 refused" } }, null);
+  assert(r5.status === 502 && !r5.text.includes("10.0.0.5"), "a route's 5xx body is not returned");
+}
 assert(K.interpretOutcome(CAT.catalogEntry("it_support_confirm_fixed"), { kind: "response", status: 403, body: { error: "Not yours" } }, null).text.includes("Not yours"), "a route's refusal keeps its words");
 
-// ── 7. High tier: the first confirm writes nothing and answers the phrase; a wrong phrase is refused; the right one runs ──
+// ── 7. High tier (security review round 2 A): confirm_action never runs it and hands the AI no secret ──
 ({ deps, cx } = setup());
 p = await K.proposeChange(deps, "delete_contact", "c1", {});
-assert(p.ok && p.tier === "high" && p.summary.includes("HIGH-RISK") && p.summary.includes('"DELETE CONTACT c1"'), `high proposal (${p.summary})`);
-c = await K.confirmChange(deps, p.confirmationId, "DELETE CONTACT c1");
-assert(!c.ok && c.status === 409 && cx.runs.length === 0, "the phrase before the first confirm is refused");
+assert(p.ok && p.tier === "high" && p.summary.includes("HIGH-RISK") && p.summary.includes("Approve inside Houzs Connect") && !/phrase|second_confirmation/i.test(p.summary), `high proposal: says it is approved in the app, no phrase (${p.summary})`);
 c = await K.confirmChange(deps, p.confirmationId);
-assert(c.ok && c.status === 202 && c.structured.phrase === "DELETE CONTACT c1" && cx.runs.length === 0 && cx.contacts.c1, "first confirm: armed, nothing written");
-c = await K.confirmChange(deps, p.confirmationId, "DELETE CONTACT c2");
-assert(!c.ok && c.status === 400 && cx.runs.length === 0 && cx.contacts.c1, "a wrong phrase is refused, nothing written");
-c = await K.confirmChange(deps, p.confirmationId, "delete contact c1");
-assert(c.ok && c.status === 200 && cx.runs.length === 1 && !cx.contacts.c1, `the right phrase runs it (${c.text})`);
-assert(cx.audits[0].after.deleted === true && cx.audits[0].before.id === "c1", "a delete is audited with its before");
-again = await K.confirmChange(deps, p.confirmationId, "DELETE CONTACT c1");
-assert(!again.ok && again.status === 404 && cx.runs.length === 1, "and only once");
-// Another person (or token) cannot arm or confirm it.
+assert(c.ok && c.status === 202 && c.structured.done === false && c.structured.pendingApproval === true && cx.runs.length === 0 && cx.contacts.c1, `confirm: waiting for in-app approval, nothing written (${c.text})`);
+assert(c.text.includes("Houzs Connect > AI actions (/ai-actions)") && c.text.includes("click Approve"), "the AI is told where to approve it");
+const handed = JSON.stringify({ text: c.text, structured: c.structured, summary: p.summary });
+assert(!/phrase|DELETE CONTACT c1|second_confirmation|token|code/i.test(handed.replace(/action_id|approvalId|approveAt|confirmationId/g, "")), `no code, phrase or secret reaches the AI (${handed})`);
+assert(cx.queued.length === 1 && cx.queued[0].e.id === "delete_contact" && cx.queued[0].summary === p.summary && cx.queued[0].before.id === "c1", "queued for the proposer with the full summary and the BEFORE");
+assert(cx.audits.at(-1).status === 202 && cx.audits.at(-1).after.status === "PENDING_APPROVAL", "audit: proposed and waiting");
+again = await K.confirmChange(deps, p.confirmationId);
+assert(!again.ok && again.status === 404 && cx.queued.length === 1, "a confirmation is single use");
+// The in-app Approve: the same run, as the signed-in person; a stale BEFORE is refused.
+const qd = cx.queued[0];
+let ra = await K.runApproved(deps, qd.e, qd.changes, "aia_1", qd.beforeFp, qd.before);
+assert(ra.ok && cx.runs.length === 1 && !cx.contacts.c1 && cx.audits.at(-1).after.deleted === true, `approved in the app: runs once (${ra.text})`);
+({ deps, cx } = setup());
+p = await K.proposeChange(deps, "set_contact_remarks", "c1", { remarks: "ZZTEST new remark" });
+assert(p.ok, "a normal proposal");
+cx.contacts.c1.remarks = "changed by a colleague";
+ra = await K.runApproved(deps, CAT.catalogEntry("set_contact_remarks"), { contactId: "c1", remarks: "ZZTEST new remark" }, "aia_2", (await store.peek(p.confirmationId, "t1", "a")).payload.beforeFp, null);
+assert(!ra.ok && ra.status === 409 && cx.runs.length === 0, "runApproved: a record changed since the proposal is refused");
+// Without the in-app approval store a high-tier confirm is refused, never run.
+({ deps, cx } = setup());
+p = await K.proposeChange(deps, "review_payment", "p1", { status: "VERIFIED" });
+c = await K.confirmChange({ ...deps, queue: undefined }, p.confirmationId);
+assert(!c.ok && c.status === 409 && cx.runs.length === 0, "no approval store → refused, nothing run");
+// Another person (or token) cannot confirm it.
 ({ deps, cx } = setup());
 p = await K.proposeChange(deps, "review_payment", "p1", { status: "VERIFIED" });
 c = await K.confirmChange({ ...deps, tokenId: "t2" }, p.confirmationId);
 assert(!c.ok && c.status === 404, "another token cannot confirm");
 c = await K.confirmChange({ ...deps, me: { ...deps.me, id: "b" } }, p.confirmationId);
 assert(!c.ok && c.status === 404, "another person cannot confirm");
-c = await K.confirmChange(deps, p.confirmationId, "");
-assert(c.status === 202, "armed");
 clock += A.ACTION_TTL_MS + 1;
-c = await K.confirmChange(deps, p.confirmationId, "REVIEW PAYMENT p1");
-assert(!c.ok && c.status === 404 && cx.runs.length === 0, "both confirms must fall inside the 10 minutes");
+c = await K.confirmChange(deps, p.confirmationId);
+assert(!c.ok && c.status === 404 && cx.queued.length === 0, "a proposal expires after 10 minutes");
 clock = NOW;
-// A normal action takes no second confirmation.
+
+// ── Security review round 2 B: values in full, or the proposal is refused ──
 ({ deps, cx } = setup());
-p = await K.proposeChange(deps, "set_conversation_status", "v1", { status: "CLOSED" });
-c = await K.confirmChange(deps, p.confirmationId, "SET CONVERSATION STATUS v1");
-assert(!c.ok && c.status === 400 && cx.runs.length === 0, "a normal action refuses a second_confirmation");
+{
+  const long = ("ZZTEST " + "long remark, ".repeat(40)).trimEnd(); // ~ 530 characters: once cut at 200
+  p = await K.proposeChange(deps, "set_contact_remarks", "c1", { remarks: long });
+  assert(p.ok && p.summary.includes(JSON.stringify(long)) && !p.summary.includes("…"), "a long value is shown in full");
+  const lines = "ZZTEST line one\n  line two";
+  p = await K.proposeChange(deps, "set_contact_remarks", "c1", { remarks: lines });
+  assert(p.ok && p.summary.includes(JSON.stringify(lines)), "line breaks and spaces are shown, not folded");
+  p = await K.proposeChange(deps, "set_contact_remarks", "c1", { remarks: "x".repeat(K.MAX_SHOWN_CHARS + 10) });
+  assert(!p.ok && p.status === 413 && p.text.includes("too large to show in full"), `too large → refused, not cut (${p.text})`);
+  p = await K.proposeChange(deps, "set_contact_remarks", "c1", { remarks: "ZZTEST\u0000\u0001binary" });
+  assert(!p.ok && p.status === 413 && p.text.includes("binary"), "binary-looking data → refused");
+}
 
 // ── 8. Daily limits: ONE rule, by tier, per person over 24 hours ──
 assert(A.DAILY_LIMITS.normal === 30 && A.DAILY_LIMITS.high === 10, "limits: 30 normal, 10 high");
@@ -393,9 +443,13 @@ assert(!p.ok && p.status === 409 && p.text.includes("24-hour"), "reply outside t
 p = await viaTool("propose_chat_reply", { conversationId: "v1", text: "x".repeat(4097) });
 assert(!p.ok && p.status === 400, "reply too long");
 p = await viaTool("propose_chat_reply", { query: "wong", text: "ZZTEST found you by name" });
-assert(p.ok && p.summary.includes("SENT TO ZZTEST WONG"), `found by name; the summary says it goes to the customer (${p.summary})`);
+assert(p.ok && p.summary.includes("FOR ZZTEST WONG") && p.summary.includes("approves it in Houzs Connect"), `found by name; the summary says who gets it and that it waits for approval (${p.summary})`);
+const runsBefore = cx.runs.length;
 c = await K.confirmChange(deps, p.confirmationId);
-assert(c.ok && cx.runs.at(-1).id === "send_message" && cx.runs.at(-1).changes.kind === "reply", "the reply runs the inbox's own sendMessage");
+assert(c.ok && c.status === 202 && c.structured.done === false && c.structured.pendingApproval === true, `owner rule: confirm only drafts the reply (${c.text})`);
+assert(c.text.startsWith("Drafted. It will be sent only after ZZTEST Agent A (the chat's agent) or a supervisor approves it in Houzs Connect."), "the AI is told plainly who must approve");
+assert(cx.runs.length === runsBefore && cx.drafts.at(-1).actionId === "send_message" && cx.drafts.at(-1).changes.body === "ZZTEST found you by name", "nothing is sent; the exact words are stored as a draft");
+assert(cx.audits.at(-1).status === 202 && cx.audits.at(-1).after.status === "PENDING_APPROVAL", "the draft is in the connector's audit row");
 p = await viaTool("propose_chat_reply", { query: "many", text: "?" });
 assert(!p.ok && p.text.includes("matches 2"), "an ambiguous query is refused");
 p = await viaTool("propose_conversation_assign", { conversationId: "v1", assign_to: "bobby" });
@@ -443,7 +497,6 @@ assert(Object.keys(W.WRAPPER_ACTION).sort().join() === Object.keys(W.WRAPPERS).s
 // ── 11. Pure helpers ──
 assert(W.windowOpen(inAnHour, NOW) && !W.windowOpen(null, NOW) && !W.windowOpen(new Date(NOW - 1).toISOString(), NOW), "windowOpen");
 assert(W.appendRemarks("x".repeat(1990), "y".repeat(20)) === null && W.appendRemarks("", "a") === "a", "appendRemarks cap");
-assert(CAT.highPhrase(CAT.catalogEntry("delete_contact"), { id: "c1" }) === "DELETE CONTACT c1", "highPhrase");
 assert(CAT.fingerprint({ a: 1, b: [2] }) === CAT.fingerprint({ b: [2], a: 1 }), "fingerprint ignores key order");
 
 // ── 12. Round 4c P1: role-aware tools/list, and the write tools' switches and annotations ──
@@ -510,5 +563,61 @@ assert(cache.get("x1", 0) === undefined && cache.get("x2", 0) === 2, "clearMembe
 for (let i = 0; i < 10; i++) cache.set(`y${i}`, "c", i, 0);
 assert(cache.size <= 3, "bounded size");
 assert(!C.CACHED_TOOLS.has("waiting_now") && !C.CACHED_TOOLS.has("daily_brief") && C.CACHED_TOOLS.has("chat_review"), "only heavy summaries are cached (waiting_now / daily_brief stay live)");
+
+// ── Owner rule: every send to a customer becomes a draft; an internal note does not ──
+{
+  const { deps, cx } = setup();
+  for (const [action, changes] of [
+    ["send_template_message", { conversationId: "v1", templateName: "zztest_delivery", language: "en" }],
+    ["send_contact_card", { conversationId: "v1", contactId: "c9" }],
+  ]) {
+    const pp = await K.proposeChange(deps, action, "v1", changes);
+    assert(pp.ok, `${action} proposed (${pp.text})`);
+    const cc = await K.confirmChange(deps, pp.confirmationId);
+    assert(cc.ok && cc.status === 202 && cx.runs.length === 0 && cx.drafts.at(-1).actionId === action, `${action}: drafted, nothing sent`);
+  }
+  const note = await K.proposeChange(deps, "send_message", "v1", { body: "ZZTEST internal", kind: "note" });
+  const cn = await K.confirmChange(deps, note.confirmationId);
+  assert(cn.ok && cx.runs.length === 1 && cx.runs[0].changes.kind === "note", "an internal note is not a send to the customer: it runs at once");
+  // No draft store wired: the send is refused, never sent.
+  const bare = { ...deps, draft: undefined };
+  const pb = await K.proposeChange(bare, "send_message", "v1", { body: "ZZTEST hello", kind: "reply" });
+  const cb = await K.confirmChange(bare, pb.confirmationId);
+  assert(!cb.ok && cb.status === 409 && cx.runs.length === 1, "without the draft store a reply is refused, not sent");
+  // Sends with no single chat (a new conversation, campaigns, broadcasts, drips) are high tier:
+  // confirm queues them for the proposer's own Approve in the app, nothing is sent.
+  for (const id of ["start_conversation", "send_broadcast", "send_campaign_now", "approve_campaign", "set_drip_status", "send_campaign_test"]) {
+    assert(CAT.catalogEntry(id).tier === "high", `${id} is high tier (approved in the app)`);
+  }
+  const pc = await K.proposeChange(deps, "start_conversation", "c1", { templateName: "zztest_hello", language: "en" });
+  assert(pc.ok, `start_conversation proposed (${pc.text})`);
+  const cs = await K.confirmChange(deps, pc.confirmationId);
+  assert(cs.ok && cs.status === 202 && cx.runs.length === 1 && cx.queued.at(-1).e.id === "start_conversation", "start_conversation: queued for approval, nothing sent");
+}
+
+// ── Security review 11: a reply is re-checked at confirm - a chat CLOSED since the proposal is refused ──
+{
+  const { deps, cx } = setup();
+  const pp = await K.proposeChange(deps, "send_message", "v1", { body: "ZZTEST see you Monday", kind: "reply" });
+  assert(pp.ok, "reply proposed on an open chat");
+  cx.convos.v1.status = "CLOSED";
+  const cc = await K.confirmChange(deps, pp.confirmationId);
+  assert(!cc.ok && cc.status === 409 && /CLOSED/.test(cc.text) && cx.drafts.length === 0 && cx.runs.length === 0, `closed since the proposal → refused (${cc.text})`);
+}
+
+// ── Security review 11: the daily cap is checked inside the claim - parallel confirms cannot pass it ──
+{
+  const { deps, cx } = setup();
+  store.extra.normal = A.DAILY_LIMITS.normal - 1; // one normal action left today
+  const ids = [];
+  for (let i = 0; i < 3; i++) ids.push((await K.proposeChange(deps, "set_conversation_status", "v1", { status: i % 2 ? "OPEN" : "PENDING" })).confirmationId);
+  // The early check passes for all three; only the claim decides.
+  const results = await Promise.all(ids.map((id) => K.confirmChange(deps, id)));
+  const okCount = results.filter((r) => r.ok).length;
+  assert(okCount === 1 && results.filter((r) => r.status === 429).length === 2 && cx.runs.length === 1, `three parallel confirms with one left → exactly one runs (${results.map((r) => r.status).join(",")})`);
+  // The refused ones were not used up: tomorrow they still could be confirmed (until they expire).
+  assert(ids.filter((id) => store.rows.get(id).usedAt).length === 1, "a refused confirm does not claim its proposal");
+  assert(typeof (await store.consume(ids[0], "t1", "a", { tier: "normal", limit: 99 })) !== "string", "consume answers a row or null when under the cap");
+}
 
 console.log(`smoke-mcp-actions: ok (${n} assertions)`);

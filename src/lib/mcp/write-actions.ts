@@ -244,7 +244,7 @@ export const WRAPPERS: Record<string, Wrapper> = {
       // The composer refuses typed text outside the window (WhatsApp would refuse it): say so before proposing.
       if (!windowOpen(c.windowExpiresAt, now)) return fail(`The 24-hour reply window with ${t.customer} is closed, so WhatsApp refuses a typed reply. Send an approved template instead (propose_send_template). Nothing was sent.`, 409);
       const warnings = c.status === "CLOSED" ? ["This conversation is resolved (closed); the reply goes out anyway."] : [];
-      return { ok: true, actionId: "send_message", changes: { conversationId: c.id, body: text, kind: "reply" }, labels: { body: `${text} (SENT TO ${t.customer.toUpperCase()} on WhatsApp)` }, warnings };
+      return { ok: true, actionId: "send_message", changes: { conversationId: c.id, body: text, kind: "reply" }, labels: { body: `${text} (FOR ${t.customer.toUpperCase()} on WhatsApp: sent only after the chat's agent or a supervisor approves it in Houzs Connect)` }, warnings };
     });
   },
 
@@ -344,7 +344,7 @@ export const WRAPPERS: Record<string, Wrapper> = {
         ok: true,
         actionId: "send_template_message",
         changes: { conversationId: c.id, templateName: name, language: s(args.language).trim() || "en", ...(params.length ? { params: params.join("\n") } : {}), ...(s(args.preview).trim() ? { preview: s(args.preview).trim() } : {}) },
-        labels: { templateName: `${name} (SENT TO ${t.customer.toUpperCase()} on WhatsApp)` },
+        labels: { templateName: `${name} (FOR ${t.customer.toUpperCase()} on WhatsApp: sent only after the chat's agent or a supervisor approves it in Houzs Connect)` },
       };
     });
   },

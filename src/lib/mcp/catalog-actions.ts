@@ -12,26 +12,32 @@
 //                                      and company scope) → ONE pending row
 //                                      with the summary (before → after per
 //                                      field). Writes no business data.
-//   confirm_action(confirmationId, second_confirmation?)
-//                                      switches → daily limit → (high tier: a
-//                                      first call arms it and answers the
-//                                      phrase; only a second call with that
-//                                      phrase goes on) → claim ONCE → the fence
+//   confirm_action(confirmationId)    switches → daily limit (counted and
+//                                      claimed in ONE statement) → the fence
 //                                      again → module → re-read BEFORE as the
-//                                      person and refuse if it changed → ONE
-//                                      call of the app's own server action /
-//                                      route as the person (write-registry.ts)
-//                                      → the AFTER, read as the person → an
-//                                      audit row (via ai_connector, before /
-//                                      after, confirmationId, action_id).
+//                                      person and refuse if it changed → then:
+//                                      a message to a customer becomes an AI
+//                                      reply draft and a HIGH-tier action an
+//                                      in-app approval (lib/ai-drafts.ts):
+//                                      nothing runs, nothing is sent, and no
+//                                      code or phrase reaches the AI; a normal
+//                                      action runs ONCE (runApproved): the app's
+//                                      own server action / route as the person
+//                                      (write-registry.ts) → the AFTER, read as
+//                                      the person → an audit row (via
+//                                      ai_connector, before / after,
+//                                      confirmationId, action_id).
+//   in-app approval (Houzs Connect)    the same runApproved, as the signed-in
+//                                      person who clicks Approve.
 //
 // Pure, or I/O through `CatalogDeps`, so the whole path is tested with fakes
 // (scripts/smoke-mcp-actions.mjs) and end to end against Postgres with the
 // real server actions (scripts/smoke-mcp-db.mjs).
 
 import type { Module } from "@/lib/module-access";
+import { needsInAppApproval } from "@/lib/ai-draft-rules";
 import type { Capability } from "@/lib/permissions";
-import { CONFIRMATION_ID, dailyLimitRefusal, switchRefusal, usedToday, type ActionStore, type Switches } from "./actions";
+import { CONFIRMATION_ID, DAILY_LIMITS, dailyLimitRefusal, switchRefusal, usedToday, type ActionStore, type Switches } from "./actions";
 import { redactSecrets } from "./core";
 import type { BindingOutcome } from "./write-registry";
 import {
@@ -39,7 +45,6 @@ import {
   catalogEntry,
   entryModules,
   fingerprint,
-  highPhrase,
   pickRow,
   readPlan,
   shapeWords,
@@ -70,19 +75,47 @@ export type CatalogDeps = {
   writesSince: (sinceIso: string) => Promise<number | null>;
   /** One audit trail row for the confirmed action. Never throws. */
   audit: (e: { entry: WriteEntry; confirmationId: string; before: unknown; after: unknown; changes: Changes; status: number; outcome: string }) => Promise<void>;
+  /**
+   * A send to a customer: store it as an AI reply draft for approval inside
+   * Houzs Connect (lib/ai-drafts.ts createDraft). Absent, such a send is refused:
+   * confirm_action never sends to a customer by itself.
+   */
+  draft?: (e: WriteEntry, changes: Changes, confirmationId: string) => Promise<{ id: string; approver: string } | { error: string }>;
+  /**
+   * A high-tier action: store it for the proposer's own click inside Houzs
+   * Connect (lib/ai-drafts.ts queueAction), with the summary and the BEFORE it
+   * was proposed against. Absent, a high-tier confirm is refused.
+   */
+  queue?: (e: WriteEntry, changes: Changes, confirmationId: string, summary: string, before: Obj | null, beforeFp: string | null) => Promise<{ id: string } | { error: string }>;
   now?: () => number;
 };
 
 export type Outcome = { ok: boolean; text: string; status: number; target: string; structured?: Obj };
 
 const s = (v: unknown): string => (v === undefined || v === null ? "" : v instanceof Date ? v.toISOString() : String(v));
-const cut = (t: string, n: number) => (t.length > n ? t.slice(0, n - 1) + "…" : t);
+/**
+ * A value in a summary, IN FULL (security review round 2 B): what the person
+ * approves is exactly what runs. Strings are shown as JSON strings, so line
+ * breaks and spaces are visible rather than folded away.
+ */
 const show = (v: unknown): string => {
   if (v === undefined) return "(not shown)";
   if (v === null || v === "") return "(empty)";
-  if (typeof v === "string") return `"${cut(v.replace(/\s+/g, " "), 200)}"`;
-  return cut(JSON.stringify(v), 200);
+  return JSON.stringify(v);
 };
+
+/** Past this, a value cannot be read on a summary or an approval screen: the proposal is refused instead of cut. */
+export const MAX_SHOWN_CHARS = 4000;
+
+/** The first change value too large (or binary) to show in full, or null. */
+export function unshowable(changes: Changes): string | null {
+  for (const [k, v] of Object.entries(changes)) {
+    if (typeof v === "string" && /[\u0000-\u0008\u000e-\u001f]/.test(v)) return `"${k}" looks like binary data`;
+    const t = v === undefined ? "" : JSON.stringify(v) ?? "";
+    if (t.length > MAX_SHOWN_CHARS) return `"${k}" is ${t.length} characters`;
+  }
+  return null;
+}
 
 const ADMIN_ROLES = ["SUPER_ADMIN", "OWNER", "ADMIN"];
 
@@ -132,7 +165,7 @@ export async function listWriteActions(deps: Pick<CatalogDeps, "me" | "can" | "m
     ...(e.target ? { target: e.target } : {}),
     showsBefore: !!e.read,
     ...(e.openWorld ? { sendsOutsideTheCompany: true } : {}),
-    ...(e.tier === "high" ? { needsSecondConfirmation: true } : {}),
+    ...(e.tier === "high" || needsInAppApproval(e.id, {}) ? { approvedInHouzsConnect: true } : {}),
   }));
   return {
     ok: true,
@@ -141,7 +174,7 @@ export async function listWriteActions(deps: Pick<CatalogDeps, "me" | "can" | "m
     text: JSON.stringify({
       actions,
       ...(off.length ? { switchedOff: off, note: "These modules' actions are switched off by the admin (Settings → AI Connector)." } : {}),
-      how: "propose_change {action_id, target?, changes} returns a summary and a confirmationId; nothing is done until confirm_action. High-tier actions need a second confirm_action with the phrase the first one returns.",
+      how: "propose_change {action_id, target?, changes} returns a summary and a confirmationId; nothing is done until confirm_action. High-tier actions and messages to customers are then approved by a person inside Houzs Connect, never from the chat.",
     }),
   };
 }
@@ -202,18 +235,24 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   const targetValue = e.target ? s(changes[e.target]) : "";
   target = `${e.id}${targetValue ? ` ${targetValue}` : ""}`;
 
+  const tooBig = unshowable(changes);
+  if (tooBig) return fail(`Not proposed: ${tooBig}, too large to show in full for the person to check (at most ${MAX_SHOWN_CHARS}). Do it in Houzs Connect instead.`, 413);
+
   const b = await readBefore(deps, e, changes);
   if (!b.ok) return fail(b.error, b.status);
-  const phrase = e.tier === "high" ? highPhrase(e, changes) : null;
   const lines = diffLines(e, changes, b.view, labels);
   const summary =
     `${e.tier === "high" ? "HIGH-RISK — " : ""}${e.summary}\n` +
     `Action: ${e.id}${targetValue ? ` on ${e.target} ${targetValue}` : ""} (${e.module}, ${e.tier} tier${e.openWorld ? ", goes outside the company" : ""}).\n` +
     (lines.length ? `Changes:\n${lines.map((l) => `- ${l}`).join("\n")}\n` : "") +
     (b.view ? "" : e.effect === "create" ? "Before: none (a new record).\n" : "Before: Houzs Connect has no read for this record, so it cannot be shown or checked for later changes.\n") +
-    (e.tier === "high" ? `This needs two confirmations: confirm_action, then confirm_action again with second_confirmation "${phrase}".\n` : "") +
+    (needsInAppApproval(e.id, changes)
+      ? "A message to the customer: confirming only drafts it. It is sent after the chat's agent or a supervisor approves it inside Houzs Connect.\n"
+      : e.tier === "high"
+        ? "High risk: confirming does not run it. It then waits for YOUR click on Approve inside Houzs Connect (AI actions page).\n"
+        : "") +
     "Nothing has been done yet. It runs as you, with your own access, and only after you confirm.";
-  const payload = { changes, path: b.path, before: b.view, beforeFp: b.view ? fingerprint(b.view) : null, tier: e.tier, phrase, armed: false };
+  const payload = { changes, path: b.path, before: b.view, beforeFp: b.view ? fingerprint(b.view) : null, tier: e.tier };
   const id = await deps.store.create({ tokenId: deps.tokenId, memberId: deps.me.id, email: deps.me.email, kind: e.id, payload, summary });
   return { ok: true, text: "", status: 200, target, confirmationId: id, summary, tier: e.tier, structured: { before: b.view, changes, warnings } };
 }
@@ -224,10 +263,18 @@ export function interpretOutcome(e: WriteEntry, o: BindingOutcome, wrote: number
     if (e.successRedirect && new RegExp(e.successRedirect).test(o.to)) return { ok: true, status: 200, text: `Done in Houzs Connect (${o.to}).`, value: { opened: o.to } };
     return { ok: false, status: 403, text: `Not done — Houzs Connect refused it (it sent the request to ${o.to}: not signed in, or no access to that page).` };
   }
-  if (o.kind === "threw") return { ok: false, status: 500, text: `Not done — Houzs Connect could not do that just now: ${cut(o.message, 200)}` };
+  // The error itself can carry SQL, ids or a stack: logged server-side, never returned (security review 13).
+  if (o.kind === "threw") {
+    console.error(`[mcp] action ${e.id} threw:`, o.message);
+    return { ok: false, status: 500, text: "Not done — Houzs Connect could not do that just now. Try again in a minute, or do it in Houzs Connect." };
+  }
   if (o.kind === "response") {
     const body = o.body && typeof o.body === "object" ? (o.body as Obj) : {};
     if (o.status >= 200 && o.status < 300) return { ok: true, status: 200, text: "Done.", value: o.body };
+    if (o.status >= 500) {
+      console.error(`[mcp] action ${e.id} answered ${o.status}:`, JSON.stringify(o.body ?? null).slice(0, 500));
+      return { ok: false, status: o.status, text: "Not done — Houzs Connect could not do that just now. Try again in a minute, or do it in Houzs Connect." };
+    }
     return { ok: false, status: o.status, text: `Not done — ${s(body.error) || `Houzs Connect answered ${o.status}`}.` };
   }
   const v = o.value;
@@ -243,8 +290,16 @@ export function interpretOutcome(e: WriteEntry, o: BindingOutcome, wrote: number
   return { ok: false, status: 409, text: "Nothing was changed — Houzs Connect refused it (its own permission or state check), or it was already so." };
 }
 
+/** A send to the customer of a conversation (not an internal note). */
+export function customerReply(e: WriteEntry, changes: Changes): boolean {
+  return e.effect === "send" && e.target === "conversationId" && !(e.id === "send_message" && changes.kind === "note");
+}
+
+/** Where the person approves a high-risk action in the app. */
+export const APPROVALS_PAGE = "/ai-actions";
+
 /** confirm_action for a catalog proposal. */
-export async function confirmChange(deps: CatalogDeps, rawId: unknown, rawSecond?: unknown): Promise<Outcome> {
+export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<Outcome> {
   const now = deps.now?.() ?? Date.now();
   const cid = s(rawId).trim();
   let target = `confirm:${cid.slice(0, 40)}`;
@@ -259,30 +314,14 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown, rawSecond
   // Switched off since the proposal: refused, and the confirmation is not used up.
   const off = switchRefusal(await deps.store.switches(), e);
   if (off) return fail(off, 403);
+  // An early, friendly answer; the claim below is the guard.
   const limit = dailyLimitRefusal(e.tier, await usedToday(deps.store, deps.me.email, now));
   if (limit) return fail(limit, 429);
 
-  const second = s(rawSecond).trim();
-  if (e.tier === "high") {
-    const phrase = s(peek.payload.phrase);
-    if (!second) {
-      const armed = await deps.store.arm(cid, deps.tokenId, deps.me.id);
-      if (!armed) return fail(gone, 404);
-      return {
-        ok: true,
-        status: 202,
-        target: `${target} (armed)`,
-        text: `Not done yet: this is a high-risk action and needs a second confirmation. Ask the person to type exactly: ${phrase} — then call confirm_action again with this confirmationId and second_confirmation set to that phrase.`,
-        structured: { done: false, needsSecondConfirmation: true, phrase },
-      };
-    }
-    if (peek.payload.armed !== true) return fail("Call confirm_action once without second_confirmation first; it answers the phrase to type.", 409);
-    if (second.toUpperCase().replace(/\s+/g, " ") !== phrase.toUpperCase()) return fail(`The second confirmation does not match. Type exactly: ${phrase}`, 400);
-  } else if (second) {
-    return fail("This action needs one confirmation only; call confirm_action without second_confirmation.", 400);
-  }
-
-  const act = await deps.store.consume(cid, deps.tokenId, deps.me.id);
+  // The daily cap is counted and the proposal claimed in ONE statement, so
+  // parallel confirms cannot pass the limit together.
+  const act = await deps.store.consume(cid, deps.tokenId, deps.me.id, e.tier === "excluded" ? undefined : { tier: e.tier, limit: DAILY_LIMITS[e.tier] });
+  if (act === "limit") return fail(dailyLimitRefusal(e.tier, DAILY_LIMITS)!, 429);
   if (!act) return fail(gone, 404);
   const done = async (text: string, status: number, ok = false, structured?: Obj): Promise<Outcome> => {
     await deps.store.finish(cid, status, text);
@@ -292,16 +331,66 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown, rawSecond
   const v = validateChanges(e, act.payload.changes);
   if (!v.ok) return done("Not done — the request was blocked by the AI connector's write fence.", 400);
   const changes = v.changes;
-  // Access may have changed in the last 10 minutes: the module gate again (the
+  const fp = (act.payload.beforeFp as string | null) ?? null;
+
+  if (needsInAppApproval(e.id, changes) || e.tier === "high") {
+    // Nothing runs from the chat. Access and the record are checked now, so a
+    // draft is never stored for something already refused or changed.
+    const noModule = moduleRefusal(deps.modules, e);
+    if (noModule) return done(`Not done — ${noModule}`, 403);
+    const b = await readBefore(deps, e, changes);
+    if (!b.ok) return done(`Not done — ${b.error}`, b.status);
+    if (customerReply(e, changes) && b.view && b.view.status === "CLOSED") {
+      return done("Not done — that conversation is CLOSED now. Reopen it first (propose_reopen_conversation), then propose the reply again.", 409);
+    }
+    if (fp !== null && (!b.view || fingerprint(b.view) !== fp)) {
+      return done("Not done — the record changed since the proposal (someone else updated it). Read it again and propose again.", 409, false, { before: act.payload.before ?? null, now: b.view });
+    }
+    if (needsInAppApproval(e.id, changes)) {
+      // Owner rule: a message to a customer is approved by a person INSIDE
+      // Houzs Connect before it is sent.
+      const dr = deps.draft ? await deps.draft(e, changes, cid) : { error: "AI drafts are not available here, so nothing was sent." };
+      if ("error" in dr) return done(`Not done — ${dr.error}`, 409);
+      const msg = `Drafted. It will be sent only after ${dr.approver} approves it in Houzs Connect.`;
+      await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: { draftId: dr.id, status: "PENDING_APPROVAL" }, changes, status: 202, outcome: msg });
+      return done(msg, 202, true, { done: false, drafted: true, pendingApproval: true, draftId: dr.id, approver: dr.approver, action_id: e.id });
+    }
+    // Security review round 2 A: a high-risk action is never completed from the
+    // chat. It waits for the proposer's own click in the app; no code or phrase
+    // is handed to the AI.
+    const q = deps.queue ? await deps.queue(e, changes, cid, peek.summary, b.view, fp) : { error: "In-app approval is not available here, so nothing was done." };
+    if ("error" in q) return done(`Not done — ${q.error}`, 409);
+    const msg = `Not done yet: high-risk actions are approved only inside Houzs Connect. Open Houzs Connect > AI actions (${APPROVALS_PAGE}) and click Approve. It waits there for 24 hours; nothing has been changed.`;
+    await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: { approvalId: q.id, status: "PENDING_APPROVAL" }, changes, status: 202, outcome: msg });
+    return done(msg, 202, true, { done: false, pendingApproval: true, approvalId: q.id, approveAt: APPROVALS_PAGE, action_id: e.id });
+  }
+
+  const r = await runApproved(deps, e, changes, cid, fp, act.payload.before ?? null);
+  return done(r.text, r.status, r.ok, r.structured);
+}
+
+/**
+ * ONE run of a confirmed (normal tier) or approved (in the app) action as the
+ * person: module gate → re-read BEFORE and refuse if it changed → the app's own
+ * action → AFTER → audit. Used by confirm_action and by the in-app Approve.
+ */
+export async function runApproved(
+  deps: Pick<CatalogDeps, "modules" | "read" | "run" | "clock" | "writesSince" | "audit" | "me">,
+  e: WriteEntry,
+  changes: Changes,
+  cid: string,
+  fp: string | null,
+  proposedBefore: unknown
+): Promise<{ ok: boolean; text: string; status: number; structured?: Obj }> {
+  // Access may have changed since the proposal: the module gate again (the
   // role rules are the action's own, and it checks them itself below).
   const noModule = moduleRefusal(deps.modules, e);
-  if (noModule) return done(`Not done — ${noModule}`, 403);
+  if (noModule) return { ok: false, status: 403, text: `Not done — ${noModule}` };
   // The record again, as the person: refused when it changed since the proposal.
   const b = await readBefore(deps, e, changes);
-  if (!b.ok) return done(`Not done — ${b.error}`, b.status);
-  const fp = (act.payload.beforeFp as string | null) ?? null;
+  if (!b.ok) return { ok: false, status: b.status, text: `Not done — ${b.error}` };
   if (fp !== null && (!b.view || fingerprint(b.view) !== fp)) {
-    return done("Not done — the record changed since the proposal (someone else updated it). Read it again and propose again.", 409, false, { before: act.payload.before ?? null, now: b.view });
+    return { ok: false, status: 409, text: "Not done — the record changed since the proposal (someone else updated it). Read it again and propose again.", structured: { before: proposedBefore, now: b.view } };
   }
 
   const since = await deps.clock();
@@ -325,5 +414,5 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown, rawSecond
   const after: unknown = !r.ok ? null : e.effect === "delete" ? { deleted: true } : (afterView ?? changes);
   await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: r.ok ? after : null, changes, status: r.status, outcome: r.text });
   const value = r.value === undefined ? undefined : redactSecrets(r.value).value;
-  return done(r.ok ? `${r.text} (${e.id}, as ${deps.me.name})` : r.text, r.status, r.ok, { done: r.ok, action_id: e.id, before: b.view, after, ...(value !== undefined ? { result: value } : {}) });
+  return { ok: r.ok, status: r.status, text: r.ok ? `${r.text} (${e.id}, as ${deps.me.name})` : r.text, structured: { done: r.ok, action_id: e.id, before: b.view, after, ...(value !== undefined ? { result: value } : {}) } };
 }

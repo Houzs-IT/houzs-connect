@@ -11,9 +11,9 @@
 //   - propose_* stores ONE pending action (nothing is written to Connect) and
 //     returns its confirmationId; confirm_action claims it with a single UPDATE
 //     … RETURNING (used once, 10 minutes, same token and same person), then the
-//     action runs ONCE as the person. A high-tier proposal is first "armed" by
-//     a confirm that writes nothing, then claimed by a second confirm that
-//     repeats its phrase.
+//     action runs ONCE as the person. A high-tier action and a message to a
+//     customer are never completed from the chat: the claim stores them for a
+//     person's click inside Houzs Connect (lib/ai-drafts.ts).
 //   - ONE daily limit rule per person (DAILY_LIMITS, dailyLimitRefusal).
 //
 // Every comparison against time uses Postgres now() (a stable function), so
@@ -129,10 +129,13 @@ export type ActionStore = {
   create(a: { tokenId: string; memberId: string; email: string; kind: string; payload: Record<string, unknown>; summary: string }): Promise<string>;
   /** A pending action this token + person may still confirm, without claiming it. */
   peek(id: string, tokenId: string, memberId: string): Promise<Pending | null>;
-  /** High tier, first confirm: mark the proposal armed (nothing else changes); the pending action, or null. */
-  arm(id: string, tokenId: string, memberId: string): Promise<Pending | null>;
-  /** Single use: claims the row; a second call finds it used. */
-  consume(id: string, tokenId: string, memberId: string): Promise<Pending | null>;
+  /**
+   * Single use: claims the row; a second call finds it used. With `cap`, the
+   * person's confirms of that tier in the last 24 hours are counted and the row
+   * claimed in ONE statement, so parallel confirms cannot pass the daily limit
+   * together: "limit" when it is reached (the row stays unclaimed).
+   */
+  consume(id: string, tokenId: string, memberId: string, cap?: { tier: "normal" | "high"; limit: number }): Promise<Pending | "limit" | null>;
   /** Keep the outcome, drop the payload. */
   finish(id: string, status: number, note: string): Promise<void>;
   cancel(id: string, tokenId: string, memberId: string): Promise<boolean>;
@@ -150,7 +153,7 @@ export function pgActionStore(db: DB): ActionStore {
       const id = newId();
       await db.execute(sql`
         insert into connect.mcp_pending_actions (id, token_id, member_id, email, kind, payload, summary, expires_at)
-        values (${id}, ${a.tokenId}, ${a.memberId}, ${a.email.toLowerCase()}, ${a.kind}, ${JSON.stringify(a.payload)}::jsonb, ${a.summary.slice(0, 4000)},
+        values (${id}, ${a.tokenId}, ${a.memberId}, ${a.email.toLowerCase()}, ${a.kind}, ${JSON.stringify(a.payload)}::jsonb, ${a.summary},
           now() + make_interval(secs => ${ACTION_TTL_MS / 1000}))
       `);
       return id;
@@ -164,25 +167,42 @@ export function pgActionStore(db: DB): ActionStore {
       const x = r[0];
       return x ? { kind: String(x.kind), payload: asPayload(x.payload), summary: String(x.summary ?? "") } : null;
     },
-    async arm(id, tokenId, memberId) {
+    async consume(id, tokenId, memberId, cap) {
       await ensureMcpTables(db);
+      const live = sql`id = ${id} and token_id = ${tokenId} and member_id = ${memberId} and used_at is null and cancelled_at is null and expires_at > now()`;
+      if (!cap) {
+        const r = await rows(db, sql`update connect.mcp_pending_actions set used_at = now() where ${live} returning kind, payload, summary`);
+        const x = r[0];
+        return x ? { kind: String(x.kind), payload: asPayload(x.payload), summary: String(x.summary ?? "") } : null;
+      }
+      // ONE statement (security review 11 / round 2 C): the person's counter row
+      // for the tier is updated only while it holds fewer than `limit` confirms of
+      // the last 24 hours, and the proposal is claimed only if that update
+      // happened. Parallel confirms queue on the counter row's lock, and Postgres
+      // re-checks the limit on the row as the previous confirm left it, so they
+      // can never pass the limit together.
       const r = await rows(db, sql`
-        update connect.mcp_pending_actions set payload = coalesce(payload, '{}'::jsonb) || '{"armed":true}'::jsonb
-        where id = ${id} and token_id = ${tokenId} and member_id = ${memberId} and used_at is null and cancelled_at is null and expires_at > now()
-        returning kind, payload, summary
+        with own as (select email from connect.mcp_pending_actions where ${live}),
+        bump as (
+          insert into connect.mcp_daily_cap as c (email, tier, used)
+          select email, ${cap.tier}, array[now()] from own
+          on conflict (email, tier) do update
+            set used = array_append(array(select u from unnest(c.used) u where u > now() - interval '24 hours'), now())
+            where (select count(*) from unnest(c.used) u where u > now() - interval '24 hours') < ${cap.limit}
+          returning 1
+        ),
+        claim as (
+          update connect.mcp_pending_actions set used_at = now()
+          where ${live} and exists (select 1 from bump)
+          returning kind, payload, summary
+        )
+        select (select count(*) from own)::int as own, (select count(*) from bump)::int as bumped, claim.kind, claim.payload, claim.summary
+        from (select 1) one left join claim on true
       `);
       const x = r[0];
-      return x ? { kind: String(x.kind), payload: asPayload(x.payload), summary: String(x.summary ?? "") } : null;
-    },
-    async consume(id, tokenId, memberId) {
-      await ensureMcpTables(db);
-      const r = await rows(db, sql`
-        update connect.mcp_pending_actions set used_at = now()
-        where id = ${id} and token_id = ${tokenId} and member_id = ${memberId} and used_at is null and cancelled_at is null and expires_at > now()
-        returning kind, payload, summary
-      `);
-      const x = r[0];
-      return x ? { kind: String(x.kind), payload: asPayload(x.payload), summary: String(x.summary ?? "") } : null;
+      if (!x || Number(x.own) === 0) return null;
+      if (Number(x.bumped) === 0) return "limit";
+      return x.kind ? { kind: String(x.kind), payload: asPayload(x.payload), summary: String(x.summary ?? "") } : null;
     },
     async finish(id, status, note) {
       try {

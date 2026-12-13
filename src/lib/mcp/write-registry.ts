@@ -127,8 +127,8 @@ export const BINDINGS: Record<string, Adapter> = {
   test_run_automation: async (c) => (await autos()).testRunAutomation(s(c.automationId)),
 
   // Campaigns and broadcasts. The app's own typed "SEND" box is the person's
-  // explicit go-ahead; through the connector that is the high tier's second
-  // confirmation (the person typed the action's phrase), so the binding passes it.
+  // explicit go-ahead; through the connector that is the person's own click on
+  // Approve inside Houzs Connect (high tier, lib/ai-drafts.ts), so the binding passes it.
   save_campaign: async (c) => (await camps()).saveCampaign(c as never),
   delete_campaign: async (c) => (await camps()).deleteCampaign(form({ id: c.id })),
   duplicate_campaign: async (c) => (await camps()).duplicateCampaign(form({ id: c.id })),

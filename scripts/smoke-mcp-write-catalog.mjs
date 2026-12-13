@@ -164,5 +164,23 @@ const per = Object.entries(c.perModule)
   .sort()
   .map(([m, v]) => `${m} ${v.normal}/${v.high}/${v.excluded}`)
   .join(", ");
+// Owner rule + security review round 2: nothing that reaches a customer, and
+// nothing high risk, is completed from the chat. Every offered entry that sends
+// is either an AI reply draft (approved on the chat by its agent or a
+// supervisor) or high tier (approved by its proposer on /ai-actions); the confirm
+// path sends both there (catalog-actions confirmChange).
+const rules = await load("../src/lib/ai-draft-rules.ts");
+for (const e of cat.WRITE_CATALOG) {
+  if (e.tier === "excluded" || e.effect !== "send") continue;
+  assert(rules.needsInAppApproval(e.id, {}) || e.tier === "high", `a send to a contact needs in-app approval: ${e.id}`);
+}
+for (const id of rules.DRAFTED_ACTIONS) assert(cat.catalogEntry(id) && cat.catalogEntry(id).effect === "send", `an AI reply draft is a catalog send: ${id}`);
+// Review round 2 MED: publishing automations, auto-replies, templates and opt-ins are high (approved in the app).
+for (const id of ["save_automation_graph", "save_auto_replies", "submit_template", "edit_template", "set_contact_marketing_opt_in", "start_conversation"]) {
+  assert(cat.catalogEntry(id)?.tier === "high", `${id} is high tier (in-app approval)`);
+}
+const caSrc = readFileSync(resolve(root, "src/lib/mcp/catalog-actions.ts"), "utf8");
+assert(/needsInAppApproval\(e\.id, changes\) \|\| e\.tier === "high"/.test(caSrc), "confirm_action routes every in-app-approval entry away from the run");
+
 console.log(`smoke-mcp-write-catalog: ok (${n} assertions) — ${c.total} writes: ${c.serverActions} server actions + ${c.routes} routes; normal ${c.normal}, high ${c.high}, excluded ${c.excluded}; bound ${bound.size}`);
 console.log(`  per module (normal/high/excluded): ${per}`);

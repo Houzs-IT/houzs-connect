@@ -12,9 +12,10 @@
 // removed), and every permission / company check inside the action runs
 // unchanged.
 //
-// Only src/lib/mcp/write-registry.ts calls runAsMember, and only after the
-// person confirmed a proposal they made themselves (scripts/smoke-mcp-write-catalog.mjs pins
-// that). The store is per async call chain, so it never reaches another request.
+// Only src/lib/mcp/write-registry.ts calls runAsMember: after the person
+// confirmed a proposal they made themselves, or when the chat's agent or a
+// supervisor approves an AI reply draft in the inbox (lib/ai-drafts.ts).
+// scripts/smoke-mcp-write-catalog.mjs pins that. The store is per async call chain, so it never reaches another request.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 

@@ -53,7 +53,7 @@ export type WriteEntry = {
   permission: string;
   /** The write fence: key -> shape ("id", "ids", "text", "str", "email", "num", "bool", "obj", "arr", "enum:a|b"), "!" = required. */
   body: Record<string, string>;
-  /** The change key naming the record (the target of a diff and of a high-tier phrase). */
+  /** The change key naming the record (the target of a diff). */
   target?: string;
   /** The catalogue read that shows the record before the change (see the header). */
   read?: string;
@@ -93,6 +93,8 @@ const UPLOAD = "File upload: files are handled separately, never through a write
 const CONNECTOR = "The AI Connector's own access and settings: never changed through the connector itself.";
 const SESSION = "Changes the browser session (sign-in cookie / company switch), not business data.";
 
+const AI_APPROVAL = "A person's own approval inside Houzs Connect of something proposed through the AI connector: the connector can never approve its own proposals.";
+
 const CONVO = { conversationId: "id!" };
 const CONVO_READ = { target: "conversationId", read: "/conversations/:conversationId" };
 
@@ -107,6 +109,7 @@ const FORMS = "(app)/forms/actions.ts";
 const INBOX = "(app)/inbox/actions.ts";
 const START = "(app)/inbox/conversation-actions.ts";
 const MEDIA = "(app)/inbox/media-actions.ts";
+const AI_DRAFT = "(app)/inbox/ai-draft-actions.ts";
 const INTERNAL = "(app)/internal/actions.ts";
 const LOGS = "(app)/logs/actions.ts";
 const PAY = "(app)/payments/actions.ts";
@@ -149,6 +152,10 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(ROOT, "demoCustomerText", "demo_customer_text", "inbox", "DEMO: fake a customer's text.", "Demo / test endpoint (refused in LIVE)."),
 
   // ── Service inbox (src/app/(app)/inbox) ──
+  no(AI_DRAFT, "approveAiDraft", "approve_ai_draft", "inbox", "Approve (optionally edited) and send a reply the AI connector drafted.", AI_APPROVAL),
+  no(AI_DRAFT, "rejectAiDraft", "reject_ai_draft", "inbox", "Reject a reply the AI connector drafted; nothing is sent.", AI_APPROVAL),
+  no(AI_DRAFT, "approveAiAction", "approve_ai_action", "system", "Approve and run a high-risk action the person proposed through the AI connector.", AI_APPROVAL),
+  no(AI_DRAFT, "rejectAiAction", "reject_ai_action", "system", "Reject a high-risk action proposed through the AI connector; nothing runs.", AI_APPROVAL),
   no(INBOX, "openConversationInScope", "open_conversation_in_scope", "inbox", "Open a chat of another company of the unified inbox (switches the session).", SESSION),
   no(INBOX, "fetchConversations", "fetch_conversations", "inbox", "The inbox rail's next page.", READ_ONLY),
   no(INBOX, "searchConversations", "search_conversations", "inbox", "Search the inbox rail.", READ_ONLY),
@@ -156,12 +163,12 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(INBOX, "markConversationRead", "mark_conversation_read", "inbox", "normal", "update", "Mark a conversation read (and the customer's latest message read at WhatsApp).", "Signed in; conversation visible to the person.", CONVO, { ...CONVO_READ, openWorld: true }),
   act(INBOX, "pushConversationToQueue", "push_conversation_to_queue", "inbox", "normal", "update", "Put a conversation back in the queue (unassigned, waiting).", "Signed in; conversation visible to the person.", CONVO, CONVO_READ),
   act(INBOX, "enrollConversationInDrip", "enroll_conversation_in_drip", "drip", "high", "send", "Enrol a conversation's customer in a drip campaign (timed WhatsApp messages start going out).", "Signed in; conversation visible to the person.", { ...CONVO, dripId: "id!" }, { ...CONVO_READ, modules: ["inbox", "drip"], openWorld: true }),
-  act(INBOX, "setContactMarketingOptIn", "set_contact_marketing_opt_in", "inbox", "normal", "update", "Set whether a conversation's customer accepts marketing messages.", "Signed in; conversation visible to the person.", { ...CONVO, optIn: "bool!" }, CONVO_READ),
+  act(INBOX, "setContactMarketingOptIn", "set_contact_marketing_opt_in", "inbox", "high", "update", "Set whether a conversation's customer accepts marketing messages.", "Signed in; conversation visible to the person.", { ...CONVO, optIn: "bool!" }, CONVO_READ),
   act(INBOX, "addChatMember", "add_chat_member", "inbox", "normal", "update", "Add a colleague as a member of a conversation (they can see and follow it).", "Signed in; conversation visible to the person; the colleague in the same company.", { ...CONVO, memberId: "id!" }, CONVO_READ),
   act(INBOX, "removeChatMember", "remove_chat_member", "inbox", "high", "update", "Remove a colleague from a conversation's members (they may lose sight of it).", "Signed in; conversation visible to the person.", { ...CONVO, memberId: "id!" }, CONVO_READ),
   act(INBOX, "unassignConversation", "unassign_conversation", "inbox", "normal", "update", "Unassign a conversation (no person, no department).", "Signed in; conversation visible to the person; \"Assign chats\".", CONVO, CONVO_READ),
   act(INBOX, "setAutomationRunPaused", "set_automation_run_paused", "inbox", "normal", "update", "Pause or resume an automation running on a conversation.", "Signed in; conversation visible to the person; the run on that conversation.", { ...CONVO, runId: "id!", pause: "bool!" }, CONVO_READ),
-  act(START, "startConversation", "start_conversation", "inbox", "normal", "send", "Start a conversation with a contact by sending an approved template (one message to one customer).", "\"Reply to customers\"; the contact in the person's company and not blocked.", { contactId: "id!", templateName: "str!", language: "str", preview: "text", params: "text" }, { target: "contactId", read: "/contacts/:contactId", modules: ["inbox"], caps: ["reply"], openWorld: true }),
+  act(START, "startConversation", "start_conversation", "inbox", "high", "send", "Start a conversation with a contact by sending an approved template (one message to one customer).", "\"Reply to customers\"; the contact in the person's company and not blocked.", { contactId: "id!", templateName: "str!", language: "str", preview: "text", params: "text" }, { target: "contactId", read: "/contacts/:contactId", modules: ["inbox"], caps: ["reply"], openWorld: true }),
   no(MEDIA, "sendAttachment", "send_attachment", "inbox", "Send a file to the customer.", UPLOAD),
   no(MEDIA, "sendVoiceNote", "send_voice_note", "inbox", "Send a voice note to the customer.", UPLOAD),
   no(MEDIA, "listInboxContacts", "list_inbox_contacts", "inbox", "Contacts for the contact-card picker.", READ_ONLY),
@@ -188,7 +195,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(TAGS, "setContactTag", "set_contact_tag", "contacts", "normal", "update", "Put a tag on a contact or take it off (a tag automation may start).", "Signed in; contact and tag in the person's company.", { contactId: "id!", tagId: "id!", on: "bool!" }, { target: "contactId", read: "/contacts/:contactId" }),
 
   // ── Automations ──
-  act(AUTO, "saveAutomationGraph", "save_automation_graph", "automations", "normal", "update", "Save an automation's flow (steps and trigger); optionally publish it live.", "\"Automations\"; automation in the person's company.", { automationId: "id!", graph: "obj!", opts: "obj" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
+  act(AUTO, "saveAutomationGraph", "save_automation_graph", "automations", "high", "update", "Save an automation's flow (steps and trigger); optionally publish it live.", "\"Automations\"; automation in the person's company.", { automationId: "id!", graph: "obj!", opts: "obj" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
   act(AUTO, "createAutomation", "create_automation", "automations", "normal", "create", "Create an automation (name, trigger, description).", "\"Automations\".", { name: "str!", triggerType: "str", callbackId: "str", description: "text" }, { caps: ["automations"], successRedirect: "^/automations/[A-Za-z0-9_-]+$" }),
   act(AUTO, "renameAutomation", "rename_automation", "automations", "normal", "update", "Rename an automation / change its description.", "\"Automations\"; automation in the person's company.", { automationId: "id!", name: "str!", description: "text" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
   act(AUTO, "duplicateAutomation", "duplicate_automation", "automations", "normal", "create", "Copy an automation (the copy starts as a draft).", "\"Automations\"; automation in the person's company.", { automationId: "id!" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
@@ -285,7 +292,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(SETTINGS, "addTag", "add_tag", "settings", "normal", "create", "Add a tag (Settings → Tags).", "Signed in; Settings module; saved in the person's company.", { name: "str!", color: "str" }),
   act(SETTINGS, "deleteTag", "delete_tag", "settings", "high", "delete", "Delete a tag (Settings → Tags) from every contact and conversation.", "Signed in; Settings module; tag in the person's company.", { id: "id!" }, { target: "id", read: "/tags[tags]" }),
   act(AUTOASSIGN, "saveAutoAssign", "save_auto_assign", "settings", "normal", "update", "Turn round-robin auto-assignment on or off, and for which department.", "Owner / Admin.", { enabled: "bool!", departmentId: "str" }, { role: "admin" }),
-  act(AUTOREPLY, "saveAutoReplies", "save_auto_replies", "settings", "normal", "update", "Change the automatic replies (welcome, away, outside hours).", "Owner / Admin.", { settings: "obj!" }, { role: "admin" }),
+  act(AUTOREPLY, "saveAutoReplies", "save_auto_replies", "settings", "high", "update", "Change the automatic replies (welcome, away, outside hours).", "Owner / Admin.", { settings: "obj!" }, { role: "admin" }),
   no(DEV, "newApiKey", "new_api_key", "settings", "Create an API key (shown once).", "Creates a secret token: a token is never minted or shown through the AI chat."),
   act(DEV, "revokeApiKey", "revoke_api_key", "settings", "high", "update", "Revoke an API key (whatever uses it stops working).", "\"Manage settings\"; key in the person's company.", { id: "id!" }, { target: "id", caps: ["settings"] }),
   no(INTEG, "testReceiptAi", "test_receipt_ai", "settings", "Test the receipt-reading AI service.", "A connectivity probe of an outside service; changes nothing."),
@@ -305,14 +312,14 @@ export const WRITE_CATALOG: WriteEntry[] = [
 
   // ── Settings: WhatsApp templates (at Meta) ──
   no(TEMPL, "fetchTemplates", "fetch_templates", "settings", "The template list from Meta.", READ_ONLY),
-  act(TEMPL, "submitTemplate", "submit_template", "settings", "normal", "create", "Submit a new WhatsApp message template to Meta for approval.", "Signed in with the Settings module.", { draft: "obj!" }, { openWorld: true }),
+  act(TEMPL, "submitTemplate", "submit_template", "settings", "high", "create", "Submit a new WhatsApp message template to Meta for approval.", "Signed in with the Settings module.", { draft: "obj!" }, { openWorld: true }),
   act(TEMPL, "submitTemplateWithBinding", "submit_template_with_binding", "settings", "normal", "create", "Submit a template to Meta and save which contact fields fill its {{n}}.", "Signed in with the Settings module.", { payload: "obj!" }, { openWorld: true }),
   no(TEMPL, "submitMediaHeaderTemplate", "submit_media_header_template", "settings", "Submit a template with a header file.", UPLOAD),
   no(TEMPL, "setTemplateHeaderFile", "set_template_header_file", "settings", "Change a template's header file.", UPLOAD),
   no(TEMPL, "templateCurl", "template_curl", "settings", "Show a template as a curl command.", READ_ONLY),
   act(TEMPL, "saveBindingAction", "save_template_binding", "settings", "normal", "update", "Save which contact fields fill a template's {{n}}.", "Signed in with the Settings module.", { templateName: "str!", language: "str!", bindings: "arr!" }, { target: "templateName" }),
   act(TEMPL, "setTemplateOwnerAction", "set_template_owner", "settings", "normal", "update", "Set which company a template belongs to (or none = shared).", "Signed in with the Settings module.", { templateName: "str!", owner: "str" }, { target: "templateName" }),
-  act(TEMPL, "editTemplateAction", "edit_template", "settings", "normal", "update", "Edit a template at Meta (Meta reviews it again).", "Signed in with the Settings module.", { payload: "obj!" }, { openWorld: true }),
+  act(TEMPL, "editTemplateAction", "edit_template", "settings", "high", "update", "Edit a template at Meta (Meta reviews it again).", "Signed in with the Settings module.", { payload: "obj!" }, { openWorld: true }),
   act(TEMPL, "removeTemplate", "remove_template", "settings", "high", "delete", "Delete a template at Meta (every language of that name).", "Signed in with the Settings module.", { name: "str!" }, { target: "name", openWorld: true }),
   act(TEMPL, "submitStarterSet", "submit_starter_templates", "settings", "normal", "create", "Submit the starter set of templates to Meta.", "Signed in with the Settings module.", {}, { openWorld: true }),
   act(TEMPL, "syncTemplates", "sync_templates", "settings", "normal", "update", "Refresh the template list from Meta.", "Signed in with the Settings module.", {}),
@@ -550,11 +557,4 @@ export function fingerprint(v: unknown): string {
     return x instanceof Date ? x.toISOString() : x;
   };
   return JSON.stringify(norm(v ?? null));
-}
-
-/** The high-tier phrase: the action and its target, e.g. "DELETE CONTACT c1abc" (a new record: its name). */
-export function highPhrase(e: WriteEntry, changes: Changes): string {
-  const pickOne = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim().replace(/\s+/g, " ").slice(0, 40) : "");
-  const target = pickOne(e.target ? changes[e.target] : "") || pickOne(changes.name) || pickOne(changes.templateName) || pickOne(changes.title) || "NOW";
-  return `${e.id.replace(/_/g, " ").toUpperCase()} ${target}`;
 }

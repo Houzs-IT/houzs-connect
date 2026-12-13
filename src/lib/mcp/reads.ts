@@ -144,6 +144,40 @@ function conversationScopeWhere(ctx: ReadCtx): Promise<SQL | undefined> {
   return p;
 }
 
+/**
+ * The scope for anything that returns customers' chat words (message text, the
+ * last message, files, search by message text). Security review 11: the rail
+ * scope above follows the role matrix, so "See every chat" or a deep reporting
+ * line could hand raw chats of the whole company to someone who is not a
+ * supervisor. For chat words the connector keeps the stricter supervisor rule:
+ * supervisors (round3.moodScanAllowed) keep their inbox view; everyone else sees
+ * only chats assigned to them or to their department (their team) - and never
+ * more than the rail itself shows. Counts and dashboards stay on the rail scope.
+ */
+async function computeChatScope(ctx: ReadCtx): Promise<SQL | undefined> {
+  const rail = await conversationScopeWhere(ctx);
+  if (moodScanAllowed(ctx.me.role)) return rail;
+  // The same person in a grouped company has another member row there.
+  const scopes = await inboxScopes(ctx.db, ctx.me);
+  const ids = [...new Set([ctx.me.id, ...scopes.map((s) => s.memberId)])];
+  const depts = [...new Set([ctx.me.departmentId, ...scopes.map((s) => s.departmentId)].filter((d): d is string => !!d))];
+  const team = depts.length
+    ? or(inArray(conversation.assignedAgentId, ids), inArray(conversation.assignedDepartmentId, depts))
+    : inArray(conversation.assignedAgentId, ids);
+  return and(rail, team);
+}
+
+export function chatScopeWhere(ctx: ReadCtx): Promise<SQL | undefined> {
+  if (!ctx.memo) return computeChatScope(ctx);
+  let p = ctx.memo.get("chatScope") as Promise<SQL | undefined> | undefined;
+  if (!p) {
+    p = computeChatScope(ctx);
+    p.catch(() => ctx.memo?.delete("chatScope"));
+    ctx.memo.set("chatScope", p);
+  }
+  return p;
+}
+
 /** The /conversations search: customer name, order refs, phone digits, or message text. */
 function conversationMatch(term: string): SQL | undefined {
   if (!term) return undefined;
@@ -378,7 +412,7 @@ export const ENDPOINTS: Endpoint[] = [
     },
     async run(ctx, _p, q) {
       const { db } = ctx;
-      const scope = await conversationScopeWhere(ctx);
+      const scope = await chatScopeWhere(ctx);
       const status = strParam(q.status).toUpperCase();
       const match = conversationMatch(strParam(q.q));
       const limit = intParam(q.limit, 20, 1, 100);
@@ -433,7 +467,7 @@ export const ENDPOINTS: Endpoint[] = [
     params: { limit: "messages, 1-200 (default 30, the newest)", before: "only messages before this time (ISO, e.g. the oldest `at` you already have) - to read older messages" },
     async run(ctx, p, q) {
       const { db } = ctx;
-      const scope = await conversationScopeWhere(ctx);
+      const scope = await chatScopeWhere(ctx);
       const limit = intParam(q.limit, 30, 1, 200);
       const before = isoParam(q.before);
       const c = await db.query.conversation.findFirst({
@@ -489,7 +523,7 @@ export const ENDPOINTS: Endpoint[] = [
     params: { limit: `files, 1-${CHAT_FILES_MAX} (default ${CHAT_FILES_MAX})` },
     async run(ctx, p, q) {
       const { db } = ctx;
-      const scope = await conversationScopeWhere(ctx);
+      const scope = await chatScopeWhere(ctx);
       const c = await db.query.conversation.findFirst({ where: and(eq(conversation.id, p.id), scope), columns: { id: true } });
       if (!c) throw new ReadError(404, "Conversation not found, or not one this person can see in Service.");
       const limit = intParam(q.limit, CHAT_FILES_MAX, 1, CHAT_FILES_MAX);
@@ -556,7 +590,7 @@ export const ENDPOINTS: Endpoint[] = [
     },
     async run(ctx, _p, q) {
       const { db } = ctx;
-      const scope = await conversationScopeWhere(ctx);
+      const scope = await chatScopeWhere(ctx);
       const range = messageWindow(q);
       const dir = strParam(q.direction).toUpperCase();
       const term = strParam(q.q);
@@ -581,8 +615,9 @@ export const ENDPOINTS: Endpoint[] = [
         .innerJoin(contact, eq(contact.id, conversation.contactId))
         .where(and(
           scope,
-          sql`${message.createdAt} >= ${range.from}`,
-          sql`${message.createdAt} < ${range.to}`,
+          // As ISO text: postgres.js cannot bind a Date inside a raw sql`` fragment (it answered 500).
+          sql`${message.createdAt} >= ${range.from.toISOString()}::timestamptz`,
+          sql`${message.createdAt} < ${range.to.toISOString()}::timestamptz`,
           dir === "IN" || dir === "OUT" ? sql`${message.direction} = ${dir}` : undefined,
           term ? ilike(message.body, like(term)) : undefined,
           convId ? eq(message.conversationId, convId) : undefined,
@@ -661,9 +696,17 @@ export const ENDPOINTS: Endpoint[] = [
     path: "/contacts/:id",
     module: "contacts",
     description: "One customer: fields, tags and recent conversations.",
-    async run({ me }, p) {
+    async run(ctx, p) {
+      const { me } = ctx;
       const d = await contactDetail(me.companyId, p.id);
       if (!d) throw new ReadError(404, "Contact not found in this company.");
+      // The last message is chat words: only for chats this person may read (security review 11).
+      const ids = d.convos.map((c) => c.id);
+      const readable = new Set(
+        ids.length && ctx.modules.includes("inbox")
+          ? (await ctx.db.select({ id: conversation.id }).from(conversation).where(and(inArray(conversation.id, ids), await chatScopeWhere(ctx)))).map((r) => r.id)
+          : []
+      );
       const labels = new Map(d.fields.map((f) => [f.key, f.name]));
       const fields = attrs(d.c.attributes);
       return {
@@ -681,7 +724,7 @@ export const ENDPOINTS: Endpoint[] = [
           status: c.status,
           department: c.assignedDepartment?.name ?? null,
           lastMessageAt: c.lastMessageAt,
-          lastMessage: clip(mediaCaption(c.messages[0]?.body), 200),
+          lastMessage: readable.has(c.id) ? clip(mediaCaption(c.messages[0]?.body), 200) : null,
         })),
         createdAt: d.c.createdAt,
         updatedAt: d.c.updatedAt,
@@ -922,10 +965,16 @@ export const ENDPOINTS: Endpoint[] = [
     },
     async run({ me }, _p, q) {
       const dir = strParam(q.direction).toUpperCase();
+      // The log spans the whole company. Its message words go to supervisors
+      // only (security review 11); others still see who / when / status, and
+      // q matches names and phones only - a text search would leak the words.
+      const words = moodScanAllowed(me.role);
+      const term = strParam(q.q);
       const rows = await logRows(
         me.companyId,
         {
-          q: strParam(q.q),
+          q: words ? term : term.replace(/[^\p{L}\p{N}+ ]/gu, ""),
+          wordsToo: words,
           status: strParam(q.status).toUpperCase().replace(/[^A-Z]/g, ""),
           direction: dir === "IN" || dir === "OUT" ? dir : "",
           type: "",
@@ -943,9 +992,10 @@ export const ENDPOINTS: Endpoint[] = [
           direction: r.direction,
           type: r.type,
           status: r.status,
-          text: clip(r.body, 200),
+          text: words ? clip(r.body, 200) : undefined,
           sendError: r.sendError,
         })),
+        ...(words ? {} : { note: "Message words are shown to supervisors and admins only. Open a chat assigned to you or your team with /conversations/:id." }),
       };
     },
   },
@@ -1167,7 +1217,7 @@ async function waitingOverSla(db: DB, companyId: string): Promise<{ total: numbe
  */
 async function waitingNow(ctx: ReadCtx, _p: Record<string, string>, q: Query): Promise<unknown> {
   const { db } = ctx;
-  const scope = await conversationScopeWhere(ctx);
+  const scope = await chatScopeWhere(ctx);
   const limit = intParam(q.limit, 50, 1, 100);
   // assigned=me (round 4d: an agent's own waiting chats) only narrows the person's own scope.
   const mine = q.assigned === "me" ? sql`${conversation.assignedAgentId} = ${ctx.me.id}` : undefined;
@@ -1368,7 +1418,7 @@ export async function searchRecords(ctx: ReadCtx, query: unknown, origin: string
   const { db, me } = ctx;
   const [convos, people] = await Promise.all([
     ctx.modules.includes("inbox")
-      ? conversationScopeWhere(ctx).then((scope) =>
+      ? chatScopeWhere(ctx).then((scope) =>
           db.query.conversation.findMany({
             where: and(scope, conversationMatch(term)),
             orderBy: [desc(conversation.lastMessageAt), desc(conversation.createdAt)],
@@ -1418,7 +1468,7 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
   const refs = (a: unknown) => Object.entries(attrs(a)).filter(([k]) => k.startsWith("ref")).map(([, v]) => String(v ?? ""));
   const [convos, people, pays] = await Promise.all([
     ctx.modules.includes("inbox")
-      ? conversationScopeWhere(ctx).then((scope) =>
+      ? chatScopeWhere(ctx).then((scope) =>
           db.query.conversation.findMany({
             where: and(scope, conversationMatch(term)),
             orderBy: [desc(conversation.lastMessageAt), desc(conversation.createdAt)],

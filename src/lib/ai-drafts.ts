@@ -1,0 +1,436 @@
+// AI approvals inside Houzs Connect (owner rule "in-app approval of AI replies",
+// 2026-12-14, and security review round 2 A). Nothing the AI connector proposes
+// that reaches a customer, or that is high risk, is ever completed from the chat:
+//
+//   kind "reply"   a message to the customer of ONE conversation (a reply, a
+//                  template, a contact card, a resend, a drip enrolment). The
+//                  chat's assigned agent or a supervisor of that chat approves
+//                  (a plain reply optionally edited) or rejects it on the chat.
+//                  A draft expires after DRAFT_TTL_MS, or as soon as the chat is
+//                  closed or handed to another agent.
+//   kind "action"  any other high-risk action (deletes, money, people and
+//                  access, campaigns and broadcasts, new conversations,
+//                  automations going live, templates, opt-ins). Only the person
+//                  who proposed it approves or rejects it, on the AI actions
+//                  page; it expires after DRAFT_TTL_MS.
+//
+// Approval runs the app's own action as the person who clicks, with every check
+// that path makes; a claim (PENDING -> SENDING / RUNNING) makes a double click
+// harmless, and an expired item is never run later. No code, phrase or link
+// token is handed to the AI: the only way to approve is a signed-in click.
+//
+// The table is connect.mcp_ai_approvals (src/db/ensure-mcp.ts, migration 0031).
+// Nothing here imports a "use server" module: the run is injected by the app's
+// server actions, so the connector's import ratchet still holds.
+
+import { and, eq, gte, sql } from "drizzle-orm";
+import type { DB } from "@/db/client";
+import { conversation, message } from "@/db/schema";
+import { ensureMcpTables } from "@/db/ensure-mcp";
+import { bypassReadCache } from "@/db/fresh";
+import { recordAuditEvent } from "@/lib/audit-trail";
+import { inboxScopes, unifiedConversationWhere } from "@/lib/inbox-group";
+import type { CurrentMember } from "@/lib/current-member";
+import { moodScanAllowed } from "@/lib/mcp/round3";
+import { draftPreview, editable } from "@/lib/ai-draft-rules";
+
+export { DRAFTED_ACTIONS, draftPreview, editable, needsInAppApproval } from "@/lib/ai-draft-rules";
+
+export const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
+
+export type DraftStatus = "PENDING" | "SENDING" | "SENT" | "RUNNING" | "DONE" | "FAILED" | "REJECTED" | "EXPIRED";
+
+export type Draft = {
+  id: string;
+  companyId: string;
+  conversationId: string;
+  actionId: string;
+  changes: Record<string, unknown>;
+  preview: string;
+  draftedById: string;
+  draftedByName: string;
+  /** The AI app it was proposed through (its verified name, or "… (unverified name)"). */
+  viaApp: string;
+  kind: "reply" | "action";
+  tier: string;
+  target: string | null;
+  before: Record<string, unknown> | null;
+  beforeFp: string | null;
+  confirmationId: string;
+  assignedAgentId: string | null;
+  status: DraftStatus;
+  createdAt: Date;
+  expiresAt: Date;
+  decidedByName: string | null;
+  decidedAt: Date | null;
+  sentText: string | null;
+  note: string | null;
+};
+
+type Row = Record<string, unknown>;
+const rows = async (db: DB, q: ReturnType<typeof sql>): Promise<Row[]> => (await db.execute(q)) as unknown as Row[];
+const str = (v: unknown) => (v == null ? "" : String(v));
+const asObj = (v: unknown): Record<string, unknown> => (typeof v === "string" ? (JSON.parse(v) as Record<string, unknown>) : ((v ?? {}) as Record<string, unknown>));
+const toDraft = (r: Row): Draft => ({
+  id: str(r.id),
+  companyId: str(r.company_id),
+  conversationId: str(r.conversation_id),
+  actionId: str(r.action_id),
+  changes: asObj(r.changes),
+  preview: str(r.preview),
+  draftedById: str(r.drafted_by_member_id),
+  draftedByName: str(r.drafted_by_name),
+  viaApp: str(r.via_app) || "AI app",
+  kind: str(r.kind) === "action" ? "action" : "reply",
+  tier: str(r.tier),
+  target: (r.target as string | null) ?? null,
+  before: r.before == null ? null : asObj(r.before),
+  beforeFp: (r.before_fp as string | null) ?? null,
+  confirmationId: str(r.confirmation_id),
+  assignedAgentId: (r.assigned_agent_id as string | null) ?? null,
+  status: str(r.status) as DraftStatus,
+  createdAt: new Date(r.created_at as string),
+  expiresAt: new Date(r.expires_at as string),
+  decidedByName: (r.decided_by_name as string | null) ?? null,
+  decidedAt: r.decided_at ? new Date(r.decided_at as string) : null,
+  sentText: (r.sent_text as string | null) ?? null,
+  note: (r.note as string | null) ?? null,
+});
+
+/** The conversation a drafted action goes to: given, or the failed message's own (resend). */
+async function targetConversation(db: DB, actionId: string, c: Record<string, unknown>): Promise<string | null> {
+  if (actionId !== "resend_message") return str(c.conversationId) || null;
+  const m = await db.query.message.findFirst({ where: and(eq(message.id, str(c.messageId)), bypassReadCache()), columns: { conversationId: true } });
+  return m?.conversationId ?? null;
+}
+
+export type CreatedDraft = { id: string; conversationId: string; approver: string };
+
+/**
+ * confirm_action's half: store the draft (nothing goes to WhatsApp) and record
+ * who drafted it via the AI connector. `drafter` is the confirming person.
+ */
+export async function createDraft(
+  db: DB,
+  a: { actionId: string; tier: string; changes: Record<string, unknown>; drafter: { id: string; name: string; email: string; companyId: string }; confirmationId: string; viaApp: string }
+): Promise<CreatedDraft | { error: string }> {
+  await ensureMcpTables(db);
+  const convId = await targetConversation(db, a.actionId, a.changes);
+  if (!convId) return { error: "That conversation or message was not found." };
+  const c = await db.query.conversation.findFirst({
+    where: and(eq(conversation.id, convId), bypassReadCache()),
+    columns: { id: true, status: true, assignedAgentId: true, contactId: true },
+    with: { contact: { columns: { companyId: true } }, assignedAgent: { columns: { name: true } } },
+  });
+  if (!c || c.contact.companyId !== a.drafter.companyId) return { error: "That conversation is not in this company." };
+  if (c.status === "CLOSED") return { error: "That conversation is CLOSED. Reopen it first, then propose the reply again." };
+  const id = `aid_${crypto.randomUUID().replace(/-/g, "")}`;
+  // In full: the connector refuses a proposal with a value too large to show (catalog-actions unshowable).
+  const preview = draftPreview(a.actionId, a.changes);
+  await db.execute(sql`
+    insert into connect.mcp_ai_approvals
+      (id, kind, company_id, conversation_id, action_id, tier, changes, preview, drafted_by_member_id, drafted_by_name, drafted_by_email, via_app, confirmation_id, assigned_agent_id, expires_at)
+    values (${id}, 'reply', ${a.drafter.companyId}, ${c.id}, ${a.actionId}, ${a.tier}, ${JSON.stringify(a.changes)}::jsonb, ${preview}, ${a.drafter.id}, ${a.drafter.name},
+      ${a.drafter.email}, ${a.viaApp}, ${a.confirmationId}, ${c.assignedAgentId ?? null}, now() + make_interval(secs => ${DRAFT_TTL_MS / 1000}))
+  `);
+  await recordAuditEvent(db, {
+    table: "mcp_ai_approvals",
+    recordId: id,
+    action: "ai_draft_created",
+    companyId: a.drafter.companyId,
+    conversationId: c.id,
+    contactId: c.contactId,
+    after: { status: "PENDING", text: preview },
+    detail: { actionId: a.actionId, confirmationId: a.confirmationId, draftedBy: a.drafter.name, viaApp: a.viaApp, via: "ai_connector" },
+    actor: { kind: "member", memberId: a.drafter.id, name: a.drafter.name, email: a.drafter.email, companyId: a.drafter.companyId, via: "ai_connector", onBehalfOf: null },
+  });
+  const approver = c.assignedAgent?.name ? `${c.assignedAgent.name} (the chat's agent) or a supervisor` : "a supervisor (the chat has no agent)";
+  return { id, conversationId: c.id, approver };
+}
+
+/**
+ * Pending drafts whose time is up, whose chat closed, or whose chat moved to
+ * another agent become EXPIRED (one audit row each). Returns how many.
+ */
+export async function expireStale(db: DB, conversationId: string): Promise<number> {
+  await ensureMcpTables(db);
+  const gone = await rows(db, sql`
+    update connect.mcp_ai_approvals d set status = 'EXPIRED', decided_at = now(),
+      note = case
+        when c.status = 'CLOSED' then 'The chat was closed.'
+        when c.assigned_agent_id is distinct from d.assigned_agent_id then 'The chat was handed to another agent.'
+        else 'Not approved within 24 hours.' end
+    from connect.conversation c
+    where d.conversation_id = ${conversationId} and d.kind = 'reply' and c.id = d.conversation_id and d.status = 'PENDING'
+      and (d.expires_at <= now() or c.status = 'CLOSED' or c.assigned_agent_id is distinct from d.assigned_agent_id)
+    returning d.id, d.company_id, d.preview, d.note
+  `);
+  for (const g of gone) {
+    await recordAuditEvent(db, {
+      table: "mcp_ai_approvals",
+      recordId: str(g.id),
+      action: "ai_draft_expired",
+      companyId: str(g.company_id),
+      conversationId,
+      before: { status: "PENDING", text: str(g.preview) },
+      after: { status: "EXPIRED" },
+      detail: { reason: str(g.note) },
+    });
+  }
+  return gone.length;
+}
+
+/** The chat's drafts, newest first (pending ones expired first if stale). */
+export async function listDrafts(db: DB, conversationId: string, limit = 10): Promise<Draft[]> {
+  await expireStale(db, conversationId);
+  const r = await rows(db, sql`
+    select * from connect.mcp_ai_approvals where conversation_id = ${conversationId} and kind = 'reply'
+    order by (status = 'PENDING') desc, created_at desc limit ${limit}
+  `);
+  return r.map(toDraft);
+}
+
+/**
+ * Who may approve: the chat's assigned agent, or a supervisor (round3.moodScanAllowed:
+ * Manager, Admin, Owner, Super Admin) who sees the chat in their inbox. The person
+ * who drafted it is held to the same rule - no exception either way.
+ */
+export async function mayApprove(db: DB, me: CurrentMember, conversationId: string): Promise<boolean> {
+  const c = await db.query.conversation.findFirst({
+    where: and(eq(conversation.id, conversationId), bypassReadCache()),
+    columns: { assignedAgentId: true },
+    with: { contact: { columns: { companyId: true } } },
+  });
+  if (!c || c.contact.companyId !== me.companyId) return false;
+  if (c.assignedAgentId && c.assignedAgentId === me.id) return true;
+  if (!moodScanAllowed(me.role)) return false;
+  const scope = await unifiedConversationWhere(db, await inboxScopes(db, me));
+  const seen = await db.select({ id: conversation.id }).from(conversation).where(and(eq(conversation.id, conversationId), scope)).limit(1);
+  return seen.length > 0;
+}
+
+/** One run of the app's own send, as the approver (write-registry.runBinding in the app). */
+export type DraftRunner = (
+  actionId: string,
+  changes: Record<string, unknown>,
+  as: { memberId: string; confirmationId: string }
+) => Promise<{ kind: "returned"; value: unknown } | { kind: "response"; status: number; body: unknown } | { kind: "redirect"; to: string } | { kind: "threw"; message: string }>;
+
+export type Decision = { ok: true; message: string; conversationId: string } | { ok: false; error: string; conversationId?: string };
+
+/** Approve (optionally with edited words) or reject a draft, as `me`. Double-click safe: only one call claims it. */
+export async function decideDraft(
+  db: DB,
+  me: CurrentMember,
+  draftId: string,
+  decision: "approve" | "reject",
+  run: DraftRunner,
+  editedText?: string | null
+): Promise<Decision> {
+  await ensureMcpTables(db);
+  const found = (await rows(db, sql`select * from connect.mcp_ai_approvals where id = ${draftId} and kind = 'reply'`))[0];
+  if (!found || str(found.company_id) !== me.companyId) return { ok: false, error: "That AI draft was not found." };
+  const d = toDraft(found);
+  const convId = d.conversationId;
+  if (!(await mayApprove(db, me, convId))) {
+    return { ok: false, error: "Only the chat's assigned agent or a supervisor of this chat can approve or reject an AI draft.", conversationId: convId };
+  }
+  await expireStale(db, convId);
+  const actor = { kind: "member" as const, memberId: me.id, name: me.name, email: me.email, companyId: me.companyId, via: "web", onBehalfOf: null };
+  const audit = (action: string, before: unknown, after: unknown, detail: Record<string, unknown> = {}) =>
+    recordAuditEvent(db, { table: "mcp_ai_approvals", recordId: d.id, action, companyId: me.companyId, conversationId: convId, before, after, detail: { actionId: d.actionId, draftedBy: d.draftedByName, ...detail }, actor });
+
+  if (decision === "reject") {
+    const r = await rows(db, sql`
+      update connect.mcp_ai_approvals set status = 'REJECTED', decided_by_member_id = ${me.id}, decided_by_name = ${me.name}, decided_at = now()
+      where id = ${d.id} and status = 'PENDING' returning id
+    `);
+    if (!r.length) return { ok: false, error: stateText(await currentStatus(db, d.id)), conversationId: convId };
+    await audit("ai_draft_rejected", { status: "PENDING", text: d.preview }, { status: "REJECTED" });
+    return { ok: true, message: "AI draft rejected. Nothing was sent.", conversationId: convId };
+  }
+
+  const text = editedText == null ? null : String(editedText).trim();
+  if (text !== null && !editable(d.actionId)) return { ok: false, error: "Only a plain reply can be edited; reject this one and send your own.", conversationId: convId };
+  if (text !== null && !text) return { ok: false, error: "The edited reply is empty.", conversationId: convId };
+  const edited = text !== null && text !== str(d.changes.body);
+  const changes = edited ? { ...d.changes, body: text } : d.changes;
+
+  // The claim: one approval wins, a second click finds it SENDING / SENT.
+  const claimed = await rows(db, sql`
+    update connect.mcp_ai_approvals set status = 'SENDING', decided_by_member_id = ${me.id}, decided_by_name = ${me.name}, decided_at = now()
+    where id = ${d.id} and status = 'PENDING' and expires_at > now() returning id, now() as at
+  `);
+  if (!claimed.length) return { ok: false, error: stateText(await currentStatus(db, d.id)), conversationId: convId };
+  const since = new Date(claimed[0].at as string);
+
+  const outcome = await run(d.actionId, changes, { memberId: me.id, confirmationId: d.id });
+  let failed: string | null = null;
+  if (outcome.kind === "threw") {
+    console.error(`[ai-draft] ${d.actionId} threw:`, outcome.message);
+    failed = "Houzs Connect could not send it just now.";
+  } else if (outcome.kind === "redirect") failed = "Houzs Connect refused it (not signed in, or no access).";
+  else if (outcome.kind === "response" && (outcome.status < 200 || outcome.status >= 300)) failed = `Houzs Connect refused it (${outcome.status}).`;
+  else if (outcome.kind === "returned" && outcome.value && typeof outcome.value === "object" && ((outcome.value as Row).ok === false || typeof (outcome.value as Row).error === "string")) {
+    failed = str((outcome.value as Row).error) || "Houzs Connect refused it.";
+  }
+  // A void send says nothing: the thread decides - a new message from us since the claim.
+  if (!failed && d.actionId !== "enroll_conversation_in_drip" && outcome.kind === "returned" && (outcome.value === undefined || outcome.value === null)) {
+    const sent = await db
+      .select({ id: message.id })
+      .from(message)
+      .where(and(eq(message.conversationId, convId), eq(message.direction, "OUT"), gte(message.createdAt, since), bypassReadCache()))
+      .limit(1);
+    if (!sent.length) failed = "Houzs Connect did not send it (its own checks refused it: permission, the 24-hour window, or a blocked customer).";
+  }
+  const sentText = d.actionId === "send_message" ? str(changes.body) : d.preview;
+  await db.execute(sql`
+    update connect.mcp_ai_approvals set status = ${failed ? "FAILED" : "SENT"}, sent_text = ${failed ? null : sentText}, note = ${failed ?? (edited ? "Edited before sending." : null)}
+    where id = ${d.id}
+  `);
+  await audit(
+    failed ? "ai_draft_failed" : edited ? "ai_draft_edited_sent" : "ai_draft_approved",
+    { status: "PENDING", text: d.preview },
+    { status: failed ? "FAILED" : "SENT", text: failed ? null : sentText },
+    failed ? { reason: failed } : { edited }
+  );
+  if (failed) return { ok: false, error: `Not sent: ${failed}`, conversationId: convId };
+  return { ok: true, message: edited ? "Your edited reply was sent." : "Approved and sent.", conversationId: convId };
+}
+
+async function currentStatus(db: DB, id: string): Promise<{ status: string; note: string | null } | null> {
+  const r = (await rows(db, sql`select status, note from connect.mcp_ai_approvals where id = ${id}`))[0];
+  return r ? { status: str(r.status), note: (r.note as string | null) ?? null } : null;
+}
+
+function stateText(s: { status: string; note: string | null } | null): string {
+  if (!s) return "That AI draft was not found.";
+  if (s.status === "EXPIRED") return `This AI draft expired and will not be sent${s.note ? `: ${s.note}` : "."}`;
+  if (s.status === "SENDING" || s.status === "SENT") return "This AI draft was already approved.";
+  if (s.status === "REJECTED") return "This AI draft was already rejected.";
+  if (s.status === "FAILED") return "This AI draft was approved but could not be sent.";
+  return "This AI draft can no longer be approved.";
+}
+
+// ── kind "action": high-risk actions, approved only by the person who proposed them ──
+
+/** confirm_action's half for a high-risk action: stored for the proposer's click in the app; nothing runs. */
+export async function queueAction(
+  db: DB,
+  a: {
+    actionId: string;
+    tier: string;
+    target: string | null;
+    changes: Record<string, unknown>;
+    summary: string;
+    before: Record<string, unknown> | null;
+    beforeFp: string | null;
+    proposer: { id: string; name: string; email: string; companyId: string };
+    confirmationId: string;
+    viaApp: string;
+  }
+): Promise<{ id: string }> {
+  await ensureMcpTables(db);
+  const id = `aia_${crypto.randomUUID().replace(/-/g, "")}`;
+  await db.execute(sql`
+    insert into connect.mcp_ai_approvals
+      (id, kind, company_id, action_id, tier, target, changes, preview, before, before_fp, drafted_by_member_id, drafted_by_name, drafted_by_email, via_app, confirmation_id, expires_at)
+    values (${id}, 'action', ${a.proposer.companyId}, ${a.actionId}, ${a.tier}, ${a.target}, ${JSON.stringify(a.changes)}::jsonb, ${a.summary},
+      ${a.before === null ? null : JSON.stringify(a.before)}::jsonb, ${a.beforeFp}, ${a.proposer.id}, ${a.proposer.name}, ${a.proposer.email}, ${a.viaApp},
+      ${a.confirmationId}, now() + make_interval(secs => ${DRAFT_TTL_MS / 1000}))
+  `);
+  await recordAuditEvent(db, {
+    table: "mcp_ai_approvals",
+    recordId: id,
+    action: "ai_action_proposed",
+    companyId: a.proposer.companyId,
+    before: a.before,
+    after: { status: "PENDING", changes: a.changes },
+    detail: { actionId: a.actionId, confirmationId: a.confirmationId, proposedBy: a.proposer.name, viaApp: a.viaApp, via: "ai_connector" },
+    actor: { kind: "member", memberId: a.proposer.id, name: a.proposer.name, email: a.proposer.email, companyId: a.proposer.companyId, via: "ai_connector", onBehalfOf: null },
+  });
+  return { id };
+}
+
+/** Pending high-risk actions past their 24 hours become EXPIRED (one audit row each). */
+export async function expireActions(db: DB, memberId: string): Promise<number> {
+  await ensureMcpTables(db);
+  const gone = await rows(db, sql`
+    update connect.mcp_ai_approvals set status = 'EXPIRED', decided_at = now(), note = 'Not approved within 24 hours.'
+    where kind = 'action' and drafted_by_member_id = ${memberId} and status = 'PENDING' and expires_at <= now()
+    returning id, company_id, action_id
+  `);
+  for (const g of gone) {
+    await recordAuditEvent(db, { table: "mcp_ai_approvals", recordId: str(g.id), action: "ai_action_expired", companyId: str(g.company_id), after: { status: "EXPIRED" }, detail: { actionId: str(g.action_id) } });
+  }
+  return gone.length;
+}
+
+/** The AI actions this person proposed: waiting ones first, then the latest decided. */
+export async function listMyActions(db: DB, me: Pick<CurrentMember, "id" | "companyId">, limit = 50): Promise<Draft[]> {
+  await expireActions(db, me.id);
+  const r = await rows(db, sql`
+    select * from connect.mcp_ai_approvals where kind = 'action' and drafted_by_member_id = ${me.id} and company_id = ${me.companyId}
+    order by (status = 'PENDING') desc, created_at desc limit ${limit}
+  `);
+  return r.map(toDraft);
+}
+
+/** How many AI actions wait for this person (the badge). */
+export async function pendingActionCount(db: DB, me: Pick<CurrentMember, "id" | "companyId">): Promise<number> {
+  await ensureMcpTables(db);
+  const r = await rows(db, sql`
+    select count(*)::int as n from connect.mcp_ai_approvals
+    where kind = 'action' and drafted_by_member_id = ${me.id} and company_id = ${me.companyId} and status = 'PENDING' and expires_at > now()
+  `);
+  return Number(r[0]?.n ?? 0);
+}
+
+/** The approved run (catalog-actions runApproved as the signed-in person), injected by the server action. */
+export type ActionRunner = (
+  d: Draft
+) => Promise<{ ok: boolean; text: string; status: number }>;
+
+/** Approve or reject a high-risk action, as `me`. Only its proposer may; one call claims it. */
+export async function decideAction(db: DB, me: CurrentMember, id: string, decision: "approve" | "reject", run: ActionRunner): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  await ensureMcpTables(db);
+  await expireActions(db, me.id);
+  const found = (await rows(db, sql`select * from connect.mcp_ai_approvals where id = ${id} and kind = 'action'`))[0];
+  if (!found || str(found.company_id) !== me.companyId) return { ok: false, error: "That AI action was not found." };
+  const d = toDraft(found);
+  // Security review round 2 A: only the person who proposed it approves it.
+  if (d.draftedById !== me.id) return { ok: false, error: "Only the person who proposed this AI action can approve or reject it." };
+  const actor = { kind: "member" as const, memberId: me.id, name: me.name, email: me.email, companyId: me.companyId, via: "web", onBehalfOf: null };
+  const audit = (action: string, after: unknown, detail: Record<string, unknown> = {}) =>
+    recordAuditEvent(db, { table: "mcp_ai_approvals", recordId: d.id, action, companyId: me.companyId, before: d.before, after, detail: { actionId: d.actionId, viaApp: d.viaApp, ...detail }, actor });
+
+  const status = decision === "reject" ? "REJECTED" : "RUNNING";
+  const claimed = await rows(db, sql`
+    update connect.mcp_ai_approvals set status = ${status}, decided_by_member_id = ${me.id}, decided_by_name = ${me.name}, decided_at = now()
+    where id = ${d.id} and status = 'PENDING' and expires_at > now() returning id
+  `);
+  if (!claimed.length) return { ok: false, error: actionStateText(await currentStatus(db, d.id)) };
+  if (decision === "reject") {
+    await audit("ai_action_rejected", { status: "REJECTED" });
+    return { ok: true, message: "Rejected. Nothing was changed." };
+  }
+  let r: { ok: boolean; text: string; status: number };
+  try {
+    r = await run(d);
+  } catch (e) {
+    console.error(`[ai-action] ${d.actionId} failed:`, e instanceof Error ? e.message : String(e));
+    r = { ok: false, text: "Houzs Connect could not do that just now.", status: 500 };
+  }
+  await db.execute(sql`update connect.mcp_ai_approvals set status = ${r.ok ? "DONE" : "FAILED"}, note = ${r.text} where id = ${d.id}`);
+  await audit(r.ok ? "ai_action_approved" : "ai_action_failed", { status: r.ok ? "DONE" : "FAILED" }, { outcome: r.text });
+  return r.ok ? { ok: true, message: r.text } : { ok: false, error: r.text };
+}
+
+function actionStateText(s: { status: string; note: string | null } | null): string {
+  if (!s) return "That AI action was not found.";
+  if (s.status === "EXPIRED" || s.status === "PENDING") return "This AI action expired (not approved within 24 hours) and will not run.";
+  if (s.status === "RUNNING" || s.status === "DONE") return "This AI action was already approved.";
+  if (s.status === "REJECTED") return "This AI action was already rejected.";
+  if (s.status === "FAILED") return "This AI action was approved but did not go through.";
+  return "This AI action can no longer be approved.";
+}

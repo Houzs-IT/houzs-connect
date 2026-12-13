@@ -17,6 +17,11 @@ import { catalogCounts, WRITE_MODULES, type WriteModule } from "./write-catalog"
 type Row = Record<string, unknown>;
 const q = async (db: DB, x: ReturnType<typeof sql>): Promise<Row[]> => (await db.execute(x)) as unknown as Row[];
 const s = (r: Row, k: string): string => (r[k] == null ? "" : String(r[k]));
+/** A client's redirect addresses (jsonb, or its text on some drivers). */
+const uriList = (v: unknown): string[] => {
+  const a = typeof v === "string" ? (() => { try { return JSON.parse(v) as unknown; } catch { return []; } })() : v;
+  return Array.isArray(a) ? a.map(String) : [];
+};
 const iso = (v: unknown): string | null => (v == null ? null : v instanceof Date ? v.toISOString() : new Date(String(v)).toISOString());
 const n = (r: Row | undefined, k: string): number => Number(r?.[k] ?? 0);
 
@@ -37,7 +42,7 @@ export async function myConnector(db: DB, me: { email: string; role: string }): 
     hasMcpAccess(db, email, me.role),
     q(db, sql`select created_at from connect.mcp_access_requests where email = ${email} and status = 'pending' and now() is not null order by created_at desc limit 1`),
     q(db, sql`
-      select t.id, t.created_at, t.last_used_at, c.client_name
+      select t.id, t.created_at, t.last_used_at, c.client_name, c.redirect_uris
       from connect.mcp_tokens t left join connect.mcp_oauth_clients c on c.client_id = t.client_id
       where t.email = ${email} and t.revoked_at is null and t.refresh_expires_at > now() and t.client_id not in (${sql.join(INTERNAL_CLIENT_IDS.map((c) => sql`${c}`), sql`, `)})
       order by t.created_at desc
@@ -47,7 +52,7 @@ export async function myConnector(db: DB, me: { email: string; role: string }): 
     allowed,
     isAdmin: isMcpAdminRole(me.role),
     pendingSince: pending[0] ? iso(pending[0].created_at) : null,
-    apps: apps.map((r) => ({ tokenId: s(r, "id"), app: appLabel(s(r, "client_name")), connectedAt: iso(r.created_at), lastUsedAt: iso(r.last_used_at) })),
+    apps: apps.map((r) => ({ tokenId: s(r, "id"), app: appLabel(s(r, "client_name"), uriList(r.redirect_uris)), connectedAt: iso(r.created_at), lastUsedAt: iso(r.last_used_at) })),
   };
 }
 
@@ -89,7 +94,7 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
       where r.status = 'pending' and now() is not null order by r.created_at
     `),
     q(db, sql`
-      select t.id, t.email, t.created_at, t.last_used_at, c.client_name, m.name, co.name as company
+      select t.id, t.email, t.created_at, t.last_used_at, c.client_name, c.redirect_uris, m.name, co.name as company
       from connect.mcp_tokens t
       left join connect.mcp_oauth_clients c on c.client_id = t.client_id
       left join connect.member m on m.id = t.member_id
@@ -99,7 +104,7 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
     `),
     q(db, sql`select x.email, x.approved_at, ${NAME_OF} as name from connect.mcp_access x where now() is not null order by 3, 1`),
     q(db, sql`
-      select k.id, k.tool, k.target, k.status, k.ok, k.note, k.ms, k.created_at, m.name, co.name as company, c.client_name
+      select k.id, k.tool, k.target, k.status, k.ok, k.note, k.ms, k.created_at, m.name, co.name as company, c.client_name, c.redirect_uris
       from connect.mcp_calls k
       left join connect.member m on m.id = k.member_id
       left join connect.company co on co.id = k.company_id
@@ -136,7 +141,7 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
       email: s(r, "email"),
       name: s(r, "name") || s(r, "email"),
       company: s(r, "company"),
-      app: appLabel(s(r, "client_name")),
+      app: appLabel(s(r, "client_name"), uriList(r.redirect_uris)),
       connectedAt: iso(r.created_at),
       lastUsedAt: iso(r.last_used_at),
     })),
@@ -145,7 +150,7 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
       id: s(r, "id"),
       name: s(r, "name"),
       company: s(r, "company"),
-      app: appLabel(s(r, "client_name")),
+      app: appLabel(s(r, "client_name"), uriList(r.redirect_uris)),
       tool: s(r, "tool"),
       target: s(r, "target"),
       status: n(r, "status"),

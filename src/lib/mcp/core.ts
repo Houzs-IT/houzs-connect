@@ -76,28 +76,88 @@ export function validCodeChallenge(v: string): boolean {
 
 // ── OAuth helpers ─────────────────────────────────────────────────────────
 
-/** A redirect URI a client may register: https anywhere, http only for loopback; no fragment, no credentials. */
-export function validRedirectUri(u: string): boolean {
-  if (typeof u !== "string" || u.length > 500) return false;
+/**
+ * The AI apps' own sign-in return hosts (security review 12). Checked against
+ * what the clients send: Claude (web, desktop, mobile) returns to
+ * https://claude.ai/api/mcp/auth_callback and, on the newer domain,
+ * https://claude.com/api/mcp/auth_callback; ChatGPT returns to
+ * https://chatgpt.com/connector_platform_oauth_redirect.
+ */
+export const REDIRECT_HOSTS = ["claude.ai", "claude.com", "chatgpt.com"] as const;
+
+/**
+ * Owner decision (RFC 8252, native apps): a program on the person's own computer
+ * (Claude Code) receives the code on a loopback address. Exactly http on
+ * "localhost" or "127.0.0.1", any port and path; no other name, no [::1], no
+ * other 127.x address. Such a code can only reach the computer the person is
+ * signing in on.
+ */
+export function isLoopbackRedirect(u: string): boolean {
   try {
+    // The host as written, not as URL() normalises it ("127.1" or "LOCALHOST" would pass otherwise).
+    if (!/^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?(\/|\?|$)/.test(u)) return false;
     const url = new URL(u);
-    if (url.hash || url.username || url.password) return false;
-    if (url.protocol === "https:") return true;
-    if (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return true;
-    return false;
+    return url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1") && !url.username && !url.password && !url.hash && !u.includes("#");
   } catch {
     return false;
   }
 }
 
-/** A friendly app name for the admin page, from the registered client name. */
-export function appLabel(clientName: string | null | undefined): string {
+/** A redirect URI a client may register: https on one of REDIRECT_HOSTS (default port), or a loopback one; no fragment, no credentials. */
+export function validRedirectUri(u: string): boolean {
+  if (typeof u !== "string" || u.length > 500) return false;
+  if (u.includes("#")) return false;
+  try {
+    const url = new URL(u);
+    if (url.hash || url.username || url.password) return false;
+    if (isLoopbackRedirect(u)) return true;
+    if (url.port) return false;
+    return url.protocol === "https:" && (REDIRECT_HOSTS as readonly string[]).includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** How the consent screen names a client whose return addresses are all loopback ones. */
+export const LOOPBACK_APP = "Local app on your computer (e.g. Claude Code), unverified";
+
+/**
+ * A name for the admin page and the consent screen, from the registered client
+ * name. client_name is whatever the registering app typed, so it is never a
+ * trusted name on its own: it reads as Claude or ChatGPT only when the client's
+ * redirect addresses are that app's own (knownApp); otherwise it is shown as an
+ * unverified name.
+ */
+export function appLabel(clientName: string | null | undefined, redirectUris?: string[]): string {
+  // No redirect address at all: one of Connect's own internal clients (Leak check, Morning brief).
+  if (redirectUris?.length) {
+    if (redirectUris.every(isLoopbackRedirect)) return LOOPBACK_APP;
+    return knownApp(redirectUris) ?? `"${(clientName || "AI app").slice(0, 80)}" (unverified name)`;
+  }
   const n = (clientName ?? "").toLowerCase();
   if (n.includes("leak check")) return "Leak check";
   if (n.includes("claude")) return "Claude";
   if (n.includes("chatgpt") || n.includes("openai")) return "ChatGPT";
   if (n.includes("gemini") || n.includes("google")) return "Gemini";
   return clientName || "AI app";
+}
+
+/** "Claude" / "ChatGPT" when every redirect address is that app's own host; else null (unknown app). */
+export function knownApp(redirectUris: string[]): "Claude" | "ChatGPT" | null {
+  const hosts = new Set<string>();
+  for (const u of redirectUris) {
+    try {
+      const url = new URL(u);
+      if (url.protocol !== "https:") return null;
+      hosts.add(url.hostname);
+    } catch {
+      return null;
+    }
+  }
+  if (!hosts.size) return null;
+  if ([...hosts].every((h) => h === "claude.ai" || h === "claude.com")) return "Claude";
+  if ([...hosts].every((h) => h === "chatgpt.com")) return "ChatGPT";
+  return null;
 }
 
 /**

@@ -167,7 +167,7 @@ export function AiConnectorClient({
           <div className={rowCls}>
             <Person
               name={`${o.actions.switches.high ? "On" : "Off"} · High-risk actions`}
-              sub="Deletes, money (payments onto the ERP Sales Order), people, roles and access, API keys, campaigns, broadcasts and other mass sends. Each also needs its module switched on, and the person must type a confirmation phrase."
+              sub="Deletes, money (payments onto the ERP Sales Order), people, roles and access, API keys, campaigns, broadcasts and other mass sends. Each also needs its module switched on, and runs only when the person who proposed it clicks Approve on the AI actions page in Houzs Connect (never from the chat). Messages to customers always wait for the chat's agent or a supervisor to approve them in the chat."
             />
             <button
               type="button"

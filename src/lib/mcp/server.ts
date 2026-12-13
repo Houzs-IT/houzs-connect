@@ -39,11 +39,12 @@ import { ensureAccessTables } from "@/db/ensure-access";
 import { resolveModules, type Module } from "@/lib/module-access";
 import { can } from "@/lib/permissions";
 import { ALL_PAGES_MAX_ROWS, joinedReply, pageShape, readAllPages } from "./all-pages";
-import { CORS_HEADERS, classifyPath, fitReply, isMcpAdminRole, MAX_RESULT_CHARS, MCP_PROTOCOL_VERSIONS, MCP_BLOCKED_PREFIXES, redactSecrets } from "./core";
-import { conversationDoc, contactDoc, parseFetchId, PROMPTS, promptText, recordUrl } from "./quick";
+import { CORS_HEADERS, appLabel, classifyPath, fitReply, isMcpAdminRole, MAX_RESULT_CHARS, MCP_PROTOCOL_VERSIONS, MCP_BLOCKED_PREFIXES, redactSecrets } from "./core";
+import { createDraft, queueAction } from "@/lib/ai-drafts";
+import { conversationDoc, contactDoc, markQuoted, parseFetchId, PROMPTS, promptText, QUOTED_KEY, recordUrl } from "./quick";
 import { ENDPOINTS, ReadError, companyName, documentCandidates, findEndpoint, moduleCatalog, searchRecords, type McpMember, type ReadCtx } from "./reads";
 import { runGetDocument, runGetFile, type FetchedFile, type FileRef, type GetDocumentDeps, type GetDocumentReply, type ImageItem, type ResourceItem } from "./get-document";
-import { checkAccessToken, countRecentCalls, logCalls, mcpDb, type McpCallRow } from "./store";
+import { checkAccessToken, countRecentCalls, getClient, logCalls, mcpDb, type McpCallRow } from "./store";
 import {
   buildDailyBrief,
   DAILY_BRIEF_PROMPT,
@@ -118,7 +119,7 @@ A field missing from a reply means it is empty. Times are UTC ISO unless a reply
 If a call says "Not available to your role", tell the person they do not have access to that part of Houzs Connect.
 Message templates live in Settings, which the connector never reads.
 Each person may make ${RATE_LIMITS.perMinute} tool calls a minute and ${RATE_LIMITS.perDay} a day; over that a call says so — wait instead of retrying at once.
-ACTIONS (only while the admin switched them on; list_write_actions shows what this person can do): named tools for the common ones — propose_chat_reply and propose_send_template (they SEND TO THE CUSTOMER), propose_conversation_assign, propose_unassign_conversation, propose_close_conversation, propose_reopen_conversation, propose_tag_conversation, propose_contact_note, propose_update_contact, propose_block_contact, propose_confirm_payment / propose_reject_payment / propose_record_payment (high risk), propose_resend_message — and propose_change {action_id, target, changes} for any other action in list_write_actions. They do NOTHING yet — they return a summary (before → after) and a confirmationId. Show the person that summary word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; if they say no or want changes, call cancel_action (and propose again). Never confirm on your own, never confirm something the person has not seen. A HIGH-RISK action (deletes, money, people and access, campaigns and mass sends) needs two confirmations: the first confirm_action does nothing and answers a phrase; the person must type it, and only a second confirm_action with second_confirmation equal to that phrase runs it. A confirmation is single use and expires after ${ACTION_TTL_MS / 60_000} minutes; each person may confirm ${DAILY_LIMITS.normal} actions and ${DAILY_LIMITS.high} high-risk actions in 24 hours. The action runs as the person, through Houzs Connect's own code, so its own permission, company and state checks still apply (a typed reply only inside the 24-hour window, only chats this person can see).
+ACTIONS (only while the admin switched them on; list_write_actions shows what this person can do): named tools for the common ones — propose_chat_reply and propose_send_template (messages to the customer: confirming only DRAFTS them; they are sent after the chat's agent or a supervisor approves them inside Houzs Connect), propose_conversation_assign, propose_unassign_conversation, propose_close_conversation, propose_reopen_conversation, propose_tag_conversation, propose_contact_note, propose_update_contact, propose_block_contact, propose_confirm_payment / propose_reject_payment / propose_record_payment (high risk), propose_resend_message — and propose_change {action_id, target, changes} for any other action in list_write_actions. They do NOTHING yet — they return a summary (before → after) and a confirmationId. Show the person that summary word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; if they say no or want changes, call cancel_action (and propose again). Never confirm on your own, never confirm something the person has not seen. A message to a customer (a reply, a template, a contact card, a resend, a drip enrolment) is never sent by confirm_action: it becomes a draft that the chat's agent or a supervisor approves, edits or rejects in Houzs Connect; tell the person exactly what confirm_action answers (who must approve). A HIGH-RISK action (deletes, money, people and access, campaigns, broadcasts, automations going live, templates) is never run from the chat: confirm_action stores it, and only the person's own click on Approve inside Houzs Connect (AI actions page, within 24 hours) runs it — there is no code or phrase to pass on. A confirmation is single use and expires after ${ACTION_TTL_MS / 60_000} minutes; each person may confirm ${DAILY_LIMITS.normal} actions and ${DAILY_LIMITS.high} high-risk actions in 24 hours. The action runs as the person, through Houzs Connect's own code, so its own permission, company and state checks still apply (a typed reply only inside the 24-hour window, only chats this person can see).
 ${HOWTO_INSTRUCTIONS}`;
 
 const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
@@ -371,7 +372,7 @@ export const TOOLS: ToolDef[] = [
     name: "list_write_actions",
     actionTool: true,
     title: "List the actions this person can propose",
-    description: "The Houzs Connect actions this person may propose now (the admin's switches, their modules and role), with what each takes, its tier (high-risk ones need two confirmations) and whether it sends outside the company. Use an action_id with propose_change.",
+    description: "The Houzs Connect actions this person may propose now (the admin's switches, their modules and role), with what each takes, its tier (high-risk ones run only after the person approves them inside Houzs Connect) and whether it sends outside the company. Use an action_id with propose_change.",
     inputSchema: { type: "object", properties: { module: { type: "string", description: "Only this module (e.g. inbox, contacts, campaigns, payments, settings)" } }, additionalProperties: false },
     annotations: RO,
   },
@@ -396,7 +397,7 @@ export const TOOLS: ToolDef[] = [
     name: "propose_chat_reply",
     wrapper: WRAPPER_ACTION.propose_chat_reply,
     title: "Propose a reply to a customer (SENDS TO THE CUSTOMER after a yes)",
-    description: `Draft a WhatsApp reply in a customer conversation this person can see. On confirm it is SENT TO THE CUSTOMER from Houzs Connect, as this person — the inbox's own send. Only inside the 24-hour reply window (outside it WhatsApp refuses typed text; use propose_send_template). If anyone replies first, it is not sent. ${NEXT_STEP}`,
+    description: `Draft a WhatsApp reply in a customer conversation this person can see. Confirming does NOT send it: it waits as an AI draft on the chat until the chat's agent or a supervisor approves (or edits, or rejects) it inside Houzs Connect; only then is it sent, through the inbox's own send. Only inside the 24-hour reply window (outside it WhatsApp refuses typed text; use propose_send_template). If anyone replies first, it is not sent. ${NEXT_STEP}`,
     inputSchema: {
       type: "object",
       properties: { ...CONVO_ARGS, text: { type: "string", description: `The reply, plain text, at most 4096 characters` } },
@@ -409,7 +410,7 @@ export const TOOLS: ToolDef[] = [
     name: "propose_send_template",
     wrapper: WRAPPER_ACTION.propose_send_template,
     title: "Propose sending an approved template (SENDS TO THE CUSTOMER after a yes)",
-    description: `Send an approved WhatsApp template in a conversation this person can see (works outside the 24-hour window). ${NEXT_STEP}`,
+    description: `Draft an approved WhatsApp template for a conversation this person can see (works outside the 24-hour window). Confirming does NOT send it: the chat's agent or a supervisor approves it inside Houzs Connect first. ${NEXT_STEP}`,
     inputSchema: {
       type: "object",
       properties: {
@@ -509,15 +510,15 @@ export const TOOLS: ToolDef[] = [
   {
     name: "propose_confirm_payment",
     wrapper: WRAPPER_ACTION.propose_confirm_payment,
-    title: "Propose confirming a payment (HIGH RISK: updates the ERP Sales Order; two confirmations)",
-    description: `Mark a payment VERIFIED — Payments' own Confirm, which records it on the ERP Sales Order. High risk: confirm_action twice (the second time with the phrase it gives). ${NEXT_STEP}`,
+    title: "Propose confirming a payment (HIGH RISK: updates the ERP Sales Order; approved in Houzs Connect)",
+    description: `Mark a payment VERIFIED — Payments' own Confirm, which records it on the ERP Sales Order. High risk: after confirm_action it waits for the person's own Approve inside Houzs Connect. ${NEXT_STEP}`,
     inputSchema: { type: "object", properties: { payment: { type: "string", description: "The payment's id, reference, order number or customer" } }, required: ["payment"], additionalProperties: false },
     annotations: WRAP_ANN(WRAPPER_ACTION.propose_confirm_payment),
   },
   {
     name: "propose_reject_payment",
     wrapper: WRAPPER_ACTION.propose_reject_payment,
-    title: "Propose rejecting a payment (HIGH RISK; two confirmations)",
+    title: "Propose rejecting a payment (HIGH RISK; approved in Houzs Connect)",
     description: `Mark a payment REJECTED (Payments' own Reject). ${NEXT_STEP}`,
     inputSchema: { type: "object", properties: { payment: { type: "string", description: "The payment's id, reference, order number or customer" } }, required: ["payment"], additionalProperties: false },
     annotations: WRAP_ANN(WRAPPER_ACTION.propose_reject_payment),
@@ -525,7 +526,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: "propose_record_payment",
     wrapper: WRAPPER_ACTION.propose_record_payment,
-    title: "Propose recording a payment (HIGH RISK; two confirmations)",
+    title: "Propose recording a payment (HIGH RISK; approved in Houzs Connect)",
     description: `Record a payment a customer made (Payments' Record payment). ${NEXT_STEP}`,
     inputSchema: {
       type: "object",
@@ -546,7 +547,7 @@ export const TOOLS: ToolDef[] = [
     name: "propose_resend_message",
     wrapper: WRAPPER_ACTION.propose_resend_message,
     title: "Propose resending a failed message (SENDS TO THE CUSTOMER after a yes)",
-    description: `Resend one failed outbound message (System Logs' Resend). ${NEXT_STEP}`,
+    description: `Resend one failed outbound message (System Logs' Resend). Confirming does NOT resend it: the chat's agent or a supervisor approves it inside Houzs Connect first. ${NEXT_STEP}`,
     inputSchema: { type: "object", properties: { messageId: { type: "string" } }, required: ["messageId"], additionalProperties: false },
     annotations: WRAP_ANN(WRAPPER_ACTION.propose_resend_message),
   },
@@ -555,12 +556,11 @@ export const TOOLS: ToolDef[] = [
     actionTool: true,
     title: "Confirm a proposed action (only after the person said yes)",
     description:
-      "Carry out ONE proposed action after the person explicitly said yes to its summary. Single use; expires 10 minutes after the proposal. A high-risk action needs two calls: the first does nothing and answers a phrase; ask the person to type it, then call again with second_confirmation set to exactly what they typed.",
+      "Carry out ONE proposed action after the person explicitly said yes to its summary. A message to a customer is not sent here: it becomes a draft that the chat's agent or a supervisor approves in Houzs Connect (the answer says who). A high-risk action is not run here either: it waits for the person's own click on Approve inside Houzs Connect (AI actions page). Single use; expires 10 minutes after the proposal.",
     inputSchema: {
       type: "object",
       properties: {
         confirmationId: { type: "string", description: "The confirmationId from propose_change (or a propose_… tool)" },
-        second_confirmation: { type: "string", description: "High-risk actions only, on the second call: the phrase the first call gave, as the person typed it" },
       },
       required: ["confirmationId"],
       additionalProperties: false,
@@ -599,6 +599,32 @@ export function toolAllowed(t: ToolDef, modules: Module[], role: string | null |
 }
 
 /** Round 4c P3 + P5: a quick answer also as structuredContent, with its Connect page link; the text carries the same JSON. */
+/**
+ * Every JSON answer carries the quoted-data notice as its first field (and in
+ * structuredContent), security review 13. Plain-text answers (how-to guides,
+ * refusals) are Connect's own words and pass through; files are not text.
+ */
+/**
+ * ChatGPT reads search / fetch in an exact shape ({results} / {id, title, text,
+ * url, metadata}): no extra top-level field. fetch's text starts with the
+ * quoted-data prefix instead (quick.ts conversationDoc / contactDoc) and its
+ * metadata carries the notice; search returns only ids and short titles.
+ */
+const FIXED_SHAPE_TOOLS = new Set(["search", "fetch"]);
+
+function quoted(r: ToolResult): ToolResult {
+  const content = r.content.map((c) => {
+    if (c.type !== "text") return c;
+    const i = c.text.indexOf("{");
+    if (i < 0) return c;
+    const v = parseAnswer(c.text);
+    if (!v || QUOTED_KEY in v) return c;
+    return { ...c, text: c.text.slice(0, i) + JSON.stringify(markQuoted(v)) };
+  });
+  const sc = r.structuredContent && typeof r.structuredContent === "object" && !Array.isArray(r.structuredContent) ? markQuoted(r.structuredContent as Record<string, unknown>) : r.structuredContent;
+  return { ...r, content, ...(sc !== undefined ? { structuredContent: sc } : {}) } as ToolResult;
+}
+
 function structured(name: string, r: ToolResult, origin: string): ToolResult {
   const raw = firstText(r);
   const v = parseAnswer(raw);
@@ -621,7 +647,23 @@ const readAs = (db: DB, id: Identity) => async (path: string, query?: Record<str
  * the role matrix, ONE call of the app's own action as the person
  * (write-registry.ts, loaded only when a person confirms), and the audit row.
  */
-function catalogDeps(db: DB, id: Identity): CatalogDeps {
+/** The AI app a token belongs to, as the approval screens show it (never the bare typed client_name). */
+async function viaApp(db: DB, id: Identity): Promise<string> {
+  if (!id.clientId) return "Houzs Connect";
+  const cl = await getClient(db, id.clientId).catch(() => null);
+  return appLabel(cl?.clientName, cl?.redirectUris ?? []);
+}
+
+/**
+ * The person signed in to the app, as the write path's identity: the in-app
+ * Approve of a high-risk AI action runs the same runApproved as the person who
+ * clicks (their session, their modules), never with a connector token.
+ */
+export function sessionIdentity(me: McpMember, modules: Module[]): Identity {
+  return { tokenId: "in-app", clientId: "", me, modules, memo: new Map() };
+}
+
+export function catalogDeps(db: DB, id: Identity): CatalogDeps {
   return {
     store: pgActionStore(db),
     tokenId: id.tokenId,
@@ -630,6 +672,23 @@ function catalogDeps(db: DB, id: Identity): CatalogDeps {
     read: readAs(db, id),
     can: (cap) => can(id.me, cap),
     run: async (e, changes, confirmationId) => (await import("./write-registry")).runBinding(e.id, changes, { memberId: id.me.id, confirmationId }),
+    draft: async (e, changes, confirmationId) => {
+      const r = await createDraft(db, { actionId: e.id, tier: e.tier, changes, confirmationId, viaApp: await viaApp(db, id), drafter: { id: id.me.id, name: id.me.name, email: id.me.email, companyId: id.me.companyId } });
+      return "error" in r ? r : { id: r.id, approver: r.approver };
+    },
+    queue: async (e, changes, confirmationId, summary, before, beforeFp) =>
+      queueAction(db, {
+        actionId: e.id,
+        tier: e.tier,
+        target: e.target ? String(changes[e.target] ?? "") || null : null,
+        changes,
+        summary,
+        before,
+        beforeFp,
+        confirmationId,
+        viaApp: await viaApp(db, id),
+        proposer: { id: id.me.id, name: id.me.name, email: id.me.email, companyId: id.me.companyId },
+      }),
     clock: async () => {
       const r = (await db.execute(sql`select clock_timestamp() as now`)) as unknown as { now: Date | string }[];
       const v = r[0]?.now;
@@ -1150,7 +1209,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
             expiresInMinutes: ACTION_TTL_MS / 60_000,
             next:
               o.tier === "high"
-                ? "Nothing has been done yet. Show this summary to the person word for word. If they say yes, call confirm_action: it answers a phrase they must type; then call confirm_action again with second_confirmation. Otherwise call cancel_action."
+                ? "Nothing has been done yet. Show this summary to the person word for word. If they say yes, call confirm_action once: it does NOT run a high-risk action; it waits for the person's own click on Approve inside Houzs Connect (AI actions page). Otherwise call cancel_action."
                 : "Nothing has been done yet. Show this summary to the person word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; otherwise call cancel_action.",
           })
         : text(o.text, true);
@@ -1160,10 +1219,10 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
       target = o.target;
       result = text(o.text, !o.ok);
     } else if (name === "confirm_action") {
-      const o = await confirmChange(catalogDeps(db, id), args.confirmationId, args.second_confirmation);
+      const o = await confirmChange(catalogDeps(db, id), args.confirmationId);
       status = o.status;
       target = o.target;
-      note = o.ok ? (o.status === 202 ? "armed" : "confirmed") : o.text.slice(0, 120);
+      note = o.ok ? (o.status === 202 ? "awaiting in-app approval" : "confirmed") : o.text.slice(0, 120);
       result = o.structured ? { content: [{ type: "text", text: JSON.stringify({ message: o.text, ...o.structured }) }], structuredContent: { message: o.text, ...o.structured }, ...(o.ok ? {} : { isError: true }) } : text(o.text, !o.ok);
       if (o.ok && o.status === 200) answerCache.clearMember(id.me.id); // the person's summaries are stale now
     } else if (name === "cancel_action") {
@@ -1300,8 +1359,10 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
       status = 400;
     }
     if (STRUCTURED_TOOLS.has(name) && !result.isError && !result.structuredContent) result = structured(name, result, origin);
+    if (!result.isError && !FIXED_SHAPE_TOOLS.has(name)) result = quoted(result);
     if (cacheKey && !cached && !result.isError && status === 200) answerCache.set(cacheKey, id.me.id, result);
   } catch (e) {
+    // Details stay in the server log; the AI gets generic text only (security review 13).
     console.error("[mcp] tool failed:", name, e);
     result = text("The tool failed. Try again.", true);
     status = 500;
