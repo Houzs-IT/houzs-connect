@@ -33,7 +33,7 @@ import { inboxScopes, unifiedConversationWhere } from "@/lib/inbox-group";
 import type { CurrentMember } from "@/lib/current-member";
 import { moodScanAllowed } from "@/lib/mcp/round3";
 import { DRAFTED_ACTIONS, draftPreview, editable } from "@/lib/ai-draft-rules";
-import { withRealTemplates } from "@/lib/mcp/real-template";
+import { sameTemplate, withRealTemplates } from "@/lib/mcp/real-template";
 import { readSwitches, switchRefusal } from "@/lib/mcp/actions";
 import { hasMcpAccess } from "@/lib/mcp/store";
 import { catalogEntry } from "@/lib/mcp/write-catalog";
@@ -111,7 +111,7 @@ async function targetConversation(db: DB, actionId: string, c: Record<string, un
   return m?.conversationId ?? null;
 }
 
-export type CreatedDraft = { id: string; conversationId: string; approver: string };
+export type CreatedDraft = { id: string; conversationId: string; approver: string; changes: Record<string, unknown> };
 
 export { templateSource } from "@/lib/mcp/real-template";
 
@@ -200,7 +200,7 @@ export async function createDraft(
     actor: { kind: "member", memberId: a.drafter.id, name: a.drafter.name, email: a.drafter.email, companyId: a.drafter.companyId, via: "ai_connector", onBehalfOf: null },
   });
   const approver = c.assignedAgent?.name ? `${c.assignedAgent.name} (the chat's agent) or a supervisor` : "a supervisor (the chat has no agent)";
-  return { id, conversationId: c.id, approver };
+  return { id, conversationId: c.id, approver, changes: real.changes };
 }
 
 /**
@@ -320,9 +320,10 @@ export async function decideDraft(
   }
   // The real template again, now (S1): if Meta's approved text changed since the
   // draft was shown, the approver has not seen what would go out.
-  const rt = await withRealTemplates(d.actionId, edited ? { ...d.changes, body: text } : d.changes);
+  const base = edited ? { ...d.changes, body: text } : d.changes;
+  const rt = await withRealTemplates(d.actionId, base);
   if ("error" in rt) return { ok: false, error: rt.error, conversationId: convId };
-  if (rt.shown !== null && rt.shown !== d.preview) {
+  if (!sameTemplate(base, rt.changes)) {
     return { ok: false, error: "The approved template changed at WhatsApp since this draft was made, so it was not sent. Reject it and propose it again.", conversationId: convId };
   }
   const changes = rt.changes;

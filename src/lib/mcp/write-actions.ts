@@ -343,7 +343,7 @@ export const WRAPPERS: Record<string, Wrapper> = {
       return {
         ok: true,
         actionId: "send_template_message",
-        changes: { conversationId: c.id, templateName: name, language: s(args.language).trim() || "en", ...(params.length ? { params: params.join("\n") } : {}), ...(s(args.preview).trim() ? { preview: s(args.preview).trim() } : {}) },
+        changes: { conversationId: c.id, templateName: name, ...(s(args.language).trim() ? { language: s(args.language).trim() } : {}), ...(params.length ? { params: params.join("\n") } : {}), ...(s(args.preview).trim() ? { preview: s(args.preview).trim() } : {}) },
         labels: { templateName: `${name} (FOR ${t.customer.toUpperCase()} on WhatsApp: sent only after the chat's agent or a supervisor approves it in Houzs Connect)` },
       };
     });

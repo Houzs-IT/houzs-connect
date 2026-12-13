@@ -167,6 +167,25 @@ export function buildReach(root) {
   };
 
   return {
+    /**
+     * Every file under src/ that references one of `names` declared in `declFile`
+     * (a call, a callback, a re-export): who calls the senders.
+     */
+    referencingFiles: (declFile, names) => {
+      const want = new Set(names);
+      const out = new Set();
+      for (const sf of program.getSourceFiles()) {
+        if (!sf.fileName.startsWith(srcRoot) || sf.fileName === declFile) continue;
+        ts.forEachChild(sf, function v(n) {
+          if (ts.isIdentifier(n) && want.has(n.text)) {
+            const s = resolveSym(n);
+            if (s?.declarations?.some((d) => d.getSourceFile().fileName === declFile)) out.add(sf.fileName);
+          }
+          ts.forEachChild(n, v);
+        });
+      }
+      return [...out].sort();
+    },
     /** The outside an export can reach (see the header). */
     sinksOf: (file, exportName) => union(exportNodes(file, exportName), "sinks", "sinks"),
     /** The connect.* tables an export can write, through everything it calls. */

@@ -191,7 +191,7 @@ const NETWORK_NOT_CUSTOMER = {
   it_support_confirm_fixed: "posts to the company's own IT Support hub",
 };
 const { buildReach } = await import("./lib/customer-reach.mjs");
-const { sinksOf, writesOf, readsOfFiles } = buildReach(root);
+const { sinksOf, writesOf, readsOfFiles, referencingFiles } = buildReach(root);
 const fileOf = (e) =>
   e.kind === "server_action"
     ? [resolve(appDir, e.path.slice("action:".length).split("#")[0]), e.path.split("#")[1]]
@@ -210,29 +210,68 @@ for (const id of Object.keys(NETWORK_NOT_CUSTOMER)) assert(reached.has(id) && ca
 for (const [id, kind] of [["send_message", "network"], ["toggle_conversation_tag", "automation"], ["enroll_conversation_in_drip", "drip"], ["submit_template_with_binding", "network"], ["submit_starter_templates", "network"], ["test_run_automation", "automation"], ["review_payment", "network"]]) {
   assert(reached.get(id)?.includes(kind), `the call graph finds ${id} → ${kind} (${reached.get(id)})`);
 }
-// 2b. Tables (re-review of #266, B1): a write that changes WHO a scheduled campaign,
-// a drip or an automation reaches, or WHAT it says, changes customer sends later
-// without calling a sender. The senders' own code (and all it calls) gives the
-// tables they read; the reviewed list below is the audience / content part of
-// that set (not routing state such as conversation status or assignment, which
-// no sender filters on). Any offered normal write to one of them is high.
-const SENDER_FILES = ["src/lib/automation/sweeper.ts", "src/lib/automation/dispatch.ts", "src/lib/automation/engine.ts", "src/lib/drip.ts", "src/app/(app)/campaigns/send.ts", "src/app/(app)/campaigns/audience.ts"].map((f) => resolve(root, f));
+// 2b. Tables (re-reviews of #266, B1 / SF2): a write that changes WHO a
+// scheduled campaign, a drip, an automation or an auto-reply reaches, or WHAT it
+// says, changes customer sends later without calling a sender.
+// The senders: every file that calls sendOutbound* or startRun is found from the
+// code, and must be either an automatic sender (its reads count) or a person's
+// own send (a catalog write, gated itself). A new caller fails until it is sorted.
+const SENDER_FILES = [
+  "src/lib/automation/sweeper.ts", "src/lib/automation/dispatch.ts", "src/lib/automation/engine.ts", "src/lib/drip.ts",
+  "src/app/(app)/campaigns/send.ts", "src/app/(app)/campaigns/audience.ts", "src/lib/auto-reply/run.ts", "src/lib/inbox-writes.ts",
+  "src/app/api/v1/messages/route.ts",
+].map((f) => resolve(root, f));
+const PERSON_SEND_FILES = [
+  "src/app/actions.ts", "src/app/(app)/inbox/conversation-actions.ts", "src/app/(app)/inbox/media-actions.ts", "src/app/(app)/logs/actions.ts",
+  "src/app/(app)/campaigns/actions.ts", "src/app/(app)/automations/actions.ts",
+].map((f) => resolve(root, f));
+const senderCallers = new Set([
+  ...referencingFiles(resolve(root, "src/lib/whatsapp/transport.ts"), ["sendOutbound", "sendOutboundMedia", "sendOutboundContacts"]),
+  ...referencingFiles(resolve(root, "src/lib/automation/engine.ts"), ["startRun"]),
+]);
+assert(senderCallers.size >= 8, `the sender callers are found (${senderCallers.size})`);
+for (const f of senderCallers) assert(SENDER_FILES.includes(f) || PERSON_SEND_FILES.includes(f), `${relative(root, f)} sends to customers: list it as an automatic sender or a person's own send`);
+for (const f of PERSON_SEND_FILES) assert(senderCallers.has(f), `still a sender: ${relative(root, f)}`);
 const senderReads = new Set(readsOfFiles(SENDER_FILES));
-const AUDIENCE_TABLES = ["contact", "contact_tag", "tag", "conversation_tag", "template_binding", "template_media", "campaign", "drip_campaign", "drip_step", "drip_enrollment", "automation", "form", "payment", "channel"];
+// What the senders read that decides who gets a message or what it says.
+const AUDIENCE_TABLES = ["contact", "contact_tag", "tag", "conversation_tag", "template_binding", "template_media", "campaign", "drip_campaign", "drip_step", "drip_enrollment", "automation", "automation_run", "auto_reply", "form", "payment", "channel", "company", "message"];
+// Everything else the senders' code reads, reviewed: none of it picks recipients or words.
+const NOT_AUDIENCE = {
+  Role: "an enum type, not a table",
+  access_removed: "who may sign in",
+  access_request: "who asked for access",
+  activity_log: "the staff activity feed",
+  api_key: "the REST API's own keys (checked, not chosen by the AI)",
+  audit_mask: "the audit trail's masking",
+  audit_trail: "the audit trail",
+  conversation: "the chat a send goes into (status, assignment, unread); no sender filters on it",
+  conversation_member: "staff following a chat",
+  driver_event: "the driver app's inbound log",
+  member: "who sends; staff, not recipients",
+  module_access: "staff module rights",
+  note: "staff-only notes",
+  notification_pref: "staff notifications",
+  role_override: "staff role rights",
+  role_permission: "staff role rights",
+  webhook_event: "the inbound webhook log",
+};
 assert(AUDIENCE_TABLES.length >= 10, "the audience / content table list is not empty");
 for (const t of ["contact", "contact_tag", "tag", "template_binding", "drip_enrollment", "campaign", "automation"]) assert(AUDIENCE_TABLES.includes(t), `the list covers ${t}`);
 for (const t of AUDIENCE_TABLES) assert(senderReads.has(t), `the senders' code really reads ${t} (${[...senderReads].join(",")})`);
+for (const t of senderReads) assert(AUDIENCE_TABLES.includes(t) || NOT_AUDIENCE[t], `the senders read ${t}: add it to AUDIENCE_TABLES, or review why it cannot change a send`);
 // Reviewed: writes one of those tables, but cannot change a send.
 const AUDIENCE_SAFE = {
-  set_contact_starred: "only the starred flag; no sender reads it",
-  create_tag: "a new tag on nobody",
-  add_tag: "a new tag on nobody",
-  create_automation: "a DRAFT automation, not enabled",
-  rename_automation: "name and description only",
-  duplicate_automation: "the copy starts as a DRAFT",
-  create_form: "a new draft form",
-  duplicate_form: "a copy as a new draft",
+  create_tag: "a new tag on nobody (audiences match tags by name, and a new name has no contacts)",
+  add_tag: "a new tag on nobody (audiences match tags by name, and a new name has no contacts)",
+  create_automation: "a DRAFT automation, not enabled (dispatch matches enabled ones only)",
+  duplicate_automation: "the copy starts as a DRAFT, not enabled",
+  create_form: "a new draft form (automations send forms by id)",
+  duplicate_form: "a copy as a new draft (automations send forms by id)",
 };
+// Identifiers the senders match on (names, keys, trigger fields) are high, whatever table holds them.
+for (const id of ["rename_automation", "update_tag", "add_contact_field", "set_contact_starred", "save_auto_replies", "save_automation_graph"]) {
+  assert(cat.catalogEntry(id)?.tier === "high", `${id} changes a name / key / attribute the senders match on: high`);
+}
 const writes = new Map();
 for (const e of offered) {
   const [f, x] = fileOf(e);

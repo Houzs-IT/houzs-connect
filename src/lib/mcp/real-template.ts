@@ -6,7 +6,7 @@
 // template, with the variable count checked. Applied when the draft or approval
 // is created AND again when it runs, so what is sent is what Meta has then.
 
-import { approvedTemplateBody, countPlaceholders } from "@/lib/whatsapp/templates";
+import { approvedTemplateBody, approvedTemplateLanguages, countPlaceholders } from "@/lib/whatsapp/templates";
 import { applyParams } from "@/lib/automation/vars";
 
 type Obj = Record<string, unknown>;
@@ -18,8 +18,12 @@ const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.i
  * A field, not a hard import, so the smokes can give it bodies without a
  * WhatsApp account.
  */
-export const templateSource: { body: (name: string, language: string) => Promise<string | null> } = {
+export const templateSource: {
+  body: (name: string, language: string) => Promise<string | null>;
+  languages: (name: string) => Promise<string[]>;
+} = {
   body: (name, language) => approvedTemplateBody(name, language),
+  languages: (name) => approvedTemplateLanguages(name),
 };
 
 /** Catalog actions whose changes carry a template's text. Pinned by scripts/smoke-mcp-write-catalog.mjs. */
@@ -35,10 +39,23 @@ export const REAL_TEMPLATE_ACTIONS = [
 
 export type RealTemplate = { changes: Obj; shown: string | null } | { error: string };
 
-async function approved(name: string, language: string): Promise<{ body: string } | { error: string }> {
+/**
+ * The approved body, in the language given or, when none is given, the ONE
+ * language Meta has it approved in (never a guessed "en": a template saved in
+ * en_GB would otherwise read as missing, or show the wrong language's text).
+ */
+async function approved(name: string, lang: string): Promise<{ body: string; language: string } | { error: string }> {
+  let language = lang.trim();
+  if (!language) {
+    const langs = await templateSource.languages(name);
+    if (langs.length !== 1) {
+      return { error: langs.length ? `The template "${name}" is approved in ${langs.join(", ")}: say which language.` : `There is no approved WhatsApp template "${name}" that Houzs Connect can read now, so the real message cannot be shown.` };
+    }
+    language = langs[0];
+  }
   const body = await templateSource.body(name, language);
   if (!body) return { error: `There is no approved WhatsApp template "${name}" (${language}) that Houzs Connect can read now, so the real message cannot be shown.` };
-  return { body };
+  return { body, language };
 }
 
 /** Bindings fill {{1}}..{{n}}: an index outside the template's variables is refused. */
@@ -56,14 +73,19 @@ const bindingWords = (bindings: unknown): string =>
 
 /** A campaign / drip spec's template fields with the real body; null when it names no template yet (a draft). */
 async function realSpec(spec: unknown): Promise<{ spec: unknown; shown: string | null } | { error: string }> {
-  if (!isObj(spec) || !str(spec.templateName).trim()) return { spec, shown: null };
-  const name = str(spec.templateName).trim();
-  const lang = str(spec.templateLang).trim() || "en";
-  const a = await approved(name, lang);
+  if (!isObj(spec)) return { spec, shown: null };
+  const raw = str(spec.templateName);
+  if (!raw.trim()) {
+    // Only an unfinished draft names no template; it carries no text either.
+    if (raw !== "") return { error: "The template name is blank: name an approved template, or leave it empty for a draft." };
+    return { spec: { ...spec, templateBody: "" }, shown: null };
+  }
+  const name = raw.trim();
+  const a = await approved(name, str(spec.templateLang));
   if ("error" in a) return a;
   const gap = bindingGap(name, a.body, spec.bindings);
   if (gap) return { error: gap };
-  return { spec: { ...spec, templateBody: a.body }, shown: `Template "${name}" (${lang}):\n${a.body}${bindingWords(spec.bindings)}` };
+  return { spec: { ...spec, templateName: name, templateLang: a.language, templateBody: a.body }, shown: `Template "${name}" (${a.language}):\n${a.body}${bindingWords(spec.bindings)}` };
 }
 
 /** The changes with every template text replaced by the approved body, and what the approver reads. */
@@ -72,24 +94,24 @@ export async function withRealTemplates(actionId: string, c: Obj): Promise<RealT
     case "send_template_message":
     case "start_conversation": {
       const name = str(c.templateName).trim();
-      const language = str(c.language).trim() || "en";
-      const a = await approved(name, language);
+      const a = await approved(name, str(c.language));
       if ("error" in a) return a;
+      const language = a.language;
       const params = str(c.params).split("\n").map((x) => x.trim()).filter(Boolean);
       const need = countPlaceholders(a.body);
       if (params.length !== need) return { error: `The template "${name}" takes ${need} variable(s); ${params.length} were given.` };
       const filled = applyParams(a.body, params);
       // The send stores `preview` on the message row: the filled approved body, never the AI's text.
-      return { changes: { ...c, preview: filled }, shown: `Template "${name}" (${language}):\n${filled}` };
+      return { changes: { ...c, language, preview: filled }, shown: `Template "${name}" (${language}):\n${filled}` };
     }
     case "send_broadcast": {
       const name = str(c.templateName).trim();
-      const lang = str(c.templateLang).trim() || "en";
-      const a = await approved(name, lang);
+      const a = await approved(name, str(c.templateLang));
       if ("error" in a) return a;
+      const lang = a.language;
       const gap = bindingGap(name, a.body, c.bindings);
       if (gap) return { error: gap };
-      return { changes: { ...c, templateBody: a.body }, shown: `Template "${name}" (${lang}), filled per contact:\n${a.body}${bindingWords(c.bindings)}` };
+      return { changes: { ...c, templateLang: lang, templateBody: a.body }, shown: `Template "${name}" (${lang}), filled per contact:\n${a.body}${bindingWords(c.bindings)}` };
     }
     case "save_campaign":
     case "prepare_campaign_send":
@@ -113,4 +135,31 @@ export async function withRealTemplates(actionId: string, c: Obj): Promise<RealT
     default:
       return { changes: c, shown: null };
   }
+}
+
+/**
+ * True when re-reading the template now gives exactly what was stored (the
+ * approved body, language and filled text), so the approver saw what runs.
+ */
+export const sameTemplate = (stored: Obj, now: Obj): boolean => canonical(stored) === canonical(now);
+// Key order differs between the stored row and a re-validated change; values must not.
+const canonical = (v: unknown): string =>
+  Array.isArray(v) ? `[${v.map(canonical).join(",")}]` : isObj(v) ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(",")}}` : JSON.stringify(v ?? null);
+
+const HIDDEN = "(set from the approved WhatsApp template when confirmed; the AI's wording is never sent)";
+
+/**
+ * What a proposal shows for its template fields: the AI's own preview /
+ * templateBody is not shown next to the real text (it is replaced anyway).
+ * Returns diffLines labels for the keys that carry one.
+ */
+export function hiddenTemplateText(actionId: string, c: Obj): Record<string, unknown> {
+  if (!(REAL_TEMPLATE_ACTIONS as readonly string[]).includes(actionId)) return {};
+  const out: Record<string, unknown> = {};
+  if ("preview" in c) out.preview = HIDDEN;
+  if ("templateBody" in c) out.templateBody = HIDDEN;
+  const strip = (x: unknown) => (isObj(x) && "templateBody" in x ? { ...x, templateBody: HIDDEN } : x);
+  if (isObj(c.spec)) out.spec = strip(c.spec);
+  if (Array.isArray(c.steps)) out.steps = c.steps.map(strip);
+  return out;
 }

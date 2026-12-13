@@ -674,7 +674,7 @@ export function catalogDeps(db: DB, id: Identity): CatalogDeps {
     run: async (e, changes, confirmationId) => (await import("./write-registry")).runBinding(e.id, changes, { memberId: id.me.id, confirmationId }),
     draft: async (e, changes, confirmationId) => {
       const r = await createDraft(db, { actionId: e.id, tier: e.tier, changes, confirmationId, viaApp: await viaApp(db, id), drafter: { id: id.me.id, name: id.me.name, email: id.me.email, companyId: id.me.companyId } });
-      return "error" in r ? r : { id: r.id, approver: r.approver };
+      return "error" in r ? r : { id: r.id, approver: r.approver, changes: r.changes };
     },
     queue: async (e, changes, confirmationId, summary, before, beforeFp) =>
       queueAction(db, {
@@ -715,7 +715,8 @@ export function catalogDeps(db: DB, id: Identity): CatalogDeps {
         companyId: id.me.companyId,
         before: a.before ?? null,
         after: a.after ?? null,
-        detail: { via: "ai_connector", confirmationId: a.confirmationId, action_id: a.entry.id, tier: a.entry.tier, module: a.entry.module, status: a.status, outcome: a.outcome.slice(0, 300) },
+        // The changes as stored for approval (a template send: the approved body, not the AI's text).
+        detail: { via: "ai_connector", confirmationId: a.confirmationId, action_id: a.entry.id, tier: a.entry.tier, module: a.entry.module, status: a.status, outcome: a.outcome.slice(0, 300), changes: a.changes },
       });
     },
   };

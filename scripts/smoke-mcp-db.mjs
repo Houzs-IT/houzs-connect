@@ -587,6 +587,7 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
 {
   const realBody = "Hi {{1}}, your order {{2}} is delivered on Monday.";
   drafts.templateSource.body = async (n, l) => (n === "zztest_delivery" && l === "en" ? realBody : null);
+  drafts.templateSource.languages = async (n) => (n === "zztest_delivery" ? ["en"] : []);
   let pt = J(await wcall(tok.access_token, "propose_send_template", { conversationId: id("v5"), template: "zztest_delivery", params: ["ZZTEST Wong", "HC-SO-ZZ1"], preview: "AI wording: anything at all" }));
   let ct = await wcall(tok.access_token, "confirm_action", { confirmationId: pt.confirmationId });
   const tdraft = J(ct);
@@ -594,6 +595,8 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
   const filled = "Hi ZZTEST Wong, your order HC-SO-ZZ1 is delivered on Monday.";
   dr = await draftRow(tdraft.draftId);
   assert(dr.preview.includes(filled) && !dr.preview.includes("AI wording"), `the approver sees the real template, filled (${dr.preview})`);
+  const tAudit = await auditRow(pt.confirmationId);
+  assert(tAudit.detail.changes.preview === filled && tAudit.detail.changes.language === "en", `the confirm audit records the real changes (${JSON.stringify(tAudit.detail.changes)})`);
   d = await approve(agentA, tdraft.draftId);
   const tsent = await sql.unsafe(`select body, type from connect.message where conversation_id = '${id("v5")}' and direction = 'OUT' order by created_at desc limit 1`);
   assert(d.ok && tsent[0].body === filled && tsent[0].type === "TEMPLATE", `the chat log records the real sent text (${JSON.stringify(tsent[0])} ${JSON.stringify(d)})`);
@@ -735,6 +738,9 @@ assert(!t.isError && J(t).pendingApproval === true && rem.remarks === "Existing 
   t = await wcall(tok.access_token, "confirm_action", { confirmationId: J(t).confirmationId });
   const tagged = (await sql.unsafe(`select count(*)::int as n from connect.contact_tag where contact_id = '${id("c5")}' and tag_id = '${id("tg9")}'`))[0].n;
   assert(!t.isError && J(t).pendingApproval === true && tagged === 0, "tagging waits for the Approve click; no tag yet");
+  // Re-review of 69031b6: starring writes contact attributes that audiences and conditions read: high.
+  t = await wcall(tok.access_token, "propose_change", { action_id: "set_contact_starred", target: id("c5"), changes: { starred: true } });
+  assert(!t.isError && J(t).tier === "high", `set_contact_starred is high (${t.content[0].text.slice(0, 160)})`);
   // A literal (typed) variable binding never comes through the connector.
   await actions.setSwitch(appDb, "mcp.write.settings", true, owner.id);
   t = await wcall(ownerTry.access_token, "propose_change", { action_id: "save_template_binding", target: "zztest_delivery", changes: { language: "en", bindings: [{ index: 1, source: "literal", value: "ZZTEST AI text" }] } });

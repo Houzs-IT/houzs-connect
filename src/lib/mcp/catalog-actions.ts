@@ -36,7 +36,7 @@
 
 import type { Module } from "@/lib/module-access";
 import { needsInAppApproval } from "@/lib/ai-draft-rules";
-import { withRealTemplates } from "./real-template";
+import { hiddenTemplateText, sameTemplate, withRealTemplates } from "./real-template";
 import type { Capability } from "@/lib/permissions";
 import { CONFIRMATION_ID, DAILY_LIMITS, dailyLimitRefusal, switchRefusal, usedToday, type ActionStore, type Switches } from "./actions";
 import { redactSecrets } from "./core";
@@ -81,7 +81,7 @@ export type CatalogDeps = {
    * Houzs Connect (lib/ai-drafts.ts createDraft). Absent, such a send is refused:
    * confirm_action never sends to a customer by itself.
    */
-  draft?: (e: WriteEntry, changes: Changes, confirmationId: string) => Promise<{ id: string; approver: string } | { error: string }>;
+  draft?: (e: WriteEntry, changes: Changes, confirmationId: string) => Promise<{ id: string; approver: string; changes?: Changes } | { error: string }>;
   /**
    * A high-tier action: store it for the proposer's own click inside Houzs
    * Connect (lib/ai-drafts.ts queueAction), with the summary and the BEFORE it
@@ -181,7 +181,7 @@ export async function listWriteActions(deps: Pick<CatalogDeps, "me" | "can" | "m
 }
 
 /** One summary line per change: field: before → after. */
-export function diffLines(e: WriteEntry, changes: Changes, view: Obj | null, labels: Record<string, string> = {}): string[] {
+export function diffLines(e: WriteEntry, changes: Changes, view: Obj | null, labels: Record<string, unknown> = {}): string[] {
   if (e.effect === "delete") return [`${e.target ?? "record"} ${show(e.target ? changes[e.target] : "")}: exists → deleted`];
   const ALIAS: Record<string, string> = { assignedAgentId: "assignedTo", assignedDepartmentId: "department", blocked: "blocked", body: "", remarks: "remarks" };
   const lines: string[] = [];
@@ -241,7 +241,8 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
 
   const b = await readBefore(deps, e, changes);
   if (!b.ok) return fail(b.error, b.status);
-  const lines = diffLines(e, changes, b.view, labels);
+  // The AI's own template text is not shown next to the real one (re-review of #266).
+  const lines = diffLines(e, changes, b.view, { ...labels, ...hiddenTemplateText(e.id, changes) });
   const summary =
     `${e.tier === "high" ? "HIGH-RISK — " : ""}${e.summary}\n` +
     `Action: ${e.id}${targetValue ? ` on ${e.target} ${targetValue}` : ""} (${e.module}, ${e.tier} tier${e.openWorld ? ", goes outside the company" : ""}).\n` +
@@ -353,7 +354,7 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
       const dr = deps.draft ? await deps.draft(e, changes, cid) : { error: "AI drafts are not available here, so nothing was sent." };
       if ("error" in dr) return done(`Not done — ${dr.error}`, 409);
       const msg = `Drafted. It will be sent only after ${dr.approver} approves it in Houzs Connect.`;
-      await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: { draftId: dr.id, status: "PENDING_APPROVAL" }, changes, status: 202, outcome: msg });
+      await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: { draftId: dr.id, status: "PENDING_APPROVAL" }, changes: dr.changes ?? changes, status: 202, outcome: msg });
       return done(msg, 202, true, { done: false, drafted: true, pendingApproval: true, draftId: dr.id, approver: dr.approver, action_id: e.id });
     }
     // Security review round 2 A: a high-risk action is never completed from the
@@ -368,7 +369,7 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
     const q = deps.queue ? await deps.queue(e, rt.changes, cid, card, b.view, fp) : { error: "In-app approval is not available here, so nothing was done." };
     if ("error" in q) return done(`Not done — ${q.error}`, 409);
     const msg = `Not done yet: high-risk actions are approved only inside Houzs Connect. Open Houzs Connect > AI actions (${APPROVALS_PAGE}) and click Approve. It waits there for 24 hours; nothing has been changed.`;
-    await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: { approvalId: q.id, status: "PENDING_APPROVAL" }, changes, status: 202, outcome: msg });
+    await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: { approvalId: q.id, status: "PENDING_APPROVAL" }, changes: rt.changes, status: 202, outcome: msg });
     return done(msg, 202, true, { done: false, pendingApproval: true, approvalId: q.id, approveAt: APPROVALS_PAGE, action_id: e.id });
   }
 
@@ -393,7 +394,7 @@ export async function runQueued(
   if (!v.ok) return { ok: false, status: 400, text: "Blocked by the AI connector's write fence." };
   const rt = await withRealTemplates(e.id, v.changes);
   if ("error" in rt) return { ok: false, status: 409, text: rt.error };
-  if (rt.shown !== null && !d.preview.includes(rt.shown)) {
+  if (!sameTemplate(v.changes, rt.changes)) {
     return { ok: false, status: 409, text: "The approved template changed at WhatsApp since this was proposed, so nothing was run. Reject it and propose it again." };
   }
   return runApproved(deps, e, rt.changes, d.id, d.beforeFp, d.before);
