@@ -265,4 +265,42 @@ dp.fetchFile = async () => ({ ok: false, status: 404, error: "No file" });
 r = await g.runGetFile(dp, "conversation:v1:msg/m1");
 assert(r.isError && r.text.includes("no longer available") && r.text.includes("/inbox/open/v1"), "an expired WhatsApp file says so, with the chat link");
 
+// ── Live test 12 (owner 2026-12-14): a reference matching several records never opens one ──
+{
+  const P = (id, date, amount, status, contact) => ({ kind: "payment", id, label: `payment ${id}`, names: ["HMC5W8RENK", ""], phone: null, contactId: null, detail: { contact, date, amount, status, reference: "HMC5W8RENK", order: null } });
+  const two = [P("p1", "2026-12-01T03:00:00.000Z", "MYR 100.00", "PENDING", "ZZTEST Wong"), P("p2", "2026-12-05T03:00:00.000Z", "MYR 250.00", "VERIFIED", "ZZTEST Tan")];
+  const dp2 = deps({ cands: two });
+  const r2 = await g.runGetDocument(dp2, "HMC5W8RENK", true);
+  const v = JSON.parse(r2.text);
+  assert(r2.isError && r2.status === 409 && v.found === "several" && v.matches.length === 2, "a reference on two payment slips → both listed, none opened");
+  assert(v.matches.every((m) => m.date && m.amount && m.contact && m.status && m.id.startsWith("payment:")), "each match says its date, amount, contact and status, with the id to pick");
+  assert(dp2.log.reads.length === 0 && dp2.log.fetched.length === 0, "nothing was read or fetched for either");
+  const r3 = await g.runGetDocument(dp2, "payment:p1", true);
+  assert(!r3.isError && JSON.parse(r3.text).type === "payment", "the picked id opens that one");
+  const many = Array.from({ length: 30 }, (_, i) => P(`p${i}`, "2026-12-01T00:00:00.000Z", "MYR 1", "PENDING", "ZZTEST"));
+  const v2 = JSON.parse((await g.runGetDocument(deps({ cands: many }), "HMC5W8RENK", true)).text);
+  assert(v2.matches.length === g.MAX_CHOICES && v2.more === 5, "a long list says how many more");
+}
+
+// ── Live test 13: a file list never gives a null type or size ──
+{
+  filesOf.v9 = [
+    { key: "msg/n1", name: "slip", mimeType: null, sizeBytes: null, type: "IMAGE" },
+    { key: "msg/n2", name: "contract.pdf", mimeType: null, sizeBytes: null, type: "DOCUMENT" },
+    { key: "msg/n3", name: "note", mimeType: "audio/ogg", sizeBytes: null, type: "AUDIO" },
+  ];
+  bytes.n3 = { mime: "audio/ogg", body: new Uint8Array(3000) };
+  const dp3 = deps({ visible: ["v9"], cands: [C("conversation", "v9", ["ZZTEST-NULLS"], null, "c9")] });
+  dp3.describeFile = async (ref) => (ref.key === "msg/n1" ? { mimeType: "image/jpeg", size: 5120 } : { mimeType: null, size: null });
+  const v3 = JSON.parse((await g.runGetDocument(dp3, "ZZTEST-NULLS", true)).text);
+  const by = Object.fromEntries(v3.files.map((f) => [f.fileId.split(":").pop(), f]));
+  assert(by["msg/n1"].mimeType === "image/jpeg" && by["msg/n1"].sizeKB === 5, "looked up without reading the file");
+  assert(by["msg/n3"].sizeKB === 3 && dp3.log.fetched.includes("msg/n3"), "a size no lookup knows is measured through the person's own file loader");
+  assert(by["msg/n2"].mimeType === "application/pdf", "a type no lookup knows comes from the file name");
+  assert(v3.files.every((f) => typeof f.mimeType === "string" && f.mimeType), "no null type in the list");
+  const pay = JSON.parse((await g.runGetDocument(deps({ cands: [C("payment", "p1", ["REF-77"])] }), "REF-77", true)).text);
+  assert(pay.files[0].mimeType === "image/png" && pay.files[0].sizeKB === 1, "a payment slip's type and size are filled");
+  assert(g.typeFromName("x.JPG") === "image/jpeg" && g.typeFromName("noext") === "application/octet-stream", "typeFromName");
+}
+
 console.log(`smoke-mcp-get-document: ok (${n} assertions)`);

@@ -264,9 +264,12 @@ assert(
   `waiting_now: own inbox visibility, longest first, linked (${t.content[0].text.slice(0, 300)})`
 );
 assert(!t.content[0].text.includes(id("v2")), "waiting_now never shows another department's chat");
-t = await call(tok.access_token, "agent_workload", { period: "week" });
+// A custom 7-day window, not "week": just after midnight on a Monday (Malaysia time) "week" is
+// only minutes long and the messages seeded hours ago fall before it.
+const klDay = (msAgo) => new Date(Date.now() + 8 * 3600_000 - msAgo).toISOString().slice(0, 10);
+t = await call(tok.access_token, "agent_workload", { period: "custom", from: klDay(7 * 86_400_000), to: klDay(0) });
 const awl = J(t);
-assert(!t.isError && awl.period === "week" && awl.unassignedNow.open === 2 && awl.team.customersWhoWrote >= 2, `agent_workload: the Dashboard's company-wide figures (${t.content[0].text.slice(0, 300)})`);
+assert(!t.isError && awl.period === "custom" && awl.unassignedNow.open === 2 && awl.team.customersWhoWrote >= 2, `agent_workload: the Dashboard's company-wide figures (${t.content[0].text.slice(0, 300)})`);
 t = await call(tok.access_token, "agent_workload", { period: "fortnight" });
 assert(t.isError && t.content[0].text.includes("period must be one of"), "agent_workload refuses an unknown period");
 for (const name of ["chat_review", "customer_chat_summary"]) {
@@ -312,6 +315,13 @@ assert(t.isError && t.content[0].text.startsWith("part must be"), "part 0 is ref
 t = await call(tok.access_token, "export_excel", { list: "payments", filters: { status: "PENDING", bogus: "x" }, fields: ["customer", "amount"] });
 ex = J(t);
 assert(!t.isError && ex.rows === 1 && ex.columns.join() === "Customer,Amount (RM)", `export payments with filters + fields (${t.content[0].text.slice(0, 200)})`);
+assert(ex.filtersIgnored?.join() === "bogus" && ex.filtersNote.includes("status") && !("fieldsNotFound" in ex), "live test 13: an unknown filter is said, not dropped silently");
+t = await call(tok.access_token, "export_excel", { list: "payments", fields: ["customer", "colour", "Amount"] });
+ex = J(t);
+assert(!t.isError && ex.columns.join() === "Customer,Amount (RM)" && ex.fieldsNotFound?.join() === "colour" && ex.fieldsNote.includes("customer"), `live test 13: an unknown field is named, with the fields the list has (${t.content[0].text.slice(0, 300)})`);
+t = await call(tok.access_token, "export_excel", { list: "payments", fields: ["nope"] });
+ex = J(t);
+assert(!t.isError && ex.fieldsNotFound?.join() === "nope" && ex.fieldsNote.startsWith("None of the requested fields exist"), "none found → said, every column included");
 t = await call(tok.access_token, "export_excel", { list: "secrets" });
 assert(t.isError && t.content[0].text.startsWith("Unknown list"), "export refuses a list outside the allowlist");
 
@@ -596,6 +606,22 @@ r = await oauth.handleToken(appDb, tokenReq({ grant_type: "authorization_code", 
 assert(r.status === 200, "Super Admin connects without an approval row");
 const ownerTok = await r.json();
 
+// Live test 12 (owner 2026-12-14): one payment reference on two slips → both listed, none opened.
+{
+  const ref = `ZZTEST-HMC-${tag}`;
+  await sql.unsafe(`insert into connect.payment (id, contact_id, amount, status, reference_no) values ('${id("pr1")}', '${id("c1")}', 100, 'PENDING', '${ref}'), ('${id("pr2")}', '${id("c2")}', 250, 'VERIFIED', '${ref}')`);
+  t = await call(ownerTok.access_token, "get_document", { number: ref.toLowerCase() });
+  const sv = JSON.parse(t.content[0].text);
+  assert(t.isError && sv.found === "several" && sv.matches.length === 2 && sv.matches.map((m) => m.id).sort().join() === [`payment:${id("pr1")}`, `payment:${id("pr2")}`].sort().join(), `both slips listed, none opened (${t.content[0].text.slice(0, 300)})`);
+  assert(sv.matches.every((m) => m.date && m.amount && m.contact && m.status), "each with its date, amount, contact and status");
+  assert(sv.matches.some((m) => m.status === "PENDING" && m.amount.includes("100")) && sv.matches.some((m) => m.status === "VERIFIED" && m.amount.includes("250")), "what tells them apart");
+  t = await call(ownerTok.access_token, "audit_trail", { number: ref });
+  assert(t.isError && JSON.parse(t.content[0].text).found === "several", "audit_trail: the same rule");
+  t = await call(ownerTok.access_token, "get_document", { number: `payment:${id("pr2")}` });
+  assert(!t.isError && JSON.parse(t.content[0].text).type === "payment", "the picked one opens");
+  await sql.unsafe(`delete from connect.payment where id in ('${id("pr1")}', '${id("pr2")}')`);
+}
+
 // The mood scan for a Super Admin: every conversation in the company, phones masked, flags set.
 x = await rpc(ownerTok.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list" });
 assert(x.body.result.tools.some((tl) => tl.name === "customer_mood_scan"), "mood scan listed to a Super Admin");
@@ -645,6 +671,8 @@ assert(!t.isError && cs.conversationId === id("v1") && cs.customer === "Wong Ah 
 assert(!t.content[0].text.includes("60111111111") && !t.content[0].text.includes("SHOULD-NOT-LEAK"), "customer_chat_summary: no phone number, credential field stripped");
 t = await call(ownerTok.access_token, "customer_chat_summary", { query: "60122222222" });
 assert(!t.isError && J(t).conversationId === id("v2") && J(t).messages.some((m) => m.text.startsWith("Your sofa arrives")), "found by phone, with our reply");
+t = await call(ownerTok.access_token, "customer_chat_summary", { query: "601" });
+assert(!t.isError && J(t).found === "several" && J(t).matches.length === 2 && J(t).matches.every((m) => m.conversationId && m.status) && !("messages" in J(t)), `live test 12: several chats match → listed, none opened (${t.content[0].text.slice(0, 300)})`);
 t = await call(ownerTok.access_token, "customer_chat_summary", { query: "nobody-like-this" });
 assert(!t.isError && J(t).found === false, "no match says so");
 t = await call(ownerTok.access_token, "customer_chat_summary", {});

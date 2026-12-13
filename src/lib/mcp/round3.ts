@@ -499,6 +499,12 @@ export const EXPORT_LISTS: Record<string, { path: string; rowsKey: string; page:
 };
 
 /** The chosen columns (by key or header, any case), in list order; all when none match. */
+/** The requested fields no column matches (by key or header, case ignored): said in the reply, never dropped silently. */
+export function unknownFields(all: ExportColumn[], fields: unknown): string[] {
+  const want = Array.isArray(fields) ? (fields as unknown[]).map((f) => str(f).trim()).filter(Boolean) : [];
+  return want.filter((f) => !all.some((c) => c.key.toLowerCase() === f.toLowerCase() || c.header.toLowerCase() === f.toLowerCase()));
+}
+
 export function pickColumns(all: ExportColumn[], fields: unknown): ExportColumn[] {
   const want = Array.isArray(fields) ? (fields as unknown[]).map((f) => str(f).trim().toLowerCase()).filter(Boolean) : [];
   if (!want.length) return all;

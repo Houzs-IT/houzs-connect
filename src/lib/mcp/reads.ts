@@ -36,7 +36,7 @@ import {
   tag,
 } from "@/db/schema";
 import { attrs, displayName, mediaCaption } from "@/lib/format";
-import { mediaPayloadOf, payloadFileName } from "@/lib/chat-files";
+import { describeMessageMedia, mediaPayloadOf, payloadFileName, type R2Like } from "@/lib/chat-files";
 import { mediaIdOf } from "@/lib/whatsapp/download";
 import { mediaFileName } from "@/lib/whatsapp/media-limits";
 import { inboxScopes, unifiedConversationWhere } from "@/lib/inbox-group";
@@ -50,7 +50,7 @@ import { SLA_MINUTES } from "@/lib/sla";
 import { ensureConversationMemberTable } from "@/db/ensure-conversation-member";
 import { ensureDripTables } from "@/db/ensure-drip";
 import { intParam, matchPattern, strParam } from "./core";
-import type { DocCandidate } from "./get-document";
+import { DESCRIBE_MAX, typeFromName, type DocCandidate } from "./get-document";
 import { searchResult, summariseInbox, summariseService, type InboxGroupRow, type SearchResult } from "./quick";
 import {
   buildMoodScan,
@@ -89,7 +89,14 @@ export type McpMember = CurrentMember;
  * several reads of the same request need — the person's conversation scope —
  * are worked out once. Never shared between requests or people.
  */
-export type ReadCtx = { db: DB; me: McpMember; modules: Module[]; memo?: Map<string, Promise<unknown>> };
+export type ReadCtx = {
+  db: DB;
+  me: McpMember;
+  modules: Module[];
+  memo?: Map<string, Promise<unknown>>;
+  /** Our R2 copy of chat media (the Worker's FILES binding), for a file list's type and size; null outside a Worker. */
+  bucket?: R2Like | null;
+};
 type Query = Record<string, unknown>;
 
 export class ReadError extends Error {
@@ -492,20 +499,38 @@ export const ENDPOINTS: Endpoint[] = [
         .where(and(eq(message.conversationId, c.id), inArray(message.type, [...CHAT_FILE_TYPES]), chatFileWhere))
         .orderBy(desc(message.createdAt))
         .limit(limit + 1);
+      // Live test 13 (owner 2026-12-14): no null type or size in a file list. What the row
+      // does not carry is looked up without reading the file (R2 head / Meta media info).
+      const facts = new Map<string, { mimeType: string | null; size: number | null }>();
+      const unknown = rows.slice(0, limit).filter((m) => {
+        const pl = mediaPayloadOf(m.payload);
+        return !(typeof pl.mimeType === "string" && pl.mimeType) || typeof pl.size !== "number";
+      });
+      for (let i = 0; i < Math.min(unknown.length, DESCRIBE_MAX); i += 6) {
+        await Promise.all(
+          unknown.slice(i, Math.min(i + 6, DESCRIBE_MAX)).map(async (m) => {
+            facts.set(m.id, await describeMessageMedia({ interactivePayload: m.payload, mediaUrl: m.mediaUrl }, ctx.bucket ?? null).catch(() => ({ mimeType: null, size: null })));
+          })
+        );
+      }
       return {
         conversationId: c.id,
         files: rows.slice(0, limit).map((m) => {
           const pl = mediaPayloadOf(m.payload);
-          const mimeType = typeof pl.mimeType === "string" && pl.mimeType ? pl.mimeType : null;
+          const f = facts.get(m.id);
+          const known = (typeof pl.mimeType === "string" && pl.mimeType ? pl.mimeType : null) ?? f?.mimeType ?? null;
           const caption = clip(mediaCaption(m.body), 200);
           const base = payloadFileName(pl) ?? (caption.split("\n")[0].replace(/[^\w.\- ]+/g, "").slice(0, 80) || `whatsapp-${m.id}`);
+          const name = known ? mediaFileName(base, `whatsapp-${m.id}`, known) : base;
+          const sizeBytes = typeof pl.size === "number" ? pl.size : (f?.size ?? null);
           return {
             key: `msg/${m.id}`,
             messageId: m.id,
             type: m.type,
-            name: mimeType ? mediaFileName(base, `whatsapp-${m.id}`, mimeType) : base,
-            mimeType,
-            sizeBytes: typeof pl.size === "number" ? pl.size : null,
+            name,
+            mimeType: known ?? typeFromName(name),
+            sizeBytes,
+            ...(sizeBytes === null ? { sizeNote: "not known until the file is opened (get_file gives it)" } : {}),
             at: m.createdAt,
             from: m.direction === "IN" ? "customer" : m.isBot ? "bot" : "us",
             caption: caption || undefined,
@@ -1382,6 +1407,9 @@ export async function searchRecords(ctx: ReadCtx, query: unknown, origin: string
  * (company), each only with its module. The exact pick is pure
  * (get-document.ts pickDocument); this only gathers what the person can see.
  */
+/** A Date (or a date string) as ISO, or null. */
+const iso = (d: Date | string | null | undefined): string | null => (d ? (d instanceof Date ? d.toISOString() : String(d)) : null);
+
 export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<DocCandidate[]> {
   const term = strParam(query, 100);
   if (!term) return [];
@@ -1395,7 +1423,7 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
             where: and(scope, conversationMatch(term)),
             orderBy: [desc(conversation.lastMessageAt), desc(conversation.createdAt)],
             limit: 25,
-            columns: { id: true, status: true, contactId: true },
+            columns: { id: true, status: true, contactId: true, lastMessageAt: true, createdAt: true },
             with: { contact: { columns: { name: true, phone: true, attributes: true } } },
           })
         )
@@ -1405,12 +1433,12 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
           where: contactsWhere(me.companyId, { q: term, digits: digits.length >= 3 ? digits : undefined }),
           orderBy: desc(contact.updatedAt),
           limit: 25,
-          columns: { id: true, name: true, phone: true, attributes: true },
+          columns: { id: true, name: true, phone: true, attributes: true, updatedAt: true },
         })
       : Promise.resolve([]),
     ctx.modules.includes("payments")
       ? db
-          .select({ id: payment.id, referenceNo: payment.referenceNo, orderRef: payment.orderRef, name: contact.name, phone: contact.phone, amount: payment.amount, currency: payment.currency })
+          .select({ id: payment.id, referenceNo: payment.referenceNo, orderRef: payment.orderRef, name: contact.name, phone: contact.phone, amount: payment.amount, currency: payment.currency, status: payment.status, createdAt: payment.createdAt })
           .from(payment)
           .innerJoin(contact, eq(contact.id, payment.contactId))
           .where(and(eq(contact.companyId, me.companyId), or(ilike(payment.referenceNo, like(term)), ilike(payment.orderRef, like(term)))))
@@ -1419,7 +1447,15 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
       : Promise.resolve([]),
   ]);
   return [
-    ...people.map((c): DocCandidate => ({ kind: "contact", id: c.id, label: `Contact: ${displayName(c.name, c.phone)}`, names: [c.name ?? "", ...refs(c.attributes)], phone: c.phone, contactId: c.id })),
+    ...people.map((c): DocCandidate => ({
+      kind: "contact",
+      id: c.id,
+      label: `Contact: ${displayName(c.name, c.phone)}`,
+      names: [c.name ?? "", ...refs(c.attributes)],
+      phone: c.phone,
+      contactId: c.id,
+      detail: { contact: displayName(c.name, c.phone), date: iso(c.updatedAt), amount: null, status: null },
+    })),
     ...convos.map((c): DocCandidate => ({
       kind: "conversation",
       id: c.id,
@@ -1427,6 +1463,7 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
       names: [c.contact.name ?? "", ...refs(c.contact.attributes)],
       phone: c.contact.phone,
       contactId: c.contactId,
+      detail: { contact: displayName(c.contact.name, c.contact.phone), date: iso(c.lastMessageAt ?? c.createdAt), amount: null, status: c.status },
     })),
     ...pays.map((p): DocCandidate => ({
       kind: "payment",
@@ -1435,6 +1472,7 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
       names: [p.referenceNo ?? "", p.orderRef ?? ""],
       phone: null,
       contactId: null,
+      detail: { contact: displayName(p.name, p.phone), date: iso(p.createdAt), amount: `${p.currency} ${p.amount ?? ""}`.trim(), status: p.status, reference: p.referenceNo ?? null, order: p.orderRef ?? null },
     })),
   ];
 }

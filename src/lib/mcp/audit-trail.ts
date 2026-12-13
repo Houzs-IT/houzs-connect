@@ -7,7 +7,7 @@
 // they are masked again here by field name, in case an older row slipped by.
 // Pure: the reads come in through AuditTrailDeps. Tests: scripts/smoke-audit-trail.mjs.
 
-import { openRecord, pickDocument, type DocKind, type GetDocumentDeps } from "./get-document";
+import { openRecord, pickDocument, severalReply, type DocKind, type GetDocumentDeps } from "./get-document";
 import type { TrailRow, TrailScope } from "@/lib/audit-trail";
 
 type Obj = Record<string, unknown>;
@@ -116,12 +116,12 @@ export async function runAuditTrail(deps: AuditTrailDeps, args: Obj): Promise<Au
     kind = explicit[1] as DocKind;
     recordId = explicit[2];
   } else {
-    const { hit, exact, choices } = pickDocument(await deps.candidates(number), number);
+    const { hit, exact } = pickDocument(await deps.candidates(number), number);
     if (hit) {
       kind = hit.kind;
       recordId = hit.id;
     } else if (exact.length > 1) {
-      return fail(`Several records match "${number}" exactly. Call audit_trail again with one of these ids: ${choices.join("; ")}.`, 409, "several");
+      return fail(severalReply("audit_trail", number, exact), 409, "several");
     } else if (BARE_ID.test(number) && deps.modules.includes("inbox")) {
       kind = "conversation";
       recordId = number;

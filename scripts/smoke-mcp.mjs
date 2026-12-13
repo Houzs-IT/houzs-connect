@@ -316,6 +316,7 @@ for (const [k, l] of Object.entries(r3.EXPORT_LISTS)) {
 assert(r3.EXPORT_LISTS.payments.columns.find((c) => c.key === "amount").kind === "money", "payment amount exported as RM money");
 assert(r3.pickColumns(r3.EXPORT_LISTS.payments.columns, ["Customer", "amount"]).map((c) => c.key).join() === "customer,amount", "fields pick columns in list order");
 assert(r3.pickColumns(r3.EXPORT_LISTS.payments.columns, ["nope"]).length === r3.EXPORT_LISTS.payments.columns.length, "unknown fields → all columns");
+assert(r3.unknownFields(r3.EXPORT_LISTS.payments.columns, ["Customer", "colour", "amount", "zz"]).join() === "colour,zz" && r3.unknownFields(r3.EXPORT_LISTS.payments.columns, undefined).length === 0, "unknown fields are named, never dropped silently");
 const er = r3.exportRows([{ lastMessage: { at: "2026-11-26T01:00:00Z" }, waitingOnUs: true }], r3.EXPORT_LISTS.conversations.columns);
 assert(er[0].lastMessageAt === "2026-11-26T01:00:00Z" && er[0].waitingOnUs === "yes", "export rows flattened");
 assert(r3.exportFileName("payments", "2026-11-26") === "connect-payments-2026-11-26.xlsx", "export file name");

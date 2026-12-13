@@ -33,7 +33,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { contact, member, message, payment } from "@/db/schema";
-import { loadMessageMedia, loadReceipt, type LoadedFile, type R2Like } from "@/lib/chat-files";
+import { describeMessageMedia, describeReceipt, loadMessageMedia, loadReceipt, type LoadedFile, type R2Like } from "@/lib/chat-files";
 import { bypassReadCache } from "@/db/fresh";
 import { ensureAccessTables } from "@/db/ensure-access";
 import { resolveModules, type Module } from "@/lib/module-access";
@@ -55,6 +55,7 @@ import {
   moodScanAllowed,
   myToday,
   pickColumns,
+  unknownFields,
   RATE_LIMITS,
   rateLimitMessage,
   type BriefPart,
@@ -720,7 +721,7 @@ export async function readEndpoint(db: DB, id: Identity, rawPath: unknown, query
   }
   let body: unknown;
   try {
-    const ctx: ReadCtx = { db, me: id.me, modules: id.modules, memo: id.memo };
+    const ctx: ReadCtx = { db, me: id.me, modules: id.modules, memo: id.memo, bucket: filesBucket() };
     body = await found.ep.run(ctx, found.params, q);
   } catch (e) {
     if (e instanceof ReadError) return { result: text(e.message, true), status: e.status, note: e.message.slice(0, 120), target, body: null, removed: [] };
@@ -812,10 +813,31 @@ async function customerChatSummary(db: DB, id: Identity, args: Record<string, un
   let matches: Record<string, unknown>[] = [];
   if (!pick) {
     if (!query) return { result: text("Give a customer name, phone or order number (query), or a conversationId.", true), status: 400, note: "no query", target, body: null, removed: [] };
-    const s = await readEndpoint(db, id, "/conversations", { q: query, limit: 6 });
+    const s = await readEndpoint(db, id, "/conversations", { q: query, limit: 25 });
     if (s.result.isError) return { ...s, target };
     matches = ((s.body as Record<string, unknown>)?.conversations as Record<string, unknown>[] | undefined) ?? [];
     if (!matches.length) return { ...s, target, result: asJson({ found: false, message: `No conversation you can see in Service matches "${query}".` }), note: "no match" };
+    // Live test 12 (owner 2026-12-14): several matches → every one listed with what tells them
+    // apart, and the person picks; never the newest one silently.
+    if (matches.length > 1) {
+      return {
+        ...s,
+        target,
+        note: "several",
+        result: asJson({
+          found: "several",
+          message: `${matches.length >= 25 ? "25 or more" : matches.length} conversations match "${query}". None was opened: ask the person which one, then call customer_chat_summary with its conversationId.`,
+          matches: matches.map((m) => ({
+            conversationId: String(m.id),
+            customer: m.customer ?? null,
+            status: m.status ?? null,
+            assignedTo: m.assignedTo ?? null,
+            department: m.department ?? null,
+            lastMessageAt: (m.lastMessage as Record<string, unknown> | undefined)?.at ?? m.lastMessageAt ?? null,
+          })),
+        }),
+      };
+    }
     pick = String(matches[0].id);
   }
   const msgs = typeof args.messages === "number" ? Math.min(100, Math.max(1, Math.floor(args.messages))) : CHAT_SUMMARY_MESSAGES;
@@ -869,6 +891,9 @@ async function exportExcel(db: DB, id: Identity, args: Record<string, unknown>):
   const given = args.filters && typeof args.filters === "object" && !Array.isArray(args.filters) ? (args.filters as Record<string, unknown>) : {};
   const filters: Record<string, unknown> = {};
   for (const k of cfg.filters) if (given[k] !== undefined && given[k] !== null && typeof given[k] !== "object") filters[k] = given[k];
+  // Live test 13 (owner 2026-12-14): a filter or field the list does not have is said, never dropped silently.
+  const filtersIgnored = Object.keys(given).filter((k) => !cfg.filters.includes(k) || given[k] === null || typeof given[k] === "object");
+  const fieldsNotFound = unknownFields(cfg.columns, args.fields);
   const target = `${target0}${Object.keys(filters).length ? `?${new URLSearchParams(Object.entries(filters).map(([k, v]) => [k, String(v)])).toString()}` : ""}`.slice(0, 480);
   const removed = new Set<string>();
   let offset = 0;
@@ -895,6 +920,13 @@ async function exportExcel(db: DB, id: Identity, args: Record<string, unknown>):
     truncated,
     ...(truncated ? { note: `Stopped early (${pages.stoppedBecause}) — narrow the filters for the rest.` } : {}),
     columns: columns.map((c) => c.header),
+    ...(fieldsNotFound.length
+      ? {
+          fieldsNotFound,
+          fieldsNote: `${fieldsNotFound.length === (Array.isArray(args.fields) ? args.fields.length : 0) ? "None of the requested fields exist, so every column is included." : "These requested fields do not exist in this list and are not in the file."} Fields this list has: ${cfg.columns.map((c) => c.key).join(", ")}.`,
+        }
+      : {}),
+    ...(filtersIgnored.length ? { filtersIgnored, filtersNote: `Not applied (this list does not filter by them, or the value was not a plain value). Filters this list takes: ${cfg.filters.join(", ") || "none"}.` } : {}),
     ...(removed.size ? { credentialFieldsRemoved: [...removed] } : {}),
   };
   return {
@@ -969,7 +1001,29 @@ function documentDeps(db: DB, id: Identity, origin: string): GetDocumentDeps {
     },
     candidates: (term) => documentCandidates({ db, me: id.me, modules: id.modules, memo: id.memo }, term),
     fetchFile: (ref, max) => fetchRecordFile(db, id, ref, max),
+    describeFile: (ref) => describeRecordFile(db, id, ref),
   };
+}
+
+/** A listed file's type and size without its bytes (get-document.ts fillFileFacts); same lookups as fetchRecordFile. */
+async function describeRecordFile(db: DB, id: Identity, ref: FileRef): Promise<{ mimeType: string | null; size: number | null }> {
+  if (ref.owner.kind === "conversation" && ref.key.startsWith("msg/")) {
+    const row = await db.query.message.findFirst({
+      where: and(eq(message.id, ref.key.slice(4)), eq(message.conversationId, ref.owner.id)),
+      columns: { interactivePayload: true, mediaUrl: true },
+    });
+    return row ? describeMessageMedia(row, filesBucket()) : { mimeType: null, size: null };
+  }
+  if (ref.owner.kind === "payment" && ref.key === "receipt") {
+    const r = await db
+      .select({ url: payment.receiptMediaUrl })
+      .from(payment)
+      .innerJoin(contact, eq(contact.id, payment.contactId))
+      .where(and(eq(payment.id, ref.owner.id), eq(contact.companyId, id.me.companyId)))
+      .limit(1);
+    return r[0] ? describeReceipt(r[0].url) : { mimeType: null, size: null };
+  }
+  return { mimeType: null, size: null };
 }
 
 const docResult = (o: GetDocumentReply): ToolResult => ({ content: [{ type: "text", text: o.text }, ...o.attached], ...(o.isError ? { isError: true } : {}) });

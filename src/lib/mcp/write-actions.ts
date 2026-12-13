@@ -140,6 +140,24 @@ const STATUS_WORDS: Record<string, string> = { OPEN: "OPEN", REOPEN: "OPEN", PEN
 
 // ── finding the record as the person ─────────────────────────────────────────
 
+/** Most matches a lookup lists for the person to pick from. */
+export const MAX_CHOICES = 25;
+type Choice = { id: string; contact: string | null; date: string | null; amount: string | null; status: string | null } & Obj;
+/**
+ * Live test 12 (owner 2026-12-14): a name / reference / number that matches more
+ * than one record never picks one. Every match is listed with what tells them
+ * apart (date, amount, contact, status) and nothing is proposed until the person
+ * names one.
+ */
+function several(q: string, what: string, giveKey: string, matches: Choice[]): { ok: false; error: string; status: number } {
+  const n = matches.length >= MAX_CHOICES ? `${MAX_CHOICES} or more` : String(matches.length);
+  return {
+    ok: false,
+    status: 409,
+    error: `"${q}" matches ${n} ${what}; none was picked. Ask the person which one, then call again with the ${giveKey}. Matches: ${JSON.stringify(matches)}`,
+  };
+}
+
 const OTHER_COMPANY = "That conversation is in another company of your inbox — switch to that company in Houzs Connect first. Nothing was done.";
 const NO_INBOX = "Not available to your role: Service (the inbox) is not turned on for this account in Houzs Connect.";
 
@@ -150,11 +168,12 @@ export async function conversationAsPerson(deps: WrapperDeps, args: Obj): Promis
   if (!id) {
     const q = s(args.query).trim().slice(0, 100);
     if (!q) return { ok: false, error: "Give the conversationId (from waiting_now, search or another answer), or a customer name / phone / order number (query).", status: 400 };
-    const r = await deps.read("/conversations", { q, limit: 5 });
+    const r = await deps.read("/conversations", { q, limit: MAX_CHOICES });
     if (r.status !== 200) return { ok: false, error: r.message, status: r.status };
     const list = arr(obj(r.body).conversations);
     if (list.length === 0) return { ok: false, error: `No conversation you can see in Service matches "${q}".`, status: 404 };
-    if (list.length > 1) return { ok: false, error: `"${q}" matches ${list.length} conversations: ${list.map((v) => `${s(v.customer) || "?"} (${s(v.id)})`).join(", ")} — give the conversationId.`, status: 400 };
+    if (list.length > 1)
+      return several(q, "conversations", "conversationId", list.map((v) => ({ id: s(v.id), contact: s(v.customer) || null, date: s(obj(v.lastMessage).at ?? v.lastMessageAt) || null, amount: null, status: s(v.status) || null, assignedTo: s(v.assignedTo) || null })));
     id = s(list[0].id);
   }
   if (!SAFE_ID.test(id)) return { ok: false, error: "That conversationId cannot be read.", status: 400 };
@@ -174,11 +193,12 @@ async function contactAsPerson(deps: WrapperDeps, raw0: unknown): Promise<{ ok: 
     const direct = await deps.read(`/contacts/${raw}`);
     if (direct.status === 200) return { ok: true, id: raw };
   }
-  const r = await deps.read("/contacts", { q: raw, limit: 5 });
+  const r = await deps.read("/contacts", { q: raw, limit: MAX_CHOICES });
   if (r.status !== 200) return { ok: false, error: r.message, status: r.status };
   const list = arr(obj(r.body).contacts);
   if (list.length === 0) return { ok: false, error: `No contact matches "${raw}".`, status: 404 };
-  if (list.length > 1) return { ok: false, error: `"${raw}" matches ${list.length} contacts: ${list.map((x) => `${s(x.name)} (${s(x.id)})`).join(", ")} — give the contact id.`, status: 400 };
+  if (list.length > 1)
+    return several(raw, "contacts", "contact (its id)", list.map((x) => ({ id: s(x.id), contact: [s(x.name), s(x.phone)].filter(Boolean).join(" ") || null, date: s(x.lastMessageAt ?? x.updatedAt ?? x.createdAt) || null, amount: null, status: x.blocked === true ? "blocked" : null })));
   return { ok: true, id: s(list[0].id) };
 }
 
@@ -191,11 +211,12 @@ async function paymentAsPerson(deps: WrapperDeps, raw0: unknown): Promise<{ ok: 
     const direct = await deps.read(`/payments/${raw}`);
     if (direct.status === 200) return { ok: true, id: raw };
   }
-  const r = await deps.read("/payments", { q: raw, limit: 5 });
+  const r = await deps.read("/payments", { q: raw, limit: MAX_CHOICES });
   if (r.status !== 200) return { ok: false, error: r.message, status: r.status };
   const list = arr(obj(r.body).payments);
   if (list.length === 0) return { ok: false, error: `No payment matches "${raw}".`, status: 404 };
-  if (list.length > 1) return { ok: false, error: `"${raw}" matches ${list.length} payments: ${list.map((x) => `${s(x.customer)} ${s(x.amount)} ${s(x.orderRef)} (${s(x.id)})`).join(", ")} — give the payment id.`, status: 400 };
+  if (list.length > 1)
+    return several(raw, "payments", "payment (its id)", list.map((x) => ({ id: s(x.id), contact: s(x.customer) || null, date: s(x.createdAt) || null, amount: `${s(x.currency)} ${s(x.amount)}`.trim() || null, status: s(x.status) || null, reference: s(x.referenceNo) || null, order: s(x.orderRef) || null })));
   return { ok: true, id: s(list[0].id) };
 }
 

@@ -414,6 +414,22 @@ p = await viaTool("propose_contact_note", { contact: "Tan", note: "ZZTEST prefer
 assert(p.ok && /\[2026-11-27 ZZTEST Agent A, via AI Connector\] ZZTEST prefers mornings$/.test(store.rows.get(p.confirmationId).payload.changes.remarks), "a Remarks line, dated");
 p = await viaTool("propose_contact_note", { conversationId: "v1", as: "internal_note", note: "ZZTEST staff note" });
 assert(p.ok && store.rows.get(p.confirmationId).payload.changes.kind === "note", "an internal note is sendMessage kind=note");
+{
+  // Live test 12: a reference on two payments → every one listed (date, amount, contact, status), nothing proposed.
+  const before = store.rows.size;
+  const r0 = cx.read;
+  cx.read = async (path, q) =>
+    path === "/payments"
+      ? { status: 200, body: { payments: [
+          { id: "p7", customer: "ZZTEST Wong", amount: "100.00", currency: "MYR", status: "PENDING", referenceNo: "HMC5W8RENK", createdAt: "2026-12-01T03:00:00Z" },
+          { id: "p8", customer: "ZZTEST Tan", amount: "250.00", currency: "MYR", status: "VERIFIED", referenceNo: "HMC5W8RENK", createdAt: "2026-12-05T03:00:00Z" },
+        ] }, message: "" }
+      : r0(path, q);
+  const amb = await W.planWrapper({ me: deps.me, modules: [...MODULES], read: cx.read, exec: cx.exec, now: () => clock }, "propose_confirm_payment", { payment: "HMC5W8RENK" });
+  assert(!amb.ok && amb.status === 409 && amb.error.includes("none was picked") && amb.error.includes('"p7"') && amb.error.includes('"p8"') && amb.error.includes("MYR 250.00") && amb.error.includes("VERIFIED") && amb.error.includes("2026-12-01"), `a reference on two payments is never picked (${amb.error})`);
+  assert(store.rows.size === before, "nothing proposed");
+  cx.read = r0;
+}
 p = await viaTool("propose_confirm_payment", { payment: "p1" });
 assert(p.ok && p.tier === "high" && store.rows.get(p.confirmationId).payload.changes.status === "VERIFIED", "confirm payment = review_payment VERIFIED (high)");
 p = await viaTool("propose_chat_reply", { conversationId: "v2", text: "hi" });
