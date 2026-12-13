@@ -1,9 +1,8 @@
 // ---------------------------------------------------------------------------
 // AI Connector round 5b: show_me — a picture of the real Connect screen showing
-// where to click. The tool returns the plain WebP screenshot (an image content
-// block, never SVG) with the button's box, a 15-minute link to the same picture
-// with a red box and an arrow drawn over it (HTML + CSS, /api/mcp/shot), and the
-// live page link that outlines the button (?highlight=).
+// where to click. The tool returns the WebP screenshot itself (an image content
+// block, never SVG, never a link to it; owner 2026-12-13) with the button's box,
+// and the live page link that outlines the button (?highlight=).
 //
 // Screenshots: public/help-shots/*.webp, boxes in howto-shots-data.ts — both
 // written by scripts/capture-help-shots.mjs from the LOCAL dev server, on a
@@ -23,7 +22,6 @@ export type Shot = { file: string; w: number; h: number; boxes: Record<string, B
 /** The captured screenshots, keyed by page path ("/inbox/:id" = an open conversation). */
 export const SHOTS: Record<string, Shot> = HELP_SHOTS_DATA.shots;
 export const SHOT_NOTE = "This screenshot uses test data, so names and numbers differ from yours; the layout and the buttons are the same.";
-export const SHOT_LINK_MINUTES = 15;
 
 export type ShotHit = { page: string; label: string; shot: Shot; box: Box };
 
@@ -92,69 +90,14 @@ export function resolveShot(args: { path?: unknown; guide_id?: unknown; step?: u
 }
 
 /** What show_me hands back beside the picture itself. */
-export function showMeText(hit: ShotHit, origin: string, annotatedLink: string | null) {
+export function showMeText(hit: ShotHit, origin: string) {
   return {
     caption: `Press "${hit.label}"`,
     page: hit.page,
     box: { x: hit.box[0], y: hit.box[1], width: hit.box[2], height: hit.box[3], imageWidth: hit.shot.w, imageHeight: hit.shot.h },
-    ...(annotatedLink ? { annotatedImage: annotatedLink, expires: `${SHOT_LINK_MINUTES} minutes`, annotatedImageShows: "the same screenshot with a red box and an arrow on the button" } : {}),
     openThePage: connectLink(origin, hit.page, hit.label) ?? "Open the conversation in Service first; the button is in its header / reply box.",
     note: SHOT_NOTE,
   };
-}
-
-const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-
-/**
- * The annotated picture behind the 15-minute link: the WebP in an <img>, a red box and an arrow drawn
- * with CSS (percentages of the picture, so it scales on a phone), and a caption. No SVG, no script.
- */
-export function annotatedHtml(hit: ShotHit, imageUrl: string): string {
-  const { w, h } = hit.shot;
-  const [x, y, bw, bh] = hit.box;
-  const pct = (v: number, of: number) => `${((v / of) * 100).toFixed(3)}%`;
-  const pad = 6;
-  const above = y > 120;
-  const arrowX = x + bw / 2;
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(`Press "${hit.label}"`)}</title>
-<style>body{margin:0;background:#111;color:#fff;font:16px/1.4 Arial,sans-serif}.wrap{max-width:${w}px;margin:0 auto}.pic{position:relative}.pic img{display:block;width:100%;height:auto}
-.box{position:absolute;border:4px solid #e11d48;border-radius:8px;box-shadow:0 0 0 3px rgba(225,29,72,.25)}
-.arrow{position:absolute;width:5px;background:#e11d48;transform:translateX(-50%)}.arrow:after{content:"";position:absolute;left:50%;transform:translateX(-50%);border:11px solid transparent}
-.up:after{bottom:-14px;border-top:14px solid #e11d48}.down:after{top:-14px;border-bottom:14px solid #e11d48}
-.cap{padding:12px 14px;background:#1f2937}.cap small{display:block;color:#9ca3af;margin-top:4px}</style></head>
-<body><div class="wrap"><div class="pic"><img src="${esc(imageUrl)}" alt="${esc(`Houzs Connect screen: ${hit.page}`)}" width="${w}" height="${h}">
-<div class="box" style="left:${pct(x - pad, w)};top:${pct(y - pad, h)};width:${pct(bw + pad * 2, w)};height:${pct(bh + pad * 2, h)}"></div>
-<div class="arrow ${above ? "up" : "down"}" style="left:${pct(arrowX, w)};${above ? `top:${pct(Math.max(0, y - pad - 90), h)}` : `top:${pct(y + bh + pad + 14, h)}`};height:${pct(Math.min(76, above ? y - pad - 14 : h - y - bh - pad - 14), h)}"></div></div>
-<div class="cap">${esc(`Press "${hit.label}"`)}<small>${esc(SHOT_NOTE)}</small></div></div></body></html>`;
-}
-
-/** The 15-minute link's signed query: page, label and expiry under HMAC-SHA256 (key: the server's SESSION_SECRET). */
-async function hmacHex(secret: string, data: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data)));
-  return Array.from(sig, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-export async function signShotLink(origin: string, hit: ShotHit, secret: string, now = Date.now()): Promise<string> {
-  const exp = String(now + SHOT_LINK_MINUTES * 60_000);
-  const q = new URLSearchParams({ p: hit.page, l: hit.label, e: exp });
-  q.set("s", await hmacHex(secret, `${hit.page}\n${hit.label}\n${exp}`));
-  return `${origin}/api/mcp/shot?${q.toString()}`;
-}
-
-/** Verify a shot link; returns the hit, or a reason it is refused. */
-export async function verifyShotLink(q: URLSearchParams, secret: string, now = Date.now()): Promise<ShotHit | "expired" | "invalid"> {
-  const p = q.get("p") ?? "";
-  const l = q.get("l") ?? "";
-  const e = q.get("e") ?? "";
-  const s = q.get("s") ?? "";
-  if (!p || !l || !/^\d{10,16}$/.test(e) || !/^[0-9a-f]{64}$/.test(s)) return "invalid";
-  const want = await hmacHex(secret, `${p}\n${l}\n${e}`);
-  let diff = 0;
-  for (let i = 0; i < 64; i++) diff |= want.charCodeAt(i) ^ s.charCodeAt(i);
-  if (diff !== 0) return "invalid";
-  if (Number(e) < now) return "expired";
-  return boxOn(p, l) ?? "invalid";
 }
 
 /** One page to photograph and the labels to box on it (guide highlights and screen buttons). */
@@ -188,7 +131,7 @@ export const SHOW_ME_TOOL = {
   name: "show_me",
   title: "Show me where to click (screenshot)",
   description:
-    "A screenshot of the real Houzs Connect screen (WebP image) with the position of the button to press, a 15-minute link to the same picture with a red box and arrow on it, and the live-page link that highlights the button. Pass guide_id (+ step) from how_to, or path (+ label) from where_is / explain_screen, or just label. The screenshot uses test data; the layout is the same.",
+    "A screenshot of the real Houzs Connect screen, as the WebP image itself in the reply (no link), with the position of the button to press (a box in the picture's pixels), and the live-page link that highlights the button. Pass guide_id (+ step) from how_to, or path (+ label) from where_is / explain_screen, or just label. The screenshot uses test data; the layout is the same.",
   inputSchema: {
     type: "object",
     properties: {

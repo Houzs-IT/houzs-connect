@@ -50,7 +50,6 @@ import {
   DAILY_BRIEF_TEXT,
   EXPORT_LISTS,
   EXPORT_ROW_CAP,
-  EXPORT_TTL_MS,
   exportFileName,
   exportRows,
   MOOD_SCAN_REFUSAL,
@@ -61,16 +60,16 @@ import {
   rateLimitMessage,
   type BriefPart,
 } from "./round3";
-import { storeExport } from "./export-store";
+import { BAD_PART, base64, filePart, PART_SCHEMA, partArg } from "./file-parts";
 import { addConversationLinks, buildDataGaps, CHAT_SUMMARY_MESSAGES, chatContentRefusal, PERIOD_SCHEMA, summariseCustomerChat } from "./round4";
-import { buildXlsx } from "./xlsx";
+import { buildXlsx, XLSX_TYPE } from "./xlsx";
 import { ACTION_TTL_MS, ACTIONS_PER_DAY, pgActionStore, readSwitches, WRITE_KINDS, WRITE_LABELS, type Switches, type WriteKind } from "./actions";
 import { cancelWrite, confirmWrite, KIND_MODULES, proposeWrite, type WriteDeps } from "./write-actions";
 import { connectExec } from "./write-exec";
 import { HOWTO_INSTRUCTIONS, HOWTO_PROMPT_TOOL, HOWTO_PROMPTS, HOWTO_TOOLS, howtoPromptText, isHowtoTool, runHowtoTool } from "./howto";
 import { capsFor, type Viewer } from "./howto-types";
 import { runScreenTool, SCREEN_TOOLS } from "./howto-screen";
-import { hasShot, resolveShot, SHOW_ME_TOOL, showMeText, signShotLink, type ShotHit } from "./howto-shots";
+import { hasShot, resolveShot, SHOW_ME_TOOL, showMeText, type ShotHit } from "./howto-shots";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { AnswerCache, CACHED_TOOLS, parseAnswer, PROMPT_TOOL, QUICK_OUTPUT_SCHEMA, ROLE_PROMPTS, rolePromptText, STRUCTURED_TOOLS, withLinks } from "./round4c";
 
@@ -79,7 +78,7 @@ export const SERVER_INFO = { name: "houzs-connect", title: "Houzs Connect", vers
 /** One request's caller. `memo` is per request (made fresh by mcpIdentity) — see ReadCtx. */
 export type Identity = { tokenId: string; clientId: string; me: McpMember; modules: Module[]; memo: Map<string, Promise<unknown>> };
 type RpcReq = { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
-/** MCP content: text, plus an image (show_me, get_file) or an embedded resource (get_file) — the bytes ride outside the text cap. */
+/** MCP content: text, plus an image (show_me, get_file) or an embedded resource (get_file, export_excel) — the bytes ride outside the text cap. */
 export type ContentItem = { type: "text"; text: string } | ImageItem | ResourceItem;
 export type ToolResult = { content: ContentItem[]; isError?: boolean; structuredContent?: Record<string, unknown> };
 /** A result's first text item ("" when it has none). */
@@ -104,9 +103,10 @@ ANSWER FAST — use a quick answer first; it is one call and already summarised:
 - One customer's recent conversation by name / phone / order number (supervisors and admins only): customer_chat_summary {query}.
 - Data to clean up (contacts with no name / phone, chats with no one assigned): data_gaps.
 - period = today | week (Monday to now) | month | last_month | quarter | year | custom (from / to); each is compared with the period before (last week up to the same weekday, and so on).
-- A list as an Excel file: export_excel {list, filters?, fields?} returns a download link valid 15 minutes.
+- A list as an Excel file: export_excel {list, filters?, fields?} returns the .xlsx file itself in the reply.
 - A customer, phone or order number: search {query}, then fetch {id} for the conversation or contact.
-- When a person asks for a record by its number or name ("send me SO-1234", "the chat with 0123456789", "Wong's payment slip"): call get_document {number}. It returns the record and a LIST of its files (photos, voice notes, videos, documents, payment slips) with fileIds; call get_file {id} for the file the person wants (a picture comes back as an image, anything else as the file itself, always with its link).
+- When a person asks for a record by its number or name ("send me SO-1234", "the chat with 0123456789", "Wong's payment slip"): call get_document {number}. It returns the record and a LIST of its files (photos, voice notes, videos, documents, payment slips) with fileIds; call get_file {id} for the file the person wants (a picture comes back as an image, anything else as the file itself).
+- FILES: every tool that gives a file returns the file itself in the reply, never a download link. A file over 10 MB comes in parts: call the same tool again with part=2..N as the reply's next says (a PDF in parts of whole pages, anything else in byte parts to join in order). Over 100 MB a file is not sent; say its name and size.
 Only when no quick answer fits: connect_get with a path from list_endpoints (e.g. /conversations?status=OPEN, /messages?from=YYYY-MM-DD&to=YYYY-MM-DD for the actual chat messages, /conversations/{id}?before=<oldest at> for older messages of one chat, /payments?status=PENDING). Pass q / status / days / limit to keep replies small; all_pages: true reads a whole list in one call.
 A field missing from a reply means it is empty. Times are UTC ISO unless a reply says Malaysia time.
 If a call says "Not available to your role", tell the person they do not have access to that part of Houzs Connect.
@@ -268,13 +268,14 @@ export const TOOLS: ToolDef[] = [
     name: "export_excel",
     anyModule: ["inbox", "contacts", "payments", "logs", "campaigns"],
     title: "Export a list to Excel",
-    description: `Build an .xlsx of a list as this person sees it and return a download link valid 15 minutes, the row count and whether it was cut at ${EXPORT_ROW_CAP} rows. Lists: conversations (q, status, unread, assigned=me), contacts (q, segment, tag), payments (q, status), logs (q, status, direction, days), campaigns. Customer message text is never exported. "fields" picks columns (keys or headers).`,
+    description: `Build an .xlsx of a list as this person sees it and return the file itself (no link; over 10 MB in parts, part=1..N), the row count and whether it was cut at ${EXPORT_ROW_CAP} rows. Lists: conversations (q, status, unread, assigned=me), contacts (q, segment, tag), payments (q, status), logs (q, status, direction, days), campaigns. Customer message text is never exported. "fields" picks columns (keys or headers).`,
     inputSchema: {
       type: "object",
       properties: {
         list: { type: "string", enum: Object.keys(EXPORT_LISTS) },
         filters: { type: "object", description: 'Filters for that list, e.g. {"status":"PENDING"}', additionalProperties: { type: ["string", "number", "boolean"] } },
         fields: { type: "array", items: { type: "string" }, description: 'Columns to keep, e.g. ["customer","amount","status"]' },
+        part: PART_SCHEMA,
       },
       required: ["list"],
       additionalProperties: false,
@@ -319,8 +320,8 @@ export const TOOLS: ToolDef[] = [
     name: "get_file",
     anyModule: ["inbox", "contacts", "payments"],
     title: "Get one file of a record",
-    description: "One file get_document listed, by its fileId. A picture comes back as an image; a PDF, document, voice note or video as the file itself with its real type; always with a link (over 15 MB the link only). The record is re-checked first: only a file on a record this person can open.",
-    inputSchema: { type: "object", properties: { id: { type: "string", description: "A fileId from get_document" } }, required: ["id"], additionalProperties: false },
+    description: "One file get_document listed, by its fileId, as the file itself (never a link). A picture comes back as an image; a PDF, document, voice note or video as an embedded file with its real type. Over 10 MB it comes in parts (part=1..N; a PDF by pages, anything else as byte parts to join); over 100 MB it is refused. The record is re-checked first: only a file on a record this person can open.",
+    inputSchema: { type: "object", properties: { id: { type: "string", description: "A fileId from get_document" }, part: PART_SCHEMA }, required: ["id"], additionalProperties: false },
     annotations: RO,
   },
   // Round 5: process help — no Connect data, every person (canDo follows their own access).
@@ -659,12 +660,14 @@ async function dailyBrief(db: DB, id: Identity, origin: string): Promise<unknown
   );
 }
 
-/** export_excel: page through one catalogue list as the person, up to EXPORT_ROW_CAP rows, into an .xlsx behind a 15-minute link. */
-async function exportExcel(db: DB, id: Identity, args: Record<string, unknown>, origin: string, defer?: (p: Promise<unknown>) => void): Promise<ReadOutcome> {
+/** export_excel: page through one catalogue list as the person, up to EXPORT_ROW_CAP rows, into an .xlsx returned in the reply itself. */
+async function exportExcel(db: DB, id: Identity, args: Record<string, unknown>): Promise<ReadOutcome> {
   const listName = String(args.list ?? "");
   const cfg = EXPORT_LISTS[listName];
   const target0 = `export:${listName.slice(0, 40)}`;
   if (!cfg) return { result: text(`Unknown list. Lists you can export: ${Object.keys(EXPORT_LISTS).join(", ")}.`, true), status: 400, note: "unknown list", target: target0, body: null, removed: [] };
+  const part = partArg(args.part);
+  if (part === null) return { result: text(BAD_PART, true), status: 400, note: "bad part", target: target0, body: null, removed: [] };
   const given = args.filters && typeof args.filters === "object" && !Array.isArray(args.filters) ? (args.filters as Record<string, unknown>) : {};
   const filters: Record<string, unknown> = {};
   for (const k of cfg.filters) if (given[k] !== undefined && given[k] !== null && typeof given[k] !== "object") filters[k] = given[k];
@@ -693,21 +696,21 @@ async function exportExcel(db: DB, id: Identity, args: Record<string, unknown>, 
   const columns = pickColumns(cfg.columns, args.fields);
   const fileName = exportFileName(listName, myToday());
   const bytes = await buildXlsx(cfg.title, columns, exportRows(rows, columns));
-  const link = await storeExport(bytes, fileName, { memberId: id.me.id, email: id.me.email }, origin, defer);
+  const again = { list: listName, ...(Object.keys(filters).length ? { filters } : {}), ...(Array.isArray(args.fields) ? { fields: args.fields } : {}) };
+  const fp = await filePart({ bytes, fileName, mimeType: XLSX_TYPE, uriKind: "export", uriId: listName, part, callFor: (n) => `export_excel ${JSON.stringify({ ...again, part: n })}` });
+  if (!fp.ok) return { result: text(fp.message, true), status: fp.status, note: fp.status === 413 ? "too big" : "bad part", target, body: null, removed: [...removed] };
+  const meta = {
+    ...fp.meta,
+    rows: rows.length,
+    truncated,
+    ...(truncated ? { note: `Cut at ${EXPORT_ROW_CAP} rows — narrow the filters for the rest.` } : {}),
+    columns: columns.map((c) => c.header),
+    ...(removed.size ? { credentialFieldsRemoved: [...removed] } : {}),
+  };
   return {
-    result: asJson({
-      download: link.url,
-      fileName,
-      rows: rows.length,
-      truncated,
-      ...(truncated ? { note: `Cut at ${EXPORT_ROW_CAP} rows — narrow the filters for the rest.` } : {}),
-      linkExpiresAt: link.expiresAt,
-      linkValidMinutes: EXPORT_TTL_MS / 60_000,
-      columns: columns.map((c) => c.header),
-      ...(removed.size ? { credentialFieldsRemoved: [...removed] } : {}),
-    }),
+    result: { content: [{ type: "text", text: JSON.stringify(meta) }, fp.item] },
     status: 200,
-    note: `${rows.length} rows${truncated ? ", truncated" : ""}, ${bytes.length} bytes`,
+    note: `${rows.length} rows${truncated ? ", truncated" : ""}, ${fp.note}`,
     target,
     body: null,
     removed: [...removed],
@@ -820,16 +823,13 @@ async function shotImage(origin: string, file: string): Promise<string | null> {
     const assets = (getCloudflareContext().env as unknown as { ASSETS?: { fetch: (r: Request) => Promise<Response> } }).ASSETS;
     const res = assets ? await assets.fetch(new Request(url)) : await fetch(url);
     if (!res.ok) return null;
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    let bin = "";
-    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    return btoa(bin);
+    return base64(new Uint8Array(await res.arrayBuffer()));
   } catch {
     return null;
   }
 }
 
-/** Round 5b: show_me — the WebP (image content, never SVG), the box, a 15-minute annotated link, the live link. */
+/** Round 5b: show_me — the WebP itself (image content, never SVG, never a link to it), the box, the live link. */
 async function showMe(id: Identity, viewer: Viewer, args: Record<string, unknown>, origin: string): Promise<{ result: ToolResult; status: number; target: string; note: string }> {
   const hit: ShotHit | null = resolveShot(args, viewer);
   if (!hit) {
@@ -840,15 +840,8 @@ async function showMe(id: Identity, viewer: Viewer, args: Record<string, unknown
       note: "no shot",
     };
   }
-  let secret = "";
-  try {
-    secret = (getCloudflareContext().env as unknown as { SESSION_SECRET?: string }).SESSION_SECRET ?? "";
-  } catch {
-    /* scripts: no Worker env */
-  }
-  const link = secret ? await signShotLink(origin, hit, secret) : null;
   const data = await shotImage(origin, hit.shot.file);
-  const meta = { type: "text" as const, text: JSON.stringify(showMeText(hit, origin, link)) };
+  const meta = { type: "text" as const, text: JSON.stringify(showMeText(hit, origin)) };
   return {
     // The image block rides in content as MCP allows; nothing downstream reads it (show_me is never cached or structured).
     result: { content: data ? [meta, { type: "image", data, mimeType: "image/webp" }] : [meta] },
@@ -858,7 +851,7 @@ async function showMe(id: Identity, viewer: Viewer, args: Record<string, unknown
   };
 }
 
-async function callTool(db: DB, id: Identity, name: string, args: Record<string, unknown>, origin: string, logs: McpCallRow[], defer?: (p: Promise<unknown>) => void): Promise<ToolResult> {
+async function callTool(db: DB, id: Identity, name: string, args: Record<string, unknown>, origin: string, logs: McpCallRow[]): Promise<ToolResult> {
   const t0 = Date.now();
   let status = 200;
   let note = "";
@@ -954,7 +947,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
       target = `daily_brief:${myToday()}`;
       result = asJson(await dailyBrief(db, id, origin));
     } else if (name === "export_excel") {
-      const r = await exportExcel(db, id, args, origin, defer);
+      const r = await exportExcel(db, id, args);
       result = r.result;
       status = r.status;
       note = r.note;
@@ -1022,7 +1015,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
       }
     } else if (name === "get_document" || name === "get_file") {
       const deps = documentDeps(db, id, origin);
-      const o = name === "get_document" ? await runGetDocument(deps, args.number, args.attachments !== false) : await runGetFile(deps, args.id);
+      const o = name === "get_document" ? await runGetDocument(deps, args.number, args.attachments !== false) : await runGetFile(deps, args.id, args.part);
       result = docResult(o);
       status = o.status;
       note = o.note;
@@ -1087,7 +1080,7 @@ function promptsFor(modules: Module[], role: string | null | undefined) {
  * caller writes them (handleMcpPost: one insert, after the answer). Without
  * `logs` (a direct caller), they are written before returning.
  */
-export async function handleRpc(db: DB, id: Identity, m: RpcReq, origin = "", logs?: McpCallRow[], defer?: (p: Promise<unknown>) => void): Promise<unknown> {
+export async function handleRpc(db: DB, id: Identity, m: RpcReq, origin = "", logs?: McpCallRow[]): Promise<unknown> {
   const reply = (result: unknown) => ({ jsonrpc: "2.0", id: m.id ?? null, result });
   if (!m || typeof m !== "object") return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } };
   switch (m.method) {
@@ -1102,7 +1095,7 @@ export async function handleRpc(db: DB, id: Identity, m: RpcReq, origin = "", lo
       return reply({ tools: toolsFor(id.modules, id.me.role, await readSwitches(db)) });
     case "tools/call": {
       const own = logs ?? [];
-      const r = await callTool(db, id, String(m.params?.name ?? ""), (m.params?.arguments as Record<string, unknown> | undefined) ?? {}, origin, own, defer);
+      const r = await callTool(db, id, String(m.params?.name ?? ""), (m.params?.arguments as Record<string, unknown> | undefined) ?? {}, origin, own);
       if (!logs) await logCalls(db, own);
       return reply(r);
     }
@@ -1160,7 +1153,7 @@ export async function handleMcpPost(db: DB, req: Request, origin: string, defer?
   const out: unknown[] = [];
   const logs: McpCallRow[] = [];
   for (const m of msgs) {
-    const r = await handleRpc(db, id, m, origin, logs, defer);
+    const r = await handleRpc(db, id, m, origin, logs);
     if (r) out.push(r);
   }
   if (logs.length) {

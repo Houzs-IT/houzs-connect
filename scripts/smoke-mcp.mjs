@@ -544,10 +544,10 @@ for (const entry of [
   "src/app/api/mcp/oauth/token/route.ts",
   "src/app/api/mcp/oauth/authorize/route.ts",
   "src/lib/mcp/admin.ts",
-  "src/app/api/mcp/export/[token]/route.ts",
 ]) {
   walk(resolve(root, entry));
 }
+for (const gone of ["src/app/api/mcp/export/[token]/route.ts", "src/app/api/mcp/shot/route.ts", "src/lib/mcp/export-store.ts"]) assert(!existsSync(resolve(root, gone)), `${gone} is gone: files come back in the reply, never behind a link`);
 assert(seen.size > 10, `the import walk found the MCP modules (${seen.size} files)`);
 assert(offenders.length === 0, `no "use server" module is reachable from the connector: ${offenders.join(", ")}`);
 // Round 4b: the connector writes only through lib/inbox-writes.ts; no campaign / broadcast sender or contact import is reachable.

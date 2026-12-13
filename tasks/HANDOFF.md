@@ -95,9 +95,12 @@ works on a phone).
   can open in Service only. `get_file {id}` (`<conversation|payment>:<recordId>:<msg/<messageId>|receipt>`)
   re-reads the owning record as the person, serves only a key on that fresh list, through
   `lib/chat-files.ts` (the same loader the inbox media and receipt routes now use: R2 copy, else Meta).
-  Image → `image` item; else `resource` with its real type; always the page route link (opens only when
-  signed in to Connect — no capability link, so no extra copy of customer media); over 15 MB link only,
-  and a size known up front is not read into memory. Tests: `scripts/smoke-mcp-get-document.mjs` (pure),
+  Image → `image` item; else `resource` with its real type and a blob — the file itself, never a link
+  (owner 2026-12-13, `src/lib/mcp/file-parts.ts`, same rules as Houzs-ERP #6513): over 10 MB in parts
+  (`part` = 1..N; a PDF by pages into PDFs that open on their own via pdf-lib, anything else or an
+  unreadable PDF in 10 MB byte ranges); over 100 MB refused with name and size (a size known up front is
+  not read). Names and resource URIs (`connect-file://<kind>/<id>/<name>`) use only `[A-Za-z0-9._-]`,
+  never percent-encoded (the iPhone app fails on `%20`). Tests: `scripts/smoke-mcp-get-document.mjs` (pure),
   `scripts/smoke-mcp-db.mjs` (real Postgres). Not covered: internal staff chat files (never exposed),
   campaign / template media (Settings, never read), WhatsApp files past Meta's ~30 days with no R2 copy
   (get_file says so).
@@ -155,10 +158,9 @@ works on a phone).
     campaigns, paged through the same catalogue reads (new `offset` on `/payments`,
     `/campaigns`, `/logs/messages` — `logRows` got an optional `offset`), cap 5,000 rows, a
     dependency-free .xlsx (`src/lib/mcp/xlsx.ts`), money in RM (payments.amount is RM). **No
-    column carries customer message text.** Stored in R2 `FILES` under `mcp-exports/<sha256
-    of token>.xlsx`, link `GET /api/mcp/export/<token>` valid 15 minutes (capability link —
-    whoever holds it can download inside that window); objects older than a day are swept
-    on the next export.
+    column carries customer message text.** The .xlsx comes back in the reply itself as a
+    `resource` blob (owner 2026-12-13; over 10 MB in byte parts). The old R2 `mcp-exports/`
+    copies and `GET /api/mcp/export/<token>` are gone.
   - **Rate limit:** 60 tool calls / minute, 3,000 / day per person (email; owner 2026-12-12), counted from
     `mcp_calls` on the existing `mcp_calls_email_idx (email, created_at)` — **no migration**.
     Over the limit → normal `isError` result ("Too many requests — wait a minute" / "Daily
@@ -406,10 +408,9 @@ works on a phone).
   - **Round 5b (branch `feat/mcp-howto-screens`): `explain_screen {path|labels}`, `where_is
     {thing}`, `show_me {guide_id+step | path+label | label}`.** Screen map:
     `src/lib/mcp/howto-screen.ts` (12 screens, tabs + buttons, gates from `PAGE_GATES`).
-    show_me returns the plain WebP (`public/help-shots/*.webp`, an MCP image block — never
-    SVG) + the button's box + a 15-minute annotated link (`/api/mcp/shot`, page / label /
-    expiry signed with HMAC-SHA256 under `SESSION_SECRET`; the page is an `<img>` with a CSS
-    red box and arrow, no script) + the live `?highlight=` link. Only pages the person can
+    show_me returns the plain WebP itself (`public/help-shots/*.webp`, an MCP image block —
+    never SVG, never a link to it) + the button's box + the live `?highlight=` link. The
+    15-minute annotated link (`/api/mcp/shot`) was removed 2026-12-13. Only pages the person can
     open; the chat-review guide only for supervisors. how_to / where_is / explain_screen mark
     steps that have a picture (`showMe`).
   - Screenshots: `pnpm capture:help-shots` (`scripts/capture-help-shots.mjs`). Connect renders

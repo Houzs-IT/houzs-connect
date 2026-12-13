@@ -82,7 +82,9 @@ jobs:
 
       # get_document + get_file (owner 2026-12-12): exact-only resolution, no file
       # bytes in get_document, the record re-read as the person before any file,
-      # a fileId not on the record's list refused, image vs resource, 15 MB link-only.
+      # a fileId not on the record's list refused, image vs resource. Files in the
+      # reply itself (2026-12-13): no link, 10 MB parts (PDF by pages, re-parsed),
+      # byte parts that rejoin, 100 MB refused, bad part refused, safe names, 403.
       - name: AI Connector get_document smoke test (pure, no DB)
         run: node scripts/smoke-mcp-get-document.mjs
 

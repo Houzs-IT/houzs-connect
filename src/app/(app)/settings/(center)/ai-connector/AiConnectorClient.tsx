@@ -116,7 +116,7 @@ export function AiConnectorClient({
       {o?.limits && (
         <p className="text-[12px] text-[var(--color-faint)]">
           Limits per person: {o.limits.perMinute} lookups a minute and {o.limits.perDay} a day (the leak check is not counted). Excel exports: up to{" "}
-          {o.limits.exportRows.toLocaleString("en")} rows, download link valid {o.limits.exportLinkMinutes} minutes.
+          {o.limits.exportRows.toLocaleString("en")} rows. Files come back in the reply itself (no links), in {o.limits.partMB} MB parts; over {o.limits.fileMaxMB} MB a file is not sent.
         </p>
       )}
 
