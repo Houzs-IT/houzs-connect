@@ -9,9 +9,13 @@
 // it outlives Meta's ~30-day retention), else Meta by media id. Payment slips:
 // Meta by media id (receipt-intake.ts stores only the id).
 
-import { downloadMedia, mediaIdOf } from "@/lib/whatsapp/download";
+import { downloadMedia, mediaIdOf, mediaInfo } from "@/lib/whatsapp/download";
 
-export type R2Like = { get: (key: string) => Promise<{ body: ReadableStream; size?: number; httpMetadata?: { contentType?: string } } | null> };
+export type R2Like = {
+  get: (key: string) => Promise<{ body: ReadableStream; size?: number; httpMetadata?: { contentType?: string } } | null>;
+  /** R2's head(): the object's size and type without its body. */
+  head?: (key: string) => Promise<{ size?: number; httpMetadata?: { contentType?: string } } | null>;
+};
 
 export type LoadedFile =
   | { ok: true; body: ReadableStream | ArrayBuffer; mimeType: string; size: number | null }
@@ -51,4 +55,40 @@ export async function loadReceipt(receiptMediaUrl: string | null): Promise<Loade
   const file = await downloadMedia(mediaId);
   if (!file.ok) return file;
   return { ok: true, body: file.bytes, mimeType: file.mimeType, size: file.bytes.byteLength };
+}
+
+/** A file's type and size for a file list, without reading its bytes (null = not known). */
+export type FileFacts = { mimeType: string | null; size: number | null };
+
+/** A chat message's file facts: the row, then our R2 copy's head, then Meta's media info. */
+export async function describeMessageMedia(row: { interactivePayload: unknown; mediaUrl: string | null }, bucket: R2Like | null | undefined): Promise<FileFacts> {
+  const p = mediaPayloadOf(row.interactivePayload);
+  let mimeType = typeof p.mimeType === "string" && p.mimeType ? p.mimeType : null;
+  let size = typeof p.size === "number" ? p.size : null;
+  if ((mimeType === null || size === null) && typeof p.r2Key === "string" && p.r2Key && bucket?.head) {
+    const h = await bucket.head(p.r2Key).catch(() => null);
+    if (h) {
+      mimeType ??= h.httpMetadata?.contentType ?? null;
+      size ??= typeof h.size === "number" ? h.size : null;
+    }
+  }
+  if (mimeType === null || size === null) {
+    const mediaId = (typeof p.mediaId === "string" && p.mediaId) || mediaIdOf(row.mediaUrl);
+    if (mediaId) {
+      const i = await mediaInfo(mediaId);
+      if (i.ok) {
+        mimeType ??= i.mimeType;
+        size ??= i.size;
+      }
+    }
+  }
+  return { mimeType, size };
+}
+
+/** A payment slip's file facts, from Meta's media info. */
+export async function describeReceipt(receiptMediaUrl: string | null): Promise<FileFacts> {
+  const mediaId = mediaIdOf(receiptMediaUrl);
+  if (!mediaId) return { mimeType: null, size: null };
+  const i = await mediaInfo(mediaId);
+  return i.ok ? { mimeType: i.mimeType, size: i.size } : { mimeType: null, size: null };
 }

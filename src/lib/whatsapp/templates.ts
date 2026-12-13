@@ -266,20 +266,30 @@ let approvedBodies: { at: number; byKey: Map<string, string> } | null = null;
 /** The approved body of one template, or null when it cannot be read (not
  *  connected, Meta refused the list, template not approved). Never throws. */
 export async function approvedTemplateBody(name: string, language: string): Promise<string | null> {
+  return (await approvedBodyMap())?.get(`${name}|${language}`) ?? null;
+}
+
+/** The languages Meta has an APPROVED body for under this template name. */
+export async function approvedTemplateLanguages(name: string): Promise<string[]> {
+  const m = await approvedBodyMap();
+  return m ? [...m.keys()].filter((k) => k.startsWith(`${name}|`)).map((k) => k.slice(name.length + 1)) : [];
+}
+
+async function approvedBodyMap(): Promise<Map<string, string> | null> {
   if (!approvedBodies || Date.now() - approvedBodies.at > BODY_TTL_MS) {
     const cfg = templateConfig();
     if (!cfg) return null;
     const res = await listTemplates(cfg);
+    // A failed list is not cached (it would read as "no approved template" for
+    // five minutes), nor is an old one used past its time: unknown now, and the
+    // next caller asks Meta again.
+    if (!res.ok) return null;
     approvedBodies = {
       at: Date.now(),
-      byKey: new Map(
-        res.ok
-          ? res.templates.filter((t) => t.status === "APPROVED" && t.body).map((t) => [`${t.name}|${t.language}`, t.body])
-          : []
-      ),
+      byKey: new Map(res.templates.filter((t) => t.status === "APPROVED" && t.body).map((t) => [`${t.name}|${t.language}`, t.body])),
     };
   }
-  return approvedBodies.byKey.get(`${name}|${language}`) ?? null;
+  return approvedBodies.byKey;
 }
 
 /**

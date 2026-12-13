@@ -5,16 +5,23 @@ import type { DB } from "@/db/client";
 import { ensureAccessTables } from "@/db/ensure-access";
 import { INTERNAL_CLIENT_IDS, LEAK_CLIENT_ID, SECRET_KEY, SENSITIVE_KEY, appLabel, isMcpAdminRole, jsonKeys } from "./core";
 import { listEndpointPaths } from "./reads";
-import { EXPORT_ROW_CAP, RATE_LIMITS } from "./round3";
+import { RATE_LIMITS } from "./round3";
+import { ALL_PAGES_MAX_ROWS } from "./all-pages";
 import { FILE_MAX_BYTES, PART_MAX_BYTES } from "./file-parts";
 import { mcpIdentity, readEndpoint } from "./server";
 import { hasMcpAccess, issueTokens, mcpDb, revokeToken } from "./store";
 import { NO_GUIDE_NOTE } from "./howto";
-import { ACTION_TTL_MS, ACTIONS_PER_DAY, readSwitches, WRITE_KINDS, WRITE_LABELS, type Switches, type WriteKind } from "./actions";
+import { ACTION_TTL_MS, DAILY_LIMITS, HIGH_SWITCH, MODULE_LABELS, moduleSwitchKey, readSwitches, type Switches } from "./actions";
+import { catalogCounts, WRITE_MODULES, type WriteModule } from "./write-catalog";
 
 type Row = Record<string, unknown>;
 const q = async (db: DB, x: ReturnType<typeof sql>): Promise<Row[]> => (await db.execute(x)) as unknown as Row[];
 const s = (r: Row, k: string): string => (r[k] == null ? "" : String(r[k]));
+/** A client's redirect addresses (jsonb, or its text on some drivers). */
+const uriList = (v: unknown): string[] => {
+  const a = typeof v === "string" ? (() => { try { return JSON.parse(v) as unknown; } catch { return []; } })() : v;
+  return Array.isArray(a) ? a.map(String) : [];
+};
 const iso = (v: unknown): string | null => (v == null ? null : v instanceof Date ? v.toISOString() : new Date(String(v)).toISOString());
 const n = (r: Row | undefined, k: string): number => Number(r?.[k] ?? 0);
 
@@ -35,7 +42,7 @@ export async function myConnector(db: DB, me: { email: string; role: string }): 
     hasMcpAccess(db, email, me.role),
     q(db, sql`select created_at from connect.mcp_access_requests where email = ${email} and status = 'pending' and now() is not null order by created_at desc limit 1`),
     q(db, sql`
-      select t.id, t.created_at, t.last_used_at, c.client_name
+      select t.id, t.created_at, t.last_used_at, c.client_name, c.redirect_uris
       from connect.mcp_tokens t left join connect.mcp_oauth_clients c on c.client_id = t.client_id
       where t.email = ${email} and t.revoked_at is null and t.refresh_expires_at > now() and t.client_id not in (${sql.join(INTERNAL_CLIENT_IDS.map((c) => sql`${c}`), sql`, `)})
       order by t.created_at desc
@@ -45,7 +52,7 @@ export async function myConnector(db: DB, me: { email: string; role: string }): 
     allowed,
     isAdmin: isMcpAdminRole(me.role),
     pendingSince: pending[0] ? iso(pending[0].created_at) : null,
-    apps: apps.map((r) => ({ tokenId: s(r, "id"), app: appLabel(s(r, "client_name")), connectedAt: iso(r.created_at), lastUsedAt: iso(r.last_used_at) })),
+    apps: apps.map((r) => ({ tokenId: s(r, "id"), app: appLabel(s(r, "client_name"), uriList(r.redirect_uris)), connectedAt: iso(r.created_at), lastUsedAt: iso(r.last_used_at) })),
   };
 }
 
@@ -59,9 +66,18 @@ export type AdminOverview = {
   staff: { email: string; name: string; companies: string; admin: boolean }[];
   /** Round 5: questions the help tools had no guide for (redacted), last 30 days, most asked first. */
   gaps: { tool: string; question: string; times: number; lastAt: string | null }[];
-  /** Round 4b: the action switches (all off until turned on here). */
-  actions: { switches: Switches; kinds: { kind: WriteKind; title: string; sub: string }[]; perDay: number; ttlMinutes: number; confirmedToday: number };
+  /** The action switches (all off until turned on here): the main one, one per module, and the high tier's. */
+  actions: {
+    switches: Switches;
+    modules: { module: WriteModule; key: string; title: string; normal: number; high: number }[];
+    highKey: string;
+    perDay: { normal: number; high: number };
+    ttlMinutes: number;
+    confirmedToday: number;
+  };
 };
+
+const COUNTS = catalogCounts();
 
 export async function adminOverview(db: DB): Promise<AdminOverview> {
   await mcpDb(db);
@@ -78,7 +94,7 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
       where r.status = 'pending' and now() is not null order by r.created_at
     `),
     q(db, sql`
-      select t.id, t.email, t.created_at, t.last_used_at, c.client_name, m.name, co.name as company
+      select t.id, t.email, t.created_at, t.last_used_at, c.client_name, c.redirect_uris, m.name, co.name as company
       from connect.mcp_tokens t
       left join connect.mcp_oauth_clients c on c.client_id = t.client_id
       left join connect.member m on m.id = t.member_id
@@ -88,7 +104,7 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
     `),
     q(db, sql`select x.email, x.approved_at, ${NAME_OF} as name from connect.mcp_access x where now() is not null order by 3, 1`),
     q(db, sql`
-      select k.id, k.tool, k.target, k.status, k.ok, k.note, k.ms, k.created_at, m.name, co.name as company, c.client_name
+      select k.id, k.tool, k.target, k.status, k.ok, k.note, k.ms, k.created_at, m.name, co.name as company, c.client_name, c.redirect_uris
       from connect.mcp_calls k
       left join connect.member m on m.id = k.member_id
       left join connect.company co on co.id = k.company_id
@@ -118,14 +134,14 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
   ]);
   return {
     stats: { connectedPeople: n(stats[0], "people"), callsToday: n(stats[0], "calls"), refusedToday: n(stats[0], "refused"), waiting: n(stats[0], "waiting") },
-    limits: { perMinute: RATE_LIMITS.perMinute, perDay: RATE_LIMITS.perDay, exportRows: EXPORT_ROW_CAP, partMB: PART_MAX_BYTES / 1024 / 1024, fileMaxMB: FILE_MAX_BYTES / 1024 / 1024 },
+    limits: { perMinute: RATE_LIMITS.perMinute, perDay: RATE_LIMITS.perDay, exportRows: ALL_PAGES_MAX_ROWS, partMB: PART_MAX_BYTES / 1024 / 1024, fileMaxMB: FILE_MAX_BYTES / 1024 / 1024 },
     requests: requests.map((r) => ({ id: s(r, "id"), email: s(r, "email"), name: s(r, "name") || s(r, "email"), company: s(r, "company"), reason: s(r, "reason"), createdAt: iso(r.created_at) })),
     connected: connected.map((r) => ({
       tokenId: s(r, "id"),
       email: s(r, "email"),
       name: s(r, "name") || s(r, "email"),
       company: s(r, "company"),
-      app: appLabel(s(r, "client_name")),
+      app: appLabel(s(r, "client_name"), uriList(r.redirect_uris)),
       connectedAt: iso(r.created_at),
       lastUsedAt: iso(r.last_used_at),
     })),
@@ -134,7 +150,7 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
       id: s(r, "id"),
       name: s(r, "name"),
       company: s(r, "company"),
-      app: appLabel(s(r, "client_name")),
+      app: appLabel(s(r, "client_name"), uriList(r.redirect_uris)),
       tool: s(r, "tool"),
       target: s(r, "target"),
       status: n(r, "status"),
@@ -147,8 +163,9 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
     staff: staff.map((r) => ({ email: s(r, "email"), name: s(r, "name"), companies: s(r, "companies"), admin: r.admin === true })),
     actions: {
       switches,
-      kinds: WRITE_KINDS.map((kind) => ({ kind, ...WRITE_LABELS[kind] })),
-      perDay: ACTIONS_PER_DAY,
+      modules: WRITE_MODULES.map((m) => ({ module: m, key: moduleSwitchKey(m), title: MODULE_LABELS[m], normal: COUNTS.perModule[m]?.normal ?? 0, high: COUNTS.perModule[m]?.high ?? 0 })).filter((m) => m.normal + m.high > 0),
+      highKey: HIGH_SWITCH,
+      perDay: DAILY_LIMITS,
       ttlMinutes: ACTION_TTL_MS / 60_000,
       confirmedToday: n(confirmed[0], "n"),
     },

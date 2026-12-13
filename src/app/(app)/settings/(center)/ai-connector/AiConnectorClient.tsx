@@ -126,12 +126,12 @@ export function AiConnectorClient({
           icon="⚑"
           tone="orange"
           title="AI actions"
-          sub={`Off by default. When on, the AI can only PROPOSE; nothing happens until the person says yes to the exact summary. Each confirmation is single use and expires after ${o.actions.ttlMinutes} minutes; at most ${o.actions.perDay} confirmed actions per person a day. It always runs as the person, with their own access.`}
+          sub={`Off by default. When on, the AI can only PROPOSE; nothing happens until the person says yes to the exact summary (before → after). Each confirmation is single use and expires after ${o.actions.ttlMinutes} minutes; at most ${o.actions.perDay.normal} confirmed actions and ${o.actions.perDay.high} high-risk actions per person in 24 hours. It always runs as the person, through Houzs Connect's own code, with their own access.`}
         >
           <div className={rowCls}>
             <Person
               name="Allow AI actions"
-              sub={`Main switch. Off = the connector is read-only for everyone, whatever is ticked below. Confirmed in the last 24 h: ${o.actions.confirmedToday}.`}
+              sub={`Main switch. Off = the connector is read-only for everyone, whatever is turned on below. Confirmed in the last 24 h: ${o.actions.confirmedToday}.`}
             />
             <button
               type="button"
@@ -144,18 +144,19 @@ export function AiConnectorClient({
               {o.actions.switches.main ? "Turn off" : "Turn on"}
             </button>
           </div>
-          {o.actions.kinds.map((k) => {
-            const on = o.actions.switches[k.kind];
+          {o.actions.modules.map((m) => {
+            const on = o.actions.switches.modules[m.module] === true;
+            const sub = `${m.normal} action${m.normal === 1 ? "" : "s"}${m.high ? `, plus ${m.high} high-risk (also need the high-risk switch)` : ""}.`;
             return (
-              <div key={k.kind} className={rowCls}>
-                <Person name={`${on ? "On" : "Off"} · ${k.title}`} sub={o.actions.switches.main ? k.sub : `${k.sub} (needs the main switch on too)`} />
+              <div key={m.key} className={rowCls}>
+                <Person name={`${on ? "On" : "Off"} · ${m.title}`} sub={o.actions.switches.main ? sub : `${sub} Needs the main switch on too.`} />
                 <button
                   type="button"
                   role="switch"
                   aria-checked={on}
-                  aria-label={k.title}
+                  aria-label={m.title}
                   disabled={pending}
-                  onClick={() => run(() => setMcpActionSwitch(k.kind, !on))}
+                  onClick={() => run(() => setMcpActionSwitch(m.key, !on))}
                   className={on ? danger : soft}
                 >
                   {on ? "Turn off" : "Turn on"}
@@ -163,7 +164,24 @@ export function AiConnectorClient({
               </div>
             );
           })}
-          <div className={empty}>Never possible through the AI: campaigns or broadcasts, deleting anything, importing contacts.</div>
+          <div className={rowCls}>
+            <Person
+              name={`${o.actions.switches.high ? "On" : "Off"} · High-risk actions`}
+              sub="Deletes, money (payments onto the ERP Sales Order), people, roles and access, API keys, campaigns, broadcasts and other mass sends. Each also needs its module switched on, and runs only when the person who proposed it clicks Approve on the AI actions page in Houzs Connect (never from the chat). Messages to customers always wait for the chat's agent or a supervisor to approve them in the chat."
+            />
+            <button
+              type="button"
+              role="switch"
+              aria-checked={o.actions.switches.high}
+              aria-label="High-risk actions"
+              disabled={pending}
+              onClick={() => run(() => setMcpActionSwitch(o.actions.highKey, !o.actions.switches.high))}
+              className={o.actions.switches.high ? danger : soft}
+            >
+              {o.actions.switches.high ? "Turn off" : "Turn on"}
+            </button>
+          </div>
+          <div className={empty}>Never possible through the AI: sign-in, passwords and PINs, new API keys, file uploads, webhooks and the connector&apos;s own settings.</div>
         </SetCard>
       )}
 

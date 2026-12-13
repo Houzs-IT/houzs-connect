@@ -37,7 +37,39 @@ export const CONTACT_CONVERSATIONS = 4;
 
 export type DocRead = { ok: true; status: number; value: unknown } | { ok: false; status: number; message: string; note: string };
 export type DocKind = "conversation" | "contact" | "payment";
-export type DocCandidate = { kind: DocKind; id: string; label: string; names: string[]; phone: string | null; contactId: string | null };
+/** What tells two matching records apart (live test 12): when it was, how much, whose, which state. */
+export type DocDetail = { contact: string | null; date: string | null; amount: string | null; status: string | null; reference?: string | null; order?: string | null };
+export type DocCandidate = { kind: DocKind; id: string; label: string; names: string[]; phone: string | null; contactId: string | null; detail?: DocDetail };
+
+/** One choice the person picks from: the id to call again with, and what tells it apart. */
+export type DocChoice = { id: string; kind: DocKind; label: string; contact: string | null; date: string | null; amount: string | null; status: string | null; reference?: string | null; order?: string | null };
+export const choiceOf = (c: DocCandidate): DocChoice => ({
+  id: `${c.kind}:${c.id}`,
+  kind: c.kind,
+  label: c.label,
+  contact: c.detail?.contact ?? null,
+  date: c.detail?.date ?? null,
+  amount: c.detail?.amount ?? null,
+  status: c.detail?.status ?? null,
+  ...(c.detail?.reference !== undefined ? { reference: c.detail.reference } : {}),
+  ...(c.detail?.order !== undefined ? { order: c.detail.order } : {}),
+});
+
+/**
+ * Live test 12 (owner 2026-12-14): a reference or number that matches more than
+ * one record never opens one of them. The reply lists EVERY match (up to
+ * MAX_CHOICES) with what tells them apart, and the person picks by id.
+ */
+export const MAX_CHOICES = 25;
+export function severalReply(tool: string, number: string, exact: DocCandidate[]): string {
+  const choices = exact.slice(0, MAX_CHOICES).map(choiceOf);
+  return JSON.stringify({
+    found: "several",
+    message: `${exact.length} records match "${number}". None was opened: show the person this list (date, amount, contact, status) and ask which one, then call ${tool} again with that id.`,
+    matches: choices,
+    ...(exact.length > MAX_CHOICES ? { more: exact.length - MAX_CHOICES } : {}),
+  });
+}
 
 /** One file a record's page shows: the record that owns it, its key there, and its safe name. */
 export type FileRef = { owner: { kind: DocKind; id: string }; key: string; name: string; mimeType: string | null; size: number | null };
@@ -53,6 +85,8 @@ export interface GetDocumentDeps {
   candidates(term: string): Promise<DocCandidate[]>;
   /** The file's bytes through lib/chat-files.ts. Called only for a ref on the record's freshly read list. */
   fetchFile(ref: FileRef, max: number): Promise<FetchedFile>;
+  /** A listed file's type and size without its bytes (R2 head / Meta media info); null fields = not known. */
+  describeFile?(ref: FileRef): Promise<{ mimeType: string | null; size: number | null }>;
 }
 
 export type GetDocumentReply = { text: string; isError: boolean; status: number; note: string; target: string; attached: Array<ImageItem | ResourceItem> };
@@ -86,7 +120,7 @@ export function pickDocument(cands: DocCandidate[], number: string): { hit: DocC
   let exact = uniq.filter((c) => c.names.some((n) => sameNumber(n, number)) || samePhone(number, c.phone));
   const contacts = new Set(exact.filter((c) => c.kind === "contact").map((c) => c.id));
   if (contacts.size) exact = exact.filter((c) => !(c.kind === "conversation" && c.contactId && contacts.has(c.contactId)));
-  const choices = (exact.length > 1 ? exact : uniq).slice(0, 10).map((c) => `${c.kind}:${c.id} (${c.label})`);
+  const choices = (exact.length > 1 ? exact : uniq).slice(0, MAX_CHOICES).map((c) => `${c.kind}:${c.id} (${c.label}${c.detail?.date ? `, ${c.detail.date.slice(0, 10)}` : ""}${c.detail?.status ? `, ${c.detail.status}` : ""})`);
   return { hit: exact.length === 1 ? exact[0] : null, exact, choices };
 }
 
@@ -148,6 +182,56 @@ export const receiptRef = (paymentId: string, number: string): FileRef => ({
   mimeType: null,
   size: null,
 });
+
+/* ---------- filling a file list's type and size ---------- */
+
+/** Most files one list looks up without reading them (R2 head / Meta media info), and how many at once. */
+export const DESCRIBE_MAX = 60;
+const DESCRIBE_AT_ONCE = 6;
+/** Most files one list opens just to learn a size no lookup gave. */
+export const MEASURE_MAX = 10;
+
+const EXT_TYPES: Record<string, string> = {
+  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif", heic: "image/heic",
+  pdf: "application/pdf", mp4: "video/mp4", "3gp": "video/3gpp", ogg: "audio/ogg", opus: "audio/ogg", mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", amr: "audio/amr",
+  doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", txt: "text/plain", csv: "text/csv",
+};
+/** A type from the file name's extension, or the generic binary type. */
+export const typeFromName = (name: string): string => EXT_TYPES[(/\.([a-z0-9]{1,5})$/i.exec(name)?.[1] ?? "").toLowerCase()] ?? "application/octet-stream";
+
+async function inBatches<T>(items: T[], n: number, fn: (x: T) => Promise<void>): Promise<void> {
+  for (let i = 0; i < items.length; i += n) await Promise.all(items.slice(i, i + n).map(fn));
+}
+
+/**
+ * Live test 13 (owner 2026-12-14): a file list never says null for a file's type
+ * or size. Unknown ones are looked up without reading the file (describeFile);
+ * a size still unknown is measured by opening the file (fetchFile, the same
+ * permission-checked loader get_file uses); a type still unknown comes from the
+ * file name. Bounded per list; what could not be filled is said in a note.
+ */
+export async function fillFileFacts(deps: GetDocumentDeps, refs: FileRef[]): Promise<{ refs: FileRef[]; notes: string[] }> {
+  const out = refs.map((r) => ({ ...r }));
+  const unknown = () => out.filter((r) => r.mimeType === null || r.size === null);
+  if (deps.describeFile) {
+    await inBatches(unknown().slice(0, DESCRIBE_MAX), DESCRIBE_AT_ONCE, async (r) => {
+      const f = await deps.describeFile!(r).catch(() => null);
+      if (!f) return;
+      r.mimeType ??= f.mimeType;
+      r.size ??= f.size;
+    });
+  }
+  await inBatches(out.filter((r) => r.size === null).slice(0, MEASURE_MAX), 3, async (r) => {
+    const got = await deps.fetchFile(r, FILE_MAX_BYTES).catch(() => null);
+    if (!got || !got.ok) return;
+    r.mimeType ??= (got.mimeType.split(";")[0] || "").trim().toLowerCase() || null;
+    r.size = got.body ? got.body.byteLength : got.size;
+  });
+  for (const r of out) r.mimeType ??= typeFromName(r.name);
+  const sizeless = out.filter((r) => r.size === null).length;
+  return { refs: out, notes: sizeless ? [`The size of ${sizeless} file(s) could not be found without opening them; get_file returns each one with its size.`] : [] };
+}
 
 /* ---------- reading one record as the person ---------- */
 
@@ -256,7 +340,7 @@ export async function runGetDocument(deps: GetDocumentDeps, rawNumber: unknown, 
       kind = hit.kind;
       recordId = hit.id;
     } else if (exact.length > 1) {
-      return fail(`Several records match "${number}" exactly. Call get_document again with one of these ids: ${choices.join("; ")}.`, 409, "several");
+      return fail(severalReply("get_document", number, exact), 409, "several");
     } else if (BARE_ID.test(number) && deps.modules.includes("inbox")) {
       // A conversation id as the inbox shows it in its address.
       kind = "conversation";
@@ -270,8 +354,9 @@ export async function runGetDocument(deps: GetDocumentDeps, rawNumber: unknown, 
     if (!explicit && opened.refused.status === 404) return notFound();
     return fail(opened.refused.message, opened.refused.status, opened.refused.note);
   }
-  const files = opened.refs.map((f) => ({ fileId: fileIdOf(f), name: f.name, mimeType: f.mimeType, sizeKB: sizeKB(f.size) }));
-  const notes = [...opened.notes];
+  const filled = withFiles ? await fillFileFacts(deps, opened.refs) : { refs: opened.refs, notes: [] };
+  const files = filled.refs.map((f) => ({ fileId: fileIdOf(f), name: f.name, mimeType: f.mimeType, sizeKB: sizeKB(f.size) }));
+  const notes = [...opened.notes, ...filled.notes];
   if (withFiles && files.length) notes.unshift("Files are listed, not attached: call get_file {id: fileId} for the one the person wants; it returns the file itself (over 10 MB in parts, part=1..N).");
   const text = fitText((rows) => ({
     type: opened.type,

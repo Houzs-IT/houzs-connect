@@ -7,6 +7,7 @@ import { member } from "@/db/schema";
 import { SESSION_COOKIE, verifySession } from "@/lib/erp-auth";
 import { isAccessRemoved } from "@/lib/team-access";
 import { actAs, memberActor } from "@/lib/audit-trail";
+import { actingMember, type ActingMember } from "@/lib/acting-member";
 
 /**
  * The signed-in member, resolved from the session cookie (set at ERP login).
@@ -18,7 +19,7 @@ import { actAs, memberActor } from "@/lib/audit-trail";
  * section; without memoisation that is one signature verification and one
  * `member` round-trip each time, on the critical path.
  */
-export const getCurrentMember = cache(async () => {
+const sessionMember = cache(async () => {
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE)?.value;
   if (!token) return null;
@@ -43,5 +44,34 @@ export const getCurrentMember = cache(async () => {
   await actAs(db, memberActor(m));
   return m;
 });
+
+/**
+ * A confirmed AI Connector action (lib/acting-member.ts): the member who
+ * confirmed it, with the same checks a cookie gets (active, access not
+ * removed). Never memoised: it is read once per confirmed action.
+ */
+async function actingAs(a: ActingMember) {
+  const db = getDb();
+  const m = await db.query.member.findFirst({
+    where: eq(member.id, a.memberId),
+    with: { department: true },
+  });
+  if (!m || !m.active) return null;
+  if (await isAccessRemoved(db, m.email)) return null;
+  // Audit trail: the person, through the connector.
+  await actAs(db, memberActor(m, a.via));
+  return m;
+}
+
+/**
+ * The signed-in member. Inside a confirmed AI Connector action it is the person
+ * who confirmed it (checked before the cookie, and outside the per-request
+ * memo, so a cookie-less answer can never stand in for them or the reverse).
+ */
+export async function getCurrentMember() {
+  const acting = actingMember();
+  if (acting) return actingAs(acting);
+  return sessionMember();
+}
 
 export type CurrentMember = NonNullable<Awaited<ReturnType<typeof getCurrentMember>>>;

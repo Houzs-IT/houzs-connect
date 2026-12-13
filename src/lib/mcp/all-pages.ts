@@ -1,7 +1,10 @@
-/** Most rows one erp_get all_pages call collects (owner/Lim 2026-12-12: read a whole page's data in one lookup). */
-export const ALL_PAGES_MAX_ROWS = 2000;
-/** Most pages one all_pages call requests, whatever the page size. */
-export const ALL_PAGES_MAX_PAGES = 40;
+// The ONE "read every page" rule (owner 2026-12-13): connect_get all_pages and
+// export_excel both page through readAllPages, under the same two caps, so a
+// list tool can never read more than this however it is asked.
+/** Most rows one all_pages read collects (connect_get all_pages, export_excel). */
+export const ALL_PAGES_MAX_ROWS = 5000;
+/** Most pages one all_pages read requests, whatever the page size. */
+export const ALL_PAGES_MAX_PAGES = 50;
 
 const TOTAL_KEYS = ["total", "totalCount", "total_count", "count", "totalRows", "total_rows"] as const;
 

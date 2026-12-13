@@ -11,7 +11,7 @@ import { saveSubscription } from "@/lib/mcp/proactive-store";
 import { previewBrief, sendTestBrief, type Person } from "@/lib/mcp/proactive-run";
 import { companyName } from "@/lib/mcp/reads";
 import { runLeakCheck, type LeakReport } from "@/lib/mcp/admin";
-import { isWriteKind, MAIN_SWITCH, setSwitch, WRITE_LABELS } from "@/lib/mcp/actions";
+import { setSwitch, switchLabel } from "@/lib/mcp/actions";
 import { decideRequest, grantAccess, hasMcpAccess, mcpDb, removeAccess, requestAccess, revokeEmailTokens, revokeToken } from "@/lib/mcp/store";
 
 // Settings → AI Connector. Every export here is a POST endpoint reachable by
@@ -92,14 +92,14 @@ export async function disconnectPerson(email: string): Promise<Result> {
   return { ok: true, message: `${n} connection(s) cut.` };
 }
 
-/** Round 4b: the main "Allow AI actions" switch ("actions") or one action's switch. Connector admins only. */
+/** The main "Allow AI actions" switch, a module's switch (mcp.write.<module>) or the high-risk switch (mcp.write.high). Connector admins only. */
 export async function setMcpActionSwitch(key: string, enabled: boolean): Promise<Result> {
   const s = await admin();
   if (!s) return { ok: false, error: "Only the AI Connector admin can do that." };
   const k = String(key ?? "");
   if (!(await setSwitch(s.db, k, !!enabled, s.me.id))) return { ok: false, error: "Unknown switch." };
   revalidatePath(PATH);
-  const label = k === MAIN_SWITCH ? "AI actions" : isWriteKind(k) ? WRITE_LABELS[k].title : k;
+  const label = switchLabel(k);
   return { ok: true, message: `${label}: ${enabled ? "on" : "off"}.` };
 }
 

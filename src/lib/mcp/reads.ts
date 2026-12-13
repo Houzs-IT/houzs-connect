@@ -36,7 +36,7 @@ import {
   tag,
 } from "@/db/schema";
 import { attrs, displayName, mediaCaption } from "@/lib/format";
-import { mediaPayloadOf, payloadFileName } from "@/lib/chat-files";
+import { describeMessageMedia, mediaPayloadOf, payloadFileName, type R2Like } from "@/lib/chat-files";
 import { mediaIdOf } from "@/lib/whatsapp/download";
 import { mediaFileName } from "@/lib/whatsapp/media-limits";
 import { inboxScopes, unifiedConversationWhere } from "@/lib/inbox-group";
@@ -50,7 +50,7 @@ import { SLA_MINUTES } from "@/lib/sla";
 import { ensureConversationMemberTable } from "@/db/ensure-conversation-member";
 import { ensureDripTables } from "@/db/ensure-drip";
 import { intParam, matchPattern, strParam } from "./core";
-import type { DocCandidate } from "./get-document";
+import { DESCRIBE_MAX, typeFromName, type DocCandidate } from "./get-document";
 import { searchResult, summariseInbox, summariseService, type InboxGroupRow, type SearchResult } from "./quick";
 import {
   buildMoodScan,
@@ -89,7 +89,14 @@ export type McpMember = CurrentMember;
  * several reads of the same request need — the person's conversation scope —
  * are worked out once. Never shared between requests or people.
  */
-export type ReadCtx = { db: DB; me: McpMember; modules: Module[]; memo?: Map<string, Promise<unknown>> };
+export type ReadCtx = {
+  db: DB;
+  me: McpMember;
+  modules: Module[];
+  memo?: Map<string, Promise<unknown>>;
+  /** Our R2 copy of chat media (the Worker's FILES binding), for a file list's type and size; null outside a Worker. */
+  bucket?: R2Like | null;
+};
 type Query = Record<string, unknown>;
 
 export class ReadError extends Error {
@@ -133,6 +140,40 @@ function conversationScopeWhere(ctx: ReadCtx): Promise<SQL | undefined> {
     p = computeScopeWhere(ctx);
     p.catch(() => ctx.memo?.delete("scope")); // never keep a failure
     ctx.memo.set("scope", p);
+  }
+  return p;
+}
+
+/**
+ * The scope for anything that returns customers' chat words (message text, the
+ * last message, files, search by message text). Security review 11: the rail
+ * scope above follows the role matrix, so "See every chat" or a deep reporting
+ * line could hand raw chats of the whole company to someone who is not a
+ * supervisor. For chat words the connector keeps the stricter supervisor rule:
+ * supervisors (round3.moodScanAllowed) keep their inbox view; everyone else sees
+ * only chats assigned to them or to their department (their team) - and never
+ * more than the rail itself shows. Counts and dashboards stay on the rail scope.
+ */
+async function computeChatScope(ctx: ReadCtx): Promise<SQL | undefined> {
+  const rail = await conversationScopeWhere(ctx);
+  if (moodScanAllowed(ctx.me.role)) return rail;
+  // The same person in a grouped company has another member row there.
+  const scopes = await inboxScopes(ctx.db, ctx.me);
+  const ids = [...new Set([ctx.me.id, ...scopes.map((s) => s.memberId)])];
+  const depts = [...new Set([ctx.me.departmentId, ...scopes.map((s) => s.departmentId)].filter((d): d is string => !!d))];
+  const team = depts.length
+    ? or(inArray(conversation.assignedAgentId, ids), inArray(conversation.assignedDepartmentId, depts))
+    : inArray(conversation.assignedAgentId, ids);
+  return and(rail, team);
+}
+
+export function chatScopeWhere(ctx: ReadCtx): Promise<SQL | undefined> {
+  if (!ctx.memo) return computeChatScope(ctx);
+  let p = ctx.memo.get("chatScope") as Promise<SQL | undefined> | undefined;
+  if (!p) {
+    p = computeChatScope(ctx);
+    p.catch(() => ctx.memo?.delete("chatScope"));
+    ctx.memo.set("chatScope", p);
   }
   return p;
 }
@@ -371,7 +412,7 @@ export const ENDPOINTS: Endpoint[] = [
     },
     async run(ctx, _p, q) {
       const { db } = ctx;
-      const scope = await conversationScopeWhere(ctx);
+      const scope = await chatScopeWhere(ctx);
       const status = strParam(q.status).toUpperCase();
       const match = conversationMatch(strParam(q.q));
       const limit = intParam(q.limit, 20, 1, 100);
@@ -426,7 +467,7 @@ export const ENDPOINTS: Endpoint[] = [
     params: { limit: "messages, 1-200 (default 30, the newest)", before: "only messages before this time (ISO, e.g. the oldest `at` you already have) - to read older messages" },
     async run(ctx, p, q) {
       const { db } = ctx;
-      const scope = await conversationScopeWhere(ctx);
+      const scope = await chatScopeWhere(ctx);
       const limit = intParam(q.limit, 30, 1, 200);
       const before = isoParam(q.before);
       const c = await db.query.conversation.findFirst({
@@ -482,7 +523,7 @@ export const ENDPOINTS: Endpoint[] = [
     params: { limit: `files, 1-${CHAT_FILES_MAX} (default ${CHAT_FILES_MAX})` },
     async run(ctx, p, q) {
       const { db } = ctx;
-      const scope = await conversationScopeWhere(ctx);
+      const scope = await chatScopeWhere(ctx);
       const c = await db.query.conversation.findFirst({ where: and(eq(conversation.id, p.id), scope), columns: { id: true } });
       if (!c) throw new ReadError(404, "Conversation not found, or not one this person can see in Service.");
       const limit = intParam(q.limit, CHAT_FILES_MAX, 1, CHAT_FILES_MAX);
@@ -492,20 +533,38 @@ export const ENDPOINTS: Endpoint[] = [
         .where(and(eq(message.conversationId, c.id), inArray(message.type, [...CHAT_FILE_TYPES]), chatFileWhere))
         .orderBy(desc(message.createdAt))
         .limit(limit + 1);
+      // Live test 13 (owner 2026-12-14): no null type or size in a file list. What the row
+      // does not carry is looked up without reading the file (R2 head / Meta media info).
+      const facts = new Map<string, { mimeType: string | null; size: number | null }>();
+      const unknown = rows.slice(0, limit).filter((m) => {
+        const pl = mediaPayloadOf(m.payload);
+        return !(typeof pl.mimeType === "string" && pl.mimeType) || typeof pl.size !== "number";
+      });
+      for (let i = 0; i < Math.min(unknown.length, DESCRIBE_MAX); i += 6) {
+        await Promise.all(
+          unknown.slice(i, Math.min(i + 6, DESCRIBE_MAX)).map(async (m) => {
+            facts.set(m.id, await describeMessageMedia({ interactivePayload: m.payload, mediaUrl: m.mediaUrl }, ctx.bucket ?? null).catch(() => ({ mimeType: null, size: null })));
+          })
+        );
+      }
       return {
         conversationId: c.id,
         files: rows.slice(0, limit).map((m) => {
           const pl = mediaPayloadOf(m.payload);
-          const mimeType = typeof pl.mimeType === "string" && pl.mimeType ? pl.mimeType : null;
+          const f = facts.get(m.id);
+          const known = (typeof pl.mimeType === "string" && pl.mimeType ? pl.mimeType : null) ?? f?.mimeType ?? null;
           const caption = clip(mediaCaption(m.body), 200);
           const base = payloadFileName(pl) ?? (caption.split("\n")[0].replace(/[^\w.\- ]+/g, "").slice(0, 80) || `whatsapp-${m.id}`);
+          const name = known ? mediaFileName(base, `whatsapp-${m.id}`, known) : base;
+          const sizeBytes = typeof pl.size === "number" ? pl.size : (f?.size ?? null);
           return {
             key: `msg/${m.id}`,
             messageId: m.id,
             type: m.type,
-            name: mimeType ? mediaFileName(base, `whatsapp-${m.id}`, mimeType) : base,
-            mimeType,
-            sizeBytes: typeof pl.size === "number" ? pl.size : null,
+            name,
+            mimeType: known ?? typeFromName(name),
+            sizeBytes,
+            ...(sizeBytes === null ? { sizeNote: "not known until the file is opened (get_file gives it)" } : {}),
             at: m.createdAt,
             from: m.direction === "IN" ? "customer" : m.isBot ? "bot" : "us",
             caption: caption || undefined,
@@ -531,7 +590,7 @@ export const ENDPOINTS: Endpoint[] = [
     },
     async run(ctx, _p, q) {
       const { db } = ctx;
-      const scope = await conversationScopeWhere(ctx);
+      const scope = await chatScopeWhere(ctx);
       const range = messageWindow(q);
       const dir = strParam(q.direction).toUpperCase();
       const term = strParam(q.q);
@@ -556,8 +615,9 @@ export const ENDPOINTS: Endpoint[] = [
         .innerJoin(contact, eq(contact.id, conversation.contactId))
         .where(and(
           scope,
-          sql`${message.createdAt} >= ${range.from}`,
-          sql`${message.createdAt} < ${range.to}`,
+          // As ISO text: postgres.js cannot bind a Date inside a raw sql`` fragment (it answered 500).
+          sql`${message.createdAt} >= ${range.from.toISOString()}::timestamptz`,
+          sql`${message.createdAt} < ${range.to.toISOString()}::timestamptz`,
           dir === "IN" || dir === "OUT" ? sql`${message.direction} = ${dir}` : undefined,
           term ? ilike(message.body, like(term)) : undefined,
           convId ? eq(message.conversationId, convId) : undefined,
@@ -636,9 +696,17 @@ export const ENDPOINTS: Endpoint[] = [
     path: "/contacts/:id",
     module: "contacts",
     description: "One customer: fields, tags and recent conversations.",
-    async run({ me }, p) {
+    async run(ctx, p) {
+      const { me } = ctx;
       const d = await contactDetail(me.companyId, p.id);
       if (!d) throw new ReadError(404, "Contact not found in this company.");
+      // The last message is chat words: only for chats this person may read (security review 11).
+      const ids = d.convos.map((c) => c.id);
+      const readable = new Set(
+        ids.length && ctx.modules.includes("inbox")
+          ? (await ctx.db.select({ id: conversation.id }).from(conversation).where(and(inArray(conversation.id, ids), await chatScopeWhere(ctx)))).map((r) => r.id)
+          : []
+      );
       const labels = new Map(d.fields.map((f) => [f.key, f.name]));
       const fields = attrs(d.c.attributes);
       return {
@@ -656,7 +724,7 @@ export const ENDPOINTS: Endpoint[] = [
           status: c.status,
           department: c.assignedDepartment?.name ?? null,
           lastMessageAt: c.lastMessageAt,
-          lastMessage: clip(mediaCaption(c.messages[0]?.body), 200),
+          lastMessage: readable.has(c.id) ? clip(mediaCaption(c.messages[0]?.body), 200) : null,
         })),
         createdAt: d.c.createdAt,
         updatedAt: d.c.updatedAt,
@@ -897,10 +965,16 @@ export const ENDPOINTS: Endpoint[] = [
     },
     async run({ me }, _p, q) {
       const dir = strParam(q.direction).toUpperCase();
+      // The log spans the whole company. Its message words go to supervisors
+      // only (security review 11); others still see who / when / status, and
+      // q matches names and phones only - a text search would leak the words.
+      const words = moodScanAllowed(me.role);
+      const term = strParam(q.q);
       const rows = await logRows(
         me.companyId,
         {
-          q: strParam(q.q),
+          q: words ? term : term.replace(/[^\p{L}\p{N}+ ]/gu, ""),
+          wordsToo: words,
           status: strParam(q.status).toUpperCase().replace(/[^A-Z]/g, ""),
           direction: dir === "IN" || dir === "OUT" ? dir : "",
           type: "",
@@ -918,9 +992,10 @@ export const ENDPOINTS: Endpoint[] = [
           direction: r.direction,
           type: r.type,
           status: r.status,
-          text: clip(r.body, 200),
+          text: words ? clip(r.body, 200) : undefined,
           sendError: r.sendError,
         })),
+        ...(words ? {} : { note: "Message words are shown to supervisors and admins only. Open a chat assigned to you or your team with /conversations/:id." }),
       };
     },
   },
@@ -1142,7 +1217,7 @@ async function waitingOverSla(db: DB, companyId: string): Promise<{ total: numbe
  */
 async function waitingNow(ctx: ReadCtx, _p: Record<string, string>, q: Query): Promise<unknown> {
   const { db } = ctx;
-  const scope = await conversationScopeWhere(ctx);
+  const scope = await chatScopeWhere(ctx);
   const limit = intParam(q.limit, 50, 1, 100);
   // assigned=me (round 4d: an agent's own waiting chats) only narrows the person's own scope.
   const mine = q.assigned === "me" ? sql`${conversation.assignedAgentId} = ${ctx.me.id}` : undefined;
@@ -1343,7 +1418,7 @@ export async function searchRecords(ctx: ReadCtx, query: unknown, origin: string
   const { db, me } = ctx;
   const [convos, people] = await Promise.all([
     ctx.modules.includes("inbox")
-      ? conversationScopeWhere(ctx).then((scope) =>
+      ? chatScopeWhere(ctx).then((scope) =>
           db.query.conversation.findMany({
             where: and(scope, conversationMatch(term)),
             orderBy: [desc(conversation.lastMessageAt), desc(conversation.createdAt)],
@@ -1382,6 +1457,9 @@ export async function searchRecords(ctx: ReadCtx, query: unknown, origin: string
  * (company), each only with its module. The exact pick is pure
  * (get-document.ts pickDocument); this only gathers what the person can see.
  */
+/** A Date (or a date string) as ISO, or null. */
+const iso = (d: Date | string | null | undefined): string | null => (d ? (d instanceof Date ? d.toISOString() : String(d)) : null);
+
 export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<DocCandidate[]> {
   const term = strParam(query, 100);
   if (!term) return [];
@@ -1390,12 +1468,12 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
   const refs = (a: unknown) => Object.entries(attrs(a)).filter(([k]) => k.startsWith("ref")).map(([, v]) => String(v ?? ""));
   const [convos, people, pays] = await Promise.all([
     ctx.modules.includes("inbox")
-      ? conversationScopeWhere(ctx).then((scope) =>
+      ? chatScopeWhere(ctx).then((scope) =>
           db.query.conversation.findMany({
             where: and(scope, conversationMatch(term)),
             orderBy: [desc(conversation.lastMessageAt), desc(conversation.createdAt)],
             limit: 25,
-            columns: { id: true, status: true, contactId: true },
+            columns: { id: true, status: true, contactId: true, lastMessageAt: true, createdAt: true },
             with: { contact: { columns: { name: true, phone: true, attributes: true } } },
           })
         )
@@ -1405,12 +1483,12 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
           where: contactsWhere(me.companyId, { q: term, digits: digits.length >= 3 ? digits : undefined }),
           orderBy: desc(contact.updatedAt),
           limit: 25,
-          columns: { id: true, name: true, phone: true, attributes: true },
+          columns: { id: true, name: true, phone: true, attributes: true, updatedAt: true },
         })
       : Promise.resolve([]),
     ctx.modules.includes("payments")
       ? db
-          .select({ id: payment.id, referenceNo: payment.referenceNo, orderRef: payment.orderRef, name: contact.name, phone: contact.phone, amount: payment.amount, currency: payment.currency })
+          .select({ id: payment.id, referenceNo: payment.referenceNo, orderRef: payment.orderRef, name: contact.name, phone: contact.phone, amount: payment.amount, currency: payment.currency, status: payment.status, createdAt: payment.createdAt })
           .from(payment)
           .innerJoin(contact, eq(contact.id, payment.contactId))
           .where(and(eq(contact.companyId, me.companyId), or(ilike(payment.referenceNo, like(term)), ilike(payment.orderRef, like(term)))))
@@ -1419,7 +1497,15 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
       : Promise.resolve([]),
   ]);
   return [
-    ...people.map((c): DocCandidate => ({ kind: "contact", id: c.id, label: `Contact: ${displayName(c.name, c.phone)}`, names: [c.name ?? "", ...refs(c.attributes)], phone: c.phone, contactId: c.id })),
+    ...people.map((c): DocCandidate => ({
+      kind: "contact",
+      id: c.id,
+      label: `Contact: ${displayName(c.name, c.phone)}`,
+      names: [c.name ?? "", ...refs(c.attributes)],
+      phone: c.phone,
+      contactId: c.id,
+      detail: { contact: displayName(c.name, c.phone), date: iso(c.updatedAt), amount: null, status: null },
+    })),
     ...convos.map((c): DocCandidate => ({
       kind: "conversation",
       id: c.id,
@@ -1427,6 +1513,7 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
       names: [c.contact.name ?? "", ...refs(c.contact.attributes)],
       phone: c.contact.phone,
       contactId: c.contactId,
+      detail: { contact: displayName(c.contact.name, c.contact.phone), date: iso(c.lastMessageAt ?? c.createdAt), amount: null, status: c.status },
     })),
     ...pays.map((p): DocCandidate => ({
       kind: "payment",
@@ -1435,6 +1522,7 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
       names: [p.referenceNo ?? "", p.orderRef ?? ""],
       phone: null,
       contactId: null,
+      detail: { contact: displayName(p.name, p.phone), date: iso(p.createdAt), amount: `${p.currency} ${p.amount ?? ""}`.trim(), status: p.status, reference: p.referenceNo ?? null, order: p.orderRef ?? null },
     })),
   ];
 }
