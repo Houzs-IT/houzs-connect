@@ -28,7 +28,7 @@ const url = process.env.DATABASE_URL ?? "";
 if (!/@(localhost|127\.0\.0\.1)(:\d+)?\//.test(url)) {
   throw new Error("smoke-mcp-db only runs against a local throwaway Postgres (DATABASE_URL on localhost / 127.0.0.1).");
 }
-// An in-memory stand-in for the R2 FILES bucket (export_excel stores its files there).
+// An in-memory stand-in for the R2 FILES bucket (chat media copies get_file reads).
 const bucketStore = new Map();
 const FILES = {
   async put(key, value, opts) {
@@ -296,18 +296,16 @@ assert(x.body.result.messages[0].content.text.includes("daily_brief"), "daily-br
 
 t = await call(tok.access_token, "export_excel", { list: "conversations" });
 let ex = J(t);
-assert(!t.isError && ex.rows === 1 && ex.truncated === false && ex.linkValidMinutes === 15 && ex.download.startsWith(`${ORIGIN}/api/mcp/export/`), `export conversations, own visibility only (${t.content[0].text.slice(0, 200)})`);
+assert(!t.isError && ex.rows === 1 && ex.truncated === false && ex.parts === 1 && ex.fileName === ex.partName && /^connect-conversations-\d{4}-\d{2}-\d{2}\.xlsx$/.test(ex.fileName), `export conversations, own visibility only (${t.content[0].text.slice(0, 200)})`);
 assert(ex.columns.includes("Customer") && !ex.columns.some((c) => /message text/i.test(c)), "export columns");
-const exRoute = await import("../src/app/api/mcp/export/[token]/route.ts");
-const exToken = ex.download.split("/").pop();
-let dl = await exRoute.GET(new Request(ex.download), { params: Promise.resolve({ token: exToken }) });
-let dlBytes = Buffer.from(await dl.arrayBuffer());
-assert(dl.status === 200 && dl.headers.get("content-type").includes("spreadsheetml") && dlBytes.subarray(0, 2).toString() === "PK", "the download link serves the .xlsx");
-dl = await exRoute.GET(new Request(ORIGIN + "/api/mcp/export/x"), { params: Promise.resolve({ token: "A".repeat(32) }) });
-assert(dl.status === 400, "an unknown link is refused");
-for (const e of bucketStore.values()) e.customMetadata.expiresAt = new Date(Date.now() - 1000).toISOString();
-dl = await exRoute.GET(new Request(ex.download), { params: Promise.resolve({ token: exToken }) });
-assert(dl.status === 400 && (await dl.text()).includes("expired"), "an expired link is refused");
+const xl = t.content[1];
+assert(xl?.type === "resource" && xl.resource.mimeType.includes("spreadsheetml") && Buffer.from(xl.resource.blob, "base64").subarray(0, 2).toString() === "PK", "the .xlsx itself comes back in the reply as a resource blob");
+assert(xl.resource.uri === `connect-file://export/conversations/${ex.fileName}` && !JSON.stringify(t).includes("http") && !("download" in ex), "no download link anywhere; the uri is a safe name");
+assert(![...bucketStore.keys()].some((k) => k.startsWith("mcp-exports/")), "nothing is stored in R2 for an export");
+t = await call(tok.access_token, "export_excel", { list: "conversations", part: 2 });
+assert(t.isError && t.content.length === 1 && t.content[0].text.includes("part 2 does not exist"), "a part the export does not have is refused");
+t = await call(tok.access_token, "export_excel", { list: "conversations", part: 0 });
+assert(t.isError && t.content[0].text.startsWith("part must be"), "part 0 is refused");
 t = await call(tok.access_token, "export_excel", { list: "payments", filters: { status: "PENDING", bogus: "x" }, fields: ["customer", "amount"] });
 ex = J(t);
 assert(!t.isError && ex.rows === 1 && ex.columns.join() === "Customer,Amount (RM)", `export payments with filters + fields (${t.content[0].text.slice(0, 200)})`);
@@ -488,7 +486,7 @@ assert(calls[0].n >= 20 && calls[0].refused >= 6, `every call logged (${calls[0]
   await sql.unsafe(`insert into connect.message (id, conversation_id, direction, type, body, interactive_payload, created_at) values
     ('${id("f1")}', '${id("v1")}', 'IN', 'IMAGE', '[image] sofa', '${pl("1.jpg", "image/jpeg", JPG.byteLength, null)}', '2020-01-01T01:00:00Z'),
     ('${id("f2")}', '${id("v1")}', 'IN', 'DOCUMENT', null, '${pl("2.pdf", "application/pdf", PDF.byteLength, "quotation.pdf")}', '2020-01-01T02:00:00Z'),
-    ('${id("f3")}', '${id("v1")}', 'OUT', 'VIDEO', null, '${pl("3.mp4", "video/mp4", 20 * 1024 * 1024, "walkthrough.mp4")}', '2020-01-01T03:00:00Z'),
+    ('${id("f3")}', '${id("v1")}', 'OUT', 'VIDEO', null, '${pl("3.mp4", "video/mp4", 120 * 1024 * 1024, "walkthrough.mp4")}', '2020-01-01T03:00:00Z'),
     ('${id("f4")}', '${id("v2")}', 'IN', 'IMAGE', null, '${pl("4.jpg", "image/jpeg", JPG.byteLength, "private.jpg")}', '2020-01-01T04:00:00Z')`);
 
   t = await call(tok.access_token, "get_document", { number: "wong ah kow" });
@@ -512,17 +510,17 @@ assert(calls[0].n >= 20 && calls[0].refused >= 6, `every call logged (${calls[0]
 
   t = await call(tok.access_token, "get_file", { id: `conversation:${id("v1")}:msg/${id("f1")}` });
   assert(!t.isError && t.content[1]?.type === "image" && t.content[1].mimeType === "image/jpeg" && t.content[1].data === Buffer.from(JPG).toString("base64"), `a photo as image content (${t.content[0].text.slice(0, 200)})`);
-  assert(JSON.parse(t.content[0].text).downloadUrl === `${ORIGIN}/inbox/${id("v1")}/media/${id("f1")}`, "with the inbox media route's link");
+  assert(!JSON.stringify(t).includes("http") && !JSON.stringify(t).includes("/media/") && /^[A-Za-z0-9._-]+\.jpg$/.test(JSON.parse(t.content[0].text).fileName), `no link anywhere in the reply (${t.content[0].text.slice(0, 200)})`);
   t = await call(tok.access_token, "get_file", { id: `conversation:${id("v1")}:msg/${id("f2")}` });
   assert(!t.isError && t.content[1]?.type === "resource" && t.content[1].resource.mimeType === "application/pdf" && t.content[1].resource.blob.startsWith("JVBERi0"), "a PDF as an embedded resource");
   t = await call(tok.access_token, "get_file", { id: `conversation:${id("v1")}:msg/${id("f3")}` });
-  assert(!t.isError && t.content.length === 1 && JSON.parse(t.content[0].text).embedded === false, "over 15 MB: the link only");
+  assert(t.isError && t.content.length === 1 && t.content[0].text.includes("walkthrough.mp4 is 120.0 MB") && !t.content[0].text.includes("http"), `over 100 MB: refused with its name and size, no link (${t.content[0].text})`);
   t = await call(tok.access_token, "get_file", { id: `conversation:${id("v2")}:msg/${id("f4")}` });
   assert(t.isError && t.content.length === 1 && t.content[0].text.includes("not one this person can see"), "another department's file is refused");
   t = await call(tok.access_token, "get_file", { id: `conversation:${id("v1")}:msg/${id("f4")}` });
   assert(t.isError && t.content.length === 1 && t.content[0].text.includes("not on this record"), "a forged fileId (v2's message under v1) is refused");
   const lg = await sql.unsafe(`select status, ok, target from connect.mcp_calls where member_id = '${id("a")}' and tool = 'get_file' order by created_at`);
-  assert(lg.length === 5 && lg.filter((l) => !l.ok).length === 2 && lg.every((l) => l.target.startsWith("file:")), `get_file calls logged (${JSON.stringify(lg)})`);
+  assert(lg.length === 5 && lg.filter((l) => !l.ok).length === 3 && lg.every((l) => l.target.startsWith("file:")), `get_file calls logged (${JSON.stringify(lg)})`);
   await sql.unsafe(`delete from connect.message where id in ('${id("f1")}', '${id("f2")}', '${id("f3")}', '${id("f4")}')`);
 }
 

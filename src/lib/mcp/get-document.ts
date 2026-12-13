@@ -12,11 +12,15 @@
 //                          conversation id. The record is read as the person (a refusal passes through:
 //                          no data, no files). Reply: text JSON {type, number, page, data, pdf: null,
 //                          files [{fileId, name, mimeType, sizeKB}], notes}. No file bytes.
-//   get_file {id}          fileId = "<kind>:<recordId>:<fileKey>". Re-reads that record as the person,
+//   get_file {id, part?}   fileId = "<kind>:<recordId>:<fileKey>". Re-reads that record as the person,
 //                          rebuilds its file list, serves the file only when it is on that list, through
-//                          the loader the inbox / receipt page routes use (lib/chat-files.ts). Image ->
-//                          image item; anything else -> embedded resource with its real type; always the
-//                          page link; over 15 MB the link only.
+//                          the loader the inbox / receipt page routes use (lib/chat-files.ts). The file
+//                          itself, never a link (file-parts.ts): image -> image item; anything else ->
+//                          embedded resource with its real type; over 10 MB in parts; over 100 MB refused.
+
+import { FILE_MAX_BYTES, filePart, partArg, BAD_PART, safeName, tooBig, type ImageItem, type ResourceItem } from "./file-parts";
+import { mediaFileName } from "@/lib/whatsapp/media-limits";
+export type { ImageItem, ResourceItem };
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
@@ -28,20 +32,15 @@ const enc = encodeURIComponent;
 export const MAX_TEXT_CHARS = 100_000;
 /** A string in `data` longer than this is cut. */
 export const MAX_STRING_CHARS = 2000;
-/** get_file embeds a file up to this size; a bigger one is its link only. */
-export const FILE_EMBED_MAX_BYTES = 15 * 1024 * 1024;
 /** A contact's files come from at most this many of its conversations (contactDetail's recent ones). */
 export const CONTACT_CONVERSATIONS = 4;
-
-export type ResourceItem = { type: "resource"; resource: { uri: string; mimeType: string; blob: string } };
-export type ImageItem = { type: "image"; data: string; mimeType: string };
 
 export type DocRead = { ok: true; status: number; value: unknown } | { ok: false; status: number; message: string; note: string };
 export type DocKind = "conversation" | "contact" | "payment";
 export type DocCandidate = { kind: DocKind; id: string; label: string; names: string[]; phone: string | null; contactId: string | null };
 
-/** One file a record's page shows: the record that owns it, its key there, and the page route that opens it. */
-export type FileRef = { owner: { kind: DocKind; id: string }; key: string; name: string; mimeType: string | null; size: number | null; link: string };
+/** One file a record's page shows: the record that owns it, its key there, and its safe name. */
+export type FileRef = { owner: { kind: DocKind; id: string }; key: string; name: string; mimeType: string | null; size: number | null };
 /** A fetched file: `body` null when it is over `max` and its size was known before reading. */
 export type FetchedFile = { ok: true; mimeType: string; size: number | null; body: Uint8Array | null } | { ok: false; status: number; error: string };
 
@@ -128,28 +127,26 @@ export function parseFileId(raw: unknown): { kind: DocKind; id: string; key: str
   return { kind: m[1] as DocKind, id: m[2], key: m[3] };
 }
 
-/** A conversation's /files reply -> refs opened by the inbox media route. */
-export function conversationRefs(origin: string, conversationId: string, body: unknown): FileRef[] {
+/** A conversation's /files reply -> refs (get_file loads them as the inbox media route does). */
+export function conversationRefs(conversationId: string, body: unknown): FileRef[] {
   return arr(obj(body).files)
     .filter((f) => /^msg\/[A-Za-z0-9_-]{1,64}$/.test(str(f.key)))
     .map((f) => ({
       owner: { kind: "conversation" as const, id: conversationId },
       key: str(f.key),
-      name: str(f.name) || "file",
+      name: safeName(f.name),
       mimeType: str(f.mimeType) || null,
       size: typeof f.sizeBytes === "number" ? f.sizeBytes : null,
-      link: `${origin}/inbox/${enc(conversationId)}/media/${enc(str(f.key).slice(4))}`,
     }));
 }
 
-/** A payment's slip, opened by the payment receipt route. */
-export const receiptRef = (origin: string, paymentId: string, number: string): FileRef => ({
+/** A payment's slip (get_file loads it as the payment receipt route does). */
+export const receiptRef = (paymentId: string, number: string): FileRef => ({
   owner: { kind: "payment", id: paymentId },
   key: "receipt",
-  name: `Payment slip${number ? ` ${number}` : ""}`,
+  name: safeName(`Payment slip${number ? ` ${number}` : ""}`),
   mimeType: null,
   size: null,
-  link: `${origin}/payments/${enc(paymentId)}/receipt`,
 });
 
 /* ---------- reading one record as the person ---------- */
@@ -183,7 +180,7 @@ export async function openRecord(deps: GetDocumentDeps, kind: DocKind, id: strin
       number: str(obj(v.customer).name) || id,
       page: `${o}/inbox/open/${enc(id)}`,
       data: r?.value ?? null,
-      refs: conversationRefs(o, id, files.value),
+      refs: conversationRefs(id, files.value),
       notes: [...notes, NO_PDF],
     };
   }
@@ -197,7 +194,7 @@ export async function openRecord(deps: GetDocumentDeps, kind: DocKind, id: strin
       number: number || id,
       page: `${o}/payments?p=${enc(id)}`,
       data: r.value,
-      refs: v.slipImage === true ? [receiptRef(o, id, number)] : [],
+      refs: v.slipImage === true ? [receiptRef(id, number)] : [],
       notes: v.slipImage === true ? [NO_PDF] : ["No slip image is kept for this payment.", NO_PDF],
     };
   }
@@ -214,7 +211,7 @@ export async function openRecord(deps: GetDocumentDeps, kind: DocKind, id: strin
     const reads = await Promise.all(convoIds.map((c) => deps.read(`/conversations/${enc(c)}/files`)));
     let hidden = 0;
     reads.forEach((f, i) => {
-      if (f.ok) refs = refs.concat(conversationRefs(o, convoIds[i], f.value));
+      if (f.ok) refs = refs.concat(conversationRefs(convoIds[i], f.value));
       else hidden++;
     });
     if (hidden) notes.push(`${hidden} of this customer's conversations are not ones you can see in Service; their files are not listed.`);
@@ -224,12 +221,6 @@ export async function openRecord(deps: GetDocumentDeps, kind: DocKind, id: strin
 }
 
 /* ---------- the replies ---------- */
-
-function base64(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
 
 const sizeKB = (n: number | null) => (n === null ? null : Math.max(1, Math.round(n / 1024)));
 
@@ -281,7 +272,7 @@ export async function runGetDocument(deps: GetDocumentDeps, rawNumber: unknown, 
   }
   const files = opened.refs.map((f) => ({ fileId: fileIdOf(f), name: f.name, mimeType: f.mimeType, sizeKB: sizeKB(f.size) }));
   const notes = [...opened.notes];
-  if (withFiles && files.length) notes.unshift("Files are listed, not attached: call get_file {id: fileId} for the one the person wants.");
+  if (withFiles && files.length) notes.unshift("Files are listed, not attached: call get_file {id: fileId} for the one the person wants; it returns the file itself (over 10 MB in parts, part=1..N).");
   const text = fitText((rows) => ({
     type: opened.type,
     number: opened.number,
@@ -294,43 +285,39 @@ export async function runGetDocument(deps: GetDocumentDeps, rawNumber: unknown, 
   return { text, isError: false, status: 200, note: `files ${files.length}`, target: `${target} -> ${kind}:${recordId}`.slice(0, 200), attached: [] };
 }
 
-const EMBEDDABLE_IMAGE = /^image\/(?:jpeg|png|webp|gif)$/;
-
-/** get_file: ONE file by the fileId get_document listed; the owning record is re-read as the person first. */
-export async function runGetFile(deps: GetDocumentDeps, rawId: unknown): Promise<GetDocumentReply> {
+/** get_file: ONE file by the fileId get_document listed, as the file itself; the owning record is re-read as the person first. */
+export async function runGetFile(deps: GetDocumentDeps, rawId: unknown, rawPart?: unknown): Promise<GetDocumentReply> {
   const fileId = str(rawId).slice(0, 300);
   const target = `file:${fileId}`.slice(0, 200);
   const fail = (text: string, status: number, note: string): GetDocumentReply => ({ text, isError: true, status, note, target, attached: [] });
   const parsed = parseFileId(fileId);
   if (!parsed) return fail("Use a fileId exactly as get_document listed it.", 400, "bad id");
+  const part = partArg(rawPart);
+  if (part === null) return fail(BAD_PART, 400, "bad part");
   const opened = await openRecord(deps, parsed.kind, parsed.id, true);
   if ("refused" in opened) return fail(opened.refused.message, opened.refused.status, opened.refused.note);
   const ref = opened.refs.find((f) => f.key === parsed.key);
   if (!ref) return fail("That file is not on this record (or no longer is). Call get_document again for the current list.", 404, "not listed");
-  const got = await deps.fetchFile(ref, FILE_EMBED_MAX_BYTES);
+  const got = await deps.fetchFile(ref, FILE_MAX_BYTES);
   if (!got.ok) {
     const why = got.status === 404 ? "The file is no longer available (WhatsApp keeps files for about 30 days and no copy was kept)." : `The file could not be read just now (${got.error}).`;
     return fail(`${why} Open the chat in Houzs Connect: ${opened.page}`, got.status, `file ${got.status}`);
   }
   const mime = (got.mimeType.split(";")[0] || "").trim().toLowerCase() || ref.mimeType || "application/octet-stream";
-  const size = got.body ? got.body.byteLength : got.size;
-  const fits = got.body !== null && got.body.byteLength <= FILE_EMBED_MAX_BYTES;
-  const attached: Array<ImageItem | ResourceItem> =
-    !fits || !got.body
-      ? []
-      : EMBEDDABLE_IMAGE.test(mime)
-        ? [{ type: "image", data: base64(got.body), mimeType: mime }]
-        : [{ type: "resource", resource: { uri: ref.link, mimeType: mime, blob: base64(got.body) } }];
-  const out = {
-    fileId,
-    name: ref.name,
+  const name = safeName(mediaFileName(ref.name, "file", mime));
+  if (!got.body) {
+    return fail(tooBig(name, got.size ?? FILE_MAX_BYTES + 1).message, 413, `too big ${got.size ?? "?"}B`);
+  }
+  const fp = await filePart({
+    bytes: got.body,
+    fileName: name,
     mimeType: mime,
-    sizeKB: sizeKB(size),
-    downloadUrl: ref.link,
-    linkNote: "The link opens the file for a person signed in to Houzs Connect.",
-    embedded: fits,
-    ...(fits ? {} : { why: `Over ${FILE_EMBED_MAX_BYTES / 1024 / 1024} MB: use the download link.` }),
-    record: opened.page,
-  };
-  return { text: JSON.stringify(out), isError: false, status: 200, note: `${mime} ${size ?? "?"}B${fits ? "" : " link-only"}`, target, attached };
+    uriKind: parsed.kind,
+    uriId: parsed.id,
+    part,
+    callFor: (n) => `get_file ${JSON.stringify({ id: fileId, part: n })}`,
+  });
+  if (!fp.ok) return fail(fp.message, fp.status, fp.status === 413 ? "too big" : "bad part");
+  const out = { fileId, ...fp.meta, sizeKB: sizeKB(fp.meta.size) };
+  return { text: JSON.stringify(out), isError: false, status: 200, note: fp.note, target, attached: [fp.item] };
 }

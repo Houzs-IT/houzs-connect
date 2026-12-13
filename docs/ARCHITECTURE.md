@@ -69,17 +69,17 @@ Connector").
 
 | File | What |
 | --- | --- |
-| `src/app/api/mcp/**`, `src/app/.well-known/oauth-*` | routes: JSON-RPC, OAuth, export download, discovery |
+| `src/app/api/mcp/**`, `src/app/.well-known/oauth-*` | routes: JSON-RPC, OAuth, unsubscribe, discovery |
 | `src/lib/mcp/server.ts` | tools list (`toolAllowed` = round 4c role-aware list), `callTool`, the supervisor gate, composite tools, structured output, the 60 s answer cache |
 | `src/lib/mcp/reads.ts` | the catalogue of read endpoints — the ONLY place connector read SQL lives, each reusing the page's own predicate |
 | `src/lib/mcp/quick.ts`, `round3.ts`, `round4.ts`, `round4c.ts` | pure logic per round (round 4: `period`, waiting_now, agent_workload, chat_review, customer_chat_summary, data_gaps; 4c: prompts per role, links, outputSchema, cache) |
-| `src/lib/mcp/get-document.ts`, `src/lib/chat-files.ts` | get_document (a record by exact name / number / phone, with a LIST of its files) + get_file (one file, the record re-read as the person first; the loader the inbox media and receipt routes share) |
+| `src/lib/mcp/get-document.ts`, `src/lib/mcp/file-parts.ts`, `src/lib/chat-files.ts` | get_document (a record by exact name / number / phone, with a LIST of its files) + get_file (one file, the record re-read as the person first; the loader the inbox media and receipt routes share). Every connector file (get_file, export_excel, show_me) comes back in the reply itself, never a link: 10 MB parts (PDF by pages), over 100 MB refused, safe `[A-Za-z0-9._-]` names |
 | `src/lib/mcp/actions.ts`, `write-actions.ts`, `write-exec.ts` | round 4b: switches + single-use proposals (tables `mcp_settings`, `mcp_pending_actions`, migration 0028), propose → confirm with the write fence, and the real I/O |
 | `src/lib/inbox-writes.ts` | the inbox's write cores (reply, internal note, assign, status, Remarks) shared by the server actions and the connector's confirmed actions — one write path |
 | `src/lib/mcp/core.ts`, `store.ts`, `oauth.ts`, `admin.ts` | pure helpers, tables, OAuth, admin page (incl. the AI actions switches) + leak check |
 | `src/lib/mcp/proactive.ts`, `proactive-store.ts`, `proactive-run.ts`, `src/lib/mail.ts` | round 4d: morning brief + urgent alerts — pure logic + the ONE threshold config (`PROACTIVE_CONFIG`), tables (`mcp_brief_subscriptions`, `mcp_proactive_keys`, `mcp_proactive_sends`, migration 0029), the tick (run from `/api/cron`, each person read AS themselves with a short-lived token), Resend sender (off without `RESEND_API_KEY`); unsubscribe page `src/app/api/mcp/unsubscribe` |
 | `src/lib/mcp/howto.ts`, `howto-types.ts`, `howto-guides*.ts`, `howto-flows.ts`, `howto-ref.ts` | round 5: process help — `how_to`, `module_overview`, `glossary`, `explain_error`, `onboarding`; page gates mirroring Connect's RBAC (`PAGE_GATES`), the guides / flows / glossary / errors data, the gap log note `no-guide` |
-| `src/lib/mcp/howto-screen.ts`, `howto-shots.ts`, `howto-shots-data.ts`, `src/app/api/mcp/shot`, `scripts/capture-help-shots.mjs`, `scripts/help-shots-demo.ts`, `public/help-shots/` | round 5b: `explain_screen`, `where_is`, `show_me` (WebP + box + signed 15-minute annotated page); screenshots captured from a throwaway local DB with demo data only |
+| `src/lib/mcp/howto-screen.ts`, `howto-shots.ts`, `howto-shots-data.ts`, `scripts/capture-help-shots.mjs`, `scripts/help-shots-demo.ts`, `public/help-shots/` | round 5b: `explain_screen`, `where_is`, `show_me` (the WebP itself + box); screenshots captured from a throwaway local DB with demo data only |
 | `src/components/shell/HighlightFromUrl.tsx`, `src/lib/highlight-match.ts` | round 5: `?highlight=<label>` outlines the button a how-to link points at (English or the same label in Chinese) |
 | `scripts/smoke-mcp.mjs`, `scripts/smoke-mcp-actions.mjs`, `scripts/smoke-mcp-proactive.mjs`, `scripts/smoke-mcp-howto.mjs`, `scripts/smoke-mcp-db.mjs` | pure, pure (4b / 4c with fakes), pure (4d), pure (round 5 honesty: pages, labels, gates, errors) and real-Postgres tests (CI) |
 
