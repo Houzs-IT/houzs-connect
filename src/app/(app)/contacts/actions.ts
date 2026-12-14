@@ -19,6 +19,7 @@ import {
 } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { mayDeleteContacts } from "@/lib/contact-access";
+import { myModules } from "@/lib/full-access";
 import { logActivity } from "@/lib/activity";
 import { saveContactRemarksCore } from "@/lib/inbox-writes";
 import { saveMemberContactCols } from "@/lib/member-prefs";
@@ -37,6 +38,13 @@ async function ctx() {
   const me = await getCurrentMember();
   if (!me) return null;
   return { db: getDb(), companyId: me.companyId, actorId: me.id };
+}
+
+/** For the Contacts page's own actions: also the Contacts module, the page's gate
+ *  (contacts/layout.tsx). The inbox's profile / remarks / star stay on ctx(). */
+async function pageCtx() {
+  if (!(await myModules()).includes("contacts")) return null;
+  return ctx();
 }
 
 /**
@@ -63,7 +71,7 @@ export async function setContactCols(cols: string[]): Promise<void> {
  * fix; both callers are what makes a deploy that lands first survive.
  */
 export async function ensureContactColumns(): Promise<void> {
-  const c = await ctx();
+  const c = await pageCtx();
   if (!c) return;
   await ensureColumns(c.db);
 }
@@ -94,7 +102,7 @@ export async function addContact(
   _prev: AddContactState,
   formData: FormData
 ): Promise<AddContactState> {
-  const c = await ctx();
+  const c = await pageCtx();
   if (!c) return { error: "Your session has expired. Sign in again." };
   const rawPhone = String(formData.get("phone") ?? "").trim();
   const name = String(formData.get("name") ?? "").trim();
@@ -126,7 +134,7 @@ export async function addContact(
 
 /** Block / unblock — Seampify's "Mark as Block". */
 export async function setContactBlocked(formData: FormData): Promise<void> {
-  const c = await ctx();
+  const c = await pageCtx();
   if (!c) return;
   const id = String(formData.get("contactId") ?? "");
   const blocked = String(formData.get("blocked") ?? "") === "1";
@@ -252,7 +260,7 @@ export async function setContactRemarks(formData: FormData) {
  * a customer's history across two records with no way back.
  */
 export async function mergeContacts(formData: FormData) {
-  const c = await ctx();
+  const c = await pageCtx();
   if (!c) return { ok: false, error: "Not signed in." };
   const keepId = String(formData.get("keepId") ?? "");
   const mergeId = String(formData.get("mergeId") ?? "");
@@ -388,7 +396,7 @@ export async function setContactStarred(formData: FormData) {
  * oracle, and the guard costs one memoised session read.
  */
 export async function previewImportPhones(raws: string[]): Promise<PhonePreview[]> {
-  const c = await ctx();
+  const c = await pageCtx();
   if (!c) return [];
   const list = Array.isArray(raws) ? raws.slice(0, 20) : [];
   const out: PhonePreview[] = [];
@@ -459,7 +467,7 @@ interface PreparedRow {
 export async function importContactsChunk(
   input: ImportChunkInput
 ): Promise<ImportChunkResult> {
-  const c = await ctx();
+  const c = await pageCtx();
   if (!c) {
     return { ok: false, error: "Your session has expired. Sign in again, then re-run the import." };
   }
@@ -602,7 +610,7 @@ export async function importContactsChunk(
 
 /** Bulk "Add tag" from the Contacts selection bar. Only this company's rows/tag. */
 export async function bulkTagContacts(ids: string[], tagId: string): Promise<{ ok: boolean }> {
-  const c = await ctx();
+  const c = await pageCtx();
   if (!c || !tagId || !Array.isArray(ids) || ids.length === 0 || ids.length > 500) return { ok: false };
   const t = await c.db.query.tag.findFirst({ where: and(eq(tag.id, tagId), eq(tag.companyId, c.companyId)) });
   if (!t) return { ok: false };
@@ -622,7 +630,7 @@ export async function bulkTagContacts(ids: string[], tagId: string): Promise<{ o
 
 /** Bulk Block / Unblock from the Contacts selection bar. */
 export async function bulkBlockContacts(ids: string[], blocked: boolean): Promise<{ ok: boolean }> {
-  const c = await ctx();
+  const c = await pageCtx();
   if (!c || !Array.isArray(ids) || ids.length === 0 || ids.length > 500) return { ok: false };
   await ensureContactColumns();
   await c.db
