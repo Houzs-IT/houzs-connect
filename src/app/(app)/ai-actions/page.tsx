@@ -4,8 +4,8 @@ import { PageChrome } from "@/components/PageChrome";
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
 import { listMyActions } from "@/lib/ai-drafts";
-import { catalogEntry } from "@/lib/mcp/write-catalog";
-import { AiActionsList, type AiActionView } from "./AiActionsList";
+import { AiActionsList } from "./AiActionsList";
+import { aiActionViews } from "./views";
 
 export const dynamic = "force-dynamic";
 
@@ -20,20 +20,7 @@ export default async function AiActionsPage() {
   const me = await getCurrentMember();
   if (!me) notFound();
   const items = await listMyActions(getDb(), me).catch(() => []);
-  const views: AiActionView[] = items.map((d) => ({
-    id: d.id,
-    action: catalogEntry(d.actionId)?.summary ?? d.actionId,
-    actionId: d.actionId,
-    target: d.target,
-    summary: d.preview,
-    before: d.before === null ? null : JSON.stringify(d.before, null, 2),
-    viaApp: d.viaApp,
-    createdAt: d.createdAt.toISOString(),
-    expiresAt: d.expiresAt.toISOString(),
-    status: d.status,
-    decidedBy: d.decidedByName,
-    note: d.note,
-  }));
+  const views = aiActionViews(items);
   return (
     <PageChrome section="settings" crumbs={["AI actions"]}>
       <div className="flex max-w-[1000px] flex-col gap-4 p-4 md:p-6">

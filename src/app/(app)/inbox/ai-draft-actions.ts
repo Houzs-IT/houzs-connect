@@ -47,6 +47,7 @@ async function decideHigh(id: string, decision: "approve" | "reject"): Promise<{
   const deps = catalogDeps(db, sessionIdentity(me, await myModules()));
   const r = await decideAction(db, me, id, decision, (d) => runQueued(deps, d));
   revalidatePath("/ai-actions");
+  revalidatePath("/settings/ai-connector");
   return r;
 }
 

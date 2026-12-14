@@ -22,6 +22,7 @@
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { ensureMcpTables } from "@/db/ensure-mcp";
+import { ensureAuditTrail } from "@/db/ensure-audit-trail";
 import { randomToken } from "./core";
 import { catalogEntry, WRITE_MODULES, type Tier, type WriteEntry, type WriteModule } from "./write-catalog";
 
@@ -56,6 +57,50 @@ export const MODULE_LABELS: Record<WriteModule, string> = {
   system: "System",
 };
 
+/** Each module switch's row title on the page, in the confirm dialogs and in the change history. */
+export const MODULE_NAMES: Record<WriteModule, string> = {
+  dashboard: "Dashboard",
+  inbox: "Service (inbox)",
+  internal: "Internal chat",
+  contacts: "Contacts",
+  automations: "Automations",
+  campaigns: "Campaigns",
+  broadcast: "Broadcast",
+  drip: "Drip campaigns",
+  payments: "Payments",
+  logs: "System Logs",
+  settings: "Settings",
+  account: "Each person's own settings",
+  it_support: "IT Support requests",
+  system: "System",
+};
+
+/** The row's one-line "what it changes". */
+export const MODULE_CHANGES: Record<WriteModule, string> = {
+  dashboard: "Dashboard settings.",
+  inbox: "Customer chats: replies and templates, assignment, status, tags, members, notes.",
+  internal: "Staff channels and direct messages: posts, channels, members, join requests.",
+  contacts: "Contacts and their tags: add, edit, remarks, block, merge, import, delete.",
+  automations: "Automation flows: create, edit, publish, switch on or off, restore, delete.",
+  campaigns: "Campaigns: create, approve, test, send, cancel, delete.",
+  broadcast: "A template sent now to a hand-picked list of contacts.",
+  drip: "Drip campaigns: create, edit steps, make live or pause, enrol a customer, delete.",
+  payments: "Payments: record, correct, confirm onto the ERP Sales Order, reject, reopen.",
+  logs: "Send a failed outgoing message again.",
+  settings: "Forms, templates, quick replies, fields, tags, auto replies, numbers, people, roles and access.",
+  account: "Each person's own photo and notification choices.",
+  it_support: "The person's own IT Support requests: report, reply, confirm fixed.",
+  system: "System settings.",
+};
+
+/** The name of a switch on the page, in the dialogs and in the change history. */
+export function switchName(key: string): string {
+  if (key === MAIN_SWITCH) return "Allow AI actions";
+  if (key === HIGH_SWITCH) return "High-risk actions";
+  const m = key.replace(/^mcp\.write\./, "") as WriteModule;
+  return MODULE_NAMES[m] ?? key;
+}
+
 export type Switches = { main: boolean; high: boolean; modules: Partial<Record<WriteModule, boolean>> };
 
 export async function readSwitches(db: DB): Promise<Switches> {
@@ -70,14 +115,90 @@ export async function readSwitches(db: DB): Promise<Switches> {
 /** Every switch key the admin page may set. */
 export const SWITCH_KEYS: string[] = [MAIN_SWITCH, HIGH_SWITCH, ...WRITE_MODULES.map(moduleSwitchKey)];
 
-/** Admin only — the caller (Settings → AI Connector actions.ts) checks the role. */
-export async function setSwitch(db: DB, key: string, enabled: boolean, byMemberId: string): Promise<boolean> {
-  if (!SWITCH_KEYS.includes(key)) return false;
+/** Who changed a switch, as the change history shows them. */
+export type SwitchActor = { memberId: string; name?: string | null; email?: string | null; companyId?: string | null };
+export type SwitchRequest = {
+  keys: readonly string[];
+  enabled: boolean;
+  /** The exact keys the confirm dialog listed (Turn all on / off); null for a single switch. */
+  expected: readonly string[] | null;
+  actor: SwitchActor;
+  /** Shown under the switch name in the change history ("Turn all on"). */
+  note: string | null;
+};
+export type SwitchResult = { matches: boolean; wouldChange: string[]; changes: { key: string; before: boolean; after: boolean }[] };
+
+/** The change history's rows in connect.audit_trail. */
+export const SWITCH_AUDIT_TABLE = "ai_action_switch";
+
+/**
+ * Set one or many switches in ONE statement (owner 2026-12-14, the AI Connector
+ * page spec): the switches and their audit rows commit together or not at all.
+ * The rows are locked first; only the switches that differ are written, each
+ * with one connect.audit_trail row (who, before, after); a switch already in
+ * place writes nothing. With `expected`, the switches that would change must be
+ * exactly the ones the admin was shown, or nothing is written (matches: false,
+ * the route answers 409). Admin only: the callers check the person
+ * (lib/mcp/switch-guard.ts).
+ */
+export async function setSwitches(db: DB, r: SwitchRequest): Promise<SwitchResult> {
+  const unknown = r.keys.find((k) => !SWITCH_KEYS.includes(k));
+  if (unknown !== undefined) throw new Error(`Unknown AI action switch: ${unknown}`);
+  if (!r.keys.length) return { matches: true, wouldChange: [], changes: [] };
   await ensureMcpTables(db);
-  await db.execute(sql`
-    insert into connect.mcp_settings (key, enabled, updated_by_member_id, updated_at) values (${key}, ${enabled}, ${byMemberId}, now())
-    on conflict (key) do update set enabled = excluded.enabled, updated_by_member_id = excluded.updated_by_member_id, updated_at = now()
+  await ensureAuditTrail(db);
+  const keys = JSON.stringify([...new Set(r.keys)]);
+  // A missing row reads as off, so seeding it off changes nothing; it gives the next statement a row to
+  // lock, so two admins at once cannot both read "off" and both write an off-to-on audit row.
+  await db.execute(sql`insert into connect.mcp_settings (key, enabled) select jsonb_array_elements_text(${keys}::jsonb), false on conflict (key) do nothing`);
+  const a = r.actor;
+  const out = await rows(db, sql`
+    with wanted as (select distinct jsonb_array_elements_text(${keys}::jsonb) as key),
+    locked as (select key, enabled from connect.mcp_settings where key in (select key from wanted) for update),
+    prior as (select w.key, coalesce(l.enabled, false) as enabled from wanted w left join locked l on l.key = w.key),
+    diff as (select key, enabled from prior where enabled <> ${r.enabled}::boolean),
+    expected as (select jsonb_array_elements_text(${JSON.stringify(r.expected ?? [])}::jsonb) as key),
+    gate as (
+      select (not ${r.expected !== null}::boolean)
+        or (not exists (select key from diff except select key from expected) and not exists (select key from expected except select key from diff)) as ok
+    ),
+    changed as (
+      insert into connect.mcp_settings (key, enabled, updated_by_member_id, updated_at)
+      select key, ${r.enabled}::boolean, ${a.memberId}, now() from diff where (select ok from gate)
+      on conflict (key) do update set enabled = excluded.enabled, updated_by_member_id = excluded.updated_by_member_id, updated_at = now()
+      returning key
+    ),
+    audited as (
+      insert into connect.audit_trail (company_id, actor_kind, actor_member_id, actor_name, actor_email, via, table_name, record_id, action, changed, before, after, detail)
+      select ${a.companyId ?? null}, 'member', ${a.memberId},
+        coalesce(${a.name ?? null}::text, (select m.name from connect.member m where m.id = ${a.memberId})),
+        coalesce(${a.email ?? null}::text, (select m.email from connect.member m where m.id = ${a.memberId})),
+        'web', ${SWITCH_AUDIT_TABLE}, diff.key, ${r.enabled ? "switch_on" : "switch_off"}, array['enabled'],
+        jsonb_build_object('enabled', diff.enabled), jsonb_build_object('enabled', ${r.enabled}::boolean),
+        case when ${r.note}::text is null then null else jsonb_build_object('note', ${r.note}::text) end
+      from diff join changed on changed.key = diff.key
+      returning record_id
+    )
+    select (select ok from gate) as ok,
+      (select coalesce(json_agg(key order by key), '[]') from diff)::text as would_change,
+      (select coalesce(json_agg(json_build_object('key', d.key, 'before', d.enabled) order by d.key), '[]') from diff d join audited au on au.record_id = d.key)::text as changed
   `);
+  const x = out[0] ?? {};
+  const list = <T,>(v: unknown): T[] => {
+    const p: unknown = JSON.parse(String(v ?? "[]"));
+    return Array.isArray(p) ? (p as T[]) : [];
+  };
+  return {
+    matches: x.ok === true,
+    wouldChange: list<string>(x.would_change).map(String),
+    changes: list<{ key: string; before: boolean }>(x.changed).map((c) => ({ key: String(c.key), before: c.before === true, after: r.enabled })),
+  };
+}
+
+/** One switch (the page's single toggle): the same statement, so the same audit row in the same transaction. */
+export async function setSwitch(db: DB, key: string, enabled: boolean, by: string | SwitchActor): Promise<boolean> {
+  if (!SWITCH_KEYS.includes(key)) return false;
+  await setSwitches(db, { keys: [key], enabled, expected: null, actor: typeof by === "string" ? { memberId: by } : by, note: null });
   return true;
 }
 

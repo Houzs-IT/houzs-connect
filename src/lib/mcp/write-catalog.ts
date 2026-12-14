@@ -359,6 +359,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
 
   // ── Route handlers (src/app/api) ──
   route("POST", "/api/admin/sync-org", "api_admin_sync_org", "system", "excluded", "none", "Mirror the ERP org chart (ops).", "x-sync-token shared secret.", {}, { reason: "Internal ops endpoint behind a shared secret header, not a person's session." }),
+  route("POST", "/api/ai-connector/admin/actions/all", "set_all_mcp_action_switches", "system", "excluded", "none", "Turn every AI action switch on or off at once.", "Connector admin (Super Admin), from Houzs Connect's own page.", {}, { reason: CONNECTOR }),
   route("POST", "/api/cron", "api_cron", "system", "excluded", "none", "The scheduler tick.", "Cron secret.", {}, { reason: "Cron endpoint." }),
   route("POST", "/api/demo/reply", "api_demo_reply", "system", "excluded", "none", "DEMO: fake a customer's reply.", "Signed in; refused in LIVE.", {}, { reason: "Demo / test endpoint (refused in LIVE)." }),
   route("POST", "/api/it-support/tickets", "it_support_create_ticket", "it_support", "normal", "create", "Report a problem to IT (title, description, kind, urgency); files are not sent this way.", "Signed in (the IT Hub link checks the person).", { title: "str!", description: "text", type: "str", priority: "str", occurred_at: "str", page_url: "str", module: "str" }),

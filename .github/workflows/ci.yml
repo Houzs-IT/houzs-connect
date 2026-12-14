@@ -99,6 +99,14 @@ jobs:
       - name: AI Connector smoke test (real Postgres)
         run: node scripts/smoke-mcp-db.mjs
 
+      # AI Connector page (owner 2026-12-14): Turn all on / off and the single
+      # switch write every switch and its audit row in ONE statement (forced
+      # failures change nothing), expected / 409, idempotence, parallel Turn all,
+      # permission / connector-token / cross-origin refusal, the change history
+      # read, and the page's four sections in order.
+      - name: AI Connector switches smoke test (real Postgres)
+        run: node scripts/smoke-mcp-switches.mjs
+
       # Audit 2026-11-28: two senders can never send the same campaign chunk
       # (lease), and a campaign left "sending" is resumed by the cron only while
       # recent — the real claim / release / cron query on the real Postgres.
