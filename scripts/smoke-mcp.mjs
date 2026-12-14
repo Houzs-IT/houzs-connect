@@ -89,6 +89,14 @@ for (const p of [
 for (const p of ["contacts", "/contacts/../settings", "//contacts", "/contacts/%2e%2e", "/contacts\\x", "/a b", 42, null, "/" + "a".repeat(250)]) {
   assert(!ok(p), `invalid: ${JSON.stringify(p)}`);
 }
+// Dot segments: new URL() drops "/./" (and a trailing "/.") and folds "/../", so the checked path could name another route.
+for (const p of ["/./internal", "/./settings/developers", "/contacts/./x1", "/contacts/.", "/conversations/x1/.", "/./", "/.", "/contacts/..", "/contacts;x=1", "/contacts/\tx1", "/contacts/x\u007f1"]) {
+  assert(!ok(p), `dot segment / bad char refused: ${JSON.stringify(p)}`);
+}
+for (const p of ["/./internal", "/contacts/.", "/x/./settings"]) assert(new URL(p, "http://x").pathname !== p && !core.isExactPath(p), `${p} is reshaped by URL and refused`);
+for (const p of ["/INTERNAL", "/Internal/abc", "/SeTtInGs", "/API/v1/contacts", "/It-Support/tickets"]) assert(!ok(p) && core.isBlockedPath(p), `mixed case blocked: ${p}`);
+assert(core.isExactPath("/contacts/x1") && ok("/contacts/x1"), "a plain path is exact");
+assert(core.matchPattern("/conversations/:id", "/conversations/.") === null && core.matchPattern("/conversations/:id", "/conversations/..") === null, "an id is never a dot segment");
 assert(JSON.stringify(core.matchPattern("/conversations/:id", "/conversations/abc_1-2")) === '{"id":"abc_1-2"}', "pattern captures an id");
 assert(core.matchPattern("/conversations/:id", "/conversations") === null, "wrong length does not match");
 assert(core.matchPattern("/conversations/:id", "/conversations/a.b") === null, "an id with a dot is refused");

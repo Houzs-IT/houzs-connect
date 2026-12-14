@@ -334,6 +334,13 @@ assert(cat.catalogEntry("mark_conversation_read")?.tier === "excluded", "mark_co
 // Review of #266 item 6: the proposal row is locked before the counter is bumped (a timing race is not
 // reliably reproducible in a test, so the statement's shape is pinned here; smoke-mcp-db runs it for real).
 assert(/with own as \(select email from connect\.mcp_pending_actions where \$\{live\} for update\)/.test(readFileSync(resolve(root, "src/lib/mcp/actions.ts"), "utf8")), "the daily cap locks the proposal before counting");
+// A write target is one id: never a dot segment, "/", "%", "?" or "#" (it is filled into the before-read path).
+{
+  const blocked = cat.WRITE_CATALOG.find((e) => e.id === "set_contact_blocked");
+  assert(blocked && cat.readPlan(blocked, { contactId: "x1" })?.path === "/contacts/x1", "readPlan fills a plain id");
+  for (const v of [".", "..", "a/b", "a%2e", "a?b", "a#b", "a;b"]) assert(cat.readPlan(blocked, { contactId: v }) === null, `readPlan refuses target ${JSON.stringify(v)}`);
+}
+
 const caSrc = readFileSync(resolve(root, "src/lib/mcp/catalog-actions.ts"), "utf8");
 assert(/needsInAppApproval\(e\.id, changes\) \|\| e\.tier === "high"/.test(caSrc), "confirm_action routes every in-app-approval entry away from the run");
 
