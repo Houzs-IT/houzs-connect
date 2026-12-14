@@ -371,7 +371,11 @@ export async function POST(req: NextRequest) {
 
         const flows = await handleInboundMessage(
           contact.id,
-          flowFields ? { flow: { fields: flowFields } } : buttonId ? { buttonId } : { text }
+          flowFields
+            ? { flow: { fields: flowFields } }
+            : buttonId
+              ? { buttonId, tappedWaId: m.context?.id }
+              : { text }
         );
 
         // The company's welcome / away message — only when no automation took

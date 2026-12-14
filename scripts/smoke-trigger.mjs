@@ -16,6 +16,7 @@
 //      the latest waits; one tap moves exactly one run and sends ONE reply.
 //   4. Two different automations waiting on the same customer → a tap answers
 //      the most recently asked question only; the other run keeps waiting.
+//      A tap that names the message it was on (context.id) answers THAT run.
 //   5. A send_form node whose form is still a DRAFT (even with a Meta flow id
 //      recorded) sends nothing and continues to the next node.
 //
@@ -344,6 +345,27 @@ async function main() {
   assert(runB.status === "completed", `the latest question (B) should be answered, got '${runB.status}'`);
   assert(runA.status === "waiting", `the earlier question (A) must still wait, got '${runA.status}'`);
   assert((await countOut()) === outBeforeTap3 + 1, "the tap must send one reply, not one per waiting run");
+
+  // (6b) A customer with two orders taps the button on the OLDER order's message:
+  //      WhatsApp says which message was tapped (context.id), so that order's run
+  //      moves and the newer one keeps waiting (rnd 2026-12-04 #8).
+  const resB2 = await send(CALLBACK_ID_B, "SMK-5B");
+  assert(resB2.ok && resB2.runs.length === 1, `send B2: ${JSON.stringify(resB2)}`);
+  const askA = (
+    await db
+      .select()
+      .from(message)
+      .where(and(eq(message.conversationId, conversationId), eq(message.direction, "OUT"), eq(message.body, "Confirm delivery for SMK-4?")))
+  )[0];
+  assert(askA, "run A's question is on the thread");
+  // DEMO never reaches Meta, so stamp the id Meta would have returned.
+  await db.update(message).set({ waMessageId: "wamid.SMOKE-A" }).where(eq(message.id, askA.id));
+  const tapA = await handleInboundMessage(contactId, { buttonId: "yes", tappedWaId: "wamid.SMOKE-A" });
+  assert(tapA.resumed === 1, `the tap on A's message moves one run, got resumed=${tapA.resumed}`);
+  runA = await runById(resA.runs[0]);
+  const runB2 = await runById(resB2.runs[0]);
+  assert(runA.status === "completed", `the tapped order (A) must be answered, got '${runA.status}'`);
+  assert(runB2.status === "waiting", `the other order (B2) must keep waiting, got '${runB2.status}'`);
 
   // (7) send_form on a DRAFT form that already carries a Meta flow id (what a
   //     refused Publish leaves behind) must send nothing and move on — not send
