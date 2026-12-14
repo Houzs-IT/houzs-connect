@@ -26,6 +26,26 @@ export const CONFIRM_THANKS = `Thank you for confirming! We will contact you aga
 // "{proposed_date}" must never reach a customer.
 export const CONFIRM_THANKS_DATED = `Thank you for confirming your delivery on *{proposed_date}*! We will contact you again exactly *one* day before your delivery to confirm the driver information and expected arrival time.`;
 
+// Replies to a tap on an opener that a NEWER send has replaced (engine.ts
+// answerStaleTap) — sent by the engine, not a graph node, because the run the
+// tapped message belonged to is superseded and never resumes. Owner-approved
+// copy, 2026-12-14. {proposed_date} is the LATEST send's date.
+//  - *_PENDING: the latest opener is still unanswered → point the customer at it.
+//  - *_CONFIRMED: they already confirmed on the latest opener → nothing to do.
+// The SERVICE pair is the same for a Service Case leg (a visit, not a delivery).
+export const STALE_TAP_PENDING = `Thank you for your reply! Please note that this delivery date has since been updated.
+
+📅 Latest Delivery Date: *{proposed_date}*
+
+Kindly tap *"Confirm Date"* or *"Amend Date"* on our latest message above to proceed 👆`;
+export const STALE_TAP_CONFIRMED = `Thank you! Your delivery has already been confirmed for *{proposed_date}*, so no further action is needed. If you need any changes, please reply here and our team will assist you.`;
+export const STALE_TAP_PENDING_SERVICE = `Thank you for your reply! Please note that this date has since been updated.
+
+📅 Latest Date: *{proposed_date}*
+
+Kindly tap *"Confirm Date"* or *"Amend Date"* on our latest message above to proceed 👆`;
+export const STALE_TAP_CONFIRMED_SERVICE = `Thank you! Your appointment has already been confirmed for *{proposed_date}*, so no further action is needed. If you need any changes, please reply here and our team will assist you.`;
+
 export const BALANCE = `As an update, our system detected that there is a balance payment for your order(s).
 
 Kindly complete the payment so we can proceed with your delivery as planned.

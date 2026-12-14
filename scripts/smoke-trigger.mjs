@@ -498,8 +498,10 @@ async function main() {
   //     delivery is re-arranged and a second opener goes out with the new date
   //     (the first run is superseded). The date each send proposed is pinned on
   //     its own run, so:
-  //       - "Confirm Date" on the OLD message moves nothing, sends nothing, and
-  //         is logged on the replaced run with the OLD date (never the new one);
+  //       - "Confirm Date" on the OLD message confirms nothing, is logged on the
+  //         replaced run with the OLD date, and the customer is told ONCE that
+  //         the date is now the NEW one (again once, as "already confirmed",
+  //         if they tap the old button after confirming the new date);
   //       - "Confirm Date" on the NEW message confirms, and both the log and
   //         the thank-you name the NEW date — even though the contact's
   //         delivery_date_1 was overwritten in between (the ERP contact sync).
@@ -601,15 +603,24 @@ async function main() {
   // The customer scrolls up and taps Confirm on the OLD date's message.
   const outBeforeStale = await countOut();
   const tapOld = await handleInboundMessage(contactId, { buttonId: "Confirm Date", tappedWaId: "wamid.SMOKE-E-OLD" });
-  assert(tapOld.resumed === 0, `a tap on the replaced message must confirm nothing, got resumed=${tapOld.resumed}`);
-  assert((await countOut()) === outBeforeStale, "a tap on the replaced message must send no thank-you");
+  assert(tapOld.resumed === 1 && tapOld.started === 0, `a tap on the replaced message is answered with the reminder, got ${JSON.stringify(tapOld)}`);
+  const outOf = async () =>
+    db.select().from(message).where(and(eq(message.conversationId, conversationId), eq(message.direction, "OUT")));
+  const reminders = (await outOf()).filter((m) => m.body.includes("has since been updated"));
+  assert((await countOut()) === outBeforeStale + 1 && reminders.length === 1, "a tap on the replaced message sends exactly one reminder");
+  assert(
+    reminders[0].body.includes(`Latest Delivery Date: *${NEW_DATE}*`) && !reminders[0].body.includes(OLD_DATE),
+    `the reminder must name the NEW date only, got: ${reminders[0].body}`
+  );
+  await handleInboundMessage(contactId, { buttonId: "Confirm Date", tappedWaId: "wamid.SMOKE-E-OLD" });
+  assert((await countOut()) === outBeforeStale + 1, "tapping the old button again must not repeat the reminder");
   runOld = await runById(resOld.runs[0]);
   runNew = await runById(resNew.runs[0]);
   assert(runNew.status === "waiting", `the new date must NOT be confirmed by a tap on the old message, got '${runNew.status}'`);
   assert(runOld.status === "superseded", `the replaced run must stay superseded, got '${runOld.status}'`);
   const staleEntry = (Array.isArray(runOld.log) ? runOld.log : []).find((e) => e && e.type === "stale_tap");
   assert(
-    staleEntry && staleEntry.button === "Confirm Date" && staleEntry.proposedDate === OLD_DATE,
+    staleEntry && staleEntry.button === "Confirm Date" && staleEntry.proposedDate === OLD_DATE && staleEntry.replied === "pending",
     `the stale tap must be logged on the replaced run with the OLD date, got ${JSON.stringify(staleEntry)}`
   );
 
@@ -638,6 +649,19 @@ async function main() {
       .where(and(eq(message.conversationId, conversationId), eq(message.direction, "OUT"), eq(message.body, `Thank you for confirming ${NEW_DATE}.`)))
   )[0];
   assert(thanks, "the thank-you must name the date that was confirmed, not the contact's current date field");
+
+  // After confirming the new date, Confirm on the OLD message again: told once
+  // that it is already confirmed (for the NEW date); Amend there is left to the
+  // Delivery Lock flow, so nothing is sent from here.
+  const outBeforeLate = await countOut();
+  await handleInboundMessage(contactId, { buttonId: "Confirm Date", tappedWaId: "wamid.SMOKE-E-OLD" });
+  await handleInboundMessage(contactId, { buttonId: "Confirm Date", tappedWaId: "wamid.SMOKE-E-OLD" });
+  const already = (await outOf()).filter((m) => m.body.includes("already been confirmed"));
+  assert((await countOut()) === outBeforeLate + 1 && already.length === 1, "a late Confirm on the old message gets one 'already confirmed' reply");
+  assert(already[0].body.includes(`*${NEW_DATE}*`), `'already confirmed' must name the confirmed date, got: ${already[0].body}`);
+  const lateAmend = await handleInboundMessage(contactId, { buttonId: "Amend Date", tappedWaId: "wamid.SMOKE-E-OLD" });
+  assert(lateAmend.resumed === 0 && (await countOut()) === outBeforeLate + 1, "a late Amend on the old message is not answered here");
+  assert((await runById(resNew.runs[0])).status === "completed", "none of the late taps may reopen the confirmed run");
 
   // The thread reads those two log entries back as lines.
   const { getAutomationEvents } = await import("../src/lib/automation/progress.ts");

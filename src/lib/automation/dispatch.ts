@@ -16,7 +16,7 @@ import {
 import { attrs } from "@/lib/format";
 import { ensureAutomationRunColumns } from "@/db/ensure-automation-run";
 import { removeRepliedEnrollments } from "@/lib/drip";
-import { startRun, resumeRun, supersedeRuns, noteStaleTap } from "./engine";
+import { startRun, resumeRun, supersedeRuns, answerStaleTap } from "./engine";
 import { PROPOSED_DATE_KEY, pinOrderAttrs } from "./order-pin";
 import {
   DELIVERY_DATE_HISTORY_KEY,
@@ -470,7 +470,9 @@ export async function handleCustomerReply(
   // not counted — the new date was never the one on that message — but in the
   // thread it is a bare "Confirm Date" bubble under the newer opener and reads
   // as a confirmation of the new date. Mark it on the replaced run so the thread
-  // says which message, and which date, it was (progress.ts "stale_tap").
+  // says which message, and which date, it was (progress.ts "stale_tap"), and
+  // tell the customer the date has moved (engine.ts answerStaleTap). A tap
+  // answered that way counts as dealt with: no welcome / away message on top.
   if (advanced === 0 && tapped && input.buttonId != null) {
     const replaced = await db.query.automationRun.findFirst({
       where: and(
@@ -480,7 +482,7 @@ export async function handleCustomerReply(
       ),
       columns: { id: true },
     });
-    if (replaced) await noteStaleTap(replaced.id, input.buttonId);
+    if (replaced && (await answerStaleTap(replaced.id, input.buttonId))) advanced++;
   }
   return advanced;
 }

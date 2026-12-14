@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { recordAuditEvent } from "@/lib/audit-trail";
 import { ensureAutomationRunColumns } from "@/db/ensure-automation-run";
@@ -26,6 +26,12 @@ import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport"
 import { approvedTemplateBody } from "@/lib/whatsapp/templates";
 import { generateAgentReply } from "@/lib/ai";
 import { enrollContactInDrip, removeContactFromDrip } from "@/lib/drip";
+import {
+  STALE_TAP_CONFIRMED,
+  STALE_TAP_CONFIRMED_SERVICE,
+  STALE_TAP_PENDING,
+  STALE_TAP_PENDING_SERVICE,
+} from "./flows/shared";
 
 /**
  * Automation runtime. Interprets a FlowGraph node-by-node, performing side
@@ -676,20 +682,83 @@ export async function supersedeRuns(
 }
 
 /**
- * Record, on a run a newer send replaced, that the customer tapped a button on
- * ITS message afterwards. Nothing moves — a superseded run never resumes — the
- * entry only lets the thread show that the tap was on the older message (and the
- * date that message proposed) instead of looking like an answer to the new one.
+ * The customer tapped a button on the message of a run that a NEWER send of the
+ * same automation has replaced (they scrolled up to the old date's opener).
+ * Nothing is confirmed and nothing goes to the ERP — a superseded run never
+ * resumes, and the newer date was not the one on that message. What this does:
+ *
+ *  - logs the tap on the replaced run (with the date ITS message proposed), so
+ *    the thread says which message it was instead of reading as an answer to
+ *    the new one (progress.ts "stale_tap");
+ *  - tells the customer where they stand, from the LATEST run's pinned date:
+ *      "pending"   — the latest opener is still unanswered: the date has been
+ *                    updated to X, please use the buttons on the latest message;
+ *      "confirmed" — they already confirmed X on the latest opener and tapped
+ *                    Confirm again on the old one: already confirmed, nothing to do.
+ *    Free text inside the 24h window the tap itself opened. Each of the two is
+ *    said once per replaced message, however often the button is tapped.
+ *
+ * No reply when there is nothing safe to say: the latest run has no pinned date
+ * (sent before dates were pinned), is mid-conversation (amending), or the tap
+ * was "Amend" after a confirmation (the Delivery Lock flow answers that one).
+ *
+ * Returns whether the tap has been answered here, so the caller does not also
+ * run the welcome / away auto-reply on it.
  */
-export async function noteStaleTap(runId: string, buttonId: string): Promise<void> {
+export async function answerStaleTap(runId: string, buttonId: string): Promise<boolean> {
   const db = getDb();
-  const run = await db.query.automationRun.findFirst({
-    where: eq(automationRun.id, runId),
-    columns: { id: true, context: true },
+  const run = await db.query.automationRun.findFirst({ where: eq(automationRun.id, runId) });
+  if (!run || !run.contactId) return false;
+  type TapLog = { type?: string; button?: string; replied?: string | null };
+  const logOf = (r: { log: unknown }) => (Array.isArray(r.log) ? (r.log as (TapLog | null)[]) : []);
+
+  const latest = await db.query.automationRun.findFirst({
+    where: and(
+      eq(automationRun.automationId, run.automationId),
+      eq(automationRun.contactId, run.contactId),
+      ne(automationRun.status, "superseded")
+    ),
+    orderBy: desc(automationRun.createdAt),
   });
-  if (!run) return;
+
+  let reply: "pending" | "confirmed" | null = null;
+  let text = "";
+  let conversationId: string | null = null;
+  if (latest && latest.createdAt > run.createdAt) {
+    const pinned = readPinned(latest.context);
+    const date = pinned[PROPOSED_DATE_KEY];
+    const latestCtx = (latest.context as { waitingFor?: string; conversationId?: string } | null) ?? {};
+    // A "tap" entry is written only for a tap on the date opener (resumeRun).
+    const taps = logOf(latest).filter((e) => e?.type === "tap");
+    const isConfirm = (b?: string) => String(b ?? "").startsWith("Confirm");
+    if (date) {
+      if (latest.status === "waiting" && latestCtx.waitingFor === "button" && taps.length === 0) reply = "pending";
+      else if (taps.some((e) => isConfirm(e?.button)) && isConfirm(buttonId)) reply = "confirmed";
+    }
+    if (reply) {
+      // assr_leg is on every Service Case send (arrangement and postpone).
+      const service = !!pinned.assr_leg;
+      const copy =
+        reply === "pending"
+          ? service ? STALE_TAP_PENDING_SERVICE : STALE_TAP_PENDING
+          : service ? STALE_TAP_CONFIRMED_SERVICE : STALE_TAP_CONFIRMED;
+      text = copy.replace("{proposed_date}", date);
+      conversationId =
+        latestCtx.conversationId ?? (run.context as { conversationId?: string } | null)?.conversationId ?? null;
+    }
+  }
+
+  const alreadySaid = reply != null && logOf(run).some((e) => e?.type === "stale_tap" && e.replied === reply);
   const proposedDate = readPinned(run.context)[PROPOSED_DATE_KEY];
-  await logStep(run.id, { type: "stale_tap", button: buttonId, ...(proposedDate ? { proposedDate } : {}) });
+  const send = reply != null && !alreadySaid && !!conversationId;
+  await logStep(run.id, {
+    type: "stale_tap",
+    button: buttonId,
+    ...(proposedDate ? { proposedDate } : {}),
+    replied: send ? reply : null,
+  });
+  if (send) await sendOutbound(conversationId!, text, { isBot: true });
+  return send || alreadySaid;
 }
 
 /** Start a fresh run of an automation for a contact (from a trigger). */

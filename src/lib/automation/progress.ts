@@ -227,7 +227,7 @@ export async function getAutomationEvents(contactId: string, since: Date): Promi
               ? "waiting_delay"
               : null;
       if (kind) out.push({ id: `${r.id}:${i}`, kind, name, at: new Date(e.at) });
-      // Which date a tap was about (engine.ts resumeRun / noteStaleTap).
+      // Which date a tap was about (engine.ts resumeRun / answerStaleTap).
       if ((e.type === "tap" && e.proposedDate) || e.type === "stale_tap") {
         out.push({
           id: `${r.id}:${i}`,
