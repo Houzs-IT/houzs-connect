@@ -19,6 +19,13 @@ import type { SeedForm } from "./types";
 // Spec section 4, mandatory change 1 — "exactly one day before".
 export const CONFIRM_THANKS = `Thank you for confirming! We will contact you again exactly *one* day before your delivery to confirm the driver information and expected arrival time.`;
 
+// The same thanks naming the date the customer just confirmed: {proposed_date} is
+// the date(s) on the opener they tapped, pinned on the run when the ERP sent it
+// (order-pin.ts PROPOSED_DATE_KEY). A run with none pinned (started before this
+// existed, or a send without a date) keeps the plain CONFIRM_THANKS — a literal
+// "{proposed_date}" must never reach a customer.
+export const CONFIRM_THANKS_DATED = `Thank you for confirming your delivery on *{proposed_date}*! We will contact you again exactly *one* day before your delivery to confirm the driver information and expected arrival time.`;
+
 export const BALANCE = `As an update, our system detected that there is a balance payment for your order(s).
 
 Kindly complete the payment so we can proceed with your delivery as planned.
@@ -378,7 +385,15 @@ export function buildDeliveryGraph(opts: {
           body: `{"callback_id":"{run_id}-confirm","event":"confirm","ref":"{ref_1}","refs":"{refs_all}","phone":"{phone}","note":"source=connect"}`,
         },
       },
+      {
+        id: "thanks_router",
+        type: "criteria_router",
+        x: 1250,
+        y: 120,
+        data: { rules: [{ branch: "dated", field: "proposed_date", op: "set" }] },
+      },
       { id: "thanks_confirm", type: "send_text", x: 1360, y: 120, data: { message: CONFIRM_THANKS } },
+      { id: "thanks_confirm_dated", type: "send_text", x: 1360, y: 20, data: { message: CONFIRM_THANKS_DATED } },
       {
         id: "bal_router",
         type: "criteria_router",
@@ -580,8 +595,11 @@ export function buildDeliveryGraph(opts: {
       { from: "set_confirm", to: "set_done" },
       { from: "set_done", to: "tag_sched" },
       { from: "tag_sched", to: "cb_confirm" },
-      { from: "cb_confirm", to: "thanks_confirm" },
+      { from: "cb_confirm", to: "thanks_router" },
+      { from: "thanks_router", to: "thanks_confirm_dated", branch: "dated" },
+      { from: "thanks_router", to: "thanks_confirm", branch: "default" },
       { from: "thanks_confirm", to: "bal_router" },
+      { from: "thanks_confirm_dated", to: "bal_router" },
       { from: "bal_router", to: "bal_msg", branch: "has_balance" },
       { from: "bal_router", to: "send_property", branch: "default" },
       { from: "bal_msg", to: "tag_balance" },

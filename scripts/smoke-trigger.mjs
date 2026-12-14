@@ -19,6 +19,10 @@
 //      A tap that names the message it was on (context.id) answers THAT run.
 //   5. A send_form node whose form is still a DRAFT (even with a Meta flow id
 //      recorded) sends nothing and continues to the next node.
+//   6. A delivery date re-arranged after an unanswered opener: "Confirm Date" on
+//      the NEW message confirms the new date (named in the reply and on the run
+//      log, even after the contact's date field has moved on); the same tap on
+//      the OLD message confirms nothing and is marked as a tap on a replaced one.
 //
 // Usage (needs a Postgres it can create the `connect` schema in — CI uses a plain
 // service container, so pass sslmode=disable there):
@@ -489,6 +493,159 @@ async function main() {
     lastEntry && lastEntry.date === SUBMITTED_DATE && lastEntry.source === "customer",
     `the customer date must be appended to delivery_date_history, got ${JSON.stringify(lastEntry)}`
   );
+
+  // (9) Which date did the customer confirm? An opener goes unanswered, the
+  //     delivery is re-arranged and a second opener goes out with the new date
+  //     (the first run is superseded). The date each send proposed is pinned on
+  //     its own run, so:
+  //       - "Confirm Date" on the OLD message moves nothing, sends nothing, and
+  //         is logged on the replaced run with the OLD date (never the new one);
+  //       - "Confirm Date" on the NEW message confirms, and both the log and
+  //         the thank-you name the NEW date — even though the contact's
+  //         delivery_date_1 was overwritten in between (the ERP contact sync).
+  const { proposedDateText } = await import("../src/lib/automation/delivery-history.ts");
+  const DELIVERY = "New Delivery Follow-up"; // a DATE_PROPOSAL_AUTOMATIONS name
+  assert(proposedDateText(DELIVERY, { delivery_date_1: "2026/11/28", ref_1: "A" }) === "2026/11/28", "one order: its date");
+  assert(
+    proposedDateText(DELIVERY, { order_total: "2", delivery_date_1: "2026/11/28", ref_1: "A", delivery_date_2: "2026/11/28", ref_2: "B" }) === "2026/11/28",
+    "two orders on the same day read as one date"
+  );
+  assert(
+    proposedDateText(DELIVERY, { order_total: "2", delivery_date_1: "2026/11/28", ref_1: "A", delivery_date_2: "2026/11/30", ref_2: "B" }) ===
+      "2026/11/28 (A), 2026/11/30 (B)",
+    "two orders on different days name each order"
+  );
+  assert(
+    proposedDateText(DELIVERY, { delivery_date_1: "2026/11/28", delivery_date_2: "2026/01/01" }) === "2026/11/28",
+    "a leftover delivery_date_2 on a one-order send is not part of it"
+  );
+  assert(
+    proposedDateText("Postpone", { delivery_date_1: "2026/11/28", new_delivery_date: "2026/12/05" }) === "2026/12/05",
+    "Postpone proposes its new date"
+  );
+  assert(proposedDateText("Delivery Reminder", { delivery_date_1: "2026/11/28" }) === undefined, "a reminder proposes nothing");
+  assert(proposedDateText(DELIVERY, {}) === undefined, "no date, nothing to name");
+
+  const [autoE] = await db
+    .insert(automation)
+    .values({
+      companyId: companyRow.id,
+      channelId: channelRow.id,
+      name: DELIVERY,
+      description: "smoke-trigger test automation E (date opener)",
+      triggerType: "WEBHOOK",
+      triggerConfig: { source: "erp", event: "order_ready" },
+      status: "PUBLISHED",
+      enabled: true,
+      graph: {
+        nodes: [
+          { id: "e_trigger", type: "trigger", x: 40, y: 200, data: {} },
+          {
+            id: "e_ask",
+            type: "send_template",
+            x: 260,
+            y: 200,
+            data: {
+              templateName: "smoke_delivery_opener",
+              templateLang: "en",
+              templateParams: ["{ref_1}", "{delivery_date_1}"],
+              message: "Deliver {ref_1} on {delivery_date_1}?",
+              buttons: [
+                { id: "Confirm Date", label: "Confirm Date" },
+                { id: "Amend Date", label: "Amend Date" },
+              ],
+            },
+          },
+          { id: "e_router", type: "criteria_router", x: 480, y: 200, data: { rules: [{ branch: "dated", field: "proposed_date", op: "set" }] } },
+          { id: "e_thanks_dated", type: "send_text", x: 700, y: 140, data: { message: "Thank you for confirming {proposed_date}." } },
+          { id: "e_thanks", type: "send_text", x: 700, y: 260, data: { message: "Thank you for confirming." } },
+          { id: "e_end", type: "end", x: 920, y: 200, data: {} },
+        ],
+        edges: [
+          { from: "e_trigger", to: "e_ask" },
+          { from: "e_ask", to: "e_router", branch: "Confirm Date" },
+          { from: "e_ask", to: "e_end", branch: "Amend Date" },
+          { from: "e_router", to: "e_thanks_dated", branch: "dated" },
+          { from: "e_router", to: "e_thanks", branch: "default" },
+          { from: "e_thanks_dated", to: "e_end" },
+          { from: "e_thanks", to: "e_end" },
+        ],
+      },
+    })
+    .returning();
+  const sendDate = (date) =>
+    handleErpWebhook({
+      companySlug: SLUG,
+      phone: PHONE,
+      name: "Smoke Tester",
+      automation: DELIVERY,
+      attributes: { ref_1: "SMK-8", delivery_date_1: date },
+    });
+  const OLD_DATE = "2026/11/19";
+  const NEW_DATE = "2026/11/28";
+  const resOld = await sendDate(OLD_DATE);
+  const resNew = await sendDate(NEW_DATE);
+  assert(resOld.ok && resOld.runs.length === 1 && resOld.triggered.includes(autoE.name), `old-date send: ${JSON.stringify(resOld)}`);
+  assert(resNew.ok && resNew.runs.length === 1, `new-date send: ${JSON.stringify(resNew)}`);
+  let runOld = await runById(resOld.runs[0]);
+  let runNew = await runById(resNew.runs[0]);
+  assert(runOld.status === "superseded", `the old date's run should be superseded, got '${runOld.status}'`);
+  assert(runNew.status === "waiting" && runNew.cursorNodeId === "e_ask", `the new date's run should wait at the opener, got '${runNew.status}'`);
+  assert(runOld.context?.pinned?.proposed_date === OLD_DATE, `the old run pins the old date, got '${runOld.context?.pinned?.proposed_date}'`);
+  assert(runNew.context?.pinned?.proposed_date === NEW_DATE, `the new run pins the new date, got '${runNew.context?.pinned?.proposed_date}'`);
+  // DEMO never reaches Meta, so stamp the ids Meta would have returned.
+  assert(runOld.context?.askedMessageId && runNew.context?.askedMessageId, "each opener's message is recorded on its run");
+  await db.update(message).set({ waMessageId: "wamid.SMOKE-E-OLD" }).where(eq(message.id, runOld.context.askedMessageId));
+  await db.update(message).set({ waMessageId: "wamid.SMOKE-E-NEW" }).where(eq(message.id, runNew.context.askedMessageId));
+
+  // The customer scrolls up and taps Confirm on the OLD date's message.
+  const outBeforeStale = await countOut();
+  const tapOld = await handleInboundMessage(contactId, { buttonId: "Confirm Date", tappedWaId: "wamid.SMOKE-E-OLD" });
+  assert(tapOld.resumed === 0, `a tap on the replaced message must confirm nothing, got resumed=${tapOld.resumed}`);
+  assert((await countOut()) === outBeforeStale, "a tap on the replaced message must send no thank-you");
+  runOld = await runById(resOld.runs[0]);
+  runNew = await runById(resNew.runs[0]);
+  assert(runNew.status === "waiting", `the new date must NOT be confirmed by a tap on the old message, got '${runNew.status}'`);
+  assert(runOld.status === "superseded", `the replaced run must stay superseded, got '${runOld.status}'`);
+  const staleEntry = (Array.isArray(runOld.log) ? runOld.log : []).find((e) => e && e.type === "stale_tap");
+  assert(
+    staleEntry && staleEntry.button === "Confirm Date" && staleEntry.proposedDate === OLD_DATE,
+    `the stale tap must be logged on the replaced run with the OLD date, got ${JSON.stringify(staleEntry)}`
+  );
+
+  // The ERP's contact sync overwrites the contact's date field before the reply.
+  await handleErpWebhook({
+    companySlug: SLUG,
+    phone: PHONE,
+    automation: "__erp_contact_sync__",
+    attributes: { delivery_date_1: "2027/01/01" },
+  });
+
+  // Now the tap on the NEW date's message.
+  const tapNew = await handleInboundMessage(contactId, { buttonId: "Confirm Date", tappedWaId: "wamid.SMOKE-E-NEW" });
+  assert(tapNew.resumed === 1, `the tap on the new message confirms, got resumed=${tapNew.resumed}`);
+  runNew = await runById(resNew.runs[0]);
+  assert(runNew.status === "completed", `the confirmed run should complete, got '${runNew.status}'`);
+  const tapEntry = (Array.isArray(runNew.log) ? runNew.log : []).find((e) => e && e.type === "tap");
+  assert(
+    tapEntry && tapEntry.button === "Confirm Date" && tapEntry.proposedDate === NEW_DATE,
+    `the confirmation must be logged with the date on the tapped message, got ${JSON.stringify(tapEntry)}`
+  );
+  const thanks = (
+    await db
+      .select()
+      .from(message)
+      .where(and(eq(message.conversationId, conversationId), eq(message.direction, "OUT"), eq(message.body, `Thank you for confirming ${NEW_DATE}.`)))
+  )[0];
+  assert(thanks, "the thank-you must name the date that was confirmed, not the contact's current date field");
+
+  // The thread reads those two log entries back as lines.
+  const { getAutomationEvents } = await import("../src/lib/automation/progress.ts");
+  const events = await getAutomationEvents(contactId, new Date(0));
+  const confirmedLine = events.find((e) => e.kind === "date_tap");
+  const staleLine = events.find((e) => e.kind === "stale_tap");
+  assert(confirmedLine && confirmedLine.button === "Confirm Date" && confirmedLine.date === NEW_DATE, `thread line for the confirmation: ${JSON.stringify(confirmedLine)}`);
+  assert(staleLine && staleLine.button === "Confirm Date" && staleLine.date === OLD_DATE, `thread line for the stale tap: ${JSON.stringify(staleLine)}`);
 
   console.log("SMOKE PASS:");
   console.log(`  automation:     ${autoRow.id} (${autoRow.name})`);

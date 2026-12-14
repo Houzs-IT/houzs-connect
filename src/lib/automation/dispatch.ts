@@ -16,12 +16,13 @@ import {
 import { attrs } from "@/lib/format";
 import { ensureAutomationRunColumns } from "@/db/ensure-automation-run";
 import { removeRepliedEnrollments } from "@/lib/drip";
-import { startRun, resumeRun, supersedeRuns } from "./engine";
-import { pinOrderAttrs } from "./order-pin";
+import { startRun, resumeRun, supersedeRuns, noteStaleTap } from "./engine";
+import { PROPOSED_DATE_KEY, pinOrderAttrs } from "./order-pin";
 import {
   DELIVERY_DATE_HISTORY_KEY,
   applyErpDateEffects,
   parseDeliveryDateHistory,
+  proposedDateText,
 } from "./delivery-history";
 import { getOrCreateConversation } from "@/lib/whatsapp/transport";
 import { runOcr } from "@/lib/ocr";
@@ -219,18 +220,25 @@ export async function handleErpWebhook(payload: ErpWebhookPayload) {
   // phone (another order's send, the half-hourly contact sync), and the run must
   // keep answering for the order its opener named (order-pin.ts).
   const pinned = pinOrderAttrs(payload.attributes);
+  // Plus the date(s) this send asks the customer to confirm, when the automation
+  // it starts is a confirm/amend opener: the run's thank-you and the thread's
+  // line for the tap name THAT date, not whatever the contact holds by then.
+  const pinnedFor = (automationName: string) => {
+    const proposed = proposedDateText(automationName, payload.attributes);
+    return proposed ? { ...pinned, [PROPOSED_DATE_KEY]: proposed } : pinned;
+  };
 
   const runs: string[] = [];
   for (const a of webhookAutomations) {
     await supersedeRuns(a.id, contact.id, "new ERP send");
-    const run = await startRun(a.id, contact.id, { sentByMemberId, pinned });
+    const run = await startRun(a.id, contact.id, { sentByMemberId, pinned: pinnedFor(a.name) });
     if (run) runs.push(run.id);
   }
   // ACTION_CALLBACK: pass the matched callback id so a multi-entry flow starts
   // from the trigger node configured for exactly this callback.
   for (const a of callbackAutomations) {
     await supersedeRuns(a.id, contact.id, "new ERP send");
-    const run = await startRun(a.id, contact.id, { callbackId: callbackKey ?? undefined, sentByMemberId, pinned });
+    const run = await startRun(a.id, contact.id, { callbackId: callbackKey ?? undefined, sentByMemberId, pinned: pinnedFor(a.name) });
     if (run) runs.push(run.id);
   }
 
@@ -456,6 +464,23 @@ export async function handleCustomerReply(
       advanced++;
       break;
     }
+  }
+  // A tap nothing took, on a message whose run a NEWER send has since replaced
+  // (the customer scrolled up and tapped the old date's button). It is rightly
+  // not counted — the new date was never the one on that message — but in the
+  // thread it is a bare "Confirm Date" bubble under the newer opener and reads
+  // as a confirmation of the new date. Mark it on the replaced run so the thread
+  // says which message, and which date, it was (progress.ts "stale_tap").
+  if (advanced === 0 && tapped && input.buttonId != null) {
+    const replaced = await db.query.automationRun.findFirst({
+      where: and(
+        eq(automationRunTable.contactId, contactId),
+        eq(automationRunTable.status, "superseded"),
+        sql`${automationRunTable.context} ->> 'askedMessageId' = ${tapped.id}`
+      ),
+      columns: { id: true },
+    });
+    if (replaced) await noteStaleTap(replaced.id, input.buttonId);
   }
   return advanced;
 }

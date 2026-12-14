@@ -20,7 +20,7 @@ import { dueAt } from "./time";
 import { callRestApi, type RestBindings, type RestSecrets } from "./rest";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { applyParams, cleanParam, interpolate } from "./vars";
-import { readPinned, withPinned, type PinnedAttrs } from "./order-pin";
+import { PROPOSED_DATE_KEY, readPinned, withPinned, type PinnedAttrs } from "./order-pin";
 import { attrs } from "@/lib/format";
 import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport";
 import { approvedTemplateBody } from "@/lib/whatsapp/templates";
@@ -675,6 +675,23 @@ export async function supersedeRuns(
   return live.map((r) => r.id);
 }
 
+/**
+ * Record, on a run a newer send replaced, that the customer tapped a button on
+ * ITS message afterwards. Nothing moves — a superseded run never resumes — the
+ * entry only lets the thread show that the tap was on the older message (and the
+ * date that message proposed) instead of looking like an answer to the new one.
+ */
+export async function noteStaleTap(runId: string, buttonId: string): Promise<void> {
+  const db = getDb();
+  const run = await db.query.automationRun.findFirst({
+    where: eq(automationRun.id, runId),
+    columns: { id: true, context: true },
+  });
+  if (!run) return;
+  const proposedDate = readPinned(run.context)[PROPOSED_DATE_KEY];
+  await logStep(run.id, { type: "stale_tap", button: buttonId, ...(proposedDate ? { proposedDate } : {}) });
+}
+
 /** Start a fresh run of an automation for a contact (from a trigger). */
 export async function startRun(
   automationId: string,
@@ -745,6 +762,14 @@ export async function resumeRun(
     if (!offered) {
       await logStep(ctx.runId, { node: cursor, type: "resume", ignored: input.buttonId });
       return false;
+    }
+    // A tap on the opener that proposed a date (a template with quick replies)
+    // goes on the log with THAT send's date, so the thread can say which date
+    // "Confirm Date" / "Amend Date" was about (progress.ts "date_tap"). Later
+    // button questions of the same run (reason, yes/no) are not about the date.
+    const proposedDate = ctx.pinned[PROPOSED_DATE_KEY];
+    if (proposedDate && findNode(ctx.graph, cursor)?.type === "send_template") {
+      await logStep(ctx.runId, { node: cursor, type: "tap", button: input.buttonId, proposedDate });
     }
     await advance(ctx, nextNodeId(ctx.graph, cursor, input.buttonId));
     return true;

@@ -115,8 +115,11 @@ type Note = {
 type FlowEvent = {
   kind: "event";
   id: string;
-  event: "started" | "waiting_button" | "waiting_text" | "waiting_delay" | "completed" | "paused";
+  event: "started" | "waiting_button" | "waiting_text" | "waiting_delay" | "completed" | "paused" | "date_tap" | "stale_tap";
   name: string;
+  /** date_tap / stale_tap: the button tapped and the date its message proposed. */
+  button?: string;
+  date?: string;
   createdAt: Date | string;
 };
 
@@ -192,6 +195,10 @@ export async function Thread({
             waiting_delay: s.evWaitDelay,
             completed: fmt(s.evCompleted, { name: m.name }),
             paused: fmt(s.evPaused, { name: m.name }),
+            date_tap: fmt(s.evDateTap, { button: m.button ?? "", date: m.date ?? "" }),
+            stale_tap: m.date
+              ? fmt(s.evStaleTapDate, { button: m.button ?? "", date: m.date })
+              : fmt(s.evStaleTap, { button: m.button ?? "" }),
           }[m.event];
           return (
             <Fragment key={`e-${m.id}`}>
@@ -204,7 +211,7 @@ export async function Thread({
                     <rect x="15" y="4" width="6" height="5" rx="1.5" />
                     <path d="M6 9v3a2 2 0 0 0 2 2h7M18 9v6" />
                   </svg>
-                  <span className="truncate">{text}</span>
+                  <span className="truncate" title={text}>{text}</span>
                   <span className="shrink-0 text-[var(--color-faint)]" title={stamp(m.createdAt)}>
                     {clockTime(m.createdAt)}
                   </span>

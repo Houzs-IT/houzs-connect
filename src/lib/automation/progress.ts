@@ -29,12 +29,26 @@ export type AutomationProgress = {
 /** A line the thread shows between messages. Labels are chosen by the UI. */
 export type AutomationEvent = {
   id: string;
-  kind: "started" | "waiting_button" | "waiting_text" | "waiting_delay" | "completed" | "paused";
+  kind:
+    | "started"
+    | "waiting_button"
+    | "waiting_text"
+    | "waiting_delay"
+    | "completed"
+    | "paused"
+    // The customer tapped a button on a date opener: `button` for `date`.
+    | "date_tap"
+    // …or on an opener a newer send had already replaced: not counted.
+    | "stale_tap";
   name: string;
   at: Date;
+  /** date_tap / stale_tap: the button tapped ("Confirm Date"). */
+  button?: string;
+  /** date_tap / stale_tap: the date(s) the tapped message proposed, when known. */
+  date?: string;
 };
 
-type LogEntry = { node?: string; type?: string; awaiting?: string; at?: string };
+type LogEntry = { node?: string; type?: string; awaiting?: string; at?: string; button?: string; proposedDate?: string };
 
 /** How many runs back the thread looks for events. */
 const EVENT_RUNS = 10;
@@ -213,6 +227,17 @@ export async function getAutomationEvents(contactId: string, since: Date): Promi
               ? "waiting_delay"
               : null;
       if (kind) out.push({ id: `${r.id}:${i}`, kind, name, at: new Date(e.at) });
+      // Which date a tap was about (engine.ts resumeRun / noteStaleTap).
+      if ((e.type === "tap" && e.proposedDate) || e.type === "stale_tap") {
+        out.push({
+          id: `${r.id}:${i}`,
+          kind: e.type === "tap" ? "date_tap" : "stale_tap",
+          name,
+          at: new Date(e.at),
+          button: e.button,
+          date: e.proposedDate,
+        });
+      }
     });
     if (r.status === "completed") out.push({ id: `${r.id}:done`, kind: "completed", name, at: r.updatedAt });
     if (r.status === "paused") out.push({ id: `${r.id}:paused`, kind: "paused", name, at: r.updatedAt });

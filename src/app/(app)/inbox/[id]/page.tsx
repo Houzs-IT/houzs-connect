@@ -271,6 +271,8 @@ export default async function ConversationPage({
       id: e.id,
       event: e.kind,
       name: e.name,
+      button: e.button,
+      date: e.date,
       createdAt: e.at,
     })),
   ].sort((x, y) => new Date(x.createdAt).getTime() - new Date(y.createdAt).getTime());
