@@ -3,6 +3,7 @@ import { attrs, formatPhone, initials, tint, waIdentifier } from "@/lib/format";
 import { fmt, type Dict } from "@/lib/i18n/dict";
 import { IconClose } from "@/components/icons";
 import { DeleteContactButton } from "./DeleteContactButton";
+import { EditContactButton } from "./EditContactButton";
 import { ContactTags } from "./ContactTags";
 import { contactDetail, shortWhen } from "./queries";
 
@@ -78,19 +79,21 @@ export async function ContactDetail({
           <IconClose width={15} height={15} />
         </Link>
       </div>
-      <div className="flex gap-2 px-4 pb-4">
+      <div className="relative flex gap-2 px-4 pb-4">
         <Link
           href={latest ? `/inbox/${latest.id}` : "/inbox"}
           className="flex h-9 flex-1 items-center justify-center rounded-[8px] bg-[var(--color-accent)] text-[13px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)]"
         >
           {s.message}
         </Link>
-        <Link
-          href={latest ? `/inbox/${latest.id}` : "/inbox"}
-          className="flex h-9 flex-1 items-center justify-center rounded-[8px] border border-[var(--color-border)] text-[13px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
-        >
-          {s.edit}
-        </Link>
+        <EditContactButton
+          contactId={c.id}
+          name={c.name ?? ""}
+          email={c.email ?? ""}
+          phone={ident.isPhone ? c.phone : undefined}
+          label={s.edit}
+          closeLabel={s.close}
+        />
         {canDelete && (
         <details className="relative">
           <summary
