@@ -223,15 +223,36 @@ export const MCP_BLOCKED_PREFIXES = [
 
 export type PathDecision = { ok: true; path: string } | { ok: false; reason: string };
 
+/** True when a path is under a prefix the connector never reads (case-insensitive). */
+export function isBlockedPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return MCP_BLOCKED_PREFIXES.some((b) => lower === b || lower.startsWith(b + "/"));
+}
+
+// Refused anywhere in a path: "..", "//", "%", "\\", ";" (matrix params), whitespace and control characters.
+const BAD_PATH = /\.\.|\/\/|%|\\|;|[\s\u0000-\u001f\u007f]/;
+// A "." or ".." segment ("/./", "/../", or one at the end): new URL() drops or folds it, so a
+// path checked as "/./internal" would name "/internal" anywhere it is turned into a URL.
+const DOT_SEGMENT = /(^|\/)\.{1,2}(\/|$)/;
+
+/** True when the path is exactly what new URL() would make of it: no dot segment, nothing reshaped. */
+export function isExactPath(p: string): boolean {
+  if (BAD_PATH.test(p) || DOT_SEGMENT.test(p)) return false;
+  try {
+    return new URL(p, "http://x").pathname === p;
+  } catch {
+    return false;
+  }
+}
+
 /** Normalise and gate one connector path (query string dropped). */
 export function classifyPath(raw: unknown): PathDecision {
   if (typeof raw !== "string") return { ok: false, reason: "path must be a string, e.g. /conversations" };
   const p = raw.trim().split("?")[0].split("#")[0];
   if (!p.startsWith("/")) return { ok: false, reason: "Paths start with / — use list_modules / list_endpoints to find one." };
-  if (p.length > 200 || /\.\.|\/\/|%|\\|[\s\u0000-\u001f]/.test(p)) return { ok: false, reason: "Invalid path." };
+  if (p.length > 200 || !isExactPath(p)) return { ok: false, reason: "Invalid path." };
   const clean = p.replace(/\/+$/, "") || "/";
-  const lower = clean.toLowerCase();
-  if (MCP_BLOCKED_PREFIXES.some((b) => lower === b || lower.startsWith(b + "/"))) {
+  if (isBlockedPath(clean)) {
     return {
       ok: false,
       reason: "That part of Houzs Connect is not available through the AI connector (internal staff chat, settings, sign-in and keys are never shared).",

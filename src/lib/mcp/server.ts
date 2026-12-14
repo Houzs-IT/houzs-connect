@@ -39,7 +39,7 @@ import { ensureAccessTables } from "@/db/ensure-access";
 import { resolveModules, type Module } from "@/lib/module-access";
 import { can } from "@/lib/permissions";
 import { ALL_PAGES_MAX_ROWS, joinedReply, pageShape, readAllPages } from "./all-pages";
-import { CORS_HEADERS, appLabel, classifyPath, fitReply, isMcpAdminRole, MAX_RESULT_CHARS, MCP_PROTOCOL_VERSIONS, MCP_BLOCKED_PREFIXES, redactSecrets } from "./core";
+import { CORS_HEADERS, appLabel, classifyPath, fitReply, isBlockedPath, isExactPath, isMcpAdminRole, MAX_RESULT_CHARS, MCP_PROTOCOL_VERSIONS, MCP_BLOCKED_PREFIXES, redactSecrets } from "./core";
 import { createDraft, queueAction } from "@/lib/ai-drafts";
 import { conversationDoc, contactDoc, markQuoted, parseFetchId, PROMPTS, promptText, QUOTED_KEY, recordUrl } from "./quick";
 import { ENDPOINTS, ReadError, companyName, documentCandidates, findEndpoint, moduleCatalog, searchRecords, type McpMember, type ReadCtx } from "./reads";
@@ -766,6 +766,10 @@ export async function readEndpoint(db: DB, id: Identity, rawPath: unknown, query
   const qs = new URLSearchParams(Object.entries(q).map(([k, v]) => [k, String(v)])).toString();
   const target = d.path + (qs ? `?${qs}` : "");
   const found = findEndpoint(d.path);
+  // The blocklist again, on the route that will answer (its catalogue pattern), not only the path typed.
+  if (found && (isBlockedPath(found.ep.path) || !isExactPath(d.path))) {
+    return { result: text("That part of Houzs Connect is not available through the AI connector.", true), status: 400, note: "blocked path", target, body: null, removed: [] };
+  }
   if (!found) {
     return { result: text("Unknown path — call list_endpoints to see what can be read.", true), status: 404, note: "unknown path", target, body: null, removed: [] };
   }
