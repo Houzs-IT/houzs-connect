@@ -602,7 +602,22 @@ async function main() {
 
   // The customer scrolls up and taps Confirm on the OLD date's message.
   const outBeforeStale = await countOut();
-  const tapOld = await handleInboundMessage(contactId, { buttonId: "Confirm Date", tappedWaId: "wamid.SMOKE-E-OLD" });
+  // The customer's own "Confirm Date" rows, as the WhatsApp webhook records them.
+  const tapRow = async () =>
+    (
+      await db
+        .insert(message)
+        .values({ conversationId, direction: "IN", type: "INTERACTIVE", body: "Confirm Date", interactivePayload: { tapped: "Confirm Date" } })
+        .returning()
+    )[0];
+  const rowById = async (id) => (await db.select().from(message).where(eq(message.id, id)))[0];
+  const oldTapRow = await tapRow();
+  const tapOld = await handleInboundMessage(contactId, { buttonId: "Confirm Date", tappedWaId: "wamid.SMOKE-E-OLD", inboundMessageId: oldTapRow.id });
+  const oldBubble = (await rowById(oldTapRow.id)).interactivePayload;
+  assert(
+    oldBubble.tapped === "Confirm Date" && oldBubble.proposedDate === OLD_DATE && oldBubble.stale === true,
+    `the stale tap's own bubble must carry the OLD date and be marked stale, got ${JSON.stringify(oldBubble)}`
+  );
   assert(tapOld.resumed === 1 && tapOld.started === 0, `a tap on the replaced message is answered with the reminder, got ${JSON.stringify(tapOld)}`);
   const outOf = async () =>
     db.select().from(message).where(and(eq(message.conversationId, conversationId), eq(message.direction, "OUT")));
@@ -633,7 +648,13 @@ async function main() {
   });
 
   // Now the tap on the NEW date's message.
-  const tapNew = await handleInboundMessage(contactId, { buttonId: "Confirm Date", tappedWaId: "wamid.SMOKE-E-NEW" });
+  const newTapRow = await tapRow();
+  const tapNew = await handleInboundMessage(contactId, { buttonId: "Confirm Date", tappedWaId: "wamid.SMOKE-E-NEW", inboundMessageId: newTapRow.id });
+  const newBubble = (await rowById(newTapRow.id)).interactivePayload;
+  assert(
+    newBubble.tapped === "Confirm Date" && newBubble.proposedDate === NEW_DATE && !newBubble.stale,
+    `the confirming tap's own bubble must carry the date it confirmed, got ${JSON.stringify(newBubble)}`
+  );
   assert(tapNew.resumed === 1, `the tap on the new message confirms, got resumed=${tapNew.resumed}`);
   runNew = await runById(resNew.runs[0]);
   assert(runNew.status === "completed", `the confirmed run should complete, got '${runNew.status}'`);
