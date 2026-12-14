@@ -24,8 +24,17 @@ export const AUDITED_TABLES = [
   "template_binding", "template_owner", "template_media", "quick_reply", "form",
   "role_permission", "role_override", "module_access", "access_request", "access_removed",
   "api_key", "notification_pref", "internal_channel", "internal_channel_member", "internal_channel_auto",
-  "mcp_access", "mcp_access_requests", "mcp_settings", "mcp_tokens", "mcp_oauth_clients", "mcp_brief_subscriptions",
+  "mcp_access", "mcp_access_requests", "mcp_tokens", "mcp_oauth_clients", "mcp_brief_subscriptions",
 ] as const;
+
+/**
+ * Tables with an audit of their own, written in the same statement as the change, so the generic
+ * trigger is dropped from them (owner 2026-12-14): connect.mcp_settings, the AI action switches,
+ * whose one row per switch that changed is written by lib/mcp/actions.ts setSwitches
+ * (table_name 'ai_action_switch'). The generic trigger would add a second row per change, and a
+ * row for the seed insert that changes nothing.
+ */
+export const OWN_AUDIT_TABLES = ["mcp_settings"] as const;
 
 /** Columns that move on their own (clocks, counters, leases): a change to only these is not recorded. */
 export const IGNORED_COLUMNS = [
@@ -34,7 +43,7 @@ export const IGNORED_COLUMNS = [
 ] as const;
 
 /** Stamped on connect.audit_row(); a different stamp makes ensure-audit-trail.ts re-apply. */
-export const AUDIT_VERSION = "audit_trail v1";
+export const AUDIT_VERSION = "audit_trail v2";
 
 const list = (xs: readonly string[]) => xs.map((x) => `'${x}'`).join(",");
 
@@ -176,6 +185,20 @@ BEGIN
       END IF;
     EXCEPTION WHEN OTHERS THEN
       RAISE WARNING 'audit_trail: no trigger on %: %', t, SQLERRM;
+    END;
+  END LOOP;
+END
+$d$`,
+  `DO $d$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY[${list(OWN_AUDIT_TABLES)}] LOOP
+    BEGIN
+      IF to_regclass(format('"connect".%I', t)) IS NOT NULL THEN
+        EXECUTE format('DROP TRIGGER IF EXISTS "audit_trail_row" ON "connect".%I', t);
+      END IF;
+    EXCEPTION WHEN OTHERS THEN
+      RAISE WARNING 'audit_trail: could not drop the trigger on %: %', t, SQLERRM;
     END;
   END LOOP;
 END

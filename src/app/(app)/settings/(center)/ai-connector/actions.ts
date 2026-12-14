@@ -11,7 +11,8 @@ import { saveSubscription } from "@/lib/mcp/proactive-store";
 import { previewBrief, sendTestBrief, type Person } from "@/lib/mcp/proactive-run";
 import { companyName } from "@/lib/mcp/reads";
 import { runLeakCheck, type LeakReport } from "@/lib/mcp/admin";
-import { setSwitch, switchLabel } from "@/lib/mcp/actions";
+import { SWITCH_KEYS, setSwitches, switchName } from "@/lib/mcp/actions";
+import { switchAdmin } from "@/lib/mcp/switch-access";
 import { decideRequest, grantAccess, hasMcpAccess, mcpDb, removeAccess, requestAccess, revokeEmailTokens, revokeToken } from "@/lib/mcp/store";
 
 // Settings → AI Connector. Every export here is a POST endpoint reachable by
@@ -92,15 +93,22 @@ export async function disconnectPerson(email: string): Promise<Result> {
   return { ok: true, message: `${n} connection(s) cut.` };
 }
 
-/** The main "Allow AI actions" switch, a module's switch (mcp.write.<module>) or the high-risk switch (mcp.write.high). Connector admins only. */
+/**
+ * The main "Allow AI actions" switch, a module's switch (mcp.write.<module>) or the high-risk switch (mcp.write.high).
+ * Connector admins only, from this page only, never through the AI (lib/mcp/switch-guard.ts). The switch and its
+ * change-history row are written in one statement (lib/mcp/actions.ts setSwitches); "Turn all on / off" is
+ * POST /api/ai-connector/admin/actions/all, with the same check.
+ */
 export async function setMcpActionSwitch(key: string, enabled: boolean): Promise<Result> {
-  const s = await admin();
-  if (!s) return { ok: false, error: "Only the AI Connector admin can do that." };
+  const g = await switchAdmin("POST");
+  if (!g.ok) return { ok: false, error: g.error };
   const k = String(key ?? "");
-  if (!(await setSwitch(s.db, k, !!enabled, s.me.id))) return { ok: false, error: "Unknown switch." };
+  if (!SWITCH_KEYS.includes(k) || typeof enabled !== "boolean") return { ok: false, error: "Unknown switch." };
+  const db = await mcpDb(getDb());
+  const r = await setSwitches(db, { keys: [k], enabled, expected: null, actor: { memberId: g.me.id, name: g.me.name, email: g.me.email, companyId: g.me.companyId }, note: null });
   revalidatePath(PATH);
-  const label = switchLabel(k);
-  return { ok: true, message: `${label}: ${enabled ? "on" : "off"}.` };
+  const name = switchName(k);
+  return { ok: true, message: r.changes.length ? `${name}: ${enabled ? "on" : "off"}.` : `${name} was already ${enabled ? "on" : "off"}.` };
 }
 
 export async function leakCheck(email: string): Promise<{ ok: boolean; error?: string; report?: LeakReport }> {

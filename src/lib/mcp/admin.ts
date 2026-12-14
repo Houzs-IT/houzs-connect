@@ -11,7 +11,8 @@ import { FILE_MAX_BYTES, PART_MAX_BYTES } from "./file-parts";
 import { mcpIdentity, readEndpoint } from "./server";
 import { hasMcpAccess, issueTokens, mcpDb, revokeToken } from "./store";
 import { NO_GUIDE_NOTE } from "./howto";
-import { ACTION_TTL_MS, DAILY_LIMITS, HIGH_SWITCH, MODULE_LABELS, moduleSwitchKey, readSwitches, type Switches } from "./actions";
+import { ACTION_TTL_MS, DAILY_LIMITS, HIGH_SWITCH, MAIN_SWITCH, MODULE_LABELS, SWITCH_AUDIT_TABLE, moduleSwitchKey, readSwitches, switchName, type Switches } from "./actions";
+import { allSwitchKeys, switchRows, type SwitchRow } from "./switch-rows";
 import { catalogCounts, WRITE_MODULES, type WriteModule } from "./write-catalog";
 
 type Row = Record<string, unknown>;
@@ -74,6 +75,11 @@ export type AdminOverview = {
     perDay: { normal: number; high: number };
     ttlMinutes: number;
     confirmedToday: number;
+    /** The page's switch rows (card 2): one per module, then the high-risk row. */
+    list: SwitchRow[];
+    mainKey: string;
+    /** What "Turn all on / off" changes, in page order. */
+    allKeys: string[];
   };
 };
 
@@ -168,7 +174,51 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
       perDay: DAILY_LIMITS,
       ttlMinutes: ACTION_TTL_MS / 60_000,
       confirmedToday: n(confirmed[0], "n"),
+      list: switchRows(switches),
+      mainKey: MAIN_SWITCH,
+      allKeys: allSwitchKeys(),
     },
+  };
+}
+
+// ── change history ──────────────────────────────────────────────────────────
+// Every AI action switch change (lib/mcp/actions.ts setSwitches writes one
+// connect.audit_trail row per switch that changed, in the same statement).
+
+export const HISTORY_PAGE_SIZE = 25;
+const HISTORY_MAX_PAGE = 400;
+
+export type SwitchHistoryPage = {
+  page: number;
+  pageSize: number;
+  total: number;
+  changes: { id: string; at: string | null; by: string; key: string; name: string; before: boolean; after: boolean; note: string }[];
+};
+
+export async function switchHistory(db: DB, pageIn: unknown): Promise<SwitchHistoryPage> {
+  const page = Math.min(HISTORY_MAX_PAGE, Math.max(1, Math.floor(Number(pageIn ?? 1)) || 1));
+  const [list, total] = await Promise.all([
+    q(db, sql`
+      select id, at, actor_name, actor_email, record_id, before->>'enabled' as before_enabled, after->>'enabled' as after_enabled, detail->>'note' as note
+      from connect.audit_trail where table_name = ${SWITCH_AUDIT_TABLE} and now() is not null
+      order by at desc, id desc limit ${HISTORY_PAGE_SIZE} offset ${(page - 1) * HISTORY_PAGE_SIZE}
+    `),
+    q(db, sql`select count(*)::int as n from connect.audit_trail where table_name = ${SWITCH_AUDIT_TABLE} and now() is not null`),
+  ]);
+  return {
+    page,
+    pageSize: HISTORY_PAGE_SIZE,
+    total: n(total[0], "n"),
+    changes: list.map((r) => ({
+      id: s(r, "id"),
+      at: iso(r.at),
+      by: s(r, "actor_name") || s(r, "actor_email") || "Unknown",
+      key: s(r, "record_id"),
+      name: switchName(s(r, "record_id")),
+      before: s(r, "before_enabled") === "true",
+      after: s(r, "after_enabled") === "true",
+      note: s(r, "note"),
+    })),
   };
 }
 
