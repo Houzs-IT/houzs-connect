@@ -5,12 +5,13 @@
 
 import { sql } from "drizzle-orm";
 import type { DB } from "./client";
-import { AUDIT_DDL, AUDIT_VERSION, AUDITED_TABLES } from "./audit-trail-ddl";
+import { AUDIT_DDL, AUDIT_VERSION, AUDITED_TABLES, OWN_AUDIT_TABLES } from "./audit-trail-ddl";
 
 let ensured: Promise<boolean> | null = null;
 let retryAt = 0;
 
 const tables = AUDITED_TABLES.map((t) => `'${t}'`).join(",");
+const own = OWN_AUDIT_TABLES.map((t) => `'${t}'`).join(",");
 
 async function installed(db: DB): Promise<boolean> {
   const rows = (await db.execute(
@@ -20,10 +21,11 @@ async function installed(db: DB): Promise<boolean> {
         WHERE ns.nspname = 'connect' AND p.proname = 'audit_row' LIMIT 1) AS version,
       (SELECT count(*) FROM pg_trigger WHERE tgname = 'audit_trail_row')
         + (SELECT count(*) FROM pg_trigger WHERE tgname IN ('audit_trail_reply', 'audit_trail_message_delete')) / 2 AS triggers,
-      (SELECT count(*) FROM unnest(ARRAY[${tables}, 'message']) x WHERE to_regclass(format('"connect".%I', x)) IS NOT NULL) AS wanted`)
-  )) as unknown as { has_table: boolean; version: string | null; triggers: number; wanted: number }[];
+      (SELECT count(*) FROM unnest(ARRAY[${tables}, 'message']) x WHERE to_regclass(format('"connect".%I', x)) IS NOT NULL) AS wanted,
+      (SELECT count(*) FROM pg_trigger WHERE tgname = 'audit_trail_row' AND tgrelid IN (SELECT to_regclass(format('"connect".%I', x)) FROM unnest(ARRAY[${own}]) x)) AS stray`)
+  )) as unknown as { has_table: boolean; version: string | null; triggers: number; wanted: number; stray: number }[];
   const r = rows[0];
-  return !!r && r.has_table && r.version === AUDIT_VERSION && Number(r.triggers) >= Number(r.wanted);
+  return !!r && r.has_table && r.version === AUDIT_VERSION && Number(r.triggers) >= Number(r.wanted) && Number(r.stray) === 0;
 }
 
 async function run(db: DB): Promise<boolean> {

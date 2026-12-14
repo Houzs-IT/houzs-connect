@@ -41,6 +41,9 @@ export function AiActionSwitches({ a }: { a: AdminOverview["actions"] }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  // Turn all on / off running: no single switch meanwhile (and no Turn all while a single change runs).
+  const [bulk, setBulk] = useState(false);
+  const busy = pending || bulk;
   const set = (key: string, enabled: boolean) =>
     start(async () => {
       const r = await setMcpActionSwitch(key, enabled);
@@ -58,8 +61,8 @@ export function AiActionSwitches({ a }: { a: AdminOverview["actions"] }) {
         sub={`The main switch. While it is off, the AI can only look things up. Off by default. Each change is shown to the person first (before and after) and needs their yes; one confirmation does one change, valid ${a.ttlMinutes} minutes. At most ${a.perDay.normal} confirmed actions per person a day, ${a.perDay.high} of them high-risk. Every action is in the lookups list and in the Audit trail as AI Connector.`}
         right={
           <div className="flex flex-wrap items-start justify-end gap-3">
-            <Switch label="Allow AI actions" checked={mainOn} disabled={pending} onChange={(on) => set(a.mainKey, on)} />
-            <TurnAllSwitches switches={all} busy={pending} />
+            <Switch label="Allow AI actions" checked={mainOn} disabled={busy} onChange={(on) => set(a.mainKey, on)} />
+            <TurnAllSwitches switches={all} busy={pending} onWorking={setBulk} />
           </div>
         }
       >
@@ -73,7 +76,7 @@ export function AiActionSwitches({ a }: { a: AdminOverview["actions"] }) {
       <Section testId="ai-section-modules" title="AI write actions" sub="One switch per module. Each action still needs the person's own permission, like the same button in Houzs Connect.">
         <ul className="divide-y divide-[var(--color-border-subtle)]">
           {a.list.map((row) => (
-            <ModuleRow key={row.key} row={row} mainOn={mainOn} busy={pending} onSet={set} />
+            <ModuleRow key={row.key} row={row} mainOn={mainOn} busy={busy} onSet={set} />
           ))}
         </ul>
         <p className="border-t border-[var(--color-border-subtle)] px-4 py-3 text-[12px] text-[var(--color-faint)] sm:px-5">

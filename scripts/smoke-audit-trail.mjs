@@ -43,10 +43,12 @@ assert(!actorMod.isWriteStatement("CREATE TABLE IF NOT EXISTS x (id int)"), "DDL
 assert(tool.isSecretField("password_hash") && tool.isSecretField("accessToken") && tool.isSecretField("pin") && tool.isSecretField("card_number") && tool.isSecretField("bank_account_no"), "secret field names are recognised");
 assert(!tool.isSecretField("pinned") && !tool.isSecretField("name") && !tool.isSecretField("code") && !tool.isSecretField("order_ref") && !tool.isSecretField("key"), "ordinary field names are not");
 const mig = readFileSync(resolve(projectRoot, "src/db/migrations/0030_audit_trail.sql"), "utf8");
-assert([...ddl.AUDIT_DDL, ddl.AUDIT_HARDEN_SQL].every((s) => mig.includes(s)), "migration 0030 holds every runtime statement, word for word");
-assert(/-- REVERSAL:/.test(mig), "migration 0030 says how to reverse it");
+const mig2 = readFileSync(resolve(projectRoot, "src/db/migrations/0032_audit_trail_v2.sql"), "utf8");
+assert([...ddl.AUDIT_DDL, ddl.AUDIT_HARDEN_SQL].every((s) => mig.includes(s) || mig2.includes(s)), "migrations 0030 + 0032 hold every runtime statement, word for word");
+assert(/-- REVERSAL:/.test(mig) && /-- REVERSAL:/.test(mig2), "migrations 0030 and 0032 say how to reverse them");
+assert(!ddl.AUDITED_TABLES.includes("mcp_settings") && ddl.OWN_AUDIT_TABLES.includes("mcp_settings"), "the AI action switches are audited by their own statement, not the generic trigger");
 const journal = JSON.parse(readFileSync(resolve(projectRoot, "src/db/migrations/meta/_journal.json"), "utf8"));
-assert(journal.entries.some((e) => e.tag === "0030_audit_trail"), "migration 0030 is in the journal");
+assert(journal.entries.some((e) => e.tag === "0030_audit_trail") && journal.entries.some((e) => e.tag === "0032_audit_trail_v2"), "migrations 0030 and 0032 are in the journal");
 const login = readFileSync(resolve(projectRoot, "src/app/login/actions.ts"), "utf8");
 assert(login.includes('action: "sign_in"') && login.includes('"sign_in_failed"') && login.includes('action: "sign_out"'), "sign-in, failed sign-in and sign-out are recorded by the login actions");
 assert(!/password\s*[,}]/.test(login.slice(login.indexOf("async function signInRefused"), login.indexOf("type LoginState"))), "a refused sign-in records no password");

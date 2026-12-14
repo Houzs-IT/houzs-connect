@@ -152,7 +152,21 @@ const actor = { memberId: `${T}-own`, name: `Owner ${T}`, email: `${T}-own@examp
 await sql.unsafe(`delete from connect.mcp_settings`);
 
 const state = async () => Object.fromEntries((await sql.unsafe(`select key, enabled from connect.mcp_settings`)).map((r) => [r.key, r.enabled]));
-const audits = async () => Number((await sql.unsafe(`select count(*)::int as n from connect.audit_trail where table_name = '${A.SWITCH_AUDIT_TABLE}'`))[0].n);
+// Every audit_trail row, whatever its table: a switch change must add exactly one, a no-op none
+// (the generic row trigger is not on mcp_settings; the seed insert records nothing).
+const audits = async () => Number((await sql.unsafe(`select count(*)::int as n from connect.audit_trail`))[0].n);
+const switchAudits = async () => Number((await sql.unsafe(`select count(*)::int as n from connect.audit_trail where table_name = '${A.SWITCH_AUDIT_TABLE}'`))[0].n);
+const genericTrigger = async () => Number((await sql.unsafe(`select count(*)::int as n from pg_trigger where tgname = 'audit_trail_row' and tgrelid = 'connect.mcp_settings'::regclass`))[0].n);
+assert((await genericTrigger()) === 0, "no generic audit trigger on mcp_settings (migration 0032 / the runtime ensure)");
+{
+  const ddl = await load("../src/db/audit-trail-ddl.ts");
+  const drop = ddl.AUDIT_DDL.find((x) => x.includes("DROP TRIGGER IF EXISTS"));
+  await sql.unsafe(`create trigger "audit_trail_row" after insert or update or delete on connect.mcp_settings for each row execute function connect.audit_row()`);
+  assert((await genericTrigger()) === 1, "(a stray trigger, as production has before this deploy)");
+  await sql.unsafe(drop);
+  await sql.unsafe(drop);
+  assert((await genericTrigger()) === 0, "the runtime ensure's statement drops it, and runs twice harmlessly");
+}
 const isAll = (st, v) => all.every((k) => (st[k] === true) === v);
 const set = (over) => A.setSwitches(db, { keys: all, enabled: true, expected: all, actor, note: "Turn all on", ...over });
 
@@ -161,14 +175,14 @@ let a0 = await audits();
 let r = await set({});
 assert(r.matches && r.changes.length === all.length, `Turn all on changes every switch (${r.changes.length})`);
 assert(isAll(await state(), true), "every switch is on");
-assert((await audits()) - a0 === all.length, "one audit row per switch that changed");
+assert((await audits()) - a0 === all.length, "exactly one audit_trail row per switch that changed, in all of audit_trail (the seed added none)");
 const rowsNow = await sql.unsafe(`select * from connect.audit_trail where table_name = '${A.SWITCH_AUDIT_TABLE}' order by id desc limit ${all.length}`);
 assert(rowsNow.every((x) => x.actor_member_id === actor.memberId && x.actor_name === actor.name && x.before?.enabled === false && x.after?.enabled === true && x.detail?.note === "Turn all on" && x.action === "switch_on"), "each row: who, before off, after on, the Turn all note");
 
 // 2. Idempotence: nothing to change writes 0 rows.
 a0 = await audits();
 r = await set({ expected: [] });
-assert(r.matches && r.changes.length === 0 && (await audits()) === a0, "Turn all on again: nothing changes, 0 rows");
+assert(r.matches && r.changes.length === 0 && (await audits()) === a0, "Turn all on again: nothing changes, 0 audit_trail rows of any kind");
 assert(!(await A.setSwitch(db, "nope", true, actor)), "an unknown key is refused");
 assert(await A.setSwitch(db, A.MAIN_SWITCH, true, actor), "single switch already on");
 assert((await audits()) === a0, "a switch already in place writes no row");
@@ -228,7 +242,7 @@ assert((await audits()) - a0 === 1 && last.record_id === A.MAIN_SWITCH && last.a
 
 // 7. The change history read: newest first, 25 a page.
 const h = await admin.switchHistory(db, "1");
-assert(h.page === 1 && h.pageSize === 25 && h.total === (await audits()), "history: page 1, 25 a page, the total");
+assert(h.page === 1 && h.pageSize === 25 && h.total === (await switchAudits()), "history: page 1, 25 a page, the total");
 assert(h.changes[0].key === A.MAIN_SWITCH && h.changes[0].name === "Allow AI actions" && h.changes[0].before === false && h.changes[0].after === true && h.changes[0].by === actor.name && h.changes[0].note === "", "history: the newest change first, Off → On, who");
 assert(h.changes.some((c) => c.note === "Turn all off" && c.before === true && c.after === false), "history: the Turn all note under the switch");
 const ats = h.changes.map((c) => Date.parse(c.at));

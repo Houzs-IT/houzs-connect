@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 
 const STALE = "The switches changed since you opened this. Check the list again.";
 
@@ -17,7 +17,7 @@ const btn =
  * the switches it would change are not exactly the ones listed: the page then
  * reloads and the dialog opens again with the fresh list.
  */
-export function TurnAllSwitches({ switches, busy }: { switches: SwitchState[]; busy: boolean }) {
+export function TurnAllSwitches({ switches, busy, onWorking }: { switches: SwitchState[]; busy: boolean; onWorking: (working: boolean) => void }) {
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const reopen = useRef(false);
@@ -25,19 +25,24 @@ export function TurnAllSwitches({ switches, busy }: { switches: SwitchState[]; b
   const [working, setWorking] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, startRefresh] = useTransition();
 
   const toChange = switches.filter((x) => x.enabled !== turningOn);
   const allOn = switches.every((x) => x.enabled);
   const allOff = switches.every((x) => !x.enabled);
   const nameOf = (key: string) => switches.find((x) => x.key === key)?.name ?? key;
 
-  // After a 409 the page reloads; open the dialog again over the fresh list (once it has arrived).
-  const state = switches.map((x) => `${x.key}=${x.enabled ? 1 : 0}`).join(",");
+  // While Turn all runs (and the page reloads after it), every switch and both buttons are disabled.
+  const running = working || refreshing;
+  useEffect(() => onWorking(running), [running, onWorking]);
+
+  // After a 409 the page reloads; once that reload has finished (whether or not the list
+  // changed) the dialog opens again over the fresh list, once.
   useEffect(() => {
-    if (!reopen.current) return;
+    if (running || !reopen.current) return;
     reopen.current = false;
     dialog.current?.showModal();
-  }, [state]);
+  }, [running]);
 
   const ask = (on: boolean) => {
     setTurningOn(on);
@@ -59,7 +64,7 @@ export function TurnAllSwitches({ switches, busy }: { switches: SwitchState[]; b
       });
       const body = (await res.json().catch(() => ({}))) as { changed?: string[]; error?: string };
       if (res.status === 409) {
-        reopen.current = true; // reopened by the effect above once the refreshed list arrives
+        reopen.current = true; // reopened by the effect above once the reload has finished
         setError(STALE);
       } else if (!res.ok) {
         setError(body.error ?? "Something went wrong.");
@@ -67,7 +72,7 @@ export function TurnAllSwitches({ switches, busy }: { switches: SwitchState[]; b
         const changed = body.changed ?? [];
         setNotice(changed.length ? `Turned ${turningOn ? "on" : "off"}: ${changed.map(nameOf).join(", ")}.` : `Nothing changed: every switch was already ${turningOn ? "on" : "off"}.`);
       }
-      router.refresh();
+      startRefresh(() => router.refresh());
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -78,10 +83,10 @@ export function TurnAllSwitches({ switches, busy }: { switches: SwitchState[]; b
   return (
     <div className="flex max-w-full flex-col items-end gap-1">
       <div className="flex flex-wrap justify-end gap-2">
-        <button type="button" className={btn} disabled={busy || working || allOn} onClick={() => ask(true)}>
+        <button type="button" className={btn} disabled={busy || running || allOn} onClick={() => ask(true)}>
           Turn all on
         </button>
-        <button type="button" className={btn} disabled={busy || working || allOff} onClick={() => ask(false)}>
+        <button type="button" className={btn} disabled={busy || running || allOff} onClick={() => ask(false)}>
           Turn all off
         </button>
       </div>
