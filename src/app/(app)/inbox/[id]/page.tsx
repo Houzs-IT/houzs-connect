@@ -249,6 +249,18 @@ export default async function ConversationPage({
     photoSrcs(chatMembers.slice(0, 3).map((m) => m.id)),
   ]);
 
+  // A tap whose bubble already carries its date (engine.ts stampTapDate) needs
+  // no separate line; taps from before bubbles were stamped keep theirs.
+  const stampedTaps = messages.flatMap((m) => {
+    const p = m.direction === "IN" ? (m.interactivePayload as { proposedDate?: unknown; stale?: unknown } | null) : null;
+    return p && (typeof p.proposedDate === "string" || p.stale === true)
+      ? [{ at: m.createdAt.getTime(), stale: p.stale === true }]
+      : [];
+  });
+  const onBubble = (e: (typeof automationEvents)[number]) =>
+    (e.kind === "date_tap" || e.kind === "stale_tap") &&
+    stampedTaps.some((t) => t.stale === (e.kind === "stale_tap") && Math.abs(e.at.getTime() - t.at) < 120_000);
+
   const items: ThreadItem[] = [
     ...messages.map((m) => ({
       ...m,
@@ -266,7 +278,7 @@ export default async function ConversationPage({
       author: memberNames.get(n.memberId) ?? null,
       createdAt: n.createdAt,
     })),
-    ...automationEvents.map((e) => ({
+    ...automationEvents.filter((e) => !onBubble(e)).map((e) => ({
       kind: "event" as const,
       id: e.id,
       event: e.kind,

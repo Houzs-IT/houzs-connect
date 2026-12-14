@@ -682,6 +682,22 @@ export async function supersedeRuns(
 }
 
 /**
+ * Write the date a button tap was about onto the customer's own message row, so
+ * the "Confirm Date" bubble itself says which date (`proposedDate`) — and, for a
+ * tap on a message a newer send replaced, that it was the older one (`stale`).
+ * Merged into the row's interactivePayload ({ tapped }) in one statement. A tap
+ * with no message row (the simulator, a manual resume) has no bubble to mark.
+ */
+async function stampTapDate(messageId: string | undefined, mark: { proposedDate?: string; stale?: boolean }) {
+  if (!messageId) return;
+  const patch = JSON.stringify(mark);
+  await getDb()
+    .update(message)
+    .set({ interactivePayload: sql`coalesce(${message.interactivePayload}, '{}'::jsonb) || ${patch}::jsonb` })
+    .where(eq(message.id, messageId));
+}
+
+/**
  * The customer tapped a button on the message of a run that a NEWER send of the
  * same automation has replaced (they scrolled up to the old date's opener).
  * Nothing is confirmed and nothing goes to the ERP — a superseded run never
@@ -705,7 +721,7 @@ export async function supersedeRuns(
  * Returns whether the tap has been answered here, so the caller does not also
  * run the welcome / away auto-reply on it.
  */
-export async function answerStaleTap(runId: string, buttonId: string): Promise<boolean> {
+export async function answerStaleTap(runId: string, buttonId: string, inboundMessageId?: string): Promise<boolean> {
   const db = getDb();
   const run = await db.query.automationRun.findFirst({ where: eq(automationRun.id, runId) });
   if (!run || !run.contactId) return false;
@@ -757,6 +773,7 @@ export async function answerStaleTap(runId: string, buttonId: string): Promise<b
     ...(proposedDate ? { proposedDate } : {}),
     replied: send ? reply : null,
   });
+  await stampTapDate(inboundMessageId, { ...(proposedDate ? { proposedDate } : {}), stale: true });
   if (send) await sendOutbound(conversationId!, text, { isBot: true });
   return send || alreadySaid;
 }
@@ -807,7 +824,7 @@ export async function startRun(
  */
 export async function resumeRun(
   runId: string,
-  input: { buttonId?: string; text?: string; flow?: { fields: Record<string, string> } }
+  input: { buttonId?: string; inboundMessageId?: string; text?: string; flow?: { fields: Record<string, string> } }
 ): Promise<boolean> {
   const db = getDb();
   await ensureAutomationRunColumns(db);
@@ -839,6 +856,7 @@ export async function resumeRun(
     const proposedDate = ctx.pinned[PROPOSED_DATE_KEY];
     if (proposedDate && findNode(ctx.graph, cursor)?.type === "send_template") {
       await logStep(ctx.runId, { node: cursor, type: "tap", button: input.buttonId, proposedDate });
+      await stampTapDate(input.inboundMessageId, { proposedDate });
     }
     await advance(ctx, nextNodeId(ctx.graph, cursor, input.buttonId));
     return true;

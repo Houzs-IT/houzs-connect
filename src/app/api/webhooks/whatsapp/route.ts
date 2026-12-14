@@ -377,7 +377,7 @@ export async function POST(req: NextRequest) {
           flowFields
             ? { flow: { fields: flowFields } }
             : buttonId
-              ? { buttonId, tappedWaId: m.context?.id }
+              ? { buttonId, tappedWaId: m.context?.id, inboundMessageId: inbound.id }
               : { text }
         );
 

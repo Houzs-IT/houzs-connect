@@ -415,7 +415,15 @@ export async function handleReceipt(
  */
 export async function handleCustomerReply(
   contactId: string,
-  input: { buttonId?: string; tappedWaId?: string; text?: string; flow?: { fields: Record<string, string> } }
+  input: {
+    buttonId?: string;
+    tappedWaId?: string;
+    /** The customer's own message row for this tap, so the date the tap was
+     *  about can be written onto its bubble (engine.ts stampTapDate). */
+    inboundMessageId?: string;
+    text?: string;
+    flow?: { fields: Record<string, string> };
+  }
 ) {
   const db = getDb();
   await ensureAutomationRunColumns(db);
@@ -482,7 +490,7 @@ export async function handleCustomerReply(
       ),
       columns: { id: true },
     });
-    if (replaced && (await answerStaleTap(replaced.id, input.buttonId))) advanced++;
+    if (replaced && (await answerStaleTap(replaced.id, input.buttonId, input.inboundMessageId))) advanced++;
   }
   return advanced;
 }
@@ -495,7 +503,15 @@ export async function handleCustomerReply(
  */
 export async function handleInboundMessage(
   contactId: string,
-  input: { buttonId?: string; tappedWaId?: string; text?: string; flow?: { fields: Record<string, string> } }
+  input: {
+    buttonId?: string;
+    tappedWaId?: string;
+    /** The customer's own message row for this tap, so the date the tap was
+     *  about can be written onto its bubble (engine.ts stampTapDate). */
+    inboundMessageId?: string;
+    text?: string;
+    flow?: { fields: Record<string, string> };
+  }
 ) {
   const db = getDb();
   await ensureAutomationRunColumns(db);

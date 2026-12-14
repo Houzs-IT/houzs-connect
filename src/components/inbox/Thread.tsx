@@ -248,6 +248,13 @@ export async function Thread({
         const out = m.direction === "OUT";
         const payload = (m.interactivePayload as Buttons | null) ?? null;
         const buttons = payload?.buttons ?? [];
+        // A customer's tap on a date opener: which date it was about, and whether
+        // it was on a message a newer one had replaced (engine.ts stampTapDate).
+        const tapRaw = !out ? (m.interactivePayload as { proposedDate?: unknown; stale?: unknown } | null) : null;
+        const tapMark =
+          tapRaw && (typeof tapRaw.proposedDate === "string" || tapRaw.stale === true)
+            ? { proposedDate: typeof tapRaw.proposedDate === "string" ? tapRaw.proposedDate : null, stale: tapRaw.stale === true }
+            : null;
         // A WhatsApp Flow submission: show what the customer actually filled in
         // rather than the "[form submitted]" placeholder the body carries.
         const flowFields = flowReplyFields(m.interactivePayload);
@@ -323,6 +330,15 @@ export async function Thread({
                     </div>
                   )}
                   {text && <p className="whitespace-pre-wrap">{text}</p>}
+                  {tapMark && (
+                    <p className="mt-0.5 text-[11.5px] font-medium text-[var(--color-muted)]">
+                      {tapMark.stale
+                        ? tapMark.proposedDate
+                          ? fmt(s.tapStaleDate, { date: tapMark.proposedDate })
+                          : s.tapStale
+                        : `📅 ${tapMark.proposedDate}`}
+                    </p>
+                  )}
                 </div>
 
                 {/* Quick-reply buttons. On DEMO these are tappable so one person
