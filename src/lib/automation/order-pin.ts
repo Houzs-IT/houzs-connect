@@ -17,6 +17,15 @@
  * deliberately not here: a pinned copy would hide the customer's own answer.
  */
 
+/**
+ * The date(s) this send asked the customer to confirm, as one line of text. Not
+ * an ERP field: dispatch.ts derives it from the send's payload
+ * (delivery-history.ts proposedDateText) and pins it, so `{proposed_date}` in a
+ * step after the wait — and the thread's line for the tap — is the date that was
+ * on the tapped message, whatever the contact's delivery_date_1 says by then.
+ */
+export const PROPOSED_DATE_KEY = "proposed_date";
+
 // Only what a flow reads AFTER it has waited for the customer. A field read
 // only when the opener is sent (order_total, company_code, delivery_date_N, …)
 // cannot go stale and is not here. Add a field when a step after a wait starts
@@ -29,6 +38,7 @@ const PINNED_KEYS = new Set([
   "company_signature", // disposal fee message
   "disposal_block", // disposal fee message
   "assr_leg", // service arrangement callback
+  PROPOSED_DATE_KEY, // the thank-you after Confirm + the thread's "tapped for <date>" line
 ]);
 // ref_1, ref_2, … — the order numbers the callbacks and confirmations name.
 const PINNED_LINE = /^ref_\d+$/;
