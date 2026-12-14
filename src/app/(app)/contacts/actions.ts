@@ -23,7 +23,7 @@ import { myModules } from "@/lib/full-access";
 import { logActivity } from "@/lib/activity";
 import { saveContactRemarksCore } from "@/lib/inbox-writes";
 import { saveMemberContactCols } from "@/lib/member-prefs";
-import { attrs } from "@/lib/format";
+import { attrs, formatPhone } from "@/lib/format";
 import {
   CHUNK_ROWS,
   checkPhone,
@@ -332,22 +332,76 @@ export async function mergeContacts(formData: FormData) {
   return { ok: true as const };
 }
 
-/** Rename a contact / fix their email from the conversation panel. */
-export async function updateContactProfile(formData: FormData) {
+/** What the profile form gets back, so a refused phone number can say why. */
+export type ProfileResult = { ok: true } | { error: string };
+
+/**
+ * Rename a contact / fix their email or phone number from the conversation panel.
+ *
+ * The phone is the number every send to this customer goes to (transport.ts
+ * reads contact.phone at send time) and the wa_id an inbound message is matched
+ * on, so correcting it here is what rescues a contact the ERP filed under the
+ * wrong country code: a non-Malaysian number typed with a leading 0 gets "60"
+ * from normalisePhone and every message to it fails. `phone` is optional: a
+ * caller that does not send it (the AI Connector) leaves the number alone.
+ */
+export async function updateContactProfile(formData: FormData): Promise<ProfileResult> {
   const c = await ctx();
-  if (!c) return;
+  if (!c) return { error: "Your session has expired. Sign in again." };
   const id = String(formData.get("contactId") ?? "");
   const name = String(formData.get("name") ?? "").trim();
   const email = String(formData.get("email") ?? "").trim();
-  if (!id) return;
-  await c.db
-    .update(contact)
-    // Blank clears the field rather than storing "", so an emptied box reverts
-    // the row to "no name known" and the UI falls back to the phone number.
-    .set({ name: name || null, email: email || null })
-    .where(and(eq(contact.id, id), eq(contact.companyId, c.companyId)));
+  const rawPhone = String(formData.get("phone") ?? "").trim();
+  if (!id) return { error: "No contact to update." };
+  const mine = and(eq(contact.id, id), eq(contact.companyId, c.companyId));
+
+  let phoneChange: { from: string; to: string } | null = null;
+  if (rawPhone) {
+    const phone = await normalisePhone(rawPhone);
+    const current = await c.db.query.contact.findFirst({ where: mine });
+    if (!current) return { error: "That contact no longer exists." };
+    if (phone !== current.phone) {
+      // E.164 allows at most 15 digits; under 8 is not a full number anywhere.
+      if (phone.length < 8 || phone.length > 15) {
+        return { error: "Enter the full number with its country code, e.g. +60 12-345 6789." };
+      }
+      const clash = await c.db.query.contact.findFirst({
+        where: and(eq(contact.companyId, c.companyId), eq(contact.phone, phone)),
+      });
+      if (clash) {
+        return {
+          error: `${formatPhone(phone)} already belongs to ${clash.name ?? "another contact"}. Merge the two on the Contacts page instead.`,
+        };
+      }
+      phoneChange = { from: current.phone, to: phone };
+    }
+  }
+
+  try {
+    await c.db
+      .update(contact)
+      // Blank clears the field rather than storing "", so an emptied box reverts
+      // the row to "no name known" and the UI falls back to the phone number.
+      .set({ name: name || null, email: email || null, ...(phoneChange ? { phone: phoneChange.to } : {}) })
+      .where(mine);
+  } catch (e) {
+    // contact_company_phone_key: someone took the number between the check and the write.
+    if (phoneChange) return { error: "That number was just taken by another contact. Reload and try again." };
+    throw e;
+  }
+  if (phoneChange) {
+    await logActivity(c.db, {
+      companyId: c.companyId,
+      actorMemberId: c.actorId,
+      entityType: "contact",
+      entityId: id,
+      action: "phone_changed",
+      detail: { from: formatPhone(phoneChange.from), to: formatPhone(phoneChange.to) },
+    });
+  }
   revalidatePath("/contacts");
   revalidatePath("/inbox");
+  return { ok: true };
 }
 
 /**
