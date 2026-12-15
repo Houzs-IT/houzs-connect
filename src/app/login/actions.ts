@@ -14,8 +14,8 @@ import { askErp, configuredErps, erpOrder, OTHER_ERPS, type OtherErp } from "@/l
 import { MCP_RETURN_COOKIE } from "@/lib/mcp/core";
 import { actAs, recordAuditEvent } from "@/lib/audit-trail";
 import { getCurrentMember } from "@/lib/current-member";
+import { houzsCodeStep, houzsPasswordStep, TOO_MANY_ATTEMPTS, type HouzsStep } from "@/lib/houzs-login";
 import {
-  verifyErpPassword,
   roleFromErp,
   signHandoff,
   signSession,
@@ -35,10 +35,33 @@ async function signInRefused(db: ReturnType<typeof getDb>, email: string, reason
   });
 }
 
+/** A Houzs step that ends the sign-in here (lockout, expired challenge, secret not openable, directory down). */
+async function houzsStopped(db: ReturnType<typeof getDb>, a: HouzsStep): Promise<LoginState> {
+  // Most likely the `houzs_connect` role lacks SELECT on public.users yet.
+  if (a.kind === "directoryDown") return { error: "Cannot reach the staff directory. Ask IT to grant access." };
+  if (a.kind !== "stopped") return { error: "Enter your email and password again." };
+  // A lockout refusal is recorded as its own action, so refusing does not extend the lockout.
+  if (a.message === TOO_MANY_ATTEMPTS) await signInBlocked(db, a.email ?? "");
+  else if (a.reason) await signInRefused(db, a.email ?? "", a.reason, "houzs");
+  return { error: a.message };
+}
+
+/** Audit trail: a sign-in refused by the lockout. Not a "sign_in_failed", so it never counts toward it. */
+async function signInBlocked(db: ReturnType<typeof getDb>, email: string): Promise<void> {
+  const h = await headers();
+  await recordAuditEvent(db, {
+    table: "auth",
+    recordId: email || null,
+    action: "sign_in_blocked",
+    actor: { kind: "system", email: email || null, via: "web" },
+    detail: { reason: "too many failed sign-ins", ip: h.get("cf-connecting-ip"), host: h.get("host") },
+  });
+}
+
 type LoginState = {
   error?: string;
   /** The ERP wants its two-step code: the next submit carries the code and this challenge. */
-  twoStep?: { system: OtherErp; systemName: string; challenge: string };
+  twoStep?: { system: OtherErp | "houzs"; systemName: string; challenge: string };
   /** Signed in, on another company's address: the browser goes here (LoginView). */
   go?: string;
 };
@@ -48,9 +71,11 @@ type Verified = { email: string; name: string; houzs: { roleName: string | null 
 
 /**
  * Log in with a Houzs ERP, Hookka ERP or Conts ERP account (CONNECT-0003).
- * Houzs accounts are checked in the shared database; Hookka and Conts are asked
+ * Houzs accounts are checked in the shared database with the ERP's own lockout
+ * and two-step code (lib/houzs-login.ts); Hookka and Conts are asked
  * (lib/erp-logins.ts), the web address's own ERP first, with their two-step code
- * when the account has one. Then sign in as one of the person's active member
+ * when the account has one. Too many failed tries from one address stops any
+ * account's sign-in for 15 minutes before a password is checked. Then sign in as one of the person's active member
  * rows: the web address's company when they hold it, otherwise their first.
  * Holding no company means no way in.
  */
@@ -67,10 +92,21 @@ export async function login(
   let who: Verified | null = null;
 
   const challenge = String(formData.get("challenge") ?? "");
-  const system = String(formData.get("system") ?? "") as OtherErp;
-  if (challenge) {
+  const system = String(formData.get("system") ?? "") as OtherErp | "houzs";
+  const ip = (await headers()).get("cf-connecting-ip");
+  if (challenge && system === "houzs") {
+    // The Houzs code step (lib/houzs-login.ts): Connect's own signed proof of the password, then the ERP's TOTP.
+    const code = String(formData.get("code") ?? "").trim();
+    if (!code) return { error: "Enter the code from your authenticator app.", twoStep: prev.twoStep };
+    const a = await houzsCodeStep(db, { challenge, code, ip }, secret, env.TOTP_ENCRYPTION_KEY);
+    if (a.kind === "ok") who = { email: a.who.email, name: a.who.name, houzs: { roleName: a.who.roleName } };
+    else if (a.kind === "wrongCode") {
+      await signInRefused(db, a.email, "wrong two-step code", "houzs");
+      return { error: a.message, twoStep: prev.twoStep };
+    } else return houzsStopped(db, a);
+  } else if (challenge) {
     // The code step. The challenge is the ERP's own proof of the password.
-    if (!(system in OTHER_ERPS)) return { error: "Enter your email and password again." };
+    if (system === "houzs" || !(system in OTHER_ERPS)) return { error: "Enter your email and password again." };
     const code = String(formData.get("code") ?? "").trim();
     if (!code) return { error: "Enter the code from your authenticator app.", twoStep: prev.twoStep };
     const a = await askErp(env, system, { challenge, code });
@@ -96,25 +132,11 @@ export async function login(
     const password = String(formData.get("password") ?? "");
     if (!email || !password) return { error: "Enter your email and password." };
 
-    let erp:
-      | { id: number; email: string; name: string | null; password_hash: string; status: string; role_name: string | null }
-      | undefined;
-    try {
-      const rows = (await db.execute(sql`
-        SELECT u.id, u.email, u.name, u.password_hash, u.status, r.name AS role_name
-        FROM public.users u
-        JOIN public.roles r ON r.id = u.role_id
-        WHERE lower(u.email) = ${email}
-        LIMIT 1
-      `)) as unknown as Array<typeof erp>;
-      erp = rows[0];
-    } catch {
-      // Most likely the `houzs_connect` role lacks SELECT on public.users yet.
-      return { error: "Cannot reach the staff directory. Ask IT to grant access." };
-    }
-    if (erp && erp.status === "active" && (await verifyErpPassword(password, erp.password_hash))) {
-      who = { email, name: erp.name ?? email, houzs: { roleName: erp.role_name } };
-    }
+    // Houzs ERP account: the ERP's lockout, password and two-step code (lib/houzs-login.ts).
+    const h = await houzsPasswordStep(db, { email, password, ip }, secret);
+    if (h.kind === "ok") who = { email, name: h.who.name, houzs: { roleName: h.who.roleName } };
+    else if (h.kind === "twoStep") return { twoStep: { system: "houzs", systemName: "Houzs ERP", challenge: h.challenge } };
+    else if (h.kind !== "notHouzs") return houzsStopped(db, h);
 
     // Not a Houzs account (or not this password): ask Hookka and Conts. The same
     // email may be in more than one with different passwords, so a wrong password

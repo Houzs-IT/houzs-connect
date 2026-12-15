@@ -127,6 +127,13 @@ jobs:
       - name: Audit trail smoke test (real Postgres)
         run: node scripts/smoke-audit-trail.mjs
 
+      # Security audit 2026-12-15 CN-01: a Houzs ERP account with two-step on
+      # needs its code in Connect too (wrong / reused / expired refused, a sealed
+      # secret without the key refused), and 10 failed tries per email + address
+      # in 15 minutes (Connect's and the ERP's) stop the sign-in.
+      - name: Houzs sign-in two-step + lockout smoke test (real Postgres)
+        run: node scripts/smoke-houzs-login.mjs
+
       # Audit 2026-11-28: inbox writes need the rail's visibility + the Roles
       # page's "Reply to customers" / "Assign chats"; templates need Settings;
       # contact delete needs Manage settings; pages are module-gated by URL.
