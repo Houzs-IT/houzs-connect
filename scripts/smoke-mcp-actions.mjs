@@ -104,7 +104,7 @@ function fakeStore(sw) {
       const by = {};
       for (const r of rows.values()) if (r.email === email && r.usedAt && r.usedAt >= Date.parse(sinceIso)) by[r.kind] = (by[r.kind] ?? 0) + 1;
       if (s.extra.normal) by.set_conversation_status = (by.set_conversation_status ?? 0) + s.extra.normal;
-      if (s.extra.high) by.delete_contact = (by.delete_contact ?? 0) + s.extra.high;
+      if (s.extra.high) by.set_contact_blocked = (by.set_contact_blocked ?? 0) + s.extra.high;
       return by;
     },
   };
@@ -194,7 +194,7 @@ function fakeConnect() {
       if (e.id === "set_conversation_status") convos[changes.conversationId].status = changes.status;
       if (e.id === "assign_conversation") convos[changes.conversationId].assignedTo = changes.assignedAgentId || null;
       if (e.id === "set_contact_remarks") contacts[changes.contactId].remarks = changes.remarks;
-      if (e.id === "delete_contact") delete contacts[changes.id];
+      if (e.id === "set_contact_blocked") contacts[changes.contactId].blocked = changes.blocked;
       if (e.id === "review_payment") payments[changes.paymentId].status = changes.status;
       if (e.id === "send_message") convos[changes.conversationId].ours = new Date(clock).toISOString();
       trail.push({ at: clock, via: "ai_connector", table: e.id });
@@ -269,10 +269,10 @@ assert(!p.ok && p.status === 403 && p.text === A.ACTIONS_OFF_MESSAGE && store.ro
 p = await K.proposeChange(deps, "set_conversation_status", "v1", { status: "CLOSED" });
 assert(!p.ok && p.status === 403 && p.text.includes('"AI actions: Service (inbox)"') && p.text.includes("Settings → AI Connector"), `module switch off → refused, naming it (${p.text})`);
 ({ deps, cx } = setup(sw({ high: false })));
-p = await K.proposeChange(deps, "delete_contact", "c1", {});
+p = await K.proposeChange(deps, "set_contact_blocked", "c1", { blocked: true });
 assert(!p.ok && p.text.includes('"High-risk actions"') && store.rows.size === 0, `high switch off → a high action is refused (${p.text})`);
 ({ deps, cx } = setup(sw({ modules: { contacts: false } })));
-p = await K.proposeChange(deps, "delete_contact", "c1", {});
+p = await K.proposeChange(deps, "set_contact_blocked", "c1", { blocked: true });
 assert(!p.ok && p.text.includes("Contacts") && !p.text.includes("High-risk"), "high needs its module switch too");
 // Switched off between propose and confirm: refused, and the confirmation is not used up.
 ({ deps, cx } = setup());
@@ -305,17 +305,17 @@ assert(!c.ok && c.status === 409 && cx.runs.length === 0, "a colleague replied f
 ({ deps, cx } = setup());
 p = await K.proposeChange(deps, "set_conversation_status", "v9", { status: "CLOSED" });
 assert(!p.ok && p.status === 404 && store.rows.size === 0, "another company's conversation → refused at propose");
-p = await K.proposeChange(deps, "delete_contact", "c_other", {});
+p = await K.proposeChange(deps, "set_contact_blocked", "c_other", { blocked: true });
 assert(!p.ok && p.status === 404, "another company's contact → refused");
 p = await K.proposeChange(deps, "review_payment", "p_other", { status: "VERIFIED" });
 assert(!p.ok && p.status === 404, "another company's payment → refused");
-p = await K.proposeChange(deps, "delete_tag", "t_other", {});
+p = await K.proposeChange(deps, "update_tag", "t_other", { name: "ZZTEST renamed" });
 assert(!p.ok && p.status === 404 && p.text.includes("not one you can see"), "a list-read record of another company → refused");
 
 // ── 6. No permission: the role rule up front, and the action's OWN refusal reported as not done ──
 ({ deps, cx } = setup());
 caps = new Set(["reply", "assign"]);
-p = await K.proposeChange(deps, "delete_contact", "c1", {});
+p = await K.proposeChange(deps, "update_tag", "t1", { name: "ZZTEST renamed" });
 assert(!p.ok && p.status === 403 && p.text.includes("Manage settings") === false && p.text.includes("settings"), `no capability → refused before a proposal (${p.text})`);
 caps = new Set(["reply", "assign", "settings", "payments", "manageSys"]);
 ({ deps, cx } = setup(ALL_ON, [...MODULES], "AGENT"));
@@ -354,21 +354,21 @@ assert(K.interpretOutcome(CAT.catalogEntry("it_support_confirm_fixed"), { kind: 
 
 // ── 7. High tier (security review round 2 A): confirm_action never runs it and hands the AI no secret ──
 ({ deps, cx } = setup());
-p = await K.proposeChange(deps, "delete_contact", "c1", {});
+p = await K.proposeChange(deps, "set_contact_blocked", "c1", { blocked: true });
 assert(p.ok && p.tier === "high" && p.summary.includes("HIGH-RISK") && p.summary.includes("Approve inside Houzs Connect") && !/phrase|second_confirmation/i.test(p.summary), `high proposal: says it is approved in the app, no phrase (${p.summary})`);
 c = await K.confirmChange(deps, p.confirmationId);
-assert(c.ok && c.status === 202 && c.structured.done === false && c.structured.pendingApproval === true && cx.runs.length === 0 && cx.contacts.c1, `confirm: waiting for in-app approval, nothing written (${c.text})`);
+assert(c.ok && c.status === 202 && c.structured.done === false && c.structured.pendingApproval === true && cx.runs.length === 0 && cx.contacts.c1 && !cx.contacts.c1.blocked, `confirm: waiting for in-app approval, nothing written (${c.text})`);
 assert(c.text.includes("Houzs Connect > AI actions (/ai-actions)") && c.text.includes("click Approve"), "the AI is told where to approve it");
 const handed = JSON.stringify({ text: c.text, structured: c.structured, summary: p.summary });
 assert(!/phrase|DELETE CONTACT c1|second_confirmation|token|code/i.test(handed.replace(/action_id|approvalId|approveAt|confirmationId/g, "")), `no code, phrase or secret reaches the AI (${handed})`);
-assert(cx.queued.length === 1 && cx.queued[0].e.id === "delete_contact" && cx.queued[0].summary === p.summary && cx.queued[0].before.id === "c1", "queued for the proposer with the full summary and the BEFORE");
+assert(cx.queued.length === 1 && cx.queued[0].e.id === "set_contact_blocked" && cx.queued[0].summary === p.summary && cx.queued[0].before.id === "c1", "queued for the proposer with the full summary and the BEFORE");
 assert(cx.audits.at(-1).status === 202 && cx.audits.at(-1).after.status === "PENDING_APPROVAL", "audit: proposed and waiting");
 again = await K.confirmChange(deps, p.confirmationId);
 assert(!again.ok && again.status === 404 && cx.queued.length === 1, "a confirmation is single use");
 // The in-app Approve: the same run, as the signed-in person; a stale BEFORE is refused.
 const qd = cx.queued[0];
 let ra = await K.runApproved(deps, qd.e, qd.changes, "aia_1", qd.beforeFp, qd.before);
-assert(ra.ok && cx.runs.length === 1 && !cx.contacts.c1 && cx.audits.at(-1).after.deleted === true, `approved in the app: runs once (${ra.text})`);
+assert(ra.ok && cx.runs.length === 1 && cx.contacts.c1.blocked === true && cx.audits.at(-1).after.blocked === true, `approved in the app: runs once (${ra.text})`);
 ({ deps, cx } = setup());
 p = await K.proposeChange(deps, "set_contact_remarks", "c1", { remarks: "ZZTEST new remark" });
 assert(p.ok, "a normal proposal");
@@ -418,7 +418,7 @@ store.extra.normal = 29;
 c = await K.confirmChange(deps, p.confirmationId);
 assert(c.ok, "under the limit the same confirmation works (a refusal by limit does not use it up)");
 ({ deps, cx } = setup());
-p = await K.proposeChange(deps, "delete_contact", "c1", {});
+p = await K.proposeChange(deps, "set_contact_blocked", "c1", { blocked: true });
 store.extra.high = 10;
 c = await K.confirmChange(deps, p.confirmationId);
 assert(!c.ok && c.status === 429 && c.text.includes("10 high-risk"), "high daily limit → refused");

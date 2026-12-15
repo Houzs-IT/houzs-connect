@@ -72,6 +72,12 @@ jobs:
       - name: AI Connector write catalog ratchet (pure, no DB)
         run: node scripts/smoke-mcp-write-catalog.mjs
 
+      # Owner rule: the AI connector never deletes anything. No delete, remove,
+      # trash, discard or archive-that-hides is writable, no switch or tier turns
+      # one back on, and propose / confirm / approve refuse them at run time.
+      - name: AI Connector never-delete ratchet (pure, no DB)
+        run: node scripts/smoke-mcp-never-delete.mjs
+
       # AI Connector round 4d: opt-in off by default, brief due times, bounded
       # ticks, alerts per role (agents never get supervisor alerts), the once-a-day
       # debounce, the email HTML (escaped, no phone numbers, unsubscribe link) and

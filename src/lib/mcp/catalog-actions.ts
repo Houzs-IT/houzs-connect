@@ -44,6 +44,7 @@ import type { BindingOutcome } from "./write-registry";
 import {
   beforeView,
   catalogEntry,
+  entryDeleteRefusal,
   entryModules,
   fingerprint,
   pickRow,
@@ -413,6 +414,9 @@ export async function runApproved(
   fp: string | null,
   proposedBefore: unknown
 ): Promise<{ ok: boolean; text: string; status: number; structured?: Obj }> {
+  // Owner rule, the last gate before the app's own action: never a delete.
+  const neverDelete = entryDeleteRefusal(e, changes);
+  if (neverDelete) return { ok: false, status: 403, text: neverDelete };
   // Access may have changed since the proposal: the module gate again (the
   // role rules are the action's own, and it checks them itself below).
   const noModule = moduleRefusal(deps.modules, e);

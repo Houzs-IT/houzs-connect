@@ -9,13 +9,15 @@
 // without an entry here fails CI.
 //
 // Tiers (re-checked per entry, not copied from a guess):
-//   high      delete / cancel / void / archive-that-hides; money (payments, the
+//   high      cancel / void that keeps the record; money (payments, the
 //             Sales Order push to the ERP); people, roles, permissions, module
 //             access, API keys; mass sends (campaigns, broadcasts, drips, bulk
 //             changes over many contacts); anything irreversible or public.
 //             Needs the module switch AND the high switch, and a second confirm.
 //   normal    everything else, grouped by module.
-//   excluded  never through the connector: sign-in / session / token
+//   excluded  never through the connector: every delete, remove, trash,
+//             discard and archive-that-hides (owner rule: the connector never
+//             deletes; no switch or tier turns it back on), sign-in / session / token
 //             endpoints, webhooks, cron and internal endpoints, the connector's
 //             own endpoints and settings, demo / staging-only endpoints, file
 //             uploads (files are handled separately), and exports that only
@@ -69,6 +71,8 @@ export type WriteEntry = {
   successRedirect?: string;
   /** Why an excluded entry is never offered. */
   reason?: string;
+  /** Body values that would delete or remove (owner rule: never through the connector), refused by the write fence. */
+  never?: Record<string, unknown>;
 };
 
 const CONNECT_MODULES: readonly string[] = ["dashboard", "inbox", "internal", "contacts", "automations", "campaigns", "broadcast", "drip", "payments", "logs", "settings"];
@@ -92,6 +96,10 @@ const READ_ONLY = "Reads only (a server action that changes nothing); reads go t
 const UPLOAD = "File upload: files are handled separately, never through a write proposal.";
 const CONNECTOR = "The AI Connector's own access and settings: never changed through the connector itself.";
 const SESSION = "Changes the browser session (sign-in cookie / company switch), not business data.";
+
+/** The owner's rule: the AI connector never deletes anything (delete, remove, trash, discard, archive that hides). No switch or tier turns it back on. */
+export const NEVER_DELETE_REASON = "delete is never offered through the AI connector";
+const NEVER_DELETE = NEVER_DELETE_REASON;
 
 const AI_APPROVAL = "A person's own approval inside Houzs Connect of something proposed through the AI connector: the connector can never approve its own proposals.";
 
@@ -145,7 +153,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(ROOT, "listQuickReplies", "list_quick_replies", "inbox", "Quick replies for the composer.", READ_ONLY),
   act(ROOT, "assignConversation", "assign_conversation", "inbox", "normal", "update", "Assign a conversation to a person and/or department (empty = unassign that part).", "Signed in; conversation visible to the person; \"Assign chats\".", { ...CONVO, assignedAgentId: "str", assignedDepartmentId: "str" }, CONVO_READ),
   act(ROOT, "setConversationStatus", "set_conversation_status", "inbox", "normal", "update", "Change a conversation's status: OPEN, PENDING, QUEUE or CLOSED (resolve / reopen).", "Signed in; conversation visible to the person.", { ...CONVO, status: "enum:OPEN|PENDING|QUEUE|CLOSED!" }, CONVO_READ),
-  act(ROOT, "toggleConversationTag", "toggle_conversation_tag", "inbox", "high", "update", "Add a tag to a conversation and its contact (may start a tag automation), or remove it (remove=true).", "Signed in; conversation visible to the person.", { ...CONVO, tagId: "id!", remove: "bool" }, CONVO_READ),
+  act(ROOT, "toggleConversationTag", "toggle_conversation_tag", "inbox", "high", "update", "Add a tag to a conversation and its contact (may start a tag automation). Taking a tag off is never done through the AI connector.", "Signed in; conversation visible to the person.", { ...CONVO, tagId: "id!" }, CONVO_READ),
   no(ROOT, "demoTap", "demo_tap", "inbox", "DEMO: fake a customer's button tap.", "Demo / test endpoint (refused in LIVE)."),
   no(ROOT, "demoSendReceipt", "demo_send_receipt", "inbox", "DEMO: fake a customer's payment slip.", "Demo / test endpoint (refused in LIVE)."),
   act(ROOT, "setPaymentStatus", "set_payment_status", "payments", "high", "update", "Confirm (VERIFIED), reject or reopen a captured payment from the inbox; confirming pushes it onto the ERP Sales Order.", "\"Confirm payments\" (payments); payment in the person's company; an ERP-locked payment cannot be reopened or rejected.", { paymentId: "id!", status: "enum:VERIFIED|REJECTED|PENDING!" }, { target: "paymentId", read: "/payments/:paymentId", caps: ["payments"], openWorld: true }),
@@ -167,7 +175,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(INBOX, "enrollConversationInDrip", "enroll_conversation_in_drip", "drip", "high", "send", "Enrol a conversation's customer in a drip campaign (timed WhatsApp messages start going out).", "Signed in; conversation visible to the person.", { ...CONVO, dripId: "id!" }, { ...CONVO_READ, modules: ["inbox", "drip"], openWorld: true }),
   act(INBOX, "setContactMarketingOptIn", "set_contact_marketing_opt_in", "inbox", "high", "update", "Set whether a conversation's customer accepts marketing messages.", "Signed in; conversation visible to the person.", { ...CONVO, optIn: "bool!" }, CONVO_READ),
   act(INBOX, "addChatMember", "add_chat_member", "inbox", "normal", "update", "Add a colleague as a member of a conversation (they can see and follow it).", "Signed in; conversation visible to the person; the colleague in the same company.", { ...CONVO, memberId: "id!" }, CONVO_READ),
-  act(INBOX, "removeChatMember", "remove_chat_member", "inbox", "high", "update", "Remove a colleague from a conversation's members (they may lose sight of it).", "Signed in; conversation visible to the person.", { ...CONVO, memberId: "id!" }, CONVO_READ),
+  no(INBOX, "removeChatMember", "remove_chat_member", "inbox", "Remove a colleague from a conversation's members (they may lose sight of it).", NEVER_DELETE),
   act(INBOX, "unassignConversation", "unassign_conversation", "inbox", "normal", "update", "Unassign a conversation (no person, no department).", "Signed in; conversation visible to the person; \"Assign chats\".", CONVO, CONVO_READ),
   act(INBOX, "setAutomationRunPaused", "set_automation_run_paused", "inbox", "high", "update", "Pause or resume an automation running on a conversation.", "Signed in; conversation visible to the person; the run on that conversation.", { ...CONVO, runId: "id!", pause: "bool!" }, CONVO_READ),
   act(START, "startConversation", "start_conversation", "inbox", "high", "send", "Start a conversation with a contact by sending an approved template (one message to one customer).", "\"Reply to customers\"; the contact in the person's company and not blocked.", { contactId: "id!", templateName: "str!", language: "str", preview: "text", params: "text" }, { target: "contactId", read: "/contacts/:contactId", modules: ["inbox"], caps: ["reply"], openWorld: true }),
@@ -182,9 +190,9 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(CONT, "normalisePhone", "normalise_phone", "contacts", "Format a phone number.", READ_ONLY),
   act(CONT, "addContact", "add_contact", "contacts", "high", "create", "Add a contact (phone, name, email).", "Signed in; the contact goes into the person's company.", { phone: "str!", name: "str", email: "str" }),
   act(CONT, "setContactBlocked", "set_contact_blocked", "contacts", "high", "update", "Block or unblock a contact (a blocked contact gets no messages).", "Signed in; contact in the person's company.", { contactId: "id!", blocked: "bool!" }, { target: "contactId", read: "/contacts/:contactId" }),
-  act(CONT, "deleteContact", "delete_contact", "contacts", "high", "delete", "Delete a contact with their chats, messages, notes and payments (no undo).", "Contacts module and \"Manage settings\" (lib/contact-access.ts mayDeleteContacts); contact in the person's company.", { id: "id!" }, { target: "id", read: "/contacts/:id", caps: ["settings"] }),
+  no(CONT, "deleteContact", "delete_contact", "contacts", "Delete a contact with their chats, messages, notes and payments (no undo).", NEVER_DELETE),
   act(CONT, "setContactRemarks", "set_contact_remarks", "contacts", "high", "update", "Replace a contact's Remarks (at most 2,000 characters).", "Signed in; contact in the person's company.", { contactId: "id!", remarks: "text!" }, { target: "contactId", read: "/contacts/:contactId", modules: ["contacts", "inbox"] }),
-  act(CONT, "mergeContacts", "merge_contacts", "contacts", "high", "delete", "Merge two contacts: the second one's chats, tags and payments move to the first, then it is deleted (no undo).", "Signed in; both contacts in the person's company.", { keepId: "id!", mergeId: "id!" }, { target: "mergeId", read: "/contacts/:mergeId" }),
+  no(CONT, "mergeContacts", "merge_contacts", "contacts", "Merge two contacts: the second one's chats, tags and payments move to the first, then it is deleted (no undo).", NEVER_DELETE),
   act(CONT, "updateContactProfile", "update_contact_profile", "contacts", "high", "update", "Change a contact's name and email.", "Signed in; contact in the person's company.", { contactId: "id!", name: "str", email: "str" }, { target: "contactId", read: "/contacts/:contactId" }),
   act(CONT, "setContactStarred", "set_contact_starred", "contacts", "high", "update", "Star or unstar a contact.", "Signed in; contact in the person's company.", { contactId: "id!", starred: "bool!" }, { target: "contactId", read: "/contacts/:contactId" }),
   no(CONT, "previewImportPhones", "preview_import_phones", "contacts", "Check phone numbers before an import.", READ_ONLY),
@@ -193,15 +201,15 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(CONT, "bulkBlockContacts", "bulk_block_contacts", "contacts", "high", "update", "Block or unblock up to 500 contacts at once.", "Signed in; contacts in the person's company.", { ids: "ids!", blocked: "bool!" }),
   act(TAGS, "createTag", "create_tag", "contacts", "normal", "create", "Create a contact tag.", "\"Manage settings\".", { name: "str!", color: "str" }, { caps: ["settings"] }),
   act(TAGS, "updateTag", "update_tag", "contacts", "high", "update", "Rename or recolour a tag.", "\"Manage settings\"; tag in the person's company.", { id: "id!", name: "str!", color: "str" }, { target: "id", read: "/tags[tags]", caps: ["settings"] }),
-  act(TAGS, "deleteTagEverywhere", "delete_tag_everywhere", "contacts", "high", "delete", "Delete a tag from every contact and conversation.", "\"Manage settings\"; tag in the person's company.", { id: "id!" }, { target: "id", read: "/tags[tags]", caps: ["settings"] }),
-  act(TAGS, "setContactTag", "set_contact_tag", "contacts", "high", "update", "Put a tag on a contact or take it off (this changes which tag-based campaigns and drips reach the contact).", "Signed in; contact and tag in the person's company.", { contactId: "id!", tagId: "id!", on: "bool!" }, { target: "contactId", read: "/contacts/:contactId" }),
+  no(TAGS, "deleteTagEverywhere", "delete_tag_everywhere", "contacts", "Delete a tag from every contact and conversation.", NEVER_DELETE),
+  act(TAGS, "setContactTag", "set_contact_tag", "contacts", "high", "update", "Put a tag on a contact (this changes which tag-based campaigns and drips reach the contact). on must be true: taking a tag off is never done through the AI connector.", "Signed in; contact and tag in the person's company.", { contactId: "id!", tagId: "id!", on: "bool!" }, { never: { on: false }, target: "contactId", read: "/contacts/:contactId" }),
 
   // ── Automations ──
   act(AUTO, "saveAutomationGraph", "save_automation_graph", "automations", "high", "update", "Save an automation's flow (steps and trigger); optionally publish it live.", "\"Automations\"; automation in the person's company.", { automationId: "id!", graph: "obj!", opts: "obj" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
   act(AUTO, "createAutomation", "create_automation", "automations", "normal", "create", "Create an automation (name, trigger, description).", "\"Automations\".", { name: "str!", triggerType: "str", callbackId: "str", description: "text" }, { caps: ["automations"], successRedirect: "^/automations/[A-Za-z0-9_-]+$" }),
   act(AUTO, "renameAutomation", "rename_automation", "automations", "high", "update", "Rename an automation / change its description.", "\"Automations\"; automation in the person's company.", { automationId: "id!", name: "str!", description: "text" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
   act(AUTO, "duplicateAutomation", "duplicate_automation", "automations", "normal", "create", "Copy an automation (the copy starts as a draft).", "\"Automations\"; automation in the person's company.", { automationId: "id!" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
-  act(AUTO, "deleteAutomation", "delete_automation", "automations", "high", "delete", "Delete an automation.", "\"Automations\"; automation in the person's company.", { automationId: "id!" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
+  no(AUTO, "deleteAutomation", "delete_automation", "automations", "Delete an automation.", NEVER_DELETE),
   act(AUTO, "setAutomationEnabled", "set_automation_enabled", "automations", "high", "update", "Switch an automation on or off (on = it starts messaging customers by itself).", "\"Automations\"; automation in the person's company.", { automationId: "id!", enabled: "bool!" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"], openWorld: true }),
   no(AUTO, "listAutomationVersions", "list_automation_versions", "automations", "An automation's saved versions.", READ_ONLY),
   act(AUTO, "restoreAutomationVersion", "restore_automation_version", "automations", "high", "update", "Put back an earlier saved version of an automation's flow.", "\"Automations\"; automation in the person's company.", { automationId: "id!", versionId: "id!" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
@@ -211,7 +219,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(CAMP, "listCampaignTemplates", "list_campaign_templates", "campaigns", "Templates for the campaign wizard.", READ_ONLY),
   no(CAMP, "countAudience", "count_audience", "campaigns", "Count a campaign's audience.", READ_ONLY),
   act(CAMP, "saveCampaign", "save_campaign", "campaigns", "high", "update", "Create or save a campaign (audience, template, schedule).", "\"Campaigns\"; campaign in the person's company; a sent campaign cannot change.", { id: "id", name: "str!", channelId: "id!", spec: "obj!", scheduleAt: "str", requiresApproval: "bool" }, { caps: ["campaigns"] }),
-  act(CAMP, "deleteCampaign", "delete_campaign", "campaigns", "high", "delete", "Delete a campaign.", "\"Campaigns\"; campaign in the person's company.", { id: "id!" }, { target: "id", read: "/campaigns[campaigns]", caps: ["campaigns"] }),
+  no(CAMP, "deleteCampaign", "delete_campaign", "campaigns", "Delete a campaign.", NEVER_DELETE),
   act(CAMP, "duplicateCampaign", "duplicate_campaign", "campaigns", "high", "create", "Copy a campaign as a new draft.", "\"Campaigns\"; campaign in the person's company.", { id: "id!" }, { target: "id", read: "/campaigns[campaigns]", caps: ["campaigns"] }),
   act(CAMP, "approveCampaign", "approve_campaign", "campaigns", "high", "send", "Approve a campaign so it is scheduled to send.", "\"Campaigns\"; campaign in the person's company.", { id: "id!" }, { target: "id", read: "/campaigns[campaigns]", caps: ["campaigns"], openWorld: true }),
   act(CAMP, "unscheduleCampaign", "unschedule_campaign", "campaigns", "high", "update", "Cancel a scheduled campaign (back to draft).", "\"Campaigns\"; campaign in the person's company.", { id: "id!" }, { target: "id", read: "/campaigns[campaigns]", caps: ["campaigns"] }),
@@ -226,14 +234,14 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(DRIP, "createDrip", "create_drip", "drip", "high", "create", "Create a drip campaign.", "\"Campaigns\".", { name: "str!" }, { caps: ["campaigns"], successRedirect: "^/drip-campaigns\\?d=[A-Za-z0-9_-]+$" }),
   act(DRIP, "saveDrip", "save_drip", "drip", "high", "update", "Save a drip campaign's name and steps.", "\"Campaigns\"; drip in the person's company.", { dripId: "id!", name: "str!", steps: "arr!" }, { target: "dripId", read: "/drip-campaigns[dripCampaigns]", caps: ["campaigns"] }),
   act(DRIP, "setDripStatus", "set_drip_status", "drip", "high", "send", "Make a drip campaign live or pause it.", "\"Campaigns\"; drip in the person's company.", { dripId: "id!", live: "bool!" }, { target: "dripId", read: "/drip-campaigns[dripCampaigns]", caps: ["campaigns"], openWorld: true }),
-  act(DRIP, "deleteDrip", "delete_drip", "drip", "high", "delete", "Delete a drip campaign.", "\"Campaigns\"; drip in the person's company.", { dripId: "id!" }, { target: "dripId", read: "/drip-campaigns[dripCampaigns]", caps: ["campaigns"] }),
+  no(DRIP, "deleteDrip", "delete_drip", "drip", "Delete a drip campaign.", NEVER_DELETE),
 
   // ── WhatsApp forms (Settings → Forms) ──
   act(FORMS, "createForm", "create_form", "settings", "normal", "create", "Create a WhatsApp form (draft).", "Signed in; the form goes into the person's company.", { name: "str!", fields: "text" }, { successRedirect: "^/settings/forms\\?f=[A-Za-z0-9_-]+$" }),
   act(FORMS, "updateForm", "update_form", "settings", "high", "update", "Change a form's name and fields.", "Signed in; form in the person's company.", { formId: "id!", name: "str!", fields: "arr!" }, { target: "formId" }),
   act(FORMS, "setFormStatus", "set_form_status", "settings", "high", "update", "Publish a form to WhatsApp (Meta: publishing cannot be undone) or set it back to draft.", "Signed in; form in the person's company.", { formId: "id!", published: "bool!" }, { target: "formId", openWorld: true }),
   act(FORMS, "duplicateForm", "duplicate_form", "settings", "normal", "create", "Copy a form as a new draft.", "Signed in; form in the person's company.", { formId: "id!" }, { target: "formId" }),
-  act(FORMS, "deleteForm", "delete_form", "settings", "high", "delete", "Delete a form.", "Signed in; form in the person's company.", { formId: "id!" }, { target: "formId" }),
+  no(FORMS, "deleteForm", "delete_form", "settings", "Delete a form.", NEVER_DELETE),
 
   // ── Internal chat (staff only, never leaves the company) ──
   act(INTERNAL, "postMessage", "post_internal_message", "internal", "normal", "create", "Post a message in an internal channel or DM (optionally in a thread, or about a customer conversation).", "Signed in; a member of the channel; posting allowed by the channel's settings.", { channelId: "id!", body: "text!", parentId: "id", alsoInChannel: "bool", conversationId: "id" }, { target: "channelId" }),
@@ -243,13 +251,13 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(INTERNAL, "setChannelIcon", "set_channel_icon", "internal", "Set a channel's photo.", UPLOAD),
   act(INTERNAL, "setChannelPermissions", "set_channel_permissions", "internal", "high", "update", "Change who may edit, post in or add people to a channel, and whether joining needs approval.", "Manage rights on the channel.", { id: "id!", edit: "enum:all|admins", post: "enum:all|admins", add: "enum:all|admins", approval: "bool" }, { target: "id" }),
   act(INTERNAL, "setChannelMuted", "set_channel_muted", "internal", "normal", "update", "Mute or unmute a channel for the person.", "Signed in (the person's own setting).", { id: "id!", muted: "bool!" }, { target: "id" }),
-  act(INTERNAL, "deleteChannel", "delete_channel", "internal", "high", "delete", "Delete a channel and its messages.", "Manage rights on the channel; at least one channel stays.", { id: "id!" }, { target: "id" }),
+  no(INTERNAL, "deleteChannel", "delete_channel", "internal", "Delete a channel and its messages.", NEVER_DELETE),
   act(INTERNAL, "joinChannel", "join_channel", "internal", "normal", "update", "Join a channel (or ask to, when it needs approval).", "Signed in; an open channel, or an app admin.", { id: "id!" }, { target: "id" }),
-  act(INTERNAL, "cancelJoinRequest", "cancel_join_request", "internal", "normal", "update", "Withdraw the person's request to join a channel.", "Signed in (their own request).", { id: "id!" }, { target: "id" }),
-  act(INTERNAL, "leaveChannel", "leave_channel", "internal", "normal", "update", "Leave a channel.", "Signed in; a member of the channel.", { id: "id!" }, { target: "id" }),
-  act(INTERNAL, "decideJoinRequest", "decide_join_request", "internal", "high", "update", "Approve or refuse someone's request to join a channel (gives or refuses access).", "Manage rights on the channel.", { id: "id!", memberId: "id!", approve: "bool!" }, { target: "id" }),
+  no(INTERNAL, "cancelJoinRequest", "cancel_join_request", "internal", "Withdraw the person's request to join a channel.", NEVER_DELETE),
+  no(INTERNAL, "leaveChannel", "leave_channel", "internal", "Leave a channel.", NEVER_DELETE),
+  act(INTERNAL, "decideJoinRequest", "decide_join_request", "internal", "high", "update", "Approve someone's request to join a channel (gives access). approve must be true: refusing deletes the request, so it is done in Houzs Connect.", "Manage rights on the channel.", { id: "id!", memberId: "id!", approve: "bool!" }, { target: "id", never: { approve: false } }),
   act(INTERNAL, "addChannelMembers", "add_channel_members", "internal", "normal", "update", "Add colleagues to a channel.", "Add rights on the channel.", { id: "id!", memberIds: "ids!" }, { target: "id" }),
-  act(INTERNAL, "removeChannelMember", "remove_channel_member", "internal", "high", "update", "Remove a colleague from a channel.", "Manage rights on the channel.", { id: "id!", memberId: "id!" }, { target: "id" }),
+  no(INTERNAL, "removeChannelMember", "remove_channel_member", "internal", "Remove a colleague from a channel.", NEVER_DELETE),
   act(INTERNAL, "setChannelRole", "set_channel_role", "internal", "high", "update", "Make a colleague a channel admin, or a plain member again.", "Manage rights on the channel.", { id: "id!", memberId: "id!", role: "enum:admin|member!" }, { target: "id" }),
   act(INTERNAL, "openDm", "open_dm", "internal", "normal", "create", "Open (or find) a direct-message chat with a colleague.", "Signed in; the colleague in the same company.", { otherId: "id!" }),
   no(INTERNAL, "findConversations", "find_conversations_for_link", "internal", "Find a customer conversation to link in a post.", READ_ONLY),
@@ -275,11 +283,11 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(TEAM, "fetchTeam", "fetch_team", "settings", "Settings → Team list.", READ_ONLY),
   act(TEAM, "toggleAccess", "toggle_company_access", "settings", "high", "update", "Give or take away a person's access to a company.", "Super Admin only.", { email: "email!", name: "str", role: "str", companyId: "id!", on: "bool!" }, { target: "email", role: "super" }),
   act(TEAM, "setRoleForm", "set_member_role", "settings", "high", "update", "Change a person's role.", "Owner / Admin; granting or removing Super Admin is a Super Admin's call; the last Super Admin stays.", { email: "email!", role: "str!" }, { target: "email", role: "admin" }),
-  act(TEAM, "removeAccess", "remove_member_access", "settings", "high", "delete", "Remove a person's access to Houzs Connect (signed out everywhere).", "Owner / Admin; only a Super Admin removes a Super Admin; not yourself.", { email: "email!" }, { target: "email", role: "admin" }),
+  no(TEAM, "removeAccess", "remove_member_access", "settings", "Remove a person's access to Houzs Connect (signed out everywhere).", NEVER_DELETE),
   act(TEAM, "restoreAccess", "restore_member_access", "settings", "high", "update", "Give a removed person their access back.", "Owner / Admin.", { email: "email!" }, { target: "email", role: "admin" }),
   act(TEAM, "setOrg", "set_member_org", "settings", "high", "update", "Change a person's department, division or manager (decides which chats they and their managers see).", "Super Admin only; ERP-synced people are changed in the ERP.", { email: "email!", department: "str", division: "str", reportsTo: "str" }, { target: "email", role: "super" }),
   no(TEAMPHOTO, "uploadPhotoFor", "upload_member_photo", "settings", "Upload a colleague's photo.", UPLOAD),
-  act(TEAMPHOTO, "removePhotoFor", "remove_member_photo", "settings", "normal", "delete", "Remove a colleague's photo.", "Owner / Admin.", { email: "email!" }, { target: "email", role: "admin" }),
+  no(TEAMPHOTO, "removePhotoFor", "remove_member_photo", "settings", "Remove a colleague's photo.", NEVER_DELETE),
   no(STAGING, "createStagingLogin", "create_staging_login", "settings", "Create a staging-only sign-in.", "Staging / test endpoint that creates a sign-in."),
   act(TEAMREQ, "approveAsManager", "approve_access_request_manager", "settings", "high", "update", "Approve a sign-up request as the department manager (first step).", "\"Approve for department\"; request in the person's company.", { id: "id!" }, { target: "id", caps: ["approveDept"] }),
   act(TEAMREQ, "approveFinal", "approve_access_request_final", "settings", "high", "create", "Give final approval to a sign-up request: the person gets a role and access to the chosen companies.", "\"Final approval\" (Super Admin).", { id: "id!", role: "str!", companyIds: "ids!" }, { target: "id", caps: ["approveFinal"] }),
@@ -288,11 +296,11 @@ export const WRITE_CATALOG: WriteEntry[] = [
 
   // ── Settings: inbox setup ──
   act(SETTINGS, "addQuickReply", "add_quick_reply", "settings", "normal", "create", "Add a quick reply (/shortcut and its text).", "Signed in; Settings module; saved in the person's company.", { shortcut: "str!", body: "text!" }),
-  act(SETTINGS, "deleteQuickReply", "delete_quick_reply", "settings", "high", "delete", "Delete a quick reply.", "Signed in; Settings module; quick reply in the person's company.", { id: "id!" }, { target: "id" }),
+  no(SETTINGS, "deleteQuickReply", "delete_quick_reply", "settings", "Delete a quick reply.", NEVER_DELETE),
   act(SETTINGS, "addContactField", "add_contact_field", "settings", "high", "create", "Add a custom contact field.", "Signed in; Settings module; saved in the person's company.", { name: "str!", key: "str", type: "str" }),
-  act(SETTINGS, "deleteContactField", "delete_contact_field", "settings", "high", "delete", "Delete a custom contact field.", "Signed in; Settings module; field in the person's company.", { id: "id!" }, { target: "id" }),
+  no(SETTINGS, "deleteContactField", "delete_contact_field", "settings", "Delete a custom contact field.", NEVER_DELETE),
   act(SETTINGS, "addTag", "add_tag", "settings", "normal", "create", "Add a tag (Settings → Tags).", "Signed in; Settings module; saved in the person's company.", { name: "str!", color: "str" }),
-  act(SETTINGS, "deleteTag", "delete_tag", "settings", "high", "delete", "Delete a tag (Settings → Tags) from every contact and conversation.", "Signed in; Settings module; tag in the person's company.", { id: "id!" }, { target: "id", read: "/tags[tags]" }),
+  no(SETTINGS, "deleteTag", "delete_tag", "settings", "Delete a tag (Settings → Tags) from every contact and conversation.", NEVER_DELETE),
   act(AUTOASSIGN, "saveAutoAssign", "save_auto_assign", "settings", "normal", "update", "Turn round-robin auto-assignment on or off, and for which department.", "Owner / Admin.", { enabled: "bool!", departmentId: "str" }, { role: "admin" }),
   act(AUTOREPLY, "saveAutoReplies", "save_auto_replies", "settings", "high", "update", "Change the automatic replies (welcome, away, outside hours).", "Owner / Admin.", { settings: "obj!" }, { role: "admin" }),
   no(DEV, "newApiKey", "new_api_key", "settings", "Create an API key (shown once).", "Creates a secret token: a token is never minted or shown through the AI chat."),
@@ -322,7 +330,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(TEMPL, "saveBindingAction", "save_template_binding", "settings", "high", "update", "Save which contact fields fill a template's {{n}}.", "Signed in with the Settings module.", { templateName: "str!", language: "str!", bindings: "arr!" }, { target: "templateName" }),
   act(TEMPL, "setTemplateOwnerAction", "set_template_owner", "settings", "normal", "update", "Set which company a template belongs to (or none = shared).", "Signed in with the Settings module.", { templateName: "str!", owner: "str" }, { target: "templateName" }),
   act(TEMPL, "editTemplateAction", "edit_template", "settings", "high", "update", "Edit a template at Meta (Meta reviews it again).", "Signed in with the Settings module.", { payload: "obj!" }, { openWorld: true }),
-  act(TEMPL, "removeTemplate", "remove_template", "settings", "high", "delete", "Delete a template at Meta (every language of that name).", "Signed in with the Settings module.", { name: "str!" }, { target: "name", openWorld: true }),
+  no(TEMPL, "removeTemplate", "remove_template", "settings", "Delete a template at Meta (every language of that name).", NEVER_DELETE),
   act(TEMPL, "submitStarterSet", "submit_starter_templates", "settings", "high", "create", "Submit the starter set of templates to Meta.", "Signed in with the Settings module.", {}, { openWorld: true }),
   act(TEMPL, "syncTemplates", "sync_templates", "settings", "normal", "update", "Refresh the template list from Meta.", "Signed in with the Settings module.", {}),
   no(TEMPL, "submitCarouselTemplate", "submit_carousel_template", "settings", "Submit a carousel template with card images.", UPLOAD),
@@ -343,7 +351,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
 
   // ── The person's own settings ──
   no(MYPHOTO, "uploadMyPhoto", "upload_my_photo", "account", "Upload my photo.", UPLOAD),
-  act(MYPHOTO, "removeMyPhoto", "remove_my_photo", "account", "normal", "delete", "Remove the person's own photo.", "Signed in (their own photo).", {}),
+  no(MYPHOTO, "removeMyPhoto", "remove_my_photo", "account", "Remove the person's own photo.", NEVER_DELETE),
   act(NOTIFY, "setNotifyPref", "set_notify_pref", "account", "normal", "update", "Turn one kind of notification on or off for the person, in the browser or by email.", "Signed in (their own preference).", { kind: "str!", channel: "enum:browser|email!", on: "bool!" }),
   no(NOTIFY, "checkNotices", "check_notices", "account", "New notices since a time.", READ_ONLY),
   no(NOTIFY, "recentNotices", "recent_notices", "account", "Recent notices.", READ_ONLY),
@@ -410,6 +418,64 @@ export function catalogCounts(list: WriteEntry[] = WRITE_CATALOG) {
   };
 }
 
+// ── never delete (owner rule) ───────────────────────────────────────────────
+// Words that mean a record goes away or out of sight. Matched anywhere in a path
+// ("action:<file>#<export>" for a server action) or an action id, so a value
+// that holds one is refused too (the safe side). "unarchive" / "unhide" bring a
+// record back and are not matched.
+const DELETE_WORDS = /delete|remove|trash|discard|(?<!un)archive|(?<!un)hide|hidden|purge|destroy|erase|wipe|dispos(?:e|al)/i;
+/** Body keys that delete or hide a record: deleted, is_trashed, archivedAt, hidden, remove, … */
+export const DELETE_FLAG_KEY = /^(is_?)?(deleted?|trash(ed)?|archived?|removed?|discard(ed)?|hidden|hide|purged?|disposed?)(_?at)?$/i;
+const DELETE_STATES = new Set(["deleted", "trashed", "archived", "removed", "discarded", "hidden", "purged", "disposed"]);
+
+function deleteFlagIn(node: unknown, depth = 0): string | null {
+  if (depth > 8 || node === null || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (const element of node) {
+      const found = deleteFlagIn(element, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  for (const [key, v] of Object.entries(node as Record<string, unknown>)) {
+    const truthy = v !== null && v !== undefined && v !== false && v !== 0 && v !== "" && v !== "0" && v !== "false";
+    if (DELETE_FLAG_KEY.test(key) && truthy) return key;
+    if (/^(visible|is_?visible|shown)$/i.test(key) && (v === false || v === 0 || v === "false")) return key;
+    if (/^(status|state)$/i.test(key) && typeof v === "string" && DELETE_STATES.has(v.trim().toLowerCase())) return `${key}: ${v}`;
+    const found = deleteFlagIn(v, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** True for any entry that deletes, removes, trashes, discards, archives or hides, whatever its tier says. */
+export function isDeleteEntry(e: WriteEntry): boolean {
+  if (e.method === "DELETE" || e.effect === "delete") return true;
+  if (DELETE_WORDS.test(e.id) || DELETE_WORDS.test(e.path)) return true;
+  return Object.keys(e.body).some((key) => DELETE_FLAG_KEY.test(key));
+}
+
+/** The run-time refusal: method DELETE, a delete word in the path, a delete / hide flag in the body, or one of the entry's `never` values. */
+export function neverDeleteRefusal(method: string, path: string, body?: unknown, never?: Record<string, unknown>): string | null {
+  if (method.toUpperCase() === "DELETE") return `Not done: ${NEVER_DELETE_REASON} (method DELETE).`;
+  const word = path.match(DELETE_WORDS);
+  if (word) return `Not done: ${NEVER_DELETE_REASON} ("${word[0]}" in the path).`;
+  const deleteFlag = deleteFlagIn(body);
+  if (deleteFlag) return `Not done: ${NEVER_DELETE_REASON} (${deleteFlag} in the changes).`;
+  if (never && body && typeof body === "object") {
+    const given = body as Record<string, unknown>;
+    const hit = Object.entries(never).find(([key, v]) => given[key] === v);
+    if (hit) return `Not done: ${NEVER_DELETE_REASON} (${hit[0]}: ${String(hit[1])} would delete or remove).`;
+  }
+  return null;
+}
+
+/** The never-delete rule on one entry and its changes. */
+export function entryDeleteRefusal(e: WriteEntry, changes?: unknown): string | null {
+  if (isDeleteEntry(e)) return `${e.id} is never available through the AI Connector: ${NEVER_DELETE_REASON}.`;
+  return neverDeleteRefusal(e.method, e.path, changes, e.never);
+}
+
 // ── the write fence ─────────────────────────────────────────────────────────
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -461,6 +527,8 @@ export function shapeWords(spec: string): string {
  */
 export function validateChanges(e: WriteEntry, raw: unknown): { ok: true; changes: Changes } | { ok: false; error: string } {
   if (e.tier === "excluded") return { ok: false, error: `${e.id} is never available through the AI Connector: ${e.reason ?? "excluded"}` };
+  const neverDelete = entryDeleteRefusal(e, raw);
+  if (neverDelete) return { ok: false, error: neverDelete };
   if (raw !== undefined && raw !== null && (typeof raw !== "object" || Array.isArray(raw))) return { ok: false, error: "changes must be an object of field: value." };
   const given = (raw ?? {}) as Changes;
   const unknown = Object.keys(given).filter((k) => !(k in e.body));

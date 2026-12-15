@@ -24,7 +24,7 @@ import type { DB } from "@/db/client";
 import { ensureMcpTables } from "@/db/ensure-mcp";
 import { ensureAuditTrail } from "@/db/ensure-audit-trail";
 import { randomToken } from "./core";
-import { catalogEntry, WRITE_MODULES, type Tier, type WriteEntry, type WriteModule } from "./write-catalog";
+import { catalogEntry, isDeleteEntry, NEVER_DELETE_REASON, WRITE_MODULES, type Tier, type WriteEntry, type WriteModule } from "./write-catalog";
 
 type Row = Record<string, unknown>;
 const rows = async (db: DB, q: ReturnType<typeof sql>): Promise<Row[]> => (await db.execute(q)) as unknown as Row[];
@@ -212,6 +212,7 @@ export function switchLabel(key: string): string {
 
 /** May this catalog entry be proposed / confirmed now? null = yes; otherwise which switch an admin must turn on. */
 export function switchRefusal(sw: Switches, e: WriteEntry): string | null {
+  if (isDeleteEntry(e)) return `${e.id} is never available through the AI Connector: ${NEVER_DELETE_REASON}.`;
   if (e.tier === "excluded") return `${e.id} is never available through the AI Connector: ${e.reason ?? "excluded"}`;
   if (!sw.main) return ACTIONS_OFF_MESSAGE;
   const off: string[] = [];

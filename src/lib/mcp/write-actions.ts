@@ -325,12 +325,12 @@ export const WRAPPERS: Record<string, Wrapper> = {
   async propose_tag_conversation(deps, args) {
     const name = s(args.tag).trim();
     if (!name) return fail("Give the tag's name.");
+    if (args.remove === true) return fail("Taking a tag off is never done through the AI Connector (owner rule: no delete or remove). Do it in Houzs Connect.", 403);
     return viaConversation(deps, args, async (_t, c) => {
       const tags = await deps.exec.tags();
       const tg = pickByName(tags, name);
       if (!tg.ok) return fail(`${tg.error.replace("No one called", "No tag called")} Tags: ${tags.map((x) => x.name).slice(0, 30).join(", ") || "none"}.`);
-      const remove = args.remove === true;
-      return { ok: true, actionId: "toggle_conversation_tag", changes: { conversationId: c.id, tagId: tg.item.id, ...(remove ? { remove: true } : {}) }, labels: { tagId: `${remove ? "remove" : "add"} tag "${tg.item.name}"` } };
+      return { ok: true, actionId: "toggle_conversation_tag", changes: { conversationId: c.id, tagId: tg.item.id }, labels: { tagId: `add tag "${tg.item.name}"` } };
     });
   },
 
