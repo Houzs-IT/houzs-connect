@@ -18,6 +18,7 @@ import { and, asc, eq } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
 import { company, member } from "@/db/schema";
+import { companyErp } from "@/lib/login-erp";
 
 export interface CompanyChoice {
   id: string;
@@ -55,12 +56,15 @@ export async function companyChoices(db: DB, me: Who): Promise<CompanyChoice[]> 
     }),
   ]);
   const memberOf = new Set(rows.map((r) => r.companyId));
+  // Only companies the same ERP signs in to (lib/login-erp.ts, review of #277 M3):
+  // the session's company says which ERP checked the password.
+  const own = companies.find((c) => c.id === me.companyId);
+  const sameErp = (c: { code: string | null; name: string }) => !own || companyErp(c) === companyErp(own);
   return companies
     .filter(
       (c) =>
         c.id === me.companyId ||
-        memberOf.has(c.id) ||
-        (isSuperAdmin(me.role) && c.erpCompanyId == null)
+        (sameErp(c) && (memberOf.has(c.id) || (isSuperAdmin(me.role) && c.erpCompanyId == null)))
     )
     .map((c) => ({
       id: c.id,

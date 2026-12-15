@@ -3,14 +3,16 @@
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { recordAuditEvent } from "@/lib/audit-trail";
-import { member } from "@/db/schema";
+import { company, member } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { companyChoices, isSuperAdmin } from "@/lib/companies";
 import { createConnectCompany } from "@/lib/whatsapp/number-assignment";
 import { SESSION_COOKIE, SESSION_COOKIE_OPTIONS, signHandoff, signSession } from "@/lib/erp-auth";
 import { brandForCompany, companyOrigin } from "@/lib/company-brand";
+import { switchRefusal } from "@/lib/login-erp";
 
 /** Re-sign this browser's session as one member row, so switching and creating
  *  a company sign in the same way. */
@@ -42,8 +44,11 @@ export async function switchCompany(formData: FormData): Promise<{ go: string } 
   if (!me) redirect("/login");
 
   const db = getDb();
-  const choice = (await companyChoices(db, me)).find((c) => c.id === targetId);
+  const choices = await companyChoices(db, me);
+  const choice = choices.find((c) => c.id === targetId);
   if (!choice || choice.current) redirect(next);
+  // Belt and braces for companyChoices' own filter: never into another ERP's company.
+  if (switchRefusal(choices.find((c) => c.current) ?? { name: null, code: null }, choice)) redirect(next);
 
   const secret = getCloudflareContext().env.SESSION_SECRET;
   if (!secret) redirect("/inbox");
@@ -108,6 +113,10 @@ export async function createCompany(rawName: string): Promise<{ ok: true } | { o
   if (!secret) return { ok: false, error: "The session is misconfigured — try again." };
 
   const db = getDb();
+  // The new company must be one this session's ERP signs in to (lib/login-erp.ts).
+  const here = await db.query.company.findFirst({ columns: { code: true, name: true }, where: eq(company.id, me.companyId) });
+  const refused = switchRefusal(here ?? { name: null, code: null }, { name: rawName, code: null });
+  if (refused) return { ok: false, error: refused };
   const made = await createConnectCompany(db, rawName);
   if ("error" in made) return { ok: false, error: made.error };
 

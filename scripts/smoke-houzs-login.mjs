@@ -128,7 +128,9 @@ try {
   let r = await L.houzsPasswordStep(db, { email: mail("plain"), password: PW, ip: "203.0.113.1" }, SECRET);
   assert(r.kind === "ok" && r.who.email === mail("plain") && r.who.roleName === "Admin", `no two-step: ok (${r.kind})`);
   r = await L.houzsPasswordStep(db, { email: mail("plain"), password: "wrong", ip: "203.0.113.1" }, SECRET);
-  assert(r.kind === "notHouzs", "a wrong password: not this account (Hookka / Conts are asked next)");
+  assert(r.kind === "wrongPassword" && r.email === mail("plain"), "an active Houzs account's wrong password is final, never retried at Hookka / Conts (review of #277, M3)");
+  r = await L.houzsPasswordStep(db, { email: mail("nobody"), password: PW, ip: "203.0.113.1" }, SECRET);
+  assert(r.kind === "notHouzs", "no Houzs account: Hookka / Conts are asked next");
 
   // Two-step on: the password alone is NOT a sign-in (main signed this in).
   r = await L.houzsPasswordStep(db, { email: mail("two"), password: PW, ip: "203.0.113.1" }, SECRET);

@@ -269,8 +269,10 @@ export type HouzsStep =
   | { kind: "ok"; who: HouzsVerified }
   /** Password right, the account has two-step: ask for the code with this challenge. */
   | { kind: "twoStep"; challenge: string }
-  /** Not a Houzs account, or not this password: try Hookka and Conts. */
+  /** No active Houzs ERP account with this email: try Hookka and Conts. */
   | { kind: "notHouzs" }
+  /** An active Houzs ERP account, wrong password. Final: never retried at another ERP (review of #277, M3). */
+  | { kind: "wrongPassword"; email: string }
   /** Wrong code (or a code already used). */
   | { kind: "wrongCode"; email: string; message: string }
   /** Stop here with this message. `reason` is what the audit trail records; null = record nothing. */
@@ -297,7 +299,8 @@ export async function houzsPasswordStep(
   } catch {
     return { kind: "directoryDown" };
   }
-  if (!u || u.status !== "active" || !(await verifyErpPassword(input.password, u.password_hash))) return { kind: "notHouzs" };
+  if (!u || u.status !== "active") return { kind: "notHouzs" };
+  if (!(await verifyErpPassword(input.password, u.password_hash))) return { kind: "wrongPassword", email };
   if (totpOn(u.totp_enabled)) return { kind: "twoStep", challenge: await signHouzsChallenge(Number(u.id), secret) };
   return { kind: "ok", who: { email, name: u.name ?? email, roleName: u.role_name } };
 }

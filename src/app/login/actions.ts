@@ -10,11 +10,12 @@ import { bypassReadCache } from "@/db/fresh";
 import { verifyTurnstile } from "@/lib/turnstile";
 import { company, member } from "@/db/schema";
 import { brandForCompany, brandForHost, companyOrigin, pickLoginRow } from "@/lib/company-brand";
-import { askErp, configuredErps, erpOrder, OTHER_ERPS, type OtherErp } from "@/lib/erp-logins";
+import { askErp, configuredErps, OTHER_ERPS, type OtherErp } from "@/lib/erp-logins";
+import { loginOrder, noCompanyFor, rowsForSystem, type LoginSystem } from "@/lib/login-erp";
 import { MCP_RETURN_COOKIE } from "@/lib/mcp/core";
 import { actAs, recordAuditEvent } from "@/lib/audit-trail";
 import { getCurrentMember } from "@/lib/current-member";
-import { houzsCodeStep, houzsPasswordStep, TOO_MANY_ATTEMPTS, type HouzsStep } from "@/lib/houzs-login";
+import { houzsCodeStep, houzsPasswordStep, isLockedOut, recentFailedSignIns, TOO_MANY_ATTEMPTS, type HouzsStep } from "@/lib/houzs-login";
 import {
   roleFromErp,
   signHandoff,
@@ -90,6 +91,8 @@ export async function login(
   const db = getDb();
   const host = (await headers()).get("host");
   let who: Verified | null = null;
+  /** The ERP that checked the password: it decides which companies this sign-in may open. */
+  let verifiedBy: LoginSystem | null = null;
 
   const challenge = String(formData.get("challenge") ?? "");
   const system = String(formData.get("system") ?? "") as OtherErp | "houzs";
@@ -99,7 +102,10 @@ export async function login(
     const code = String(formData.get("code") ?? "").trim();
     if (!code) return { error: "Enter the code from your authenticator app.", twoStep: prev.twoStep };
     const a = await houzsCodeStep(db, { challenge, code, ip }, secret, env.TOTP_ENCRYPTION_KEY);
-    if (a.kind === "ok") who = { email: a.who.email, name: a.who.name, houzs: { roleName: a.who.roleName } };
+    if (a.kind === "ok") {
+      who = { email: a.who.email, name: a.who.name, houzs: { roleName: a.who.roleName } };
+      verifiedBy = "houzs";
+    }
     else if (a.kind === "wrongCode") {
       await signInRefused(db, a.email, "wrong two-step code", "houzs");
       return { error: a.message, twoStep: prev.twoStep };
@@ -110,8 +116,10 @@ export async function login(
     const code = String(formData.get("code") ?? "").trim();
     if (!code) return { error: "Enter the code from your authenticator app.", twoStep: prev.twoStep };
     const a = await askErp(env, system, { challenge, code });
-    if (a.kind === "ok") who = { email: a.email, name: a.name, houzs: null };
-    else if (a.kind === "wrong") {
+    if (a.kind === "ok") {
+      who = { email: a.email, name: a.name, houzs: null };
+      verifiedBy = system;
+    } else if (a.kind === "wrong") {
       await signInRefused(db, "", "wrong two-step code", system);
       return { error: a.message || "That code is not right.", twoStep: prev.twoStep };
     }
@@ -132,20 +140,37 @@ export async function login(
     const password = String(formData.get("password") ?? "");
     if (!email || !password) return { error: "Enter your email and password." };
 
-    // Houzs ERP account: the ERP's lockout, password and two-step code (lib/houzs-login.ts).
-    const h = await houzsPasswordStep(db, { email, password, ip }, secret);
-    if (h.kind === "ok") who = { email, name: h.who.name, houzs: { roleName: h.who.roleName } };
-    else if (h.kind === "twoStep") return { twoStep: { system: "houzs", systemName: "Houzs ERP", challenge: h.challenge } };
-    else if (h.kind !== "notHouzs") return houzsStopped(db, h);
+    // Too many failed tries stop every account's sign-in before any ERP is asked.
+    if (isLockedOut(await recentFailedSignIns(db, email, ip))) {
+      await signInBlocked(db, email);
+      return { error: TOO_MANY_ATTEMPTS };
+    }
 
-    // Not a Houzs account (or not this password): ask Hookka and Conts. The same
-    // email may be in more than one with different passwords, so a wrong password
-    // moves on to the next; a locked or disabled account stops here.
+    // Each ERP vouches only for its own companies (lib/login-erp.ts). The Houzs ERP
+    // checks its lockout, password and two-step code (lib/houzs-login.ts); an active
+    // Houzs account's wrong password ends here. Hookka and Conts are asked
+    // (lib/erp-logins.ts) — first on their own address; a wrong password there moves on.
     let unreachable: OtherErp | null = null;
-    for (const k of who ? [] : erpOrder(brandForHost(host).key, configuredErps(env))) {
+    for (const k of loginOrder(brandForHost(host).key, configuredErps(env))) {
+      if (k === "houzs") {
+        const h = await houzsPasswordStep(db, { email, password, ip }, secret);
+        if (h.kind === "ok") {
+          who = { email, name: h.who.name, houzs: { roleName: h.who.roleName } };
+          verifiedBy = "houzs";
+          break;
+        }
+        if (h.kind === "twoStep") return { twoStep: { system: "houzs", systemName: "Houzs ERP", challenge: h.challenge } };
+        if (h.kind === "wrongPassword") {
+          await signInRefused(db, email, "wrong email or password", "houzs");
+          return { error: "Wrong email or password." };
+        }
+        if (h.kind !== "notHouzs") return houzsStopped(db, h);
+        continue;
+      }
       const a = await askErp(env, k, { email, password });
       if (a.kind === "ok") {
         who = { email: a.email, name: a.name, houzs: null };
+        verifiedBy = k;
         break;
       }
       if (a.kind === "twoStep") return { twoStep: { system: k, systemName: OTHER_ERPS[k].name, challenge: a.challenge } };
@@ -161,6 +186,7 @@ export async function login(
       };
     }
   }
+  if (!who || !verifiedBy) return { error: "Enter your email and password again." };
   const { email } = who;
 
   // Signing in never grants a company: member rows come from the ERP sync
@@ -172,17 +198,18 @@ export async function login(
     await signInRefused(db, email, "access removed");
     return { error: "Your access to Houzs Connect was removed. Ask an admin to restore it." };
   }
-  const rows = await db
-    .select({ id: member.id, erpUserId: member.erpUserId, companyName: company.name, companyId: member.companyId })
+  const all = await db
+    .select({ id: member.id, erpUserId: member.erpUserId, companyName: company.name, companyCode: company.code, companyId: member.companyId })
     .from(member)
     .innerJoin(company, eq(company.id, member.companyId))
     // Fresh (db/fresh.ts): access given or taken a moment ago must count now.
     .where(and(sql`lower(${member.email}) = ${email}`, eq(member.active, true), eq(company.active, true), bypassReadCache()))
     .orderBy(asc(company.createdAt));
-  const m = pickLoginRow(rows, host);
+  // Only the companies of the ERP that checked the password (review of #277, M3).
+  const m = pickLoginRow(rowsForSystem(all, verifiedBy), host);
   if (!m) {
-    await signInRefused(db, email, "no company access");
-    return { error: "Your account has no company access in Connect yet. Ask a Super Admin." };
+    await signInRefused(db, email, all.length ? `no company of ${verifiedBy}` : "no company access", verifiedBy);
+    return { error: all.length ? noCompanyFor(verifiedBy) : "Your account has no company access in Connect yet. Ask a Super Admin." };
   }
   await actAs(db, { kind: "member", memberId: m.id, name: who.name, email, companyId: m.companyId, via: "web" });
 
@@ -206,7 +233,7 @@ export async function login(
     table: "auth",
     recordId: m.id,
     action: "sign_in",
-    detail: { company: m.companyName, ip: h.get("cf-connecting-ip"), host: h.get("host"), system: system || "houzs" },
+    detail: { company: m.companyName, ip: h.get("cf-connecting-ip"), host: h.get("host"), system: verifiedBy },
   });
 
   // Landed in a company with its own address (say, signed in on Houzs's with only

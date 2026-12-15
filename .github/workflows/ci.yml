@@ -146,6 +146,11 @@ jobs:
       - name: WhatsApp number scope smoke test (pure, no DB)
         run: node scripts/smoke-number-scope.mjs
 
+      # Review of #277 (M3): a sign-in verified by one ERP opens only that ERP's
+      # companies, at sign-in and on every switch.
+      - name: Login ERP scope smoke test (pure, no DB)
+        run: node scripts/smoke-login-erp.mjs
+
       # Security audit 2026-12-15 CN-05: changing or deleting a template on the
       # shared WABA needs "Manage settings" and the template to be the person's
       # company's; shared templates are a Super Admin's.
