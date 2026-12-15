@@ -165,6 +165,9 @@ jobs:
       - name: Auto-reply decision smoke test (pure, no DB)
         run: node scripts/smoke-auto-reply.mjs
 
+      - name: AI agent reply smoke test (loopback only, no DB)
+        run: node scripts/smoke-ai-reply.mjs
+
       - name: Webhook signature smoke test (pure, no DB)
         run: node scripts/smoke-webhook-signature.mjs
 

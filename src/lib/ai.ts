@@ -1,33 +1,76 @@
-// AI agent reply. In DEMO this is a lightweight rule-based responder so flows can be
-// tested without an LLM key; in LIVE, swap generateAgentReply for a call to an LLM
-// (Claude / GPT) with the system prompt + conversation history. The interface stays
-// the same so the automation node does not change.
+import Anthropic from "@anthropic-ai/sdk";
+import { apiKey, rawFetch } from "@/lib/raw-fetch";
+
+// Anything short of a finished answer sends the fixed hand-off line, so a customer never gets an invented price, date or bank account.
+
+export const AGENT_MODEL = "claude-haiku-5-5";
+
+const GUARDRAILS = `Rules for every reply:
+- Reply in the customer's language (the language of their last message).
+- Keep it short: a few sentences, plain text, suitable for WhatsApp.
+- Never invent prices, dates, delivery times, bank details, order numbers or any other fact about the customer's order that is not given above or in the chat.
+- If you are unsure, or the customer needs something you cannot answer from what is given, say that a staff member will follow up shortly.`;
 
 export interface AgentContext {
   systemPrompt?: string;
-  lastCustomerMessage: string;
   contactName?: string | null;
   attributes?: Record<string, string>;
+  /** The chat, oldest first. */
+  history: { direction: "IN" | "OUT"; body: string | null; isBot: boolean }[];
 }
 
-/** Produce an agent reply for the customer's last message. */
-export async function generateAgentReply(ctx: AgentContext): Promise<string> {
-  const msg = (ctx.lastCustomerMessage ?? "").toLowerCase();
-  const name = ctx.contactName ?? "there";
-  const a = ctx.attributes ?? {};
+/** System prompt and turns for Claude; null when there is nothing to answer (no customer message, or a person already replied after it). */
+export function buildAgentRequest(ctx: AgentContext): { system: string; messages: Anthropic.MessageParam[] } | null {
+  const newest = ctx.history.at(-1);
+  if (newest?.direction === "OUT" && !newest.isBot) return null;
+  const turns: Anthropic.MessageParam[] = ctx.history.map((m) => ({
+    role: m.direction === "IN" ? "user" : "assistant",
+    content: m.body?.trim() || "(attachment)",
+  }));
+  // The API needs the first turn from the customer and refuses a trailing assistant turn (prefill).
+  const first = turns.findIndex((t) => t.role === "user");
+  const last = turns.findLastIndex((t) => t.role === "user");
+  if (first < 0) return null;
 
-  // Intent heuristics (DEMO). A real LLM handles open-ended language.
-  if (/price|cost|how much|quote/.test(msg))
-    return `Hi ${name}, happy to help with pricing. Could you tell me which item and quantity you're looking at?`;
-  if (/deliver|delivery|when|arrive|eta/.test(msg))
-    return a.delivery_date_1
-      ? `Hi ${name}, your order ${a.ref_1 ?? ""} is scheduled for ${a.delivery_date_1}. We'll confirm the exact time a day before.`
-      : `Hi ${name}, let me check the delivery schedule for you and get right back.`;
-  if (/refund|cancel|return/.test(msg))
-    return `I understand, ${name}. I've flagged this to our team and an agent will assist you shortly.`;
-  if (/pay|payment|bank|transfer|slip/.test(msg))
-    return `You can transfer to Maybank 5644 1861 0346 (Houzs Century Sdn Bhd) and send the slip here — we'll verify it right away.`;
-  if (/hi|hello|hey/.test(msg))
-    return `Hi ${name}! Thanks for reaching out to Houzs Century. How can we help today?`;
-  return `Thanks ${name}, noted. An agent will follow up shortly to make sure this is handled.`;
+  const facts = Object.entries(ctx.attributes ?? {}).map(([k, v]) => `- ${k}: ${v}`);
+  const system = [
+    ctx.systemPrompt?.trim(),
+    ctx.contactName ? `The customer's name is ${ctx.contactName}.` : null,
+    facts.length ? `Known details about this customer:\n${facts.join("\n")}` : null,
+    GUARDRAILS,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  return { system, messages: turns.slice(first, last + 1) };
+}
+
+/** Claude's reply, the hand-off line when Claude cannot answer, or null when there is nothing to answer. */
+export async function generateAgentReply(ctx: AgentContext): Promise<string | null> {
+  const req = buildAgentRequest(ctx);
+  if (!req) return null;
+  const fallback = `Thanks${ctx.contactName ? ` ${ctx.contactName}` : ""}, noted. A team member will follow up with you shortly.`;
+  const key = apiKey();
+  if (!key) {
+    console.error("AI_AGENT_REPLY", "ANTHROPIC_API_KEY is not set");
+    return fallback;
+  }
+  try {
+    const client = new Anthropic({ apiKey: key, timeout: 20_000, maxRetries: 0, fetch: rawFetch() });
+    const res = await client.messages.create({
+      model: AGENT_MODEL,
+      max_tokens: 400,
+      thinking: { type: "disabled" },
+      system: req.system,
+      messages: req.messages,
+    });
+    const text = res.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("").trim();
+    if (res.stop_reason !== "end_turn" || !text) {
+      console.error("AI_AGENT_REPLY", `no usable answer (stop_reason ${res.stop_reason})`);
+      return fallback;
+    }
+    return text;
+  } catch (e) {
+    console.error("AI_AGENT_REPLY", e instanceof Anthropic.APIError ? `Claude API ${e.status ?? ""} ${e.message}` : (e as Error)?.message ?? String(e));
+    return fallback;
+  }
 }
