@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { campaign, channel, member } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
+import { mayExport } from "@/lib/export-gate";
 import { campaignCounts, campaignErrors, campaignMessages } from "@/lib/campaign-messages";
 import { formatPhone } from "@/lib/format";
 import { fmt } from "@/lib/i18n/dict";
@@ -28,6 +29,7 @@ export default async function CampaignDetailPage({
 }) {
   const me = await getCurrentMember();
   if (!me) return null;
+  const canExport = await mayExport(me, "campaign");
   const { id } = await params;
   const { tab } = await searchParams;
   const db = getDb();
@@ -129,7 +131,7 @@ export default async function CampaignDetailPage({
               {L.duplicate}
             </button>
           </form>
-          <a
+          {canExport && <a
             href={`/campaigns/${row.id}/export`}
             className="flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
           >
@@ -137,7 +139,7 @@ export default async function CampaignDetailPage({
               <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />
             </svg>
             {L.download}
-          </a>
+          </a>}
         </div>
       </header>
 

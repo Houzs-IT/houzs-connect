@@ -1,3 +1,5 @@
+import { can } from "@/lib/permissions";
+import { templateWriteRefusal } from "@/lib/whatsapp/template-scope";
 import { asc } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { company as companyTable } from "@/db/schema";
@@ -157,6 +159,9 @@ export default async function TemplatesPage({ searchParams }: { searchParams: Pr
   // the selected template so the "Auto" option can name it.
   const ownerPickOptions = OWNER_ORDER.map((o) => ({ value: o, label: ownerLabel(o) }));
   const selectedOverride = selected ? (ownerOverrides.get(selected.name) ?? null) : null;
+  // Edit / delete / re-pin / header file: "Manage settings" and the template is this company's (CN-05).
+  const selectedCanChange =
+    !!selected && (await can(me, "settings")) && !templateWriteRefusal(me, myCode, ownerOf.get(selected.id) ?? SHARED_OWNER);
   const selectedDetectedLabel = selected ? ownerLabel(templateOwner(selected)) : "";
 
   // The rows the server filters above (pills, mapping, `q`) let through; the
@@ -410,6 +415,7 @@ export default async function TemplatesPage({ searchParams }: { searchParams: Pr
               ownerOverride={selectedOverride}
               ownerOptions={ownerPickOptions}
               detectedLabel={selectedDetectedLabel}
+              canChange={selectedCanChange}
             />
           ) : (
             <p className="p-5 text-[12.5px] text-[var(--color-faint)]">{L.selectHint}</p>
@@ -446,6 +452,7 @@ export default async function TemplatesPage({ searchParams }: { searchParams: Pr
                 ownerOverride={selectedOverride}
                 ownerOptions={ownerPickOptions}
                 detectedLabel={selectedDetectedLabel}
+                canChange={selectedCanChange}
               />
             </div>
           </div>

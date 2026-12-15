@@ -344,6 +344,15 @@ assert(
 );
 assert(!t.content[0].text.includes(id("v2")), "data_gaps never shows another department's chat");
 
+// Review of #277 (nit): the payment ledger needs the Roles page's "payments" capability, like
+// the web CSV. Agents lack it by default: refused on every MCP door, then granted.
+t = await call(tok.access_token, "connect_get", { path: "/payments" });
+assert(t.isError && /"payments" permission/.test(t.content[0].text), `an agent without "payments" cannot read the ledger (${t.content[0].text.slice(0, 160)})`);
+t = await call(tok.access_token, "export_excel", { list: "payments" });
+assert(t.isError, "nor export it");
+t = await call(tok.access_token, "daily_brief");
+assert(!t.isError && "unavailable" in J(t).paymentsToCheck, "nor see it in the daily brief");
+await sql.unsafe(`insert into connect.role_permission (company_id, role, capability, allowed) values ('${id("co")}', 'AGENT', 'payments', true)`);
 t = await call(tok.access_token, "daily_brief");
 const brief = J(t);
 assert(!t.isError && typeof brief.inbox.waitingForUs === "number" && brief.paymentsToCheck.pending === 1 && "failedMessages" in brief, `daily_brief (${t.content[0].text.slice(0, 300)})`);
@@ -709,7 +718,7 @@ assert(!t.isError && asg.summary.includes("Agent B"), `assign proposal (${t.cont
 await sql.unsafe(`insert into connect.role_permission (company_id, role, capability, allowed) values ('${id("co")}', 'AGENT', 'assign', false)`);
 t = await wcall(tok.access_token, "confirm_action", { confirmationId: asg.confirmationId });
 assert(t.isError && t.content[0].text.includes("refused") && (await conv(id("v5"))).assigned_agent_id === null, `the action's own permission check refuses it (${t.content[0].text.slice(0, 200)})`);
-await sql.unsafe(`delete from connect.role_permission where company_id = '${id("co")}'`);
+await sql.unsafe(`delete from connect.role_permission where company_id = '${id("co")}' and capability = 'assign'`);
 t = await wcall(tok.access_token, "confirm_action", { confirmationId: J(await wcall(tok.access_token, "propose_conversation_assign", { conversationId: id("v5"), assign_to: "Agent B" })).confirmationId });
 assert(!t.isError && (await conv(id("v5"))).assigned_agent_id === id("b"), `allowed again → assigned (${t.content[0].text.slice(0, 200)})`);
 

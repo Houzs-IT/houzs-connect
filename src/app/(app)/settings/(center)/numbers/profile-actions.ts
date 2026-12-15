@@ -30,10 +30,21 @@ import {
   type ProfileInput,
 } from "@/lib/whatsapp/profile-limits";
 import { isAdminRole } from "@/lib/permissions";
+import { getDb } from "@/db/client";
+import { channelForNumber, loadRoutingTable } from "@/lib/whatsapp/channels";
+import { numberRefusal } from "@/lib/whatsapp/number-scope";
 
-async function requireAdmin(): Promise<boolean> {
+/**
+ * A Super Admin, or an owner / admin of the company the number is assigned to
+ * (security audit 2026-12-15, CN-04): every company's numbers share one WABA,
+ * so an admin gate alone let any company rewrite another company's public
+ * profile, photo or display name. Returns the refusal, or null.
+ */
+async function numberGate(phoneId: string): Promise<string | null> {
   const me = await getCurrentMember();
-  return !!me && isAdminRole(me.role);
+  if (me?.role === "SUPER_ADMIN") return null;
+  const owner = me && isAdminRole(me.role) ? channelForNumber(await loadRoutingTable(getDb()), phoneId)?.channel.companyId ?? null : null;
+  return numberRefusal(me, owner);
 }
 
 export interface ProfileResult {
@@ -47,17 +58,14 @@ export interface ProfileResult {
   newNameStatus?: string | null;
 }
 
-const DENIED: ProfileResult = {
-  ok: false,
-  error: "Only an owner or admin can change what customers see about the business.",
-};
 const UNCONFIGURED: ProfileResult = {
   ok: false,
   error: "WhatsApp is not connected — WHATSAPP_WABA_ID and WHATSAPP_TOKEN are not set on this Worker.",
 };
 
 export async function loadBusinessProfile(phoneId: string): Promise<ProfileResult> {
-  if (!(await requireAdmin())) return DENIED;
+  const refused = await numberGate(phoneId);
+  if (refused) return { ok: false, error: refused };
   const cfg = wabaConfig();
   if (!cfg) return UNCONFIGURED;
   const res = await getBusinessProfile(cfg, phoneId);
@@ -77,7 +85,8 @@ export async function saveBusinessProfile(
   phoneId: string,
   input: ProfileInput
 ): Promise<ProfileResult> {
-  if (!(await requireAdmin())) return DENIED;
+  const refused = await numberGate(phoneId);
+  if (refused) return { ok: false, error: refused };
   const cfg = wabaConfig();
   if (!cfg) return UNCONFIGURED;
 
@@ -118,11 +127,12 @@ export async function saveBusinessProfile(
 
 /** Upload a new profile photo (JPEG or PNG, up to 5 MB) and set it. */
 export async function uploadBusinessPhoto(formData: FormData): Promise<ProfileResult> {
-  if (!(await requireAdmin())) return DENIED;
+  const phoneId = String(formData.get("phoneId") ?? "");
+  const refused = await numberGate(phoneId);
+  if (refused) return { ok: false, error: refused };
   const cfg = wabaConfig();
   if (!cfg) return UNCONFIGURED;
 
-  const phoneId = String(formData.get("phoneId") ?? "");
   const file = formData.get("photo");
   if (!phoneId) return { ok: false, error: "Which number is this photo for?" };
 
@@ -159,7 +169,8 @@ export async function uploadBusinessPhoto(formData: FormData): Promise<ProfileRe
 
 /** Submit a new display name for Meta's review. */
 export async function submitDisplayName(phoneId: string, name: string): Promise<ProfileResult> {
-  if (!(await requireAdmin())) return DENIED;
+  const refused = await numberGate(phoneId);
+  if (refused) return { ok: false, error: refused };
   const cfg = wabaConfig();
   if (!cfg) return UNCONFIGURED;
   const clean = name.trim().replace(/\s+/g, " ");

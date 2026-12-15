@@ -18,7 +18,10 @@ import {
   tag,
 } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
-import { mayDeleteContacts } from "@/lib/contact-access";
+import { contactEditFacts, mayDeleteContacts } from "@/lib/contact-access";
+import { CONTACT_NOT_VISIBLE, contactEditRefusal, mergeRefusal } from "@/lib/contact-edit-guard";
+import { can } from "@/lib/permissions";
+import { recordAuditEvent } from "@/lib/audit-trail";
 import { myModules } from "@/lib/full-access";
 import { logActivity } from "@/lib/activity";
 import { saveContactRemarksCore } from "@/lib/inbox-writes";
@@ -37,7 +40,18 @@ import {
 async function ctx() {
   const me = await getCurrentMember();
   if (!me) return null;
-  return { db: getDb(), companyId: me.companyId, actorId: me.id };
+  return { db: getDb(), companyId: me.companyId, actorId: me.id, me };
+}
+
+/**
+ * The inbox's profile / remarks / star (security audit 2026-12-15, CN-06): the
+ * Contacts module, or a conversation with this customer the person can see in
+ * Service — not just any contact id in the company. A phone change needs more
+ * (lib/contact-edit-guard.ts). Returns the refusal, or null.
+ */
+async function editRefusal(c: NonNullable<Awaited<ReturnType<typeof ctx>>>, contactId: string, phoneChange: boolean): Promise<string | null> {
+  const facts = await contactEditFacts(c.db, c.me, contactId);
+  return facts ? contactEditRefusal(facts, phoneChange) : CONTACT_NOT_VISIBLE;
 }
 
 /** For the Contacts page's own actions: also the Contacts module, the page's gate
@@ -236,6 +250,7 @@ export async function setContactRemarks(formData: FormData) {
   const id = String(formData.get("contactId") ?? "");
   const remarks = String(formData.get("remarks") ?? "").trim().slice(0, 2000);
   if (!id) return;
+  if (await editRefusal(c, id, false)) return;
 
   // lib/inbox-writes.ts — the AI Connector's confirmed contact note saves through this same core.
   if (!(await saveContactRemarksCore(c.db, c.companyId, id, remarks))) return;
@@ -276,6 +291,9 @@ export async function mergeContacts(formData: FormData) {
     }),
   ]);
   if (!keep || !loser) return { ok: false, error: "One of those contacts no longer exists." };
+  // The loser's records move to the keeper's number (review of #277, M2).
+  const refused = mergeRefusal({ contactsModule: true, manageSettings: await can(c.me, "settings") }, keep.phone, loser.phone);
+  if (refused) return { ok: false, error: refused };
 
   await c.db.transaction(async (tx) => {
     // Point the loser's records at the keeper.
@@ -317,6 +335,18 @@ export async function mergeContacts(formData: FormData) {
     await tx.delete(contact).where(eq(contact.id, mergeId));
   });
 
+  // Audit trail: whose chats now go to which number, the same row as a direct phone change.
+  await recordAuditEvent(c.db, {
+    table: "contact",
+    recordId: mergeId,
+    action: keep.phone !== loser.phone ? "phone_changed" : "merged",
+    companyId: c.companyId,
+    contactId: keepId,
+    before: { contactId: mergeId, phone: loser.phone, name: loser.name },
+    after: { contactId: keepId, phone: keep.phone, name: keep.name ?? loser.name },
+    detail: { via: "merge" },
+  });
+
   await logActivity(c.db, {
     companyId: c.companyId,
     actorMemberId: c.actorId,
@@ -354,6 +384,8 @@ export async function updateContactProfile(formData: FormData): Promise<ProfileR
   const rawPhone = String(formData.get("phone") ?? "").trim();
   if (!id) return { error: "No contact to update." };
   const mine = and(eq(contact.id, id), eq(contact.companyId, c.companyId));
+  const seen = await editRefusal(c, id, false);
+  if (seen) return { error: seen };
 
   let phoneChange: { from: string; to: string } | null = null;
   if (rawPhone) {
@@ -373,6 +405,9 @@ export async function updateContactProfile(formData: FormData): Promise<ProfileR
           error: `${formatPhone(phone)} already belongs to ${clash.name ?? "another contact"}. Merge the two on the Contacts page instead.`,
         };
       }
+      // Every later message goes to the new number: "Manage settings" too (CN-06).
+      const refused = await editRefusal(c, id, true);
+      if (refused) return { error: refused };
       phoneChange = { from: current.phone, to: phone };
     }
   }
@@ -390,6 +425,16 @@ export async function updateContactProfile(formData: FormData): Promise<ProfileR
     throw e;
   }
   if (phoneChange) {
+    // Audit trail (CN-06): who moved this customer's messages to which number.
+    await recordAuditEvent(c.db, {
+      table: "contact",
+      recordId: id,
+      action: "phone_changed",
+      companyId: c.companyId,
+      contactId: id,
+      before: { phone: phoneChange.from },
+      after: { phone: phoneChange.to },
+    });
     await logActivity(c.db, {
       companyId: c.companyId,
       actorMemberId: c.actorId,
@@ -416,6 +461,7 @@ export async function setContactStarred(formData: FormData) {
   const id = String(formData.get("contactId") ?? "");
   const starred = String(formData.get("starred") ?? "") === "1";
   if (!id) return;
+  if (await editRefusal(c, id, false)) return;
   const target = await c.db.query.contact.findFirst({
     where: and(eq(contact.id, id), eq(contact.companyId, c.companyId)),
   });

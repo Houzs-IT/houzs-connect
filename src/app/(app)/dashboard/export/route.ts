@@ -1,4 +1,4 @@
-import { getCurrentMember } from "@/lib/current-member";
+import { exportGate } from "@/lib/export-gate";
 import { agentsReport, conversationStatus, messageVolume, replyStats, resolutionStats, supportStats } from "../queries";
 import { parsePeriod, periodWindow } from "../util";
 
@@ -8,8 +8,10 @@ import { parsePeriod, periodWindow } from "../util";
  * signed-in member; anyone signed out gets 401.
  */
 export async function GET(req: Request) {
-  const me = await getCurrentMember();
-  if (!me) return new Response("Unauthorized", { status: 401 });
+  // The Dashboard module and "reports" (lib/export-rule.ts, CN-07).
+  const gate = await exportGate("dashboard");
+  if ("res" in gate) return gate.res;
+  const { me } = gate;
   const w = periodWindow(parsePeriod(new URL(req.url).searchParams.get("period") ?? undefined));
   const [replies, vol, status, support, agents, res] = await Promise.all([
     replyStats(me.companyId, w.since),

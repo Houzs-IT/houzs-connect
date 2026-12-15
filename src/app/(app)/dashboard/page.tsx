@@ -5,6 +5,7 @@ import { HouzsConnectMarkThemed } from "@/components/brand/HouzsConnectLogo";
 import { getDb } from "@/db/client";
 import { companyChoices, isSuperAdmin } from "@/lib/companies";
 import { getCurrentMember } from "@/lib/current-member";
+import { mayExport } from "@/lib/export-gate";
 import { fmt } from "@/lib/i18n/dict";
 import { getDict, getLang } from "@/lib/i18n/server";
 import {
@@ -50,6 +51,7 @@ export default async function DashboardPage({
     getLang(),
   ]);
   if (!me) return null; // the (app) layout redirects unauthenticated users to /login
+  const canExport = await mayExport(me, "dashboard");
   const s = t.dash;
   const tab: Tab = rawTab === "support" || rawTab === "live" ? rawTab : "overview";
   const locale = lang === "zh" ? "zh-CN" : "en-GB";
@@ -142,7 +144,7 @@ export default async function DashboardPage({
             </span>
             <CompanySwitcher companies={await companyChoices(getDb(), me)} canCreateCompany={isSuperAdmin(me.role)} className="hidden md:block" />
             <LangToggle pill />
-            <a
+            {canExport && <a
               href={`/dashboard/export?period=${w.days}`}
               className="hidden h-[38px] md:flex items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 text-[12.5px] font-semibold text-[var(--color-ink)] hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)]"
             >
@@ -150,7 +152,7 @@ export default async function DashboardPage({
                 <path d="M12 3v12M7 10l5 5 5-5M5 21h14" />
               </svg>
               {s.export}
-            </a>
+            </a>}
           </div>
         </div>
 

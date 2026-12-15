@@ -783,6 +783,17 @@ export async function readEndpoint(db: DB, id: Identity, rawPath: unknown, query
       removed: [],
     };
   }
+  // The data's capability too, as on the web (review of #277): Payments needs "payments", like its CSV.
+  if (found.ep.cap && !(await can(id.me, found.ep.cap))) {
+    return {
+      result: text(`Not available to your role: it needs the "${found.ep.cap}" permission (Settings → Roles & permissions).`, true),
+      status: 403,
+      note: "no permission",
+      target,
+      body: null,
+      removed: [],
+    };
+  }
   let body: unknown;
   try {
     const ctx: ReadCtx = { db, me: id.me, modules: id.modules, memo: id.memo, bucket: filesBucket() };

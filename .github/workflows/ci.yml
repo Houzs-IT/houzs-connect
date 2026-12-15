@@ -52,6 +52,11 @@ jobs:
       - name: Lint
         run: pnpm run lint
 
+      # Re-review of #277: the database smokes refuse a non-localhost database
+      # and WHATSAPP_MODE=LIVE before touching anything.
+      - name: Smoke script guards (no DB, no network)
+        run: node scripts/smoke-script-guards.mjs
+
       - name: Trigger smoke test (real Postgres, real engine)
         run: node scripts/smoke-trigger.mjs
 
@@ -126,6 +131,52 @@ jobs:
       # a record the person can open.
       - name: Audit trail smoke test (real Postgres)
         run: node scripts/smoke-audit-trail.mjs
+
+      # Security audit 2026-12-15 CN-01: a Houzs ERP account with two-step on
+      # needs its code in Connect too (wrong / reused / expired refused, a sealed
+      # secret without the key refused), and 10 failed tries per email + address
+      # in 15 minutes (Connect's and the ERP's) stop the sign-in.
+      - name: Houzs sign-in two-step + lockout smoke test (real Postgres)
+        run: node scripts/smoke-houzs-login.mjs
+
+      # Security audit 2026-12-15 CN-03: removing / restoring someone's sign-in
+      # is global, so an owner / admin only for their own company's people,
+      # never a Super Admin, never undoing a Super Admin's removal.
+      - name: Team access scope smoke test (pure, no DB)
+        run: node scripts/smoke-team-scope.mjs
+
+      # Security audit 2026-12-15 CN-04: one shared WABA, so an owner / admin
+      # changes only their company's numbers; adding or moving a number is a
+      # Super Admin's call.
+      - name: WhatsApp number scope smoke test (pure, no DB)
+        run: node scripts/smoke-number-scope.mjs
+
+      # Review of #277 (M3): a sign-in verified by one ERP opens only that ERP's
+      # companies, at sign-in and on every switch.
+      - name: Login ERP scope smoke test (pure, no DB)
+        run: node scripts/smoke-login-erp.mjs
+
+      # Owner decision 2026-12-16: a Super Admin may let one Hookka / Conts row
+      # open with a Houzs ERP account; audited, ends that row's sessions.
+      - name: Houzs sign-in marker smoke test (real Postgres)
+        run: node scripts/smoke-member-login.mjs
+
+      # Security audit 2026-12-15 CN-05: changing or deleting a template on the
+      # shared WABA needs "Manage settings" and the template to be the person's
+      # company's; shared templates are a Super Admin's.
+      - name: Template scope smoke test (pure, no DB)
+        run: node scripts/smoke-template-scope.mjs
+
+      # Security audit 2026-12-15 CN-06: a customer's phone number (where every
+      # later message goes) needs Contacts + "Manage settings" and an audit row;
+      # name / remarks / star need Contacts or a chat the person can see.
+      - name: Contact edit guard smoke test (pure, no DB)
+        run: node scripts/smoke-contact-edit.mjs
+
+      # Security audit 2026-12-15 CN-07: the payments, campaign and dashboard
+      # CSV exports need their page's module and the Roles page's capability.
+      - name: CSV export gate smoke test (pure, no DB)
+        run: node scripts/smoke-export-gate.mjs
 
       # Audit 2026-11-28: inbox writes need the rail's visibility + the Roles
       # page's "Reply to customers" / "Assign chats"; templates need Settings;
