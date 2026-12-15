@@ -19,7 +19,8 @@ import {
 } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { contactEditFacts, mayDeleteContacts } from "@/lib/contact-access";
-import { CONTACT_NOT_VISIBLE, contactEditRefusal } from "@/lib/contact-edit-guard";
+import { CONTACT_NOT_VISIBLE, contactEditRefusal, mergeRefusal } from "@/lib/contact-edit-guard";
+import { can } from "@/lib/permissions";
 import { recordAuditEvent } from "@/lib/audit-trail";
 import { myModules } from "@/lib/full-access";
 import { logActivity } from "@/lib/activity";
@@ -290,6 +291,9 @@ export async function mergeContacts(formData: FormData) {
     }),
   ]);
   if (!keep || !loser) return { ok: false, error: "One of those contacts no longer exists." };
+  // The loser's records move to the keeper's number (review of #277, M2).
+  const refused = mergeRefusal({ contactsModule: true, manageSettings: await can(c.me, "settings") }, keep.phone, loser.phone);
+  if (refused) return { ok: false, error: refused };
 
   await c.db.transaction(async (tx) => {
     // Point the loser's records at the keeper.
@@ -329,6 +333,18 @@ export async function mergeContacts(formData: FormData) {
       .where(eq(contact.id, keepId));
 
     await tx.delete(contact).where(eq(contact.id, mergeId));
+  });
+
+  // Audit trail: whose chats now go to which number, the same row as a direct phone change.
+  await recordAuditEvent(c.db, {
+    table: "contact",
+    recordId: mergeId,
+    action: keep.phone !== loser.phone ? "phone_changed" : "merged",
+    companyId: c.companyId,
+    contactId: keepId,
+    before: { contactId: mergeId, phone: loser.phone, name: loser.name },
+    after: { contactId: keepId, phone: keep.phone, name: keep.name ?? loser.name },
+    detail: { via: "merge" },
   });
 
   await logActivity(c.db, {

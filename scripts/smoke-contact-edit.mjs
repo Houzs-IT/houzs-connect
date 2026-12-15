@@ -38,12 +38,20 @@ assert(G.contactEditRefusal({ contactsModule: false, visibleConversation: true, 
 
 // The actions apply it, and the change is audited.
 const src = readFileSync(new URL("../src/app/(app)/contacts/actions.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+// Merge (review of #277, M2): the loser's chats move to the keeper's number.
+assert(G.mergeRefusal({ contactsModule: true, manageSettings: false }, "60123456789", "60198765432") === G.NO_MERGE_PHONE, "an agent cannot merge two contacts with different numbers");
+assert(G.mergeRefusal({ contactsModule: true, manageSettings: false }, "60123456789", "60123456789") === null, "an agent can merge true duplicates (same number)");
+assert(G.mergeRefusal({ contactsModule: true, manageSettings: true }, "60123456789", "60198765432") === null, "Manage settings can merge different numbers");
+assert(G.mergeRefusal({ contactsModule: false, manageSettings: true }, "1", "1") === G.CONTACT_NOT_VISIBLE, "no Contacts module: refused");
 const bodyOf = (fn) => {
   const from = src.indexOf(`export async function ${fn}(`);
   assert(from >= 0, `${fn} exists`);
   const next = src.indexOf("\nexport ", from + 10);
   return src.slice(from, next < 0 ? undefined : next);
 };
+const mg = bodyOf("mergeContacts");
+assert(mg.includes("mergeRefusal(") && mg.includes('can(c.me, "settings")') && mg.indexOf("mergeRefusal(") < mg.indexOf("c.db.transaction("), "mergeContacts checks the numbers before moving anything");
+assert(/recordAuditEvent\(c\.db, \{[\s\S]*before: \{ contactId: mergeId, phone: loser\.phone[\s\S]*after: \{ contactId: keepId, phone: keep\.phone/.test(mg), "the merge is written to the audit trail with the number before and after");
 const up = bodyOf("updateContactProfile");
 assert(up.includes("editRefusal(c, id, false)") && up.indexOf("editRefusal(c, id, false)") < up.indexOf(".update(contact)"), "updateContactProfile checks visibility before writing");
 assert(up.includes("editRefusal(c, id, true)") && up.indexOf("editRefusal(c, id, true)") < up.indexOf("phoneChange = { from"), "a phone change is checked before it is accepted");

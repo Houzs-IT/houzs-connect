@@ -34,3 +34,19 @@ export function contactEditRefusal(f: ContactEditFacts, phoneChange: boolean): s
   if (phoneChange && !(f.contactsModule && f.manageSettings)) return NO_PHONE_CHANGE;
   return null;
 }
+
+// ── Merging two contacts (independent review of #277, M2) ──
+// A merge moves the loser's conversations, payments, automation runs and form
+// answers onto the keeper, and so onto the keeper's phone number: merging a
+// customer into a contact that carries another number is a phone change for
+// every one of those records. Same bar as changing the number directly.
+
+export const NO_MERGE_PHONE =
+  'These two contacts have different phone numbers, so merging them moves one customer\'s chats and payments to the other number. Only someone with "Manage settings" (Settings → Roles & permissions) can do that. Ask an admin.';
+
+/** Why this merge is refused, or null. The Contacts module is the page's own gate, checked first. */
+export function mergeRefusal(f: { contactsModule: boolean; manageSettings: boolean }, keepPhone: string, loserPhone: string): string | null {
+  if (!f.contactsModule) return CONTACT_NOT_VISIBLE;
+  if (keepPhone !== loserPhone && !f.manageSettings) return NO_MERGE_PHONE;
+  return null;
+}
