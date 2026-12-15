@@ -25,6 +25,7 @@ export function TemplateSide({
   ownerOverride,
   ownerOptions,
   detectedLabel,
+  canChange,
 }: {
   template: TemplateRowData;
   fields: FieldOption[];
@@ -38,6 +39,8 @@ export function TemplateSide({
   ownerOptions: { value: string; label: string }[];
   /** What the wording-based guess resolves to — shown on the "Auto" option. */
   detectedLabel: string;
+  /** May edit, delete, re-pin it or change its header file (lib/whatsapp/template-scope.ts, CN-05). */
+  canChange: boolean;
 }) {
   const router = useRouter();
   const { t } = useShell();
@@ -118,12 +121,14 @@ export function TemplateSide({
             {template.language} · {template.category}
           </div>
         </div>
-        <Link
-          href={`/settings/templates/${template.id}`}
-          className="flex h-[30px] items-center rounded-[8px] border border-[var(--color-border)] px-2.5 text-[12.5px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
-        >
-          {L.edit}
-        </Link>
+        {canChange && (
+          <Link
+            href={`/settings/templates/${template.id}`}
+            className="flex h-[30px] items-center rounded-[8px] border border-[var(--color-border)] px-2.5 text-[12.5px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
+          >
+            {L.edit}
+          </Link>
+        )}
       </div>
 
       {/* Which company this template belongs to — drives the list's per-company
@@ -135,7 +140,7 @@ export function TemplateSide({
           </span>
           <select
             value={ownerOverride ?? ""}
-            disabled={pending}
+            disabled={pending || !canChange}
             onChange={(e) => saveOwner(e.target.value)}
             className="h-[30px] min-w-0 flex-1 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[12.5px] text-[var(--color-ink)] disabled:opacity-50"
           >
@@ -186,7 +191,7 @@ export function TemplateSide({
                 })
               )}
             </p>
-            <label
+            {canChange && <label
               className={`shrink-0 cursor-pointer rounded-[8px] px-2.5 py-1.5 text-[12px] font-semibold ${
                 file ? "border border-[var(--color-border)] text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]" : "bg-[var(--color-accent)] text-white"
               } ${pending ? "pointer-events-none opacity-50" : ""}`}
@@ -202,7 +207,7 @@ export function TemplateSide({
                   if (f) uploadHeader(f);
                 }}
               />
-            </label>
+            </label>}
           </div>
           {fileNote && (
             <p className={`mt-1.5 text-[11.5px] ${fileNote.ok ? "text-[var(--color-faint)]" : "text-[var(--color-danger)]"}`}>{fileNote.text}</p>
@@ -265,13 +270,15 @@ export function TemplateSide({
         </p>
       )}
 
-      <button
-        type="button"
-        onClick={() => setConfirm(true)}
-        className="self-start text-[12px] font-semibold text-[var(--color-danger)] hover:underline"
-      >
-        {L.delete}
-      </button>
+      {canChange && (
+        <button
+          type="button"
+          onClick={() => setConfirm(true)}
+          className="self-start text-[12px] font-semibold text-[var(--color-danger)] hover:underline"
+        >
+          {L.delete}
+        </button>
+      )}
       <ActionConfirm
         open={confirm}
         title={fmt(L.deleteTitle, { name: template.name })}
