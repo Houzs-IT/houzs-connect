@@ -620,11 +620,14 @@ function NumberCard({
   managerUrl,
   assignment,
   companies,
+  wabaAdmin,
 }: {
   n: WabaNumber;
   managerUrl: string | null;
   assignment: NumberAssignment | null;
   companies: { id: string; name: string }[];
+  /** Super Admin: may move the number between companies (CN-04). */
+  wabaAdmin: boolean;
 }) {
   const advice = nextStep(n);
   const connected = n.connection === "CONNECTED";
@@ -801,7 +804,7 @@ function NumberCard({
 
       {settingsOpen && (
         <>
-          <CompanyAssignment n={n} assignment={assignment} companies={companies} />
+          {wabaAdmin && <CompanyAssignment n={n} assignment={assignment} companies={companies} />}
           <NumberActions n={n} managerUrl={managerUrl} />
         </>
       )}
@@ -816,12 +819,15 @@ export function NumbersClient({
   managerUrl,
   assignments,
   companies,
+  wabaAdmin,
 }: {
   numbers: WabaNumber[];
   activeId: string | null;
   managerUrl: string | null;
   assignments: Record<string, NumberAssignment | null>;
   companies: { id: string; name: string }[];
+  /** Super Admin: adds numbers and assigns them; an owner / admin sees their company's numbers only (CN-04). */
+  wabaAdmin: boolean;
 }) {
   // Bumping this remounts the wizard after "Add another", clearing its state
   // without a router refresh the person did not ask for.
@@ -847,7 +853,7 @@ export function NumbersClient({
 
       {numbers.length === 0 ? (
         <p className="text-[13px] text-[var(--color-muted)]">
-          No numbers on this WhatsApp Business Account yet.
+          {wabaAdmin ? "No numbers on this WhatsApp Business Account yet." : "No WhatsApp number is assigned to your company yet."}
         </p>
       ) : (
         numbers.map((n) => (
@@ -857,13 +863,20 @@ export function NumbersClient({
             managerUrl={managerUrl}
             assignment={assignments[n.id] ?? null}
             companies={companies}
+            wabaAdmin={wabaAdmin}
           />
         ))
       )}
 
-      <div id="add-number" className="scroll-mt-4">
-        <AddWizard key={wizardKey} onDone={() => setWizardKey((k) => k + 1)} />
-      </div>
+      {wabaAdmin ? (
+        <div id="add-number" className="scroll-mt-4">
+          <AddWizard key={wizardKey} onDone={() => setWizardKey((k) => k + 1)} />
+        </div>
+      ) : (
+        <p className="text-[12px] text-[var(--color-muted)]">
+          These are your company&apos;s numbers. Adding a number, or moving one to another company, is done by a Super Admin.
+        </p>
+      )}
 
       <p className="text-[11px] leading-relaxed text-[var(--color-faint)]">
         Deleting a number permanently is not possible through Meta&apos;s API — it only happens in
