@@ -43,6 +43,7 @@ import { mediaIdOf } from "@/lib/whatsapp/download";
 import { mediaFileName } from "@/lib/whatsapp/media-limits";
 import { inboxScopes, unifiedConversationWhere } from "@/lib/inbox-group";
 import type { Module } from "@/lib/module-access";
+import { can, type Capability } from "@/lib/permissions";
 import type { CurrentMember } from "@/lib/current-member";
 import { contactDetail, contactsWhere, type Segment } from "@/app/(app)/contacts/queries";
 import { agentsReport, conversationStatus, messagesByAgent, messageVolume, replyStats, teamLoad } from "@/app/(app)/dashboard/queries";
@@ -110,6 +111,8 @@ export class ReadError extends Error {
 export type Endpoint = {
   path: string;
   module: Module;
+  /** A Roles-page capability the data also needs, as on the web (review of #277: Payments = "payments", like its CSV). */
+  cap?: Capability;
   description: string;
   params?: Record<string, string>;
   run: (ctx: ReadCtx, p: Record<string, string>, q: Query) => Promise<unknown>;
@@ -750,6 +753,7 @@ export const ENDPOINTS: Endpoint[] = [
   {
     path: "/payments",
     module: "payments",
+    cap: "payments",
     description: "Payment slips customers sent in chat, newest first, with counts by status.",
     params: { status: "PENDING | VERIFIED | REJECTED", q: "customer name, phone, order or reference number", limit: "1-100 (default 20)", offset: "for paging" },
     async run({ db, me }, _p, q) {
@@ -803,6 +807,7 @@ export const ENDPOINTS: Endpoint[] = [
   {
     path: "/payments/:id",
     module: "payments",
+    cap: "payments",
     description: "One payment slip: customer, amount, method, reference and order numbers, status, the text read off the slip, and whether the slip image is kept.",
     async run({ db, me }, p) {
       const r = await db
@@ -1505,7 +1510,7 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
           columns: { id: true, name: true, phone: true, attributes: true, updatedAt: true },
         })
       : Promise.resolve([]),
-    ctx.modules.includes("payments")
+    ctx.modules.includes("payments") && (await can(me, "payments"))
       ? db
           .select({ id: payment.id, referenceNo: payment.referenceNo, orderRef: payment.orderRef, name: contact.name, phone: contact.phone, amount: payment.amount, currency: payment.currency, status: payment.status, createdAt: payment.createdAt })
           .from(payment)

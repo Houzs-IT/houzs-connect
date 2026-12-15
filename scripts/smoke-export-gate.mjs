@@ -52,4 +52,20 @@ for (const [page, kind] of [
   assert(src.includes(`mayExport(me, "${kind}")`) && src.includes("{canExport && <a"), `${page} shows Export only to people who may use it`);
 }
 
+// The AI Connector reads the same ledger (review of #277, nit): /payments and
+// /payments/:id need the "payments" capability as well as the module, checked in
+// readEndpoint, the one door connect_get, export_excel, get_document and
+// daily_brief all read through; get_document's own search checks it too.
+const reads = read("src/lib/mcp/reads.ts");
+for (const path of ["/payments", "/payments/:id"]) {
+  const at = reads.indexOf(`path: "${path}",`);
+  assert(at > 0 && /^\s*module: "payments",\s*cap: "payments",/.test(reads.slice(at + `path: "${path}",`.length)), `MCP ${path} needs the "payments" capability`);
+}
+assert(reads.includes('ctx.modules.includes("payments") && (await can(me, "payments"))'), "get_document's payment search needs the capability too");
+const server = read("src/lib/mcp/server.ts");
+const re = server.slice(server.indexOf("export async function readEndpoint("));
+assert(re.includes("found.ep.cap && !(await can(id.me, found.ep.cap))") && re.indexOf("found.ep.cap") < re.indexOf("found.ep.run("), "readEndpoint checks the capability before running the read");
+const ex = server.slice(server.indexOf("async function exportExcel("));
+assert(ex.includes("readEndpoint(db, id, cfg.path"), "export_excel reads through readEndpoint");
+
 console.log(`smoke-export-gate: ok (${n} assertions)`);
