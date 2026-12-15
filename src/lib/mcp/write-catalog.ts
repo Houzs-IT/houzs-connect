@@ -102,6 +102,7 @@ const READ_ONLY = "Reads only (a server action that changes nothing); reads go t
 const UPLOAD = "File upload: files are handled separately, never through a write proposal.";
 const CONNECTOR = "The AI Connector's own access and settings: never changed through the connector itself.";
 const SESSION = "Changes the browser session (sign-in cookie / company switch), not business data.";
+const SIGN_IN_RULE = "Who may sign in with which ERP account: a Super Admin's call on the Team page, never through the AI connector (owner 2026-12-16).";
 
 /** The owner's rule: the AI connector never deletes anything (delete, remove, trash, discard, archive that hides). No switch or tier turns it back on. */
 export const NEVER_DELETE_REASON = "delete is never offered through the AI connector";
@@ -289,6 +290,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(TEAM, "fetchTeam", "fetch_team", "settings", "Settings → Team list.", READ_ONLY),
   act(TEAM, "toggleAccess", "toggle_company_access", "settings", "high", "update", "Give a person access to a company. on is the row's CURRENT state, so on must be false: on:true takes access away, which is never done through the AI connector.", "Super Admin only.", { email: "email!", name: "str", role: "str", companyId: "id!", on: "bool!" }, { target: "email", role: "super", never: { on: true } }),
   act(TEAM, "setRoleForm", "set_member_role", "settings", "high", "update", "Change a person's role.", "Owner / Admin; granting or removing Super Admin is a Super Admin's call; the last Super Admin stays.", { email: "email!", role: "str!" }, { target: "email", role: "admin" }),
+  no(TEAM, "setHouzsLogin", "set_houzs_login", "settings", "Allow or stop one person's Hookka / Conts row opening with their Houzs ERP account (ends that row's sessions).", SIGN_IN_RULE),
   no(TEAM, "removeAccess", "remove_member_access", "settings", "Remove a person's access to Houzs Connect (signed out everywhere).", NEVER_DELETE),
   act(TEAM, "restoreAccess", "restore_member_access", "settings", "high", "update", "Give a removed person their access back.", "Super Admin; an owner / admin only for someone wholly in their own company, never a Super Admin or a Super Admin's removal.", { email: "email!" }, { target: "email", role: "admin" }),
   act(TEAM, "setOrg", "set_member_org", "settings", "high", "update", "Change a person's department, division or manager (decides which chats they and their managers see).", "Super Admin only; ERP-synced people are changed in the ERP.", { email: "email!", department: "str", division: "str", reportsTo: "str" }, { target: "email", role: "super" }),

@@ -156,6 +156,11 @@ jobs:
       - name: Login ERP scope smoke test (pure, no DB)
         run: node scripts/smoke-login-erp.mjs
 
+      # Owner decision 2026-12-16: a Super Admin may let one Hookka / Conts row
+      # open with a Houzs ERP account; audited, ends that row's sessions.
+      - name: Houzs sign-in marker smoke test (real Postgres)
+        run: node scripts/smoke-member-login.mjs
+
       # Security audit 2026-12-15 CN-05: changing or deleting a template on the
       # shared WABA needs "Manage settings" and the template to be the person's
       # company's; shared templates are a Super Admin's.

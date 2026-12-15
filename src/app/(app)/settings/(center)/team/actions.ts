@@ -27,6 +27,8 @@ import { roleFromErp } from "@/lib/erp-auth";
 import { photoSrcs } from "@/lib/member-photo";
 import { isAdminRole } from "@/lib/permissions";
 import { removeAccessRefusal, restoreAccessRefusal } from "@/lib/team-scope";
+import { companyErp, type LoginSystem } from "@/lib/login-erp";
+import { memberLogins, setLoginSystem } from "@/lib/member-login";
 
 const GRANTABLE = ["ADMIN", "MANAGER", "AGENT", "SALES", "VIEWER", "DRIVER"] as const;
 type Grantable = (typeof GRANTABLE)[number];
@@ -43,6 +45,8 @@ async function manager() {
 export interface TeamCompany {
   id: string;
   name: string;
+  /** The ERP whose password opens this company's rows by default (lib/login-erp.ts companyErp). */
+  erp: LoginSystem;
 }
 export interface PersonAccess {
   companyId: string;
@@ -50,6 +54,8 @@ export interface PersonAccess {
   role: string;
   /** From the ERP grant (locked here) vs a manual grant (removable here). */
   fromErp: boolean;
+  /** "houzs" when a Super Admin allowed this Hookka / Conts row to open with a Houzs ERP account. */
+  loginSystem: LoginSystem | null;
 }
 export interface Person {
   key: string;
@@ -96,7 +102,7 @@ export async function fetchTeam(): Promise<TeamView> {
 
   const [companies, members, departments, overrides, removedRows, divisions] = await Promise.all([
     db.query.company.findMany({
-      columns: { id: true, name: true },
+      columns: { id: true, name: true, code: true },
       // Fresh (db/fresh.ts): a grant made a moment ago must show at once — without
       // this Hyperdrive serves a stale snapshot for up to ~2 min, so a ticked box
       // reverts and looks like nothing happened.
@@ -136,6 +142,7 @@ export async function fetchTeam(): Promise<TeamView> {
     >,
   ]);
   const divisionOf = new Map(divisions.map((d) => [d.id, d.division]));
+  const marks = await memberLogins(db, members.filter((m) => m.active).map((m) => m.id));
   const setHere = new Set(overrides.map((o) => o.email));
 
   const deptName = new Map(departments.map((d) => [d.id, d.name]));
@@ -193,6 +200,7 @@ export async function fetchTeam(): Promise<TeamView> {
         memberId: m.id,
         role: m.role,
         fromErp: m.erpUserId != null,
+        loginSystem: marks.get(m.id)?.loginSystem ?? null,
       };
     }
   }
@@ -215,7 +223,30 @@ export async function fetchTeam(): Promise<TeamView> {
     removedAt: new Date(r.removed_at).toISOString(),
     canRestore: !restoreAccessRefusal(me, members.filter((m) => m.email.toLowerCase() === r.email), r.removed_by_role ?? null),
   }));
-  return { permitted: true, companies, people, removed };
+  return {
+    permitted: true,
+    companies: companies.map((c) => ({ id: c.id, name: c.name, erp: companyErp({ code: c.code, name: c.name }) })),
+    people,
+    removed,
+  };
+}
+
+/**
+ * Allow (or stop) one person's Hookka / Conts row opening with their Houzs ERP
+ * account (owner decision 2026-12-16). Super Admin only (lib/login-erp.ts
+ * markerRefusal); audited, and it ends that row's sessions
+ * (lib/member-login.ts setLoginSystem). Deliberately not in the AI Connector's
+ * write catalogue.
+ */
+export async function setHouzsLogin(formData: FormData): Promise<void> {
+  const me = await getCurrentMember();
+  if (!me || me.role !== "SUPER_ADMIN") return;
+  const memberId = String(formData.get("memberId") ?? "");
+  const on = String(formData.get("on") ?? "") === "1";
+  if (!memberId) return;
+  // The row's CURRENT state comes with the form: allowed -> clear, else allow.
+  await setLoginSystem(getDb(), me, memberId, on ? null : "houzs");
+  revalidatePath("/settings/team");
 }
 
 // Both mutations take a FormData and run from a plain <form action={...}>. That

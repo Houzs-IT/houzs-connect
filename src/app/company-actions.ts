@@ -13,6 +13,7 @@ import { createConnectCompany } from "@/lib/whatsapp/number-assignment";
 import { SESSION_COOKIE, SESSION_COOKIE_OPTIONS, signHandoff, signSession } from "@/lib/erp-auth";
 import { brandForCompany, companyOrigin } from "@/lib/company-brand";
 import { switchRefusal } from "@/lib/login-erp";
+import { memberLogins } from "@/lib/member-login";
 
 /** Re-sign this browser's session as one member row, so switching and creating
  *  a company sign in the same way. */
@@ -48,7 +49,8 @@ export async function switchCompany(formData: FormData): Promise<{ go: string } 
   const choice = choices.find((c) => c.id === targetId);
   if (!choice || choice.current) redirect(next);
   // Belt and braces for companyChoices' own filter: never into another ERP's company.
-  if (switchRefusal(choices.find((c) => c.current) ?? { name: null, code: null }, choice)) redirect(next);
+  const here = choices.find((c) => c.current);
+  if (!here || here.system !== choice.system) redirect(next);
 
   const secret = getCloudflareContext().env.SESSION_SECRET;
   if (!secret) redirect("/inbox");
@@ -114,8 +116,13 @@ export async function createCompany(rawName: string): Promise<{ ok: true } | { o
 
   const db = getDb();
   // The new company must be one this session's ERP signs in to (lib/login-erp.ts).
+  // The session's login system is its row's (marker, else its company's ERP).
   const here = await db.query.company.findFirst({ columns: { code: true, name: true }, where: eq(company.id, me.companyId) });
-  const refused = switchRefusal(here ?? { name: null, code: null }, { name: rawName, code: null });
+  const mark = (await memberLogins(db, [me.id])).get(me.id)?.loginSystem ?? null;
+  const refused = switchRefusal(
+    { loginSystem: mark, companyCode: here?.code ?? null, companyName: here?.name ?? null },
+    { loginSystem: null, companyCode: null, companyName: rawName }
+  );
   if (refused) return { ok: false, error: refused };
   const made = await createConnectCompany(db, rawName);
   if ("error" in made) return { ok: false, error: made.error };

@@ -12,6 +12,7 @@ import { company, member } from "@/db/schema";
 import { brandForCompany, brandForHost, companyOrigin, pickLoginRow } from "@/lib/company-brand";
 import { askErp, configuredErps, OTHER_ERPS, type OtherErp } from "@/lib/erp-logins";
 import { loginOrder, noCompanyFor, rowsForSystem, type LoginSystem } from "@/lib/login-erp";
+import { memberLogins } from "@/lib/member-login";
 import { MCP_RETURN_COOKIE } from "@/lib/mcp/core";
 import { actAs, recordAuditEvent } from "@/lib/audit-trail";
 import { getCurrentMember } from "@/lib/current-member";
@@ -199,14 +200,17 @@ export async function login(
     await signInRefused(db, email, "access removed");
     return { error: "Your access to Houzs Connect was removed. Ask an admin to restore it." };
   }
-  const all = await db
+  const found = await db
     .select({ id: member.id, erpUserId: member.erpUserId, companyName: company.name, companyCode: company.code, companyId: member.companyId })
     .from(member)
     .innerJoin(company, eq(company.id, member.companyId))
     // Fresh (db/fresh.ts): access given or taken a moment ago must count now.
     .where(and(sql`lower(${member.email}) = ${email}`, eq(member.active, true), eq(company.active, true), bypassReadCache()))
     .orderBy(asc(company.createdAt));
-  // Only the companies of the ERP that checked the password (review of #277, M3).
+  // Each row's marker (lib/member-login.ts): a Hookka / Conts row a Super Admin marked "houzs".
+  const marks = await memberLogins(db, found.map((r) => r.id));
+  const all = found.map((r) => ({ ...r, loginSystem: marks.get(r.id)?.loginSystem ?? null }));
+  // Only the rows the ERP that checked the password opens (review of #277, M3; owner decision 2026-12-16).
   const m = pickLoginRow(rowsForSystem(all, verifiedBy), host);
   if (!m) {
     await signInRefused(db, email, all.length ? `no company of ${verifiedBy}` : "no company access", verifiedBy);
