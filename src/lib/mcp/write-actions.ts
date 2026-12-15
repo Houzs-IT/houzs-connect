@@ -325,7 +325,7 @@ export const WRAPPERS: Record<string, Wrapper> = {
   async propose_tag_conversation(deps, args) {
     const name = s(args.tag).trim();
     if (!name) return fail("Give the tag's name.");
-    if (args.remove === true) return fail("Taking a tag off is never done through the AI Connector (owner rule: no delete or remove). Do it in Houzs Connect.", 403);
+    if ("remove" in args) return fail("Taking a tag off is never done through the AI Connector (owner rule: no delete or remove). Do it in Houzs Connect.", 403);
     return viaConversation(deps, args, async (_t, c) => {
       const tags = await deps.exec.tags();
       const tg = pickByName(tags, name);

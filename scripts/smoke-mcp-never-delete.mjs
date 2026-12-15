@@ -86,6 +86,30 @@ assert(!CAT.validateChanges(CAT.catalogEntry("decide_join_request"), { id: "ch1"
 assert(CAT.validateChanges(CAT.catalogEntry("decide_join_request"), { id: "ch1", memberId: "m1", approve: true }).ok, "approving one is fine");
 assert(CAT.validateChanges(CAT.catalogEntry("set_conversation_status"), { conversationId: "v1", status: "CLOSED" }).ok, "closing a conversation keeps it");
 
+// Review of #275: the remaining delete paths.
+const access = CAT.catalogEntry("toggle_company_access");
+assert(!CAT.validateChanges(access, { email: "a@zztest.invalid", companyId: "co2", on: true }).ok, "toggle_company_access on:true (the current state: takes access away) is refused");
+assert(CAT.validateChanges(access, { email: "a@zztest.invalid", companyId: "co2", on: false }).ok, "…on:false (gives access) is fine");
+const graph = CAT.catalogEntry("save_automation_graph");
+for (const g of [
+  { nodes: [{ id: "n1", type: "trigger" }, { id: "n2", type: "remove_tag", data: { tagId: "t1" } }] },
+  { nodes: [{ id: "n1", data: { type: "remove_from_drip", dripId: "d1" } }] },
+  { nodes: [{ id: "n1", type: "call_rest_api", data: { method: "DELETE", url: "https://zztest.invalid/x" } }] },
+]) assert(!CAT.validateChanges(graph, { automationId: "a1", graph: g }).ok, `a flow with a removing step is refused: ${JSON.stringify(g)}`);
+assert(CAT.validateChanges(graph, { automationId: "a1", graph: { nodes: [{ id: "n1", type: "trigger" }, { id: "n2", type: "add_tag", data: { tagId: "t1" } }, { id: "n3", type: "call_rest_api", data: { method: "POST" } }] } }).ok, "a flow that only adds is fine");
+const drip = CAT.catalogEntry("save_drip");
+assert(!CAT.validateChanges(drip, { dripId: "d1", name: "ZZTEST", steps: [] }).ok, "save_drip with no steps (deletes every step) is refused");
+assert(CAT.validateChanges(drip, { dripId: "d1", name: "ZZTEST", steps: [{ delayDays: 1 }] }).ok, "save_drip with steps is fine");
+{
+  const W = await load("../src/lib/mcp/write-actions.ts");
+  const wrap = W.WRAPPERS?.propose_tag_conversation ?? W.default?.WRAPPERS?.propose_tag_conversation;
+  if (wrap) for (const remove of [true, false, "yes", null]) {
+    const r = await wrap({}, { conversationId: "v1", tag: "ZZTEST VIP", remove });
+    assert(!r.ok && r.status === 403, `propose_tag_conversation refuses any remove key (${JSON.stringify(remove)})`);
+  }
+  assert(/if \("remove" in args\) return fail\(/.test((await import("node:fs")).readFileSync(new URL("../src/lib/mcp/write-actions.ts", import.meta.url), "utf8")), "propose_tag_conversation refuses whenever remove is present");
+}
+
 // ── 5. propose / confirm / approve with every switch on ──
 function fakeDeps(row = null) {
   const runs = [];

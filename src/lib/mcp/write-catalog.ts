@@ -73,6 +73,8 @@ export type WriteEntry = {
   reason?: string;
   /** Body values that would delete or remove (owner rule: never through the connector), refused by the write fence. */
   never?: Record<string, unknown>;
+  /** List keys that may not be empty: an empty list replaces (deletes) every existing row (owner rule: never through the connector). */
+  nonEmpty?: string[];
 };
 
 const CONNECT_MODULES: readonly string[] = ["dashboard", "inbox", "internal", "contacts", "automations", "campaigns", "broadcast", "drip", "payments", "logs", "settings"];
@@ -205,7 +207,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(TAGS, "setContactTag", "set_contact_tag", "contacts", "high", "update", "Put a tag on a contact (this changes which tag-based campaigns and drips reach the contact). on must be true: taking a tag off is never done through the AI connector.", "Signed in; contact and tag in the person's company.", { contactId: "id!", tagId: "id!", on: "bool!" }, { never: { on: false }, target: "contactId", read: "/contacts/:contactId" }),
 
   // ── Automations ──
-  act(AUTO, "saveAutomationGraph", "save_automation_graph", "automations", "high", "update", "Save an automation's flow (steps and trigger); optionally publish it live.", "\"Automations\"; automation in the person's company.", { automationId: "id!", graph: "obj!", opts: "obj" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
+  act(AUTO, "saveAutomationGraph", "save_automation_graph", "automations", "high", "update", "Save an automation's flow (steps and trigger); optionally publish it live. A flow with a removing step (remove_tag, remove_from_drip) or an HTTP DELETE call is refused.", "\"Automations\"; automation in the person's company.", { automationId: "id!", graph: "obj!", opts: "obj" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
   act(AUTO, "createAutomation", "create_automation", "automations", "normal", "create", "Create an automation (name, trigger, description).", "\"Automations\".", { name: "str!", triggerType: "str", callbackId: "str", description: "text" }, { caps: ["automations"], successRedirect: "^/automations/[A-Za-z0-9_-]+$" }),
   act(AUTO, "renameAutomation", "rename_automation", "automations", "high", "update", "Rename an automation / change its description.", "\"Automations\"; automation in the person's company.", { automationId: "id!", name: "str!", description: "text" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
   act(AUTO, "duplicateAutomation", "duplicate_automation", "automations", "normal", "create", "Copy an automation (the copy starts as a draft).", "\"Automations\"; automation in the person's company.", { automationId: "id!" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
@@ -232,7 +234,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
 
   // ── Drip campaigns (timed sequences: all high) ──
   act(DRIP, "createDrip", "create_drip", "drip", "high", "create", "Create a drip campaign.", "\"Campaigns\".", { name: "str!" }, { caps: ["campaigns"], successRedirect: "^/drip-campaigns\\?d=[A-Za-z0-9_-]+$" }),
-  act(DRIP, "saveDrip", "save_drip", "drip", "high", "update", "Save a drip campaign's name and steps.", "\"Campaigns\"; drip in the person's company.", { dripId: "id!", name: "str!", steps: "arr!" }, { target: "dripId", read: "/drip-campaigns[dripCampaigns]", caps: ["campaigns"] }),
+  act(DRIP, "saveDrip", "save_drip", "drip", "high", "update", "Save a drip campaign's name and steps (never an empty list: that would delete every step).", "\"Campaigns\"; drip in the person's company.", { dripId: "id!", name: "str!", steps: "arr!" }, { target: "dripId", read: "/drip-campaigns[dripCampaigns]", caps: ["campaigns"], nonEmpty: ["steps"] }),
   act(DRIP, "setDripStatus", "set_drip_status", "drip", "high", "send", "Make a drip campaign live or pause it.", "\"Campaigns\"; drip in the person's company.", { dripId: "id!", live: "bool!" }, { target: "dripId", read: "/drip-campaigns[dripCampaigns]", caps: ["campaigns"], openWorld: true }),
   no(DRIP, "deleteDrip", "delete_drip", "drip", "Delete a drip campaign.", NEVER_DELETE),
 
@@ -281,7 +283,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(ACCESS, "resetAccess", "reset_module_access", "settings", "high", "update", "Put one person's modules back to their role's default.", "Super Admin only.", { email: "email!" }, { target: "email", role: "super" }),
   act(ROLES, "setPermission", "set_role_permission", "settings", "high", "update", "Allow or forbid a capability for a role in this company (Settings → Roles).", "\"Manage system\" (Super Admin).", { role: "str!", capability: "str!", allowed: "bool!" }, { target: "role", caps: ["manageSys"] }),
   no(TEAM, "fetchTeam", "fetch_team", "settings", "Settings → Team list.", READ_ONLY),
-  act(TEAM, "toggleAccess", "toggle_company_access", "settings", "high", "update", "Give or take away a person's access to a company.", "Super Admin only.", { email: "email!", name: "str", role: "str", companyId: "id!", on: "bool!" }, { target: "email", role: "super" }),
+  act(TEAM, "toggleAccess", "toggle_company_access", "settings", "high", "update", "Give a person access to a company. on is the row's CURRENT state, so on must be false: on:true takes access away, which is never done through the AI connector.", "Super Admin only.", { email: "email!", name: "str", role: "str", companyId: "id!", on: "bool!" }, { target: "email", role: "super", never: { on: true } }),
   act(TEAM, "setRoleForm", "set_member_role", "settings", "high", "update", "Change a person's role.", "Owner / Admin; granting or removing Super Admin is a Super Admin's call; the last Super Admin stays.", { email: "email!", role: "str!" }, { target: "email", role: "admin" }),
   no(TEAM, "removeAccess", "remove_member_access", "settings", "Remove a person's access to Houzs Connect (signed out everywhere).", NEVER_DELETE),
   act(TEAM, "restoreAccess", "restore_member_access", "settings", "high", "update", "Give a removed person their access back.", "Owner / Admin.", { email: "email!" }, { target: "email", role: "admin" }),
@@ -442,6 +444,9 @@ function deleteFlagIn(node: unknown, depth = 0): string | null {
     if (DELETE_FLAG_KEY.test(key) && truthy) return key;
     if (/^(visible|is_?visible|shown)$/i.test(key) && (v === false || v === 0 || v === "false")) return key;
     if (/^(status|state)$/i.test(key) && typeof v === "string" && DELETE_STATES.has(v.trim().toLowerCase())) return `${key}: ${v}`;
+    // A step that removes (an automation's remove_tag / remove_from_drip node), or an outside call with HTTP DELETE.
+    if (/^(type|kind|action|op|nodeType)$/i.test(key) && typeof v === "string" && DELETE_WORDS.test(v)) return `${key}: ${v}`;
+    if (/^method$/i.test(key) && typeof v === "string" && v.trim().toUpperCase() === "DELETE") return `${key}: ${v}`;
     const found = deleteFlagIn(v, depth + 1);
     if (found) return found;
   }
@@ -473,6 +478,9 @@ export function neverDeleteRefusal(method: string, path: string, body?: unknown,
 /** The never-delete rule on one entry and its changes. */
 export function entryDeleteRefusal(e: WriteEntry, changes?: unknown): string | null {
   if (isDeleteEntry(e)) return `${e.id} is never available through the AI Connector: ${NEVER_DELETE_REASON}.`;
+  const given = changes && typeof changes === "object" ? (changes as Record<string, unknown>) : {};
+  const emptied = (e.nonEmpty ?? []).find((key) => Array.isArray(given[key]) && (given[key] as unknown[]).length === 0);
+  if (emptied) return `Not done: ${NEVER_DELETE_REASON} (an empty ${emptied} would delete every existing one).`;
   return neverDeleteRefusal(e.method, e.path, changes, e.never);
 }
 
