@@ -6,6 +6,7 @@ import { setConversationClosedAt } from "@/db/ensure-conversation-closed-at";
 import {
   automation as automationTable,
   automationRun,
+  company,
   contact as contactTable,
   contactTag,
   conversation as conversationTable,
@@ -17,7 +18,7 @@ import {
 import { asGraph, type FlowGraph, type FlowNode } from "./types";
 import { CUSTOMER_DATE_KEYS, DELIVERY_DATE_HISTORY_KEY } from "./delivery-history";
 import { dueAt } from "./time";
-import { callRestApi, restPolicy, type RestBindings, type RestSecrets } from "./rest";
+import { callRestApi, restPolicy, secretsForCompany, type RestBindings, type RestSecrets } from "./rest";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { applyParams, cleanParam, interpolate } from "./vars";
 import { PROPOSED_DATE_KEY, readPinned, withPinned, type PinnedAttrs } from "./order-pin";
@@ -438,7 +439,9 @@ async function execNode(
       // a request to its own endpoint (SECRET_TARGETS), and the node reaches
       // only the allowed hosts (REST_ALLOWED_HOSTS + REST_API_ALLOWED_HOSTS),
       // never a private address (security audit 2026-12-15, CN-02).
-      const secrets: RestSecrets = { ERP_CALLBACK_KEY: process.env.ERP_CALLBACK_KEY };
+      // Only a Houzs ERP company's flow resolves ERP_CALLBACK_KEY (rest.ts SECRET_COMPANIES).
+      const flowCompany = await getDb().query.company.findFirst({ columns: { code: true }, where: eq(company.id, ctx.companyId) });
+      const secrets: RestSecrets = secretsForCompany(flowCompany?.code, { ERP_CALLBACK_KEY: process.env.ERP_CALLBACK_KEY });
       // The ERP over its Service Binding when the Worker has one (wrangler.toml
       // [[services]] ERP -> autocount-sync-api); absent in local dev / scripts,
       // where the call simply goes over the network.

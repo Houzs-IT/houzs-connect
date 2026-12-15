@@ -30,7 +30,8 @@ export const REST_SAVE_MAX_CHARS = 2_000;
  */
 export const REST_HEADER_SECRETS = ["ERP_CALLBACK_KEY"] as const;
 export type RestHeaderSecret = (typeof REST_HEADER_SECRETS)[number];
-export type RestSecrets = Partial<Record<RestHeaderSecret, string | undefined>>;
+/** A secret's value; null = this flow may not use it (secretsForCompany), reported as refused. */
+export type RestSecrets = Partial<Record<RestHeaderSecret, string | null | undefined>>;
 
 /**
  * Where each secret may go (security audit 2026-12-15, CN-02). A flow is
@@ -43,6 +44,25 @@ export const SECRET_TARGETS: Record<RestHeaderSecret, { host: string; path: stri
   // The ERP's CHAT_CALLBACK_KEY, checked by its /api/chat-callback (Houzs-ERP backend/src/index.ts).
   ERP_CALLBACK_KEY: [{ host: "erp.houzscentury.com", path: "/api/chat-callback" }],
 };
+
+/**
+ * Which companies' flows may use each secret at all (independent review of
+ * #277). ERP_CALLBACK_KEY is the Houzs ERP's: its /api/chat-callback writes
+ * Houzs ERP records, so only a flow of a company the Houzs ERP holds (Houzs
+ * Century, 2990's Home) may send it. Another company's flow gets the header
+ * empty and the secret listed in refusedSecrets, like a wrong address.
+ */
+export const SECRET_COMPANIES: Record<RestHeaderSecret, readonly string[]> = {
+  ERP_CALLBACK_KEY: ["HOUZS", "2990"],
+};
+
+/** The secrets a flow of the company with this code may resolve; the others are null (refused). */
+export function secretsForCompany(code: string | null | undefined, all: RestSecrets): RestSecrets {
+  const c = (code ?? "").trim().toUpperCase();
+  const out: RestSecrets = {};
+  for (const name of REST_HEADER_SECRETS) out[name] = c && SECRET_COMPANIES[name].includes(c) ? all[name] : null;
+  return out;
+}
 
 export function secretAllowedFor(name: RestHeaderSecret, url: URL): boolean {
   if (url.protocol !== "https:" || url.username || url.password || (url.port && url.port !== "443")) return false;
@@ -136,7 +156,7 @@ function resolveSecrets(
 ): string {
   return value.replace(SECRET_REF, (_m, name: string) => {
     const known = (REST_HEADER_SECRETS as readonly string[]).includes(name);
-    if (known && !secretAllowedFor(name as RestHeaderSecret, target)) {
+    if (known && (secrets?.[name as RestHeaderSecret] === null || !secretAllowedFor(name as RestHeaderSecret, target))) {
       refused.add(name);
       return "";
     }

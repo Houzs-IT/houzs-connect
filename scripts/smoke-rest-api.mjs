@@ -211,6 +211,17 @@ async function main() {
   assert(erpOther.ok === true && seenErp[1].headers["X-Chat-Key"] === "" && erpOther.refusedSecrets?.length === 1, "another ERP path does not get it");
   const erpHttp = await callRestApi({ url: "http://erp.houzscentury.com/api/chat-callback", headers: '{"X-Chat-Key":"{secret:ERP_CALLBACK_KEY}"}' }, ctx, { secrets, bindings });
   assert(seenErp[2].headers["X-Chat-Key"] === "" && erpHttp.refusedSecrets?.length === 1, "plain http does not get it");
+  // Review of #277: only a Houzs ERP company's flow (HOUZS, 2990) resolves the key at all.
+  for (const code of ["HOUZS", "2990", "houzs"]) {
+    assert(rest.secretsForCompany(code, secrets).ERP_CALLBACK_KEY === FAKE_KEY, `a ${code} flow resolves the key`);
+  }
+  for (const code of ["HOOKKA", "THECONTS", null, ""]) {
+    assert(rest.secretsForCompany(code, secrets).ERP_CALLBACK_KEY === null, `a ${code ?? "no-code"} flow does not`);
+  }
+  const before = seenErp.length;
+  const hookkaFlow = await callRestApi({ url: "https://erp.houzscentury.com/api/chat-callback", headers: '{"X-Chat-Key":"{secret:ERP_CALLBACK_KEY}"}', body: "{}" }, ctx, { secrets: rest.secretsForCompany("HOOKKA", secrets), bindings });
+  assert(seenErp[before].headers["X-Chat-Key"] === "" && hookkaFlow.refusedSecrets?.includes("ERP_CALLBACK_KEY"), "a Hookka flow to the ERP's own chat-callback sends the header empty, reported as refused");
+  seenErp.splice(before);
   const erpBounce = await callRestApi({ url: "https://erp.houzscentury.com/api/chat-callback/bounce", headers: '{"X-Chat-Key":"{secret:ERP_CALLBACK_KEY}"}' }, ctx, { secrets, bindings });
   assert(erpBounce.ok === false && /redirect not followed/.test(erpBounce.error ?? "") && seenErp.length === 4, "a request carrying the secret never follows a redirect");
 
@@ -236,6 +247,7 @@ async function main() {
   const { readFileSync } = await import("node:fs");
   const engine = readFileSync(new URL("../src/lib/automation/engine.ts", import.meta.url), "utf8");
   assert(engine.includes("policy: restPolicy(") && !engine.includes("allowPrivate"), "the engine uses restPolicy and never allowPrivate");
+  assert(/secrets: RestSecrets = secretsForCompany\(flowCompany\?\.code,/.test(engine) && /eq\(company\.id, ctx\.companyId\)/.test(engine), "the engine resolves secrets by the flow's own company");
 
   await echo.close();
 
