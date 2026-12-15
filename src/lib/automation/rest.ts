@@ -32,25 +32,117 @@ export const REST_HEADER_SECRETS = ["ERP_CALLBACK_KEY"] as const;
 export type RestHeaderSecret = (typeof REST_HEADER_SECRETS)[number];
 export type RestSecrets = Partial<Record<RestHeaderSecret, string | undefined>>;
 
+/**
+ * Where each secret may go (security audit 2026-12-15, CN-02). A flow is
+ * editable by any company admin, so before this a `{secret:ERP_CALLBACK_KEY}`
+ * header on a node pointed at any URL sent the ERP's chat-callback key there.
+ * Now a secret resolves only on an https request to its own endpoint; anywhere
+ * else it is left out (the header is sent empty) and reported as refusedSecrets.
+ */
+export const SECRET_TARGETS: Record<RestHeaderSecret, { host: string; path: string }[]> = {
+  // The ERP's CHAT_CALLBACK_KEY, checked by its /api/chat-callback (Houzs-ERP backend/src/index.ts).
+  ERP_CALLBACK_KEY: [{ host: "erp.houzscentury.com", path: "/api/chat-callback" }],
+};
+
+export function secretAllowedFor(name: RestHeaderSecret, url: URL): boolean {
+  if (url.protocol !== "https:" || url.username || url.password || (url.port && url.port !== "443")) return false;
+  const host = url.hostname.toLowerCase();
+  const path = url.pathname.replace(/\/+$/, "");
+  return SECRET_TARGETS[name].some((t) => t.host === host && (path === t.path || path.startsWith(`${t.path}/`)));
+}
+
+/**
+ * The hosts a call_rest_api node may reach (CN-02: it was an open SSRF from the
+ * Worker). The ERP, and Google Apps Script (the migrated Seampify flows' sheet
+ * writes, which answer with a redirect to script.googleusercontent.com). More
+ * can be added per Worker with the REST_API_ALLOWED_HOSTS var (comma-separated
+ * host names); a private or internal address is refused even when listed.
+ */
+export const REST_ALLOWED_HOSTS = ["erp.houzscentury.com", "script.google.com", "script.googleusercontent.com"] as const;
+
+export interface RestPolicy {
+  /** Exact host names (lower case) a call may reach. */
+  allowedHosts: readonly string[];
+  /** Tests only (loopback servers): let private addresses through when listed. Never set by the engine. */
+  allowPrivate?: boolean;
+}
+
+/** The Worker's policy: the built-in hosts plus REST_API_ALLOWED_HOSTS. */
+export function restPolicy(extraHosts?: string | null): RestPolicy {
+  const extra = (extraHosts ?? "")
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter((h) => /^[a-z0-9.-]+$/.test(h) && h.includes("."));
+  return { allowedHosts: [...new Set([...REST_ALLOWED_HOSTS, ...extra])] };
+}
+
+function ipv4Private(ip: string): boolean {
+  const p = ip.split(".").map(Number);
+  if (p.length !== 4 || p.some((x) => !Number.isInteger(x) || x < 0 || x > 255)) return true; // unreadable: refuse
+  const [a, b] = p;
+  return (
+    a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) || // carrier-grade NAT
+    (a === 169 && b === 254) || // link-local, cloud metadata
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 192 && b === 0 && p[2] === 0) ||
+    (a === 198 && (b === 18 || b === 19))
+  );
+}
+
+/**
+ * A private, loopback, link-local or internal address, as the URL parser
+ * leaves the host name (it already turns 0x7f.1, 2130706433 and the like into
+ * dotted IPv4). IPv6 literals are refused whole: none is a legitimate target.
+ */
+export function isPrivateHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/\.$/, "");
+  if (!h) return true;
+  if (h.startsWith("[") || h.includes(":")) return true;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) return ipv4Private(h);
+  if (h === "localhost" || !h.includes(".")) return true;
+  return /\.(localhost|local|internal|intranet|lan|home|corp|arpa)$/.test(h);
+}
+
+/** Why a URL may not be requested under `policy`, or null. */
+export function restUrlRefusal(url: URL, policy: RestPolicy): string | null {
+  if (url.protocol !== "http:" && url.protocol !== "https:") return `unsupported protocol ${url.protocol}`;
+  if (url.username || url.password) return "credentials in the url are not allowed";
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!policy.allowedHosts.includes(host)) return `host ${host} is not on the allowed list`;
+  if (isPrivateHost(host) && !policy.allowPrivate) return `host ${host} is a private or internal address`;
+  return null;
+}
+
 const SECRET_REF = /\{secret:([A-Z0-9_]+)\}/g;
 
 /**
  * Replace `{secret:NAME}` in a header value with the Worker secret of that
- * name. Unknown or unset names resolve to "" and are reported, so a missing
- * secret shows up in the run log as missingSecrets rather than as a bare 401
- * from the far end. Never applied to the URL or body: a secret belongs in a
+ * name — only when this request goes to that secret's own endpoint
+ * (SECRET_TARGETS). Unknown or unset names resolve to "" and are reported as
+ * missingSecrets; a secret refused for this URL resolves to "" and is reported
+ * as refusedSecrets. Never applied to the URL or body: a secret belongs in a
  * header, and interpolating it into a logged body would write it into the run
  * log.
  */
 function resolveSecrets(
   value: string,
   secrets: RestSecrets | undefined,
-  missing: Set<string>
+  target: URL,
+  missing: Set<string>,
+  refused: Set<string>,
+  used: Set<string>
 ): string {
   return value.replace(SECRET_REF, (_m, name: string) => {
-    const allowed = (REST_HEADER_SECRETS as readonly string[]).includes(name);
-    const v = allowed ? secrets?.[name as RestHeaderSecret] : undefined;
+    const known = (REST_HEADER_SECRETS as readonly string[]).includes(name);
+    if (known && !secretAllowedFor(name as RestHeaderSecret, target)) {
+      refused.add(name);
+      return "";
+    }
+    const v = known ? secrets?.[name as RestHeaderSecret] : undefined;
     if (!v) missing.add(name);
+    else used.add(name);
     return v ?? "";
   });
 }
@@ -88,6 +180,8 @@ export interface RestCallResult {
   error?: string;
   /** `{secret:NAME}` header references that resolved to nothing. */
   missingSecrets?: string[];
+  /** `{secret:NAME}` header references left out because this URL is not that secret's endpoint. */
+  refusedSecrets?: string[];
   /** Present on a non-2xx: enough response headers to tell WHO answered —
    *  `cf-ray`/`server` mean Cloudflare's edge, `x-request-id` means the ERP
    *  worker itself. Never the request headers (they carry the secret). */
@@ -119,10 +213,11 @@ function parseHeaders(
   raw: unknown,
   ctx: VarContext,
   secrets: RestSecrets | undefined,
-  missing: Set<string>
+  target: URL,
+  found: { missing: Set<string>; refused: Set<string>; used: Set<string> }
 ): Record<string, string> {
   const out: Record<string, string> = {};
-  const value = (v: string) => resolveSecrets(interpolate(v, ctx), secrets, missing);
+  const value = (v: string) => resolveSecrets(interpolate(v, ctx), secrets, target, found.missing, found.refused, found.used);
   const take = (obj: Record<string, unknown>) => {
     for (const [k, v] of Object.entries(obj)) {
       if (v == null) continue;
@@ -161,38 +256,48 @@ function hasHeader(headers: Record<string, string>, name: string): boolean {
   return Object.keys(headers).some((k) => k.toLowerCase() === lower);
 }
 
+/** Redirects followed by hand, each hop checked against the policy. */
+export const REST_MAX_REDIRECTS = 5;
+
 /**
  * Perform the node's HTTP call. `{variable}` / `{{variable}}` placeholders in
  * the URL, headers and body resolve against the same contact context the
  * message nodes use, so a flow can post ref numbers, dates and attributes.
+ *
+ * Only hosts on the policy's list, never a private address, every redirect hop
+ * checked the same way, and a request that carries a secret never follows a
+ * redirect (its headers would go to the next host). No policy = the built-in
+ * list only.
  */
 export async function callRestApi(
   data: NonNullable<FlowNode["data"]> | undefined,
   ctx: VarContext,
-  opts?: { timeoutMs?: number; secrets?: RestSecrets; bindings?: RestBindings }
+  opts?: { timeoutMs?: number; secrets?: RestSecrets; bindings?: RestBindings; policy?: RestPolicy }
 ): Promise<RestCallResult> {
   const d = data ?? {};
   const method = String(d.method ?? "POST").trim().toUpperCase() || "POST";
   const url = interpolate(String(d.url ?? ""), ctx);
   const base: RestCallResult = { method, url, ok: false, status: null, text: "", snippet: "" };
+  const policy = opts?.policy ?? restPolicy();
 
   if (!url) return { ...base, error: "no url configured" };
 
-  // Only http(s). No host allowlist — the owner configures these endpoints —
-  // but schemes like file:/data: must never be reachable from a flow.
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
     return { ...base, error: "invalid url" };
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return { ...base, error: `unsupported protocol ${parsed.protocol}` };
-  }
+  const refusal = restUrlRefusal(parsed, policy);
+  if (refusal) return { ...base, error: refusal };
 
-  const missing = new Set<string>();
-  const headers = parseHeaders(d.headers, ctx, opts?.secrets, missing);
-  const missingSecrets = missing.size ? { missingSecrets: [...missing] } : {};
+  const found = { missing: new Set<string>(), refused: new Set<string>(), used: new Set<string>() };
+  const headers = parseHeaders(d.headers, ctx, opts?.secrets, parsed, found);
+  const secretNotes = {
+    ...(found.missing.size ? { missingSecrets: [...found.missing] } : {}),
+    ...(found.refused.size ? { refusedSecrets: [...found.refused] } : {}),
+  };
+  const carriesSecret = found.used.size > 0;
   const rawBody = typeof d.body === "string" ? d.body : "";
   const body = rawBody ? interpolate(rawBody, ctx) : "";
   // GET/HEAD cannot carry a body; sending one makes fetch throw.
@@ -202,43 +307,68 @@ export async function callRestApi(
     headers["Content-Type"] = looksJson ? "application/json" : "text/plain;charset=UTF-8";
   }
 
-  // A Service Binding for this host wins over the network (see RestBindings).
-  // Otherwise rawFetch, not fetch: Next's wrapper is one more thing between us
-  // and the wire (see lib/raw-fetch.ts).
-  const binding = opts?.bindings?.[parsed.hostname.toLowerCase()];
-  const via = binding ? { via: `binding:${parsed.hostname.toLowerCase()}` } : {};
-  const doFetch = binding ? binding.fetch.bind(binding) : rawFetch();
+  let via: { via?: string } = {};
   try {
-    const res = await doFetch(url, {
-      method,
-      headers,
-      body: sendBody ? body : undefined,
-      signal: AbortSignal.timeout(opts?.timeoutMs ?? REST_TIMEOUT_MS),
-    });
-    let text = "";
-    try {
-      text = await res.text();
-    } catch {
-      // A truncated/unreadable body must not turn a 200 into a run failure.
-      text = "";
+    let hopUrl = parsed;
+    let hopMethod = method;
+    let hopBody: string | undefined = sendBody ? body : undefined;
+    let hopHeaders = headers;
+    const signal = AbortSignal.timeout(opts?.timeoutMs ?? REST_TIMEOUT_MS);
+    for (let hop = 0; ; hop++) {
+      // A Service Binding for this host wins over the network (see RestBindings).
+      // Otherwise rawFetch, not fetch: Next's wrapper is one more thing between us
+      // and the wire (see lib/raw-fetch.ts).
+      const binding = opts?.bindings?.[hopUrl.hostname.toLowerCase()];
+      via = binding ? { via: `binding:${hopUrl.hostname.toLowerCase()}` } : {};
+      const doFetch = binding ? binding.fetch.bind(binding) : rawFetch();
+      const res = await doFetch(hopUrl.toString(), { method: hopMethod, headers: hopHeaders, body: hopBody, signal, redirect: "manual" });
+      const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+      if (location) {
+        const fail = (error: string) => ({ ...base, ...secretNotes, ...via, status: res.status, error, responseHeaders: diagHeaders(res) });
+        if (carriesSecret) return fail(`redirect not followed: the request carried a secret (to ${location.slice(0, 200)})`);
+        if (hop >= REST_MAX_REDIRECTS) return fail(`too many redirects`);
+        let next: URL;
+        try {
+          next = new URL(location, hopUrl);
+        } catch {
+          return fail("redirect to an invalid url");
+        }
+        const why = restUrlRefusal(next, policy);
+        if (why) return fail(`redirect refused: ${why}`);
+        // 303, and 301/302 after a POST, continue as a GET without the body (what fetch does).
+        if (res.status === 303 || ((res.status === 301 || res.status === 302) && hopMethod !== "GET" && hopMethod !== "HEAD")) {
+          hopMethod = "GET";
+          hopBody = undefined;
+          hopHeaders = Object.fromEntries(Object.entries(hopHeaders).filter(([k]) => k.toLowerCase() !== "content-type"));
+        }
+        hopUrl = next;
+        continue;
+      }
+      let text = "";
+      try {
+        text = await res.text();
+      } catch {
+        // A truncated/unreadable body must not turn a 200 into a run failure.
+        text = "";
+      }
+      const capped = truncate(text, REST_SAVE_MAX_CHARS);
+      return {
+        ...base,
+        ...secretNotes,
+        ...via,
+        ok: res.ok,
+        status: res.status,
+        text: capped,
+        snippet: truncate(text, REST_LOG_SNIPPET_CHARS),
+        ...(res.ok ? {} : { error: `HTTP ${res.status}`, responseHeaders: diagHeaders(res) }),
+      };
     }
-    const capped = truncate(text, REST_SAVE_MAX_CHARS);
-    return {
-      ...base,
-      ...missingSecrets,
-      ...via,
-      ok: res.ok,
-      status: res.status,
-      text: capped,
-      snippet: truncate(text, REST_LOG_SNIPPET_CHARS),
-      ...(res.ok ? {} : { error: `HTTP ${res.status}`, responseHeaders: diagHeaders(res) }),
-    };
   } catch (e) {
     const err = e as { name?: string; message?: string };
     const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
     return {
       ...base,
-      ...missingSecrets,
+      ...secretNotes,
       ...via,
       error: timedOut
         ? `timeout after ${opts?.timeoutMs ?? REST_TIMEOUT_MS}ms`

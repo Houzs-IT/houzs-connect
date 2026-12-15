@@ -57,6 +57,11 @@ interface CloudflareEnv {
   // `{secret:ERP_CALLBACK_KEY}` (see src/lib/automation/rest.ts); never an
   // attribute, never in a body.
   ERP_CALLBACK_KEY?: string;
+  // Extra hosts a call_rest_api node may reach, comma-separated, beyond the
+  // built-in erp.houzscentury.com, script.google.com and
+  // script.googleusercontent.com (src/lib/automation/rest.ts). A private or
+  // internal address is refused even when listed.
+  REST_API_ALLOWED_HOSTS?: string;
 
   // Service Binding to the ERP worker (autocount-sync-api, same account). The
   // automation engine's call_rest_api uses it for erp.houzscentury.com instead

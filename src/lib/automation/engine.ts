@@ -17,7 +17,7 @@ import {
 import { asGraph, type FlowGraph, type FlowNode } from "./types";
 import { CUSTOMER_DATE_KEYS, DELIVERY_DATE_HISTORY_KEY } from "./delivery-history";
 import { dueAt } from "./time";
-import { callRestApi, type RestBindings, type RestSecrets } from "./rest";
+import { callRestApi, restPolicy, type RestBindings, type RestSecrets } from "./rest";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { applyParams, cleanParam, interpolate } from "./vars";
 import { PROPOSED_DATE_KEY, readPinned, withPinned, type PinnedAttrs } from "./order-pin";
@@ -54,6 +54,14 @@ function erpBindings(): RestBindings {
   }
   if (!erp) return {};
   return Object.fromEntries(ERP_HOSTS.map((h) => [h, erp]));
+}
+/** REST_API_ALLOWED_HOSTS: hosts a call_rest_api node may reach beyond the built-in list. */
+function extraRestHosts(): string | undefined {
+  try {
+    return getCloudflareContext().env.REST_API_ALLOWED_HOSTS ?? process.env.REST_API_ALLOWED_HOSTS;
+  } catch {
+    return process.env.REST_API_ALLOWED_HOSTS;
+  }
 }
 /** PR preview or staging. Read from the Worker env as well: `next dev` puts
  *  .dev.vars there but not on process.env. */
@@ -426,12 +434,15 @@ async function execNode(
       // customer conversation must survive a failed ERP/Sheet write.
       // Header-only secrets (`{secret:NAME}`), read here so rest.ts stays
       // pure. ERP_CALLBACK_KEY = the ERP's CHAT_CALLBACK_KEY, which
-      // /api/chat-callback checks as X-Chat-Key.
+      // /api/chat-callback checks as X-Chat-Key. rest.ts puts a secret only on
+      // a request to its own endpoint (SECRET_TARGETS), and the node reaches
+      // only the allowed hosts (REST_ALLOWED_HOSTS + REST_API_ALLOWED_HOSTS),
+      // never a private address (security audit 2026-12-15, CN-02).
       const secrets: RestSecrets = { ERP_CALLBACK_KEY: process.env.ERP_CALLBACK_KEY };
       // The ERP over its Service Binding when the Worker has one (wrangler.toml
       // [[services]] ERP -> autocount-sync-api); absent in local dev / scripts,
       // where the call simply goes over the network.
-      const res = await callRestApi(d, varCtx, { secrets, bindings: erpBindings() });
+      const res = await callRestApi(d, varCtx, { secrets, bindings: erpBindings(), policy: restPolicy(extraRestHosts()) });
       await logStep(ctx.runId, {
         node: node.id,
         type: node.type,
@@ -442,6 +453,7 @@ async function execNode(
         response: res.snippet,
         ...(res.error ? { error: res.error } : {}),
         ...(res.missingSecrets ? { missingSecrets: res.missingSecrets } : {}),
+        ...(res.refusedSecrets ? { refusedSecrets: res.refusedSecrets } : {}),
         // Who answered a failed call (edge vs the ERP worker) and which path it
         // took — the two questions the 2026-10-05 callback hunt needed answered.
         ...(res.via ? { via: res.via } : {}),
