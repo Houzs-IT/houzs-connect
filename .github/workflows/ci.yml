@@ -152,6 +152,12 @@ jobs:
       - name: Template scope smoke test (pure, no DB)
         run: node scripts/smoke-template-scope.mjs
 
+      # Security audit 2026-12-15 CN-06: a customer's phone number (where every
+      # later message goes) needs Contacts + "Manage settings" and an audit row;
+      # name / remarks / star need Contacts or a chat the person can see.
+      - name: Contact edit guard smoke test (pure, no DB)
+        run: node scripts/smoke-contact-edit.mjs
+
       # Audit 2026-11-28: inbox writes need the rail's visibility + the Roles
       # page's "Reply to customers" / "Assign chats"; templates need Settings;
       # contact delete needs Manage settings; pages are module-gated by URL.
