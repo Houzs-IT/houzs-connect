@@ -234,14 +234,33 @@ type UserRow = {
   totp_last_step: string | number | null;
 };
 
-/** to_jsonb(u): the TOTP columns read the same whether or not this database has them (staging, CI). */
-const USER_SELECT = sql`
-  select u.id, u.email, u.name, u.password_hash, u.status, r.name as role_name,
-    to_jsonb(u) ->> 'totp_enabled' as totp_enabled,
-    to_jsonb(u) ->> 'totp_secret' as totp_secret,
-    to_jsonb(u) ->> 'totp_last_step' as totp_last_step
-  from public.users u
-  join public.roles r on r.id = u.role_id`;
+/**
+ * The account, with the ERP's TOTP columns named one by one (a column-level
+ * grant that leaves them out fails here, and the sign-in fails closed, never
+ * without two-step). Only a database that has no such columns at all (staging,
+ * CI: SQLSTATE 42703 undefined_column) reads them as "two-step off".
+ */
+async function readUser(db: DB, where: ReturnType<typeof sql>): Promise<UserRow | undefined> {
+  try {
+    return (
+      await rowsOf<UserRow>(db, sql`
+        select u.id, u.email, u.name, u.password_hash, u.status, r.name as role_name,
+          u.totp_enabled, u.totp_secret, u.totp_last_step
+        from public.users u join public.roles r on r.id = u.role_id
+        where ${where} limit 1`)
+    )[0];
+  } catch (e) {
+    const code = (e as { code?: string; cause?: { code?: string } })?.code ?? (e as { cause?: { code?: string } })?.cause?.code;
+    if (code !== "42703") throw e;
+    return (
+      await rowsOf<UserRow>(db, sql`
+        select u.id, u.email, u.name, u.password_hash, u.status, r.name as role_name,
+          null as totp_enabled, null as totp_secret, null as totp_last_step
+        from public.users u join public.roles r on r.id = u.role_id
+        where ${where} limit 1`)
+    )[0];
+  }
+}
 
 export type HouzsVerified = { email: string; name: string; roleName: string | null };
 
@@ -274,7 +293,7 @@ export async function houzsPasswordStep(
   }
   let u: UserRow | undefined;
   try {
-    u = (await rowsOf<UserRow>(db, sql`${USER_SELECT} where lower(u.email) = ${email} limit 1`))[0];
+    u = await readUser(db, sql`lower(u.email) = ${email}`);
   } catch {
     return { kind: "directoryDown" };
   }
@@ -316,7 +335,7 @@ export async function houzsCodeStep(
   if (userId == null) return { kind: "stopped", email: null, message: "This sign-in attempt expired. Enter your email and password again.", reason: "two-step challenge expired" };
   let u: UserRow | undefined;
   try {
-    u = (await rowsOf<UserRow>(db, sql`${USER_SELECT} where u.id = ${userId} limit 1`))[0];
+    u = await readUser(db, sql`u.id = ${userId}`);
   } catch {
     return { kind: "directoryDown" };
   }
