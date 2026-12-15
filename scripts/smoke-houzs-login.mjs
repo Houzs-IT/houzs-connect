@@ -187,6 +187,43 @@ try {
   r = await L.houzsCodeStep(db, { challenge, code: await L.totpCodeAt(RFC_SECRET, t0 + 600_000), ip: ipA }, SECRET, undefined, t0 + 240_000);
   assert(r.kind === "stopped" && r.message === L.TOO_MANY_ATTEMPTS, "the code step is locked out too");
 
+  // Two-step code guessing (review of #277): 5 wrong codes per challenge, 10 per account from any IP.
+  const brute = await mk("brute", { secret: RFC_SECRET, on: true });
+  assert(brute > 0, "a second two-step account");
+  const wrongCode = async (tag, ip) =>
+    recordAuditEvent(db, { table: "auth", recordId: mail("brute"), action: "sign_in_failed", actor: { kind: "system", email: mail("brute"), via: "web" }, detail: { reason: L.WRONG_CODE_REASON, challenge: tag, ip } });
+  r = await L.houzsPasswordStep(db, { email: mail("brute"), password: PW, ip: "192.0.2.1" }, SECRET);
+  const c1 = r.challenge;
+  const tag1 = await L.challengeTag(c1);
+  assert(typeof tag1 === "string" && tag1.length === 16 && !c1.includes(tag1), "the audit trail keeps a fingerprint, not the challenge");
+  for (let i = 0; i < 5; i++) await wrongCode(tag1, `192.0.2.${10 + i}`); // five IPs: the IP lockout never trips
+  const t2 = Date.now();
+  r = await L.houzsCodeStep(db, { challenge: c1, code: await L.totpCodeAt(RFC_SECRET, t2), ip: "192.0.2.99" }, SECRET, undefined, t2);
+  assert(r.kind === "stopped" && r.message === L.TOO_MANY_CODES, `5 wrong codes on one challenge: even the right code is refused (${r.kind})`);
+  r = await L.houzsPasswordStep(db, { email: mail("brute"), password: PW, ip: "192.0.2.1" }, SECRET);
+  const c2 = r.challenge;
+  const tag2 = await L.challengeTag(c2);
+  assert(tag2 !== tag1, "a new password step, a new challenge");
+  for (let i = 0; i < 4; i++) await wrongCode(tag2, `192.0.2.${30 + i}`);
+  r = await L.houzsCodeStep(db, { challenge: c2, code: "000000" === (await L.totpCodeAt(RFC_SECRET, t2)) ? "111111" : "000000", ip: "192.0.2.98" }, SECRET, undefined, t2);
+  assert(r.kind === "wrongCode" && r.tag === tag2, "a wrong code carries its challenge's fingerprint for the trail");
+  await wrongCode(tag2, "192.0.2.98");
+  r = await L.houzsCodeStep(db, { challenge: c2, code: await L.totpCodeAt(RFC_SECRET, t2), ip: "192.0.2.97" }, SECRET, undefined, t2);
+  assert(r.kind === "stopped" && r.message === L.TOO_MANY_ATTEMPTS, `10 wrong codes for the account from 10 IPs: locked (${r.kind})`);
+  const f = await L.recentCodeFailures(db, mail("brute"), tag2);
+  assert(f.challenge === 5 && f.user === 10, `counted per challenge and per account across IPs (${JSON.stringify(f)})`);
+
+  // A lockout read that fails is logged, never silent.
+  const errs = [];
+  const orig = console.error;
+  console.error = (...a) => errs.push(a.join(" "));
+  try {
+    L.lockoutReadFailed("public.auth_failed_logins", Object.assign(new Error("permission denied"), { code: "42501" }));
+  } finally {
+    console.error = orig;
+  }
+  assert(errs.some((e) => /LOCKOUT DEGRADED/.test(e) && /42501/.test(e)), "a refused read is an error line with its code");
+
   console.log(`OK smoke-houzs-login: ${n} assertions`);
 } finally {
   await client`delete from "connect"."houzs_totp_step" where user_id in (select id from public.users where email like ${T + "-%"})`.catch(() => {});

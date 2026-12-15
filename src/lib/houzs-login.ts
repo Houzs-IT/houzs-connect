@@ -45,6 +45,24 @@ export function isLockedOut(failures: number): boolean {
 const rowsOf = async <T,>(db: DB, q: ReturnType<typeof sql>) => (await db.execute(q)) as unknown as T[];
 
 /**
+ * A lockout count that could not be read (independent review of #277). The
+ * sign-in goes on — failing closed would lock every account out with the
+ * database — but never silently: an error line the Worker's logs alert on,
+ * with the Postgres code. A missing table (42P01: staging and CI have no ERP
+ * tables) is a one-time warning per isolate.
+ */
+const warnedMissing = new Set<string>();
+export function lockoutReadFailed(table: string, e: unknown): void {
+  const code = (e as { code?: unknown; cause?: { code?: unknown } } | null)?.code ?? (e as { cause?: { code?: unknown } } | null)?.cause?.code;
+  if (code === "42P01") {
+    if (!warnedMissing.has(table)) console.warn(`[login] lockout: ${table} does not exist here; its failed sign-ins are not counted`);
+    warnedMissing.add(table);
+    return;
+  }
+  console.error(`[login] LOCKOUT DEGRADED: could not read ${table} (${String(code ?? "unknown")}); its failed sign-ins are not counted`, e);
+}
+
+/**
  * Failed sign-ins for this email from this address inside the window: Connect's
  * own since its last successful sign-in, plus the ERP's. Never throws: a
  * missing table counts as none (the ERP's limiter also lets a sign-in through
@@ -67,8 +85,9 @@ export async function recentFailedSignIns(db: DB, email: string, ip: string | nu
         ), '-infinity'::timestamptz)
     `);
     connect = Number(r[0]?.n ?? 0);
-  } catch {
-    connect = 0;
+  } catch (e) {
+    // Never silent (review of #277): the lockout is not counting Connect's own failures.
+    lockoutReadFailed("connect.audit_trail", e);
   }
   let erp = 0;
   try {
@@ -78,10 +97,51 @@ export async function recentFailedSignIns(db: DB, email: string, ip: string | nu
         and (${ip}::text is null or ip = ${ip}::text)
     `);
     erp = Number(r[0]?.n ?? 0);
-  } catch {
-    erp = 0; // not granted to this role, or no such table (staging, CI)
+  } catch (e) {
+    lockoutReadFailed("public.auth_failed_logins", e);
   }
   return connect + erp;
+}
+
+// ── Two-step code guessing (independent review of #277) ──
+// The IP lockout above lets 10 wrong codes per IP per 15 minutes, and a new IP
+// starts again. A code is 6 digits; so each challenge (one right password)
+// takes at most 5 wrong codes, and each account at most 10 in 15 minutes from
+// anywhere. Only someone with the password can spend these, so the account
+// cap cannot be used to lock a stranger out.
+
+export const CODE_MAX_PER_CHALLENGE = 5;
+export const CODE_MAX_PER_USER = 10;
+export const WRONG_CODE_REASON = "wrong two-step code";
+export const TOO_MANY_CODES = "Too many wrong codes. Enter your email and password again.";
+
+/** A short, stable fingerprint of a challenge for the audit trail (the challenge itself is a credential). */
+export async function challengeTag(challenge: string): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(challenge)));
+  return Array.from(d.slice(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Wrong codes in the window since the last sign-in: for this challenge, and for the account from any IP. */
+export async function recentCodeFailures(db: DB, email: string, tag: string): Promise<{ challenge: number; user: number }> {
+  const who = email.trim().toLowerCase();
+  const since = sql`now() - (${LOCKOUT_WINDOW_MINUTES} * interval '1 minute')`;
+  try {
+    const r = await rowsOf<{ c: number | string; u: number | string }>(db, sql`
+      select count(*) filter (where f.detail ->> 'challenge' = ${tag}) as c, count(*) as u
+      from "connect"."audit_trail" f
+      where f.table_name = 'auth' and f.action = 'sign_in_failed' and f.record_id = ${who}
+        and f.detail ->> 'reason' = ${WRONG_CODE_REASON}
+        and f.at > ${since}
+        and f.at > coalesce((
+          select max(s.at) from "connect"."audit_trail" s
+          where s.table_name = 'auth' and s.action = 'sign_in' and lower(s.actor_email) = ${who} and s.at > ${since}
+        ), '-infinity'::timestamptz)
+    `);
+    return { challenge: Number(r[0]?.c ?? 0), user: Number(r[0]?.u ?? 0) };
+  } catch (e) {
+    lockoutReadFailed("connect.audit_trail (two-step codes)", e);
+    return { challenge: 0, user: 0 };
+  }
 }
 
 // ── TOTP (the ERP's services/totp.ts, ported so codes match exactly) ──
@@ -274,7 +334,7 @@ export type HouzsStep =
   /** An active Houzs ERP account, wrong password. Final: never retried at another ERP (review of #277, M3). */
   | { kind: "wrongPassword"; email: string }
   /** Wrong code (or a code already used). */
-  | { kind: "wrongCode"; email: string; message: string }
+  | { kind: "wrongCode"; email: string; message: string; tag: string }
   /** Stop here with this message. `reason` is what the audit trail records; null = record nothing. */
   | { kind: "stopped"; email: string | null; message: string; reason: string | null }
   /** The staff directory could not be read. */
@@ -350,18 +410,22 @@ export async function houzsCodeStep(
   const who: HouzsVerified = { email, name: u.name ?? email, roleName: u.role_name };
   // Two-step switched off on the ERP between the two steps: the password was right.
   if (!totpOn(u.totp_enabled)) return { kind: "ok", who };
+  const tag = await challengeTag(input.challenge);
+  const tries = await recentCodeFailures(db, email, tag);
+  if (tries.user >= CODE_MAX_PER_USER) return { kind: "stopped", email, message: TOO_MANY_ATTEMPTS, reason: "locked out (too many attempts)" };
+  if (tries.challenge >= CODE_MAX_PER_CHALLENGE) return { kind: "stopped", email, message: TOO_MANY_CODES, reason: "too many wrong codes for one sign-in" };
   const plain = u.totp_secret ? await openTotpSecret(totpKey, Number(u.id), u.totp_secret) : null;
   if (!plain) {
     console.error("[login] a Houzs two-step secret could not be opened (TOTP_ENCRYPTION_KEY unset or wrong?) for user", u.id);
     return { kind: "stopped", email, message: TOTP_UNAVAILABLE, reason: "two-step secret could not be opened" };
   }
   const digits = input.code.replace(/\D/g, "");
-  if (digits.length !== DIGITS) return { kind: "wrongCode", email, message: BACKUP_CODE_HINT };
+  if (digits.length !== DIGITS) return { kind: "wrongCode", email, tag, message: BACKUP_CODE_HINT };
   const step = await matchTotpStep(plain, digits, 1, nowMs);
-  if (step == null) return { kind: "wrongCode", email, message: "That code is not right." };
+  if (step == null) return { kind: "wrongCode", email, tag, message: "That code is not right." };
   // Once only: later than the ERP's last accepted step and Connect's own, claimed atomically.
   const erpLast = u.totp_last_step == null || u.totp_last_step === "" ? null : Number(u.totp_last_step);
-  if (erpLast != null && Number.isFinite(erpLast) && step <= erpLast) return { kind: "wrongCode", email, message: "That code was already used. Wait for the next one." };
+  if (erpLast != null && Number.isFinite(erpLast) && step <= erpLast) return { kind: "wrongCode", email, tag, message: "That code was already used. Wait for the next one." };
   await ensureTotpStepTable(db);
   const won = await rowsOf<{ user_id: string }>(db, sql`
     insert into "connect"."houzs_totp_step" (user_id, last_step) values (${userId}, ${step})
@@ -369,6 +433,6 @@ export async function houzsCodeStep(
       where "connect"."houzs_totp_step".last_step < excluded.last_step
     returning user_id
   `);
-  if (!won.length) return { kind: "wrongCode", email, message: "That code was already used. Wait for the next one." };
+  if (!won.length) return { kind: "wrongCode", email, tag, message: "That code was already used. Wait for the next one." };
   return { kind: "ok", who };
 }

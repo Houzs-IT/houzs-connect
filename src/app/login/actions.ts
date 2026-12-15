@@ -15,7 +15,7 @@ import { loginOrder, noCompanyFor, rowsForSystem, type LoginSystem } from "@/lib
 import { MCP_RETURN_COOKIE } from "@/lib/mcp/core";
 import { actAs, recordAuditEvent } from "@/lib/audit-trail";
 import { getCurrentMember } from "@/lib/current-member";
-import { houzsCodeStep, houzsPasswordStep, isLockedOut, recentFailedSignIns, TOO_MANY_ATTEMPTS, type HouzsStep } from "@/lib/houzs-login";
+import { houzsCodeStep, houzsPasswordStep, isLockedOut, recentFailedSignIns, TOO_MANY_ATTEMPTS, WRONG_CODE_REASON, type HouzsStep } from "@/lib/houzs-login";
 import {
   roleFromErp,
   signHandoff,
@@ -25,14 +25,14 @@ import {
 } from "@/lib/erp-auth";
 
 /** Audit trail: a refused sign-in, by the email typed (never the password or code). */
-async function signInRefused(db: ReturnType<typeof getDb>, email: string, reason: string, system?: string): Promise<void> {
+async function signInRefused(db: ReturnType<typeof getDb>, email: string, reason: string, system?: string, extra?: Record<string, string>): Promise<void> {
   const h = await headers();
   await recordAuditEvent(db, {
     table: "auth",
     recordId: email || null,
     action: "sign_in_failed",
     actor: { kind: "system", email: email || null, via: "web" },
-    detail: { reason, system: system ?? null, ip: h.get("cf-connecting-ip"), host: h.get("host") },
+    detail: { ...extra, reason, system: system ?? null, ip: h.get("cf-connecting-ip"), host: h.get("host") },
   });
 }
 
@@ -107,7 +107,8 @@ export async function login(
       verifiedBy = "houzs";
     }
     else if (a.kind === "wrongCode") {
-      await signInRefused(db, a.email, "wrong two-step code", "houzs");
+      // Tagged with the challenge, so each sign-in gets CODE_MAX_PER_CHALLENGE tries (lib/houzs-login.ts).
+      await signInRefused(db, a.email, WRONG_CODE_REASON, "houzs", { challenge: a.tag });
       return { error: a.message, twoStep: prev.twoStep };
     } else return houzsStopped(db, a);
   } else if (challenge) {

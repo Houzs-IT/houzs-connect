@@ -28,6 +28,7 @@ const ZH_ERRORS: Record<string, string> = {
   "Your Conts ERP account opens no company in Connect. Sign in with the ERP account of the company you work in, or ask a Super Admin.":
     "您的 Conts ERP 账号无法进入 Connect 的任何公司。请用您所在公司的 ERP 账号登录，或联系超级管理员。",
   "Enter the code from your authenticator app.": "请输入验证器 App 上的验证码。",
+  "Too many wrong codes. Enter your email and password again.": "验证码错误次数过多，请重新输入邮箱和密码。",
   "That code is not right.": "验证码不正确。",
   "Enter your email and password again.": "请重新输入邮箱和密码。",
   "Too many attempts. Please wait a few minutes and try again.": "尝试次数过多，请等几分钟后再试。",
