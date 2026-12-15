@@ -127,6 +127,12 @@ jobs:
       - name: Audit trail smoke test (real Postgres)
         run: node scripts/smoke-audit-trail.mjs
 
+      # "Remind me" on a chat: the three times (tomorrow is 09:00 Kuala Lumpur),
+      # one open reminder per member per chat, Clear, and the followUp notice:
+      # alerts once as it is due, the bell lists my due ones, never another's.
+      - name: Chat reminder smoke test (real Postgres)
+        run: node scripts/smoke-chat-reminder.mjs
+
       # Audit 2026-11-28: inbox writes need the rail's visibility + the Roles
       # page's "Reply to customers" / "Assign chats"; templates need Settings;
       # contact delete needs Manage settings; pages are module-gated by URL.

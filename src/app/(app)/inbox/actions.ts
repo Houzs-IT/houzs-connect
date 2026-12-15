@@ -17,6 +17,7 @@ import { photoSrcs } from "@/lib/member-photo";
 import { attrs, displayName, mediaCaption } from "@/lib/format";
 import { enrollContactInDrip } from "@/lib/drip";
 import { logActivity } from "@/lib/activity";
+import { clearChatReminder, remindAtFor, setChatReminder as setChatReminderCore } from "@/lib/chat-reminder";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
@@ -537,5 +538,21 @@ export async function setAutomationRunPaused(formData: FormData) {
         isNotNull(automationRun.cursorNodeId)
       )
     );
+  revalidatePath(`/inbox/${conversationId}`);
+}
+
+/** "Remind me" in the chat header: choice is 1h / tomorrow / 3d, or "clear". The reminder is the signed-in member's own. */
+export async function setChatReminder(formData: FormData) {
+  const conversationId = String(formData.get("conversationId") ?? "");
+  const choice = String(formData.get("choice") ?? "");
+  const auth = await authorizeConversation(conversationId);
+  if (!auth) return;
+  if (choice === "clear") {
+    await clearChatReminder(auth.db, auth.me.id, conversationId);
+  } else {
+    const at = remindAtFor(choice, new Date());
+    if (!at) return;
+    await setChatReminderCore(auth.db, auth.me.id, conversationId, at);
+  }
   revalidatePath(`/inbox/${conversationId}`);
 }

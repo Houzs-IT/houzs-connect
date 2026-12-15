@@ -11,7 +11,8 @@ import { AiDrafts, type AiDraftView } from "@/components/inbox/AiDrafts";
 import { editable as draftEditable, listDrafts, mayApprove } from "@/lib/ai-drafts";
 import { ContactPanel, type FirstReply } from "@/components/inbox/ContactPanel";
 import { ConversationMenu } from "@/components/inbox/ConversationMenu";
-import { AssignButton, ResolveButton } from "@/components/inbox/HeaderActions";
+import { AssignButton, RemindButton, ResolveButton } from "@/components/inbox/HeaderActions";
+import { myChatReminder } from "@/lib/chat-reminder";
 import { MenuWithoutPanel, PanelGate, PanelToggle } from "@/components/inbox/PanelToggle";
 import { ContactNameToggle } from "@/components/inbox/ContactNameToggle";
 import { DemoReplyBar } from "@/components/inbox/DemoReplyBar";
@@ -133,6 +134,9 @@ export default async function ConversationPage({
     decidedBy: d.decidedByName,
     note: d.note,
   }));
+
+  // My own "Remind me" on this chat; a failure to read it must not take the thread down.
+  const remindAt = await myChatReminder(db, me.id, convo.id).catch(() => null);
 
   // Newest-first off the index, oldest-first on screen.
   const messages = convo.messages.slice().reverse();
@@ -412,6 +416,9 @@ export default async function ConversationPage({
               />
             </div>
             )}
+            <div className="hidden md:block">
+              <RemindButton conversationId={convo.id} remindAt={remindAt?.toISOString() ?? null} />
+            </div>
             {/* A phone keeps the header to name + menu, like the design. */}
             <div className="hidden md:block">
               <ResolveButton conversationId={convo.id} closed={convo.status === "CLOSED"} />

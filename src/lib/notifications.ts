@@ -10,7 +10,7 @@ import { REMIND_AFTER_DAYS, SLA_MINUTES } from "@/lib/sla";
   not sent.
 */
 
-export const NOTIFY_KINDS = ["newMessage", "sla", "mention", "accessRequest", "failedSend", "noReply"] as const;
+export const NOTIFY_KINDS = ["newMessage", "sla", "mention", "accessRequest", "failedSend", "noReply", "followUp"] as const;
 export type NotifyKind = (typeof NOTIFY_KINDS)[number];
 export type Prefs = Record<NotifyKind, { browser: boolean; email: boolean }>;
 
@@ -35,7 +35,7 @@ export type Notice = { kind: NotifyKind; title: string; body: string; href: stri
  * Everything that happened for this person since `since`: customer messages in
  * chats assigned to them, chats of theirs crossing the SLA, @mentions in
  * Internal, new access requests if they can approve them, and chats still
- * waiting REMIND_AFTER_DAYS for a staff reply.
+ * waiting REMIND_AFTER_DAYS for a staff reply, and my own "Remind me" reminders that are due.
  */
 export async function noticesSince(
   me: { id: string; companyId: string },
@@ -188,6 +188,24 @@ export async function noticesSince(
         href: `/inbox/${r.id}`,
         at: String(r.at),
       });
+    }
+  }
+
+  if (prefs.followUp.browser) {
+    // My own "Remind me" on a chat (connect.chat_reminder): alerts once as remind_at
+    // crosses, and the bell lists every due one I have not cleared.
+    const rows = await q<{ id: string; name: string | null; phone: string; at: string }>(sql`
+      select cv.id, ct.name, ct.phone, r.remind_at as at
+      from connect.chat_reminder r
+      join connect.conversation cv on cv.id = r.conversation_id
+      join connect.contact ct on ct.id = cv.contact_id and ct.company_id = ${me.companyId}
+      where r.member_id = ${me.id} and r.cleared_at is null
+        and r.remind_at ${opts.all ? sql`<=` : sql`between ${since.toISOString()}::timestamptz and`} now()
+      order by r.remind_at desc
+      limit 5
+    `);
+    for (const r of rows) {
+      out.push({ kind: "followUp", title: r.name || r.phone, body: "Reminder you set", href: `/inbox/${r.id}`, at: String(r.at) });
     }
   }
 

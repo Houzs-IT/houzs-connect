@@ -7,6 +7,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { assignConversation, setConversationStatus } from "@/app/actions";
+import { setChatReminder } from "@/app/(app)/inbox/actions";
 import { useShell } from "@/components/shell/ShellProvider";
 import { SearchableSelect } from "@/components/SearchableSelect";
 
@@ -20,21 +21,8 @@ export const secondaryBtn =
 export const primaryBtn =
   "flex h-[34px] items-center whitespace-nowrap rounded-[8px] bg-[var(--color-accent)] px-3.5 text-[13px] font-semibold text-white shadow-[var(--shadow-primary)] transition-colors hover:bg-[var(--color-accent-hi)]";
 
-export function AssignButton({
-  conversationId,
-  agentId,
-  departmentId,
-  members,
-  departments,
-}: {
-  conversationId: string;
-  agentId: string | null;
-  departmentId: string | null;
-  members: Named[];
-  departments: Named[];
-}) {
-  const { t } = useShell();
-  const s = t.service;
+/** A header popover: closes on a click outside or Escape. */
+function usePopover() {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -51,6 +39,25 @@ export function AssignButton({
       document.removeEventListener("keydown", onKey);
     };
   }, [open]);
+  return { open, setOpen, ref };
+}
+
+export function AssignButton({
+  conversationId,
+  agentId,
+  departmentId,
+  members,
+  departments,
+}: {
+  conversationId: string;
+  agentId: string | null;
+  departmentId: string | null;
+  members: Named[];
+  departments: Named[];
+}) {
+  const { t } = useShell();
+  const s = t.service;
+  const { open, setOpen, ref } = usePopover();
 
   return (
     <div ref={ref} className="relative">
@@ -106,5 +113,46 @@ export function ResolveButton({ conversationId, closed }: { conversationId: stri
         {closed ? t.service.reopen : t.service.resolve}
       </button>
     </form>
+  );
+}
+
+/** "Remind me": the signed-in member's own reminder on this chat (src/lib/chat-reminder.ts). */
+export function RemindButton({ conversationId, remindAt }: { conversationId: string; remindAt: string | null }) {
+  const { t } = useShell();
+  const s = t.service;
+  const { open, setOpen, ref } = usePopover();
+  const choices: [string, string][] = [
+    ["1h", s.remindIn1h],
+    ["tomorrow", s.remindTomorrow],
+    ["3d", s.remindIn3d],
+    ...(remindAt ? [["clear", s.remindClear] as [string, string]] : []),
+  ];
+  const when = remindAt
+    ? new Date(remindAt).toLocaleString("en-MY", { timeZone: "Asia/Kuala_Lumpur", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+    : null;
+
+  return (
+    <div ref={ref} className="relative">
+      <button type="button" aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen((o) => !o)} className={secondaryBtn}>
+        {when ? s.remindSet.replace("{time}", when) : s.remindMe}
+      </button>
+      {open && (
+        <div role="menu" className="absolute right-0 z-30 mt-1 flex w-48 flex-col rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] p-1 shadow-[var(--shadow-popover)]">
+          {choices.map(([choice, label]) => (
+            <form key={choice} action={setChatReminder} onSubmit={() => setOpen(false)}>
+              <input type="hidden" name="conversationId" value={conversationId} />
+              <input type="hidden" name="choice" value={choice} />
+              <button
+                type="submit"
+                role="menuitem"
+                className={`w-full rounded-[8px] px-2.5 py-2 text-left text-[13px] hover:bg-[var(--color-surface-2)] ${choice === "clear" ? "text-[var(--color-muted)]" : "text-[var(--color-ink)]"}`}
+              >
+                {label}
+              </button>
+            </form>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
