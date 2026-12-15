@@ -73,6 +73,10 @@ export type WriteEntry = {
   reason?: string;
   /** Body values that would delete or remove (owner rule: never through the connector), refused by the write fence. */
   never?: Record<string, unknown>;
+  /** A list that replaces child rows wholesale: never fewer sent than the before-read counts on file (onFile names the count field). */
+  keepCount?: { field: string; onFile: string };
+  /** A read (path with :changes keys) whose body must pass the never-delete check too, e.g. the version a restore puts back. */
+  checkRead?: string;
   /** List keys that may not be empty: an empty list replaces (deletes) every existing row (owner rule: never through the connector). */
   nonEmpty?: string[];
 };
@@ -214,7 +218,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(AUTO, "deleteAutomation", "delete_automation", "automations", "Delete an automation.", NEVER_DELETE),
   act(AUTO, "setAutomationEnabled", "set_automation_enabled", "automations", "high", "update", "Switch an automation on or off (on = it starts messaging customers by itself).", "\"Automations\"; automation in the person's company.", { automationId: "id!", enabled: "bool!" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"], openWorld: true }),
   no(AUTO, "listAutomationVersions", "list_automation_versions", "automations", "An automation's saved versions.", READ_ONLY),
-  act(AUTO, "restoreAutomationVersion", "restore_automation_version", "automations", "high", "update", "Put back an earlier saved version of an automation's flow.", "\"Automations\"; automation in the person's company.", { automationId: "id!", versionId: "id!" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
+  act(AUTO, "restoreAutomationVersion", "restore_automation_version", "automations", "high", "update", "Put back an earlier saved version of an automation's flow. A version with a removing step (remove_tag, remove_from_drip) or an HTTP DELETE call is refused.", "\"Automations\"; automation in the person's company.", { automationId: "id!", versionId: "id!" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"], checkRead: "/automations/:automationId/versions/:versionId" }),
   act(AUTO, "testRunAutomation", "test_run_automation", "automations", "high", "create", "Test-run an automation on the company's test contact.", "\"Automations\"; automation in the person's company.", { automationId: "id!" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"], successRedirect: "^/inbox/[A-Za-z0-9_-]+$" }),
 
   // ── Campaigns and broadcasts (mass sends: all high) ──
@@ -234,7 +238,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
 
   // ── Drip campaigns (timed sequences: all high) ──
   act(DRIP, "createDrip", "create_drip", "drip", "high", "create", "Create a drip campaign.", "\"Campaigns\".", { name: "str!" }, { caps: ["campaigns"], successRedirect: "^/drip-campaigns\\?d=[A-Za-z0-9_-]+$" }),
-  act(DRIP, "saveDrip", "save_drip", "drip", "high", "update", "Save a drip campaign's name and steps (never an empty list: that would delete every step).", "\"Campaigns\"; drip in the person's company.", { dripId: "id!", name: "str!", steps: "arr!" }, { target: "dripId", read: "/drip-campaigns[dripCampaigns]", caps: ["campaigns"], nonEmpty: ["steps"] }),
+  act(DRIP, "saveDrip", "save_drip", "drip", "high", "update", "Save a drip campaign's name and steps (never fewer steps than are on file: the rest would be deleted).", "\"Campaigns\"; drip in the person's company.", { dripId: "id!", name: "str!", steps: "arr!" }, { target: "dripId", read: "/drip-campaigns[dripCampaigns]", caps: ["campaigns"], nonEmpty: ["steps"], keepCount: { field: "steps", onFile: "stepCount" } }),
   act(DRIP, "setDripStatus", "set_drip_status", "drip", "high", "send", "Make a drip campaign live or pause it.", "\"Campaigns\"; drip in the person's company.", { dripId: "id!", live: "bool!" }, { target: "dripId", read: "/drip-campaigns[dripCampaigns]", caps: ["campaigns"], openWorld: true }),
   no(DRIP, "deleteDrip", "delete_drip", "drip", "Delete a drip campaign.", NEVER_DELETE),
 
@@ -653,4 +657,26 @@ export function fingerprint(v: unknown): string {
     return x instanceof Date ? x.toISOString() : x;
   };
   return JSON.stringify(norm(v ?? null));
+}
+
+/** keepCount: fewer rows sent than the before-read has on file (or no count to check against) is refused. */
+export function keepCountRefusal(e: WriteEntry, changes: Changes, view: Record<string, unknown> | null): string | null {
+  if (!e.keepCount) return null;
+  const onFile = view?.[e.keepCount.onFile];
+  const sent = changes[e.keepCount.field];
+  if (typeof onFile !== "number") return `Not done: the ${e.keepCount.field} on file could not be counted, so ${NEVER_DELETE_REASON} cannot be checked.`;
+  if (!Array.isArray(sent) || sent.length < onFile) return `Not done: ${NEVER_DELETE_REASON} (${onFile} ${e.keepCount.field} on file, ${Array.isArray(sent) ? sent.length : 0} sent: the rest would be deleted).`;
+  return null;
+}
+
+/** checkRead's path for these changes, or null when an id is missing or unsafe. */
+export function checkReadPath(e: WriteEntry, changes: Changes): string | null {
+  if (!e.checkRead) return null;
+  let missing = false;
+  const path = e.checkRead.replace(/:(\w+)/g, (_, k: string) => {
+    const v = changes[k];
+    if (typeof v !== "string" || !SAFE_ID.test(v)) missing = true;
+    return encodeURIComponent(String(v ?? ""));
+  });
+  return missing ? null : path;
 }

@@ -49,6 +49,9 @@ import {
   fingerprint,
   pickRow,
   readPlan,
+  keepCountRefusal,
+  checkReadPath,
+  neverDeleteRefusal,
   shapeWords,
   validateChanges,
   WRITE_CATALOG,
@@ -210,6 +213,19 @@ async function readBefore(deps: Pick<CatalogDeps, "read">, e: WriteEntry, change
   return { ok: true, path: plan.path, view: beforeView(plan.path, r.body) };
 }
 
+/** Owner rule, with the record read: no child rows dropped (keepCount), nothing removing in what a restore puts back (checkRead). */
+async function readDeleteRefusal(deps: Pick<CatalogDeps, "read">, e: WriteEntry, changes: Changes, view: Obj | null): Promise<string | null> {
+  const short = keepCountRefusal(e, changes, view);
+  if (short) return short;
+  if (!e.checkRead) return null;
+  const path = checkReadPath(e, changes);
+  if (!path) return "Not done: give the ids so the connector can read what would be put back.";
+  const r = await deps.read(path, { limit: 10 });
+  if (r.status !== 200) return `Not done — ${r.message}`;
+  const removing = neverDeleteRefusal(e.method, "", r.body);
+  return removing ? `${removing} (in the version that would be put back)` : null;
+}
+
 export type ProposeOutcome = Outcome & { confirmationId?: string; summary?: string; tier?: string };
 
 /**
@@ -242,6 +258,8 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
 
   const b = await readBefore(deps, e, changes);
   if (!b.ok) return fail(b.error, b.status);
+  const readRefusal = await readDeleteRefusal(deps, e, changes, b.view);
+  if (readRefusal) return fail(readRefusal, 403);
   // The AI's own template text is not shown next to the real one (re-review of #266).
   const lines = diffLines(e, changes, b.view, { ...labels, ...hiddenTemplateText(e.id, changes) });
   const summary =
@@ -343,6 +361,8 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
     if (noModule) return done(`Not done — ${noModule}`, 403);
     const b = await readBefore(deps, e, changes);
     if (!b.ok) return done(`Not done — ${b.error}`, b.status);
+    const readRefusal = await readDeleteRefusal(deps, e, changes, b.view);
+    if (readRefusal) return done(readRefusal, 403);
     if (customerReply(e, changes) && b.view && b.view.status === "CLOSED") {
       return done("Not done — that conversation is CLOSED now. Reopen it first (propose_reopen_conversation), then propose the reply again.", 409);
     }
@@ -424,6 +444,8 @@ export async function runApproved(
   // The record again, as the person: refused when it changed since the proposal.
   const b = await readBefore(deps, e, changes);
   if (!b.ok) return { ok: false, status: b.status, text: `Not done — ${b.error}` };
+  const readRefusal = await readDeleteRefusal(deps, e, changes, b.view);
+  if (readRefusal) return { ok: false, status: 403, text: readRefusal };
   if (fp !== null && (!b.view || fingerprint(b.view) !== fp)) {
     return { ok: false, status: 409, text: "Not done — the record changed since the proposal (someone else updated it). Read it again and propose again.", structured: { before: proposedBefore, now: b.view } };
   }

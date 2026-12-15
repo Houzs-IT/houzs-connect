@@ -160,6 +160,45 @@ for (const id of CLOSED) {
   const tag = await K.runQueued(deps, { id: "aia_3", actionId: "set_contact_tag", changes: { contactId: "c1", tagId: "t1", on: false }, preview: "", beforeFp: null, before: null });
   assert(!tag.ok && runs.length === 0, "a stored tag-off is refused at the in-app approval");
 }
+// Re-review of #275: save_drip never sends fewer steps than are on file; a restore never puts back a removing step.
+{
+  const drip = CAT.catalogEntry("save_drip");
+  const steps = (k) => Array.from({ length: k }, (_, i) => ({ afterUnit: "days", afterAmount: i + 1, templateName: "zztest" }));
+  assert(CAT.keepCountRefusal(drip, { dripId: "d1", name: "ZZTEST", steps: steps(2) }, { id: "d1", stepCount: 3 }) !== null, "save_drip: 2 steps sent, 3 on file is refused");
+  assert(CAT.keepCountRefusal(drip, { dripId: "d1", name: "ZZTEST", steps: steps(3) }, { id: "d1", stepCount: 3 }) === null, "…3 sent, 3 on file is fine");
+  assert(CAT.keepCountRefusal(drip, { dripId: "d1", name: "ZZTEST", steps: steps(4) }, { id: "d1", stepCount: 3 }) === null, "…more is fine");
+  assert(CAT.keepCountRefusal(drip, { dripId: "d1", name: "ZZTEST", steps: steps(4) }, { id: "d1" }) !== null, "…no count on file: refused (fail closed)");
+
+  const dripRead = (stepCount) => async () => ({ status: 200, body: { dripCampaigns: [{ id: "d1", name: "ZZTEST", status: "DRAFT", stepCount }] }, message: "" });
+  const a = fakeDeps();
+  a.deps.read = dripRead(3);
+  const p = await K.proposeChange(a.deps, "save_drip", "d1", { dripId: "d1", name: "ZZTEST", steps: steps(1) });
+  assert(!p.ok && p.status === 403 && a.created.length === 0, `propose save_drip with fewer steps: refused, nothing stored (${p.text})`);
+  const okp = await K.proposeChange(a.deps, "save_drip", "d1", { dripId: "d1", name: "ZZTEST", steps: steps(3) });
+  assert(okp.ok && a.created.length === 1, `propose save_drip with every step: stored (${okp.text})`);
+  // Steps added after the proposal: the run refuses it.
+  const b = fakeDeps();
+  b.deps.read = dripRead(5);
+  const ra = await K.runApproved(b.deps, drip, { dripId: "d1", name: "ZZTEST", steps: steps(3) }, "aia_4", null, null);
+  assert(!ra.ok && ra.status === 403 && b.runs.length === 0, `run save_drip after steps were added: refused (${ra.text})`);
+
+  const restore = CAT.catalogEntry("restore_automation_version");
+  assert(CAT.checkReadPath(restore, { automationId: "a1", versionId: "v1" }) === "/automations/a1/versions/v1", "restore reads the version it puts back");
+  const versionRead = (nodes) => async (path) => path.includes("/versions/")
+    ? { status: 200, body: { id: "v1", automationId: "a1", steps: nodes }, message: "" }
+    : { status: 200, body: { id: "a1", name: "ZZTEST", steps: [] }, message: "" };
+  const c = fakeDeps();
+  c.deps.read = versionRead([{ id: "n1", type: "trigger" }, { id: "n2", type: "remove_tag", data: { tagId: "t1" } }]);
+  const rp = await K.proposeChange(c.deps, "restore_automation_version", "a1", { automationId: "a1", versionId: "v1" });
+  assert(!rp.ok && rp.status === 403 && c.created.length === 0, `propose restore of a version with remove_tag: refused (${rp.text})`);
+  const rr = await K.runApproved(c.deps, restore, { automationId: "a1", versionId: "v1" }, "aia_5", null, null);
+  assert(!rr.ok && rr.status === 403 && c.runs.length === 0, `…and at the run (${rr.text})`);
+  const d = fakeDeps();
+  d.deps.read = versionRead([{ id: "n1", type: "trigger" }, { id: "n2", type: "add_tag", data: { tagId: "t1" } }]);
+  const dp = await K.proposeChange(d.deps, "restore_automation_version", "a1", { automationId: "a1", versionId: "v1" });
+  assert(dp.ok && d.created.length === 1, `propose restore of an adding-only version: stored (${dp.text})`);
+}
+
 {
   const listed = await K.listWriteActions(fakeDeps().deps);
   const ids = JSON.parse(listed.text).actions.map((a) => a.action_id);
