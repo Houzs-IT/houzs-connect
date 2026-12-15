@@ -26,6 +26,7 @@ import {
   NO_MANAGE_SETTINGS,
   nameTakenRefusal,
   ownerChangeRefusal,
+  LIST_INCOMPLETE,
   TEMPLATE_GONE,
   templateById,
   variantOwners,
@@ -95,6 +96,8 @@ async function ownersAndCode(
     getDb().query.company.findFirst({ columns: { code: true }, where: eq(company.id, me.companyId) }),
   ]);
   if (!list.ok) return { error: list.error };
+  // Ownership is decided on the whole list only (re-review of #277).
+  if (!list.complete) return { error: LIST_INCOMPLETE };
   return {
     owners: variantOwners(list.templates, name, overrides.get(name), templateOwner),
     detected: variantOwners(list.templates, name, undefined, templateOwner),

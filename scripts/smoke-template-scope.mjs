@@ -59,6 +59,36 @@ const hit = S.templateById(list, "111");
 assert(hit && hit.name === "zztest_delivery" && hit.language === "en", "the id resolves the real name and language");
 assert(S.templateById(list, "999") === null && S.templateById(list, "") === null, "an unknown id is refused");
 
+// Re-review of #277: the whole list, every page (a fake Meta, no network).
+const T = await load("../src/lib/whatsapp/templates.ts");
+const realFetch = globalThis.fetch;
+const tpl = (id, name) => ({ id, name, language: "en", category: "UTILITY", status: "APPROVED", components: [{ type: "BODY", text: "x" }] });
+const G = "https://graph.facebook.com/v21.0";
+let calls = [];
+const serveMeta = (pages) => {
+  calls = [];
+  globalThis.fetch = async (u) => {
+    calls.push(String(u));
+    const i = calls.length - 1;
+    const p = pages(i);
+    return new Response(JSON.stringify(p), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+};
+const cfgT = { wabaId: "zztest-waba", token: "zztest-not-a-real-token" };
+try {
+  serveMeta((i) => (i === 0 ? { data: [tpl("1", "zztest_one")], paging: { next: `${G}/zztest-waba/message_templates?after=A` } } : { data: [tpl("2", "zztest_two_on_page_two")] }));
+  let lt = await T.listTemplates(cfgT);
+  assert(lt.ok && lt.complete === true && lt.templates.map((t) => t.name).join() === "zztest_one,zztest_two_on_page_two" && calls.length === 2, "page 2 is read too");
+  serveMeta(() => ({ data: [tpl("3", "zztest_x")], paging: { next: "https://attacker.example/next" } }));
+  lt = await T.listTemplates(cfgT);
+  assert(lt.ok && lt.complete === false && calls.length === 1, "a next page off Meta's host is never followed, and the list is marked incomplete");
+  serveMeta((i) => ({ data: [tpl(String(i), `zztest_${i}`)], paging: { next: `${G}/zztest-waba/message_templates?after=${i}` } }));
+  lt = await T.listTemplates(cfgT);
+  assert(lt.ok && lt.complete === false && calls.length === T.MAX_TEMPLATE_PAGES, "an endless list stops at MAX_TEMPLATE_PAGES, marked incomplete");
+} finally {
+  globalThis.fetch = realFetch;
+}
+
 // The actions apply it.
 const src = readFileSync(new URL("../src/app/(app)/templates/actions.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const bodyOf = (fn) => {
@@ -78,6 +108,7 @@ for (const [fn, before] of [
   const b = bodyOf(fn);
   assert(b.includes("templateGate(") && b.indexOf("templateGate(") < b.indexOf(before), `${fn} checks the template's company before ${before}`);
 }
+assert(/if \(!list\.complete\) return \{ error: LIST_INCOMPLETE \}/.test(helper("ownersAndCode")), "ownership (edit, delete, header file, owner pin, taken names) is never decided on part of the list");
 const edit = bodyOf("editTemplateAction");
 assert(edit.includes("templateById(list.templates, payload.templateId)") && edit.indexOf("templateById(") < edit.indexOf("templateGate(target.name)"), "editTemplateAction gates on the template the id names");
 assert(edit.includes("updateTemplate(cfg, target.id, target.status") && !edit.includes("payload.templateName") && !edit.includes("payload.language"), "the edit never uses the browser's name or language");

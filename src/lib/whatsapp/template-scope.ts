@@ -58,6 +58,7 @@ type OwnerOf = (t: Variant) => TemplateOwner;
 
 export const NAME_TAKEN = "That template name is already used by another company. Choose another name.";
 export const TEMPLATE_GONE = "That template is not on the WhatsApp account.";
+export const LIST_INCOMPLETE = "Connect could not read the whole template list from Meta, so it cannot tell who owns this name. Try again, or ask a Super Admin.";
 
 /** The owner of each language variant of `name`: the manual override (by name) for all, else each one's own wording. */
 export function variantOwners(templates: Variant[], name: string, override: TemplateOwner | undefined, ownerOf: OwnerOf): TemplateOwner[] {
