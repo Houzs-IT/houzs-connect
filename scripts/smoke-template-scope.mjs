@@ -39,6 +39,26 @@ assert(S.ownerChangeRefusal(admin, "HOUZS", "HOUZS", "HOOKKA") === S.NOT_YOUR_TE
 assert(S.ownerChangeRefusal(admin, "HOUZS", "HOUZS", "2990") === null && S.ownerChangeRefusal(admin, "HOUZS", "HOUZS", "SHARED") === null, "can move within the group or share it");
 assert(S.ownerChangeRefusal(sup, "HOOKKA", "HOUZS", "THECONTS") === null, "a Super Admin re-pins anything");
 
+// Review of #277: every language variant, the id an edit really posts to, and taken names.
+const own = (t) => (/houzs/i.test(t.body ?? "") ? "HOUZS" : /conts/i.test(t.body ?? "") ? "THECONTS" : "SHARED");
+const list = [
+  { id: "111", name: "zztest_delivery", language: "en", body: "Houzs delivery" },
+  { id: "112", name: "zztest_delivery", language: "ms", body: "The Conts penghantaran" },
+  { id: "221", name: "zztest_conts_hello", language: "en", body: "The Conts hello" },
+];
+assert(JSON.stringify(S.variantOwners(list, "zztest_delivery", undefined, own)) === '["HOUZS","THECONTS"]', "each variant's own owner");
+assert(JSON.stringify(S.variantOwners(list, "zztest_delivery", "HOUZS", own)) === '["HOUZS","HOUZS"]', "a manual override covers every variant");
+assert(S.variantsWriteRefusal(admin, "HOUZS", S.variantOwners(list, "zztest_delivery", undefined, own)) === S.NOT_YOUR_TEMPLATE, "one variant of another company's: refused (deleting by name would delete it too)");
+assert(S.variantsWriteRefusal(admin, "HOUZS", []) === S.TEMPLATE_GONE, "no such template: refused");
+assert(S.variantsWriteRefusal(sup, "HOUZS", S.variantOwners(list, "zztest_delivery", undefined, own)) === null, "a Super Admin: any");
+assert(S.nameTakenRefusal(admin, "HOUZS", S.variantOwners(list, "zztest_conts_hello", undefined, own)) === S.NAME_TAKEN, "cannot create under a name The Conts uses");
+assert(S.nameTakenRefusal(admin, "HOUZS", S.variantOwners(list, "zztest_new", undefined, own)) === null, "a free name is fine");
+assert(S.nameTakenRefusal(admin, "THECONTS", S.variantOwners(list, "zztest_conts_hello", undefined, own)) === null, "a new language under your own name is fine");
+// The M1 exploit: The Conts sends its own name with a Houzs id. The id decides.
+const hit = S.templateById(list, "111");
+assert(hit && hit.name === "zztest_delivery" && hit.language === "en", "the id resolves the real name and language");
+assert(S.templateById(list, "999") === null && S.templateById(list, "") === null, "an unknown id is refused");
+
 // The actions apply it.
 const src = readFileSync(new URL("../src/app/(app)/templates/actions.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const bodyOf = (fn) => {
@@ -49,17 +69,28 @@ const bodyOf = (fn) => {
 };
 const helper = (name) => src.slice(src.indexOf(`async function ${name}(`), src.indexOf("\n}\n", src.indexOf(`async function ${name}(`)));
 assert(helper("requireManager").includes("requireMember()") && helper("requireManager").includes('can(me, "settings")'), 'requireManager = Settings module + "Manage settings"');
-assert(helper("templateGate").includes("requireManager()") && helper("templateGate").includes("templateWriteRefusal("), "templateGate = requireManager + the template's company");
+assert(helper("templateGate").includes("requireManager()") && helper("templateGate").includes("variantsWriteRefusal("), "templateGate = requireManager + every variant's company");
 for (const [fn, before] of [
   ["removeTemplate", "deleteTemplate("],
-  ["editTemplateAction", "updateTemplate("],
+  ["editTemplateAction", "updateTemplate(cfg"],
   ["setTemplateHeaderFile", "saveTemplateMedia("],
 ]) {
   const b = bodyOf(fn);
   assert(b.includes("templateGate(") && b.indexOf("templateGate(") < b.indexOf(before), `${fn} checks the template's company before ${before}`);
 }
-const own = bodyOf("setTemplateOwnerAction");
-assert(own.includes("ownerChangeRefusal(") && own.indexOf("ownerChangeRefusal(") < own.indexOf("setTemplateOwnerOverride("), "setTemplateOwnerAction checks before re-pinning");
+const edit = bodyOf("editTemplateAction");
+assert(edit.includes("templateById(list.templates, payload.templateId)") && edit.indexOf("templateById(") < edit.indexOf("templateGate(target.name)"), "editTemplateAction gates on the template the id names");
+assert(edit.includes("updateTemplate(cfg, target.id, target.status") && !edit.includes("payload.templateName") && !edit.includes("payload.language"), "the edit never uses the browser's name or language");
+assert(helper("templateGate").includes("variantsWriteRefusal("), "templateGate checks every language variant");
+const sub = bodyOf("submitTemplate");
+assert(helper("nameGate").includes("nameTakenRefusal("), "nameGate = the taken-name rule");
+assert(sub.includes("nameGate(") && sub.indexOf("nameGate(") < sub.indexOf("createTemplate("), "submitTemplate refuses a name another company uses");
+for (const [fn, first] of [["submitTemplateWithBinding", "saveComposerBinding("], ["submitMediaHeaderTemplate", "uploadForHandle("], ["submitCarouselTemplate", "uploadForHandle("]]) {
+  const b = bodyOf(fn);
+  assert(b.includes("nameGate(") && b.indexOf("nameGate(") < b.indexOf(first), `${fn} refuses a taken name before ${first}`);
+}
+const ownSrc = bodyOf("setTemplateOwnerAction");
+assert(ownSrc.includes("ownerChangeRefusal(") && ownSrc.includes("variantsWriteRefusal(") && ownSrc.indexOf("ownerChangeRefusal(") < ownSrc.indexOf("setTemplateOwnerOverride("), "setTemplateOwnerAction checks every variant before re-pinning");
 for (const fn of ["submitTemplate", "submitTemplateWithBinding", "submitMediaHeaderTemplate", "submitCarouselTemplate", "submitStarterSet"]) {
   assert(bodyOf(fn).includes("requireManager()"), `${fn} needs "Manage settings"`);
 }
