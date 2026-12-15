@@ -752,11 +752,15 @@ await actions.setSwitch(appDb, "mcp.write.high", false, owner.id);
 
 // High tier, as the Super Admin (security review round 2 A): confirm_action runs nothing and
 // hands the AI no secret; only the proposer's own click in the app (/ai-actions) runs it.
+// The example is blocking a contact (the record stays): no delete is ever offered (owner rule).
 t = await wcall(ownerTry.access_token, "propose_change", { action_id: "delete_contact", target: id("c6") });
+assert(t.isError && t.content[0].text.includes("delete is never offered through the AI connector"), `a delete is never offered, whatever the switches (${t.content[0].text})`);
+t = await wcall(ownerTry.access_token, "propose_change", { action_id: "set_contact_blocked", target: id("c6"), changes: { blocked: true } });
 assert(t.isError && t.content[0].text.includes('"High-risk actions"'), `high switch off → refused (${t.content[0].text})`);
 await actions.setSwitch(appDb, "mcp.write.high", true, owner.id);
 await sql.unsafe(`insert into connect.contact (id, company_id, name, phone) values ('${id("c7")}', '${id("co")}', 'ZZTEST Stale', '60177700001'), ('${id("c8")}', '${id("co")}', 'ZZTEST Keep', '60177700002')`);
-const exists = async (cid) => (await sql.unsafe(`select count(*)::int as n from connect.contact where id = '${cid}'`))[0].n === 1;
+// "exists" = the contact is still as it was (not blocked): the high action below blocks it.
+const exists = async (cid) => (await sql.unsafe(`select count(*)::int as n from connect.contact where id = '${cid}' and not blocked`))[0].n === 1;
 const approvalOf = async (cid) => (await sql.unsafe(`select id, status, drafted_by_member_id, via_app, preview from connect.mcp_ai_approvals where confirmation_id = '${cid}'`))[0];
 const ownerIdentity = await server.mcpIdentity(appDb, ownerTry.access_token);
 const ca = await import("../src/lib/mcp/catalog-actions.ts");
@@ -765,13 +769,13 @@ const inApp = (who, mods) => {
   return (d) => inRequest(() => ca.runQueued(deps, d));
 };
 const decideHigh = (who, aid, decision) => drafts.decideAction(appDb, who, aid, decision, inApp(who, ownerIdentity.modules));
-const proposeDelete = async (cid) => J(await wcall(ownerTry.access_token, "propose_change", { action_id: "delete_contact", target: cid }));
+const proposeDelete = async (cid) => J(await wcall(ownerTry.access_token, "propose_change", { action_id: "set_contact_blocked", target: cid, changes: { blocked: true } }));
 const del = await proposeDelete(id("c6"));
 assert(del.tier === "high" && del.summary.includes("Approve inside Houzs Connect") && !/phrase/i.test(del.summary), `high proposal: approved in the app (${del.summary})`);
 t = await wcall(ownerTry.access_token, "confirm_action", { confirmationId: del.confirmationId });
 const waiting = J(t);
 assert(!t.isError && waiting.done === false && waiting.pendingApproval === true && waiting.message.includes("/ai-actions") && (await exists(id("c6"))), `confirm: nothing deleted, waiting in the app (${t.content[0].text.slice(0, 300)})`);
-assert(!/phrase|second_confirmation|DELETE CONTACT/i.test(t.content[0].text), "no phrase or code in the reply to the AI");
+assert(!/phrase|second_confirmation|BLOCK CONTACT|DELETE CONTACT/i.test(t.content[0].text), "no phrase or code in the reply to the AI");
 const tl = (await rpc(ownerTry.access_token, { jsonrpc: "2.0", id: 3, method: "tools/list" })).body.result.tools.find((x) => x.name === "confirm_action");
 assert(tl && !("second_confirmation" in tl.inputSchema.properties), "confirm_action takes no second_confirmation");
 let ap = await approvalOf(del.confirmationId);
@@ -784,11 +788,11 @@ hd = await decideHigh(owner, ap.id, "approve");
 assert(!hd.ok && hd.error.includes("High-risk actions") && (await exists(id("c6"))) && (await approvalOf(del.confirmationId)).status === "PENDING", `the high switch off at approval → refused, nothing run (${hd.error})`);
 await actions.setSwitch(appDb, "mcp.write.high", true, owner.id);
 const twice = await Promise.all([decideHigh(owner, ap.id, "approve"), decideHigh(owner, ap.id, "approve")]);
-assert(twice.filter((x) => x.ok).length === 1 && twice.some((x) => !x.ok && /already approved/.test(x.error)) && !(await exists(id("c6"))), `the proposer approves in the app: deleted once, a double click is harmless (${JSON.stringify(twice)})`);
+assert(twice.filter((x) => x.ok).length === 1 && twice.some((x) => !x.ok && /already approved/.test(x.error)) && !(await exists(id("c6"))), `the proposer approves in the app: blocked once, a double click is harmless (${JSON.stringify(twice)})`);
 ar = await auditRow(del.confirmationId);
 assert(ar && ar.via === "ai_connector" && ar.actor_member_id === owner.id && ar.after.status === "PENDING_APPROVAL" && ar.detail.tier === "high", "audit: proposed via ai_connector, waiting");
 const delRow = await sql.unsafe(`select after, actor_member_id from connect.audit_trail where table_name = 'mcp_action' and record_id = '${ap.id}'`);
-assert(delRow[0]?.after?.deleted === true && delRow[0].actor_member_id === owner.id, "audit: the delete itself, before / after");
+assert(delRow[0]?.after && delRow[0].after.deleted === undefined && delRow[0].actor_member_id === owner.id, "audit: the change itself, before / after");
 let hAudit = await sql.unsafe(`select action, actor_member_id, via from connect.audit_trail where table_name = 'mcp_ai_approvals' and record_id = '${ap.id}' order by id`);
 assert(hAudit.some((x) => x.action === "ai_action_proposed" && x.via === "ai_connector") && hAudit.some((x) => x.action === "ai_action_approved" && x.via === "web" && x.actor_member_id === owner.id), `audit: proposed and approved in the app (${JSON.stringify(hAudit)})`);
 // Reject: never runs.
@@ -796,7 +800,7 @@ let pd = await proposeDelete(id("c8"));
 await wcall(ownerTry.access_token, "confirm_action", { confirmationId: pd.confirmationId });
 ap = await approvalOf(pd.confirmationId);
 hd = await decideHigh(owner, ap.id, "reject");
-assert(hd.ok && (await exists(id("c8"))) && (await approvalOf(pd.confirmationId)).status === "REJECTED", "rejected: nothing deleted");
+assert(hd.ok && (await exists(id("c8"))) && (await approvalOf(pd.confirmationId)).status === "REJECTED", "rejected: nothing changed");
 hd = await decideHigh(owner, ap.id, "approve");
 assert(!hd.ok && /already rejected/.test(hd.error) && (await exists(id("c8"))), "a rejected action never runs");
 // Expiry (24 hours): never runs later.
@@ -812,7 +816,7 @@ await wcall(ownerTry.access_token, "confirm_action", { confirmationId: pd.confir
 ap = await approvalOf(pd.confirmationId);
 await sql.unsafe(`update connect.contact set name = 'ZZTEST Stale renamed' where id = '${id("c7")}'`);
 hd = await decideHigh(owner, ap.id, "approve");
-assert(!hd.ok && /changed since the proposal/.test(hd.error) && (await exists(id("c7"))) && (await approvalOf(pd.confirmationId)).status === "FAILED", `stale before → refused, nothing deleted (${hd.error})`);
+assert(!hd.ok && /changed since the proposal/.test(hd.error) && (await exists(id("c7"))) && (await approvalOf(pd.confirmationId)).status === "FAILED", `stale before → refused, nothing changed (${hd.error})`);
 await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id("c8")}')`);
 
 // Security review 11 / round 2 C: the daily cap and the claim are ONE statement - parallel confirms cannot pass it.

@@ -54,7 +54,6 @@ const pay = () => import("@/app/(app)/payments/actions");
 const access = () => import("@/app/(app)/settings/(center)/access/actions");
 const roles = () => import("@/app/(app)/settings/(center)/roles/actions");
 const team = () => import("@/app/(app)/settings/(center)/team/actions");
-const teamPhoto = () => import("@/app/(app)/settings/(center)/team/photo-actions");
 const teamReq = () => import("@/app/(app)/settings/(center)/team/access-actions");
 const sync = () => import("@/app/(app)/settings/(center)/sync-actions");
 const settings = () => import("@/app/(app)/settings/(center)/actions");
@@ -64,7 +63,6 @@ const dev = () => import("@/app/(app)/settings/(center)/developers/actions");
 const numbers = () => import("@/app/(app)/settings/(center)/numbers/actions");
 const waProfile = () => import("@/app/(app)/settings/(center)/numbers/profile-actions");
 const templates = () => import("@/app/(app)/templates/actions");
-const myPhoto = () => import("@/app/(app)/settings/(center)/profile/actions");
 const notify = () => import("@/app/notify-actions");
 
 /** A route handler called in-process with a Request built from the changes (no files). */
@@ -87,14 +85,14 @@ export const BINDINGS: Record<string, Adapter> = {
       })
     ),
   set_conversation_status: async (c) => (await root()).setConversationStatus(form({ conversationId: c.conversationId, status: c.status })),
-  toggle_conversation_tag: async (c) => (await root()).toggleConversationTag(form({ conversationId: c.conversationId, tagId: c.tagId, ...(b(c.remove) ? { remove: "1" } : {}) })),
+  // Add only: "remove" is never sent (owner rule: no delete through the AI connector).
+  toggle_conversation_tag: async (c) => (await root()).toggleConversationTag(form({ conversationId: c.conversationId, tagId: c.tagId })),
   set_payment_status: async (c) => (await root()).setPaymentStatus(form({ paymentId: c.paymentId, status: c.status })),
   mark_conversation_unread: async (c) => (await inbox()).markConversationUnread(form({ conversationId: c.conversationId })),
   push_conversation_to_queue: async (c) => (await inbox()).pushConversationToQueue(form({ conversationId: c.conversationId })),
   enroll_conversation_in_drip: async (c) => (await inbox()).enrollConversationInDrip(form({ conversationId: c.conversationId, dripId: c.dripId })),
   set_contact_marketing_opt_in: async (c) => (await inbox()).setContactMarketingOptIn(form({ conversationId: c.conversationId, optIn: b(c.optIn) })),
   add_chat_member: async (c) => (await inbox()).addChatMember(form({ conversationId: c.conversationId, memberId: c.memberId })),
-  remove_chat_member: async (c) => (await inbox()).removeChatMember(form({ conversationId: c.conversationId, memberId: c.memberId })),
   unassign_conversation: async (c) => (await inbox()).unassignConversation(form({ conversationId: c.conversationId })),
   set_automation_run_paused: async (c) => (await inbox()).setAutomationRunPaused(form({ conversationId: c.conversationId, runId: c.runId, pause: b(c.pause) })),
   start_conversation: async (c) => (await start()).startConversation(form({ contactId: c.contactId, templateName: c.templateName, language: c.language, preview: c.preview, params: c.params })),
@@ -104,9 +102,7 @@ export const BINDINGS: Record<string, Adapter> = {
   set_contact_columns: async (c) => (await contacts()).setContactCols(list(c.cols)),
   add_contact: async (c) => (await contacts()).addContact({}, form({ phone: c.phone, name: c.name, email: c.email })),
   set_contact_blocked: async (c) => (await contacts()).setContactBlocked(form({ contactId: c.contactId, blocked: b(c.blocked) })),
-  delete_contact: async (c) => (await contacts()).deleteContact(form({ id: c.id })),
   set_contact_remarks: async (c) => (await contacts()).setContactRemarks(form({ contactId: c.contactId, remarks: c.remarks })),
-  merge_contacts: async (c) => (await contacts()).mergeContacts(form({ keepId: c.keepId, mergeId: c.mergeId })),
   update_contact_profile: async (c) => (await contacts()).updateContactProfile(form({ contactId: c.contactId, name: c.name, email: c.email })),
   set_contact_starred: async (c) => (await contacts()).setContactStarred(form({ contactId: c.contactId, starred: b(c.starred) })),
   import_contacts_chunk: async (c) => (await contacts()).importContactsChunk({ rows: (c.rows ?? []) as never, tagName: s(c.tagName), final: c.final !== false }),
@@ -114,7 +110,6 @@ export const BINDINGS: Record<string, Adapter> = {
   bulk_block_contacts: async (c) => (await contacts()).bulkBlockContacts(list(c.ids), b(c.blocked)),
   create_tag: async (c) => (await tags()).createTag(s(c.name), s(c.color)),
   update_tag: async (c) => (await tags()).updateTag(s(c.id), s(c.name), s(c.color)),
-  delete_tag_everywhere: async (c) => (await tags()).deleteTagEverywhere(s(c.id)),
   set_contact_tag: async (c) => (await tags()).setContactTag(s(c.contactId), s(c.tagId), b(c.on)),
 
   // Automations
@@ -122,7 +117,6 @@ export const BINDINGS: Record<string, Adapter> = {
   create_automation: async (c) => (await autos()).createAutomation(form({ name: c.name, triggerType: c.triggerType, callbackId: c.callbackId, description: c.description })),
   rename_automation: async (c) => (await autos()).renameAutomation(s(c.automationId), s(c.name), s(c.description)),
   duplicate_automation: async (c) => (await autos()).duplicateAutomation(s(c.automationId)),
-  delete_automation: async (c) => (await autos()).deleteAutomation(s(c.automationId)),
   set_automation_enabled: async (c) => (await autos()).setAutomationEnabled(s(c.automationId), b(c.enabled)),
   restore_automation_version: async (c) => (await autos()).restoreAutomationVersion(s(c.automationId), s(c.versionId)),
   test_run_automation: async (c) => (await autos()).testRunAutomation(s(c.automationId)),
@@ -131,7 +125,6 @@ export const BINDINGS: Record<string, Adapter> = {
   // explicit go-ahead; through the connector that is the person's own click on
   // Approve inside Houzs Connect (high tier, lib/ai-drafts.ts), so the binding passes it.
   save_campaign: async (c) => (await camps()).saveCampaign(c as never),
-  delete_campaign: async (c) => (await camps()).deleteCampaign(form({ id: c.id })),
   duplicate_campaign: async (c) => (await camps()).duplicateCampaign(form({ id: c.id })),
   approve_campaign: async (c) => (await camps()).approveCampaign(form({ id: c.id })),
   unschedule_campaign: async (c) => (await camps()).unscheduleCampaign(form({ id: c.id })),
@@ -145,14 +138,12 @@ export const BINDINGS: Record<string, Adapter> = {
   create_drip: async (c) => (await drips()).createDrip(form({ name: c.name })),
   save_drip: async (c) => (await drips()).saveDrip(s(c.dripId), s(c.name), (c.steps ?? []) as never),
   set_drip_status: async (c) => (await drips()).setDripStatus(s(c.dripId), b(c.live)),
-  delete_drip: async (c) => (await drips()).deleteDrip(s(c.dripId)),
 
   // Forms
   create_form: async (c) => (await forms()).createForm(form({ name: c.name, fields: c.fields })),
   update_form: async (c) => (await forms()).updateForm(s(c.formId), s(c.name), (c.fields ?? []) as never),
   set_form_status: async (c) => (await forms()).setFormStatus(s(c.formId), b(c.published)),
   duplicate_form: async (c) => (await forms()).duplicateForm(s(c.formId)),
-  delete_form: async (c) => (await forms()).deleteForm(s(c.formId)),
 
   // Internal chat
   post_internal_message: async (c) =>
@@ -165,13 +156,9 @@ export const BINDINGS: Record<string, Adapter> = {
     return (await internal()).setChannelPermissions(s(c.id), p as never);
   },
   set_channel_muted: async (c) => (await internal()).setChannelMuted(s(c.id), b(c.muted)),
-  delete_channel: async (c) => (await internal()).deleteChannel(s(c.id)),
   join_channel: async (c) => (await internal()).joinChannel(s(c.id)),
-  cancel_join_request: async (c) => (await internal()).cancelJoinRequest(s(c.id)),
-  leave_channel: async (c) => (await internal()).leaveChannel(s(c.id)),
   decide_join_request: async (c) => (await internal()).decideJoinRequest(s(c.id), s(c.memberId), b(c.approve)),
   add_channel_members: async (c) => (await internal()).addChannelMembers(s(c.id), list(c.memberIds)),
-  remove_channel_member: async (c) => (await internal()).removeChannelMember(s(c.id), s(c.memberId)),
   set_channel_role: async (c) => (await internal()).setChannelRole(s(c.id), s(c.memberId), (c.role === "admin" ? "admin" : "member") as "admin" | "member"),
   open_dm: async (c) => (await internal()).openDm(s(c.otherId)),
   mark_channel_read: async (c) => (await internal()).markChannelRead(s(c.channelId)),
@@ -191,10 +178,8 @@ export const BINDINGS: Record<string, Adapter> = {
   set_role_permission: async (c) => (await roles()).setPermission(s(c.role), s(c.capability), b(c.allowed)),
   toggle_company_access: async (c) => (await team()).toggleAccess(form({ email: c.email, name: c.name, role: c.role, companyId: c.companyId, on: b(c.on) })),
   set_member_role: async (c) => (await team()).setRoleForm(form({ email: c.email, role: c.role })),
-  remove_member_access: async (c) => (await team()).removeAccess(s(c.email)),
   restore_member_access: async (c) => (await team()).restoreAccess(form({ email: c.email })),
   set_member_org: async (c) => (await team()).setOrg({ email: s(c.email), department: s(c.department), division: s(c.division), reportsTo: s(c.reportsTo) }),
-  remove_member_photo: async (c) => (await teamPhoto()).removePhotoFor(s(c.email)),
   approve_access_request_manager: async (c) => (await teamReq()).approveAsManager(s(c.id)),
   approve_access_request_final: async (c) => (await teamReq()).approveFinal(s(c.id), s(c.role), list(c.companyIds)),
   reject_access_request: async (c) => (await teamReq()).rejectRequest(s(c.id), s(c.reason)),
@@ -202,11 +187,8 @@ export const BINDINGS: Record<string, Adapter> = {
 
   // Settings: inbox setup
   add_quick_reply: async (c) => (await settings()).addQuickReply(form({ shortcut: c.shortcut, body: c.body })),
-  delete_quick_reply: async (c) => (await settings()).deleteQuickReply(form({ id: c.id })),
   add_contact_field: async (c) => (await settings()).addContactField(form({ name: c.name, key: c.key, type: c.type })),
-  delete_contact_field: async (c) => (await settings()).deleteContactField(form({ id: c.id })),
   add_tag: async (c) => (await settings()).addTag(form({ name: c.name, color: c.color })),
-  delete_tag: async (c) => (await settings()).deleteTag(form({ id: c.id })),
   save_auto_assign: async (c) => (await autoAssign()).saveAutoAssign(b(c.enabled), c.departmentId ? s(c.departmentId) : null),
   save_auto_replies: async (c) => (await autoReply()).saveAutoReplies(c.settings as never),
   revoke_api_key: async (c) => (await dev()).revokeApiKey(s(c.id)),
@@ -222,12 +204,10 @@ export const BINDINGS: Record<string, Adapter> = {
   save_template_binding: async (c) => (await templates()).saveBindingAction(s(c.templateName), s(c.language), (c.bindings ?? []) as never),
   set_template_owner: async (c) => (await templates()).setTemplateOwnerAction(s(c.templateName), c.owner ? s(c.owner) : null),
   edit_template: async (c) => (await templates()).editTemplateAction(c.payload as never),
-  remove_template: async (c) => (await templates()).removeTemplate(form({ name: c.name })),
   submit_starter_templates: async () => (await templates()).submitStarterSet(),
   sync_templates: async () => (await templates()).syncTemplates(),
 
   // The person's own settings
-  remove_my_photo: async () => (await myPhoto()).removeMyPhoto(),
   set_notify_pref: async (c) => (await notify()).setNotifyPref(s(c.kind), (c.channel === "email" ? "email" : "browser") as "browser" | "email", b(c.on)),
 
   // IT Support routes: the route handler itself, with a Request built from the changes.

@@ -22,6 +22,7 @@ import { and, asc, count, desc, eq, ilike, inArray, or, sql, type SQL } from "dr
 import type { DB } from "@/db/client";
 import {
   automation,
+  automationVersion,
   campaign,
   channel,
   company,
@@ -29,6 +30,7 @@ import {
   conversation,
   department,
   dripCampaign,
+  dripStep,
   member,
   message,
   note,
@@ -900,13 +902,30 @@ export const ENDPOINTS: Endpoint[] = [
     },
   },
   {
+    path: "/automations/:id/versions/:versionId",
+    module: "automations",
+    description: "One saved earlier version of an automation: its steps (node list), as restore_automation_version would put them back.",
+    async run({ db, me }, p) {
+      const a = await db.query.automation.findFirst({ where: and(eq(automation.id, p.id), eq(automation.companyId, me.companyId)) });
+      if (!a) throw new ReadError(404, "Automation not found in this company.");
+      const v = await db.query.automationVersion.findFirst({ where: and(eq(automationVersion.id, p.versionId), eq(automationVersion.automationId, a.id)) });
+      if (!v) throw new ReadError(404, "That saved version is not one of this automation's.");
+      const g = (v.graph ?? {}) as { nodes?: { id?: string; type?: string; data?: Record<string, unknown> }[] };
+      return { id: v.id, automationId: a.id, version: v.version, label: v.label, createdAt: v.createdAt, steps: (g.nodes ?? []).map((n) => ({ id: n.id, type: n.type, data: n.data })) };
+    },
+  },
+  {
     path: "/drip-campaigns",
     module: "drip",
     description: "Drip campaigns (timed message sequences) of this company.",
     async run({ db, me }) {
       await ensureDripTables(db).catch(() => {});
       const rows = await db
-        .select({ id: dripCampaign.id, name: dripCampaign.name, status: dripCampaign.status, createdAt: dripCampaign.createdAt })
+        .select({
+          id: dripCampaign.id, name: dripCampaign.name, status: dripCampaign.status, createdAt: dripCampaign.createdAt,
+          // How many steps are on file (the AI connector's save_drip may not send fewer: the rest would be deleted).
+          stepCount: sql<number>`(select count(*)::int from ${dripStep} where ${dripStep.dripId} = ${dripCampaign.id})`,
+        })
         .from(dripCampaign)
         .where(eq(dripCampaign.companyId, me.companyId))
         .orderBy(asc(dripCampaign.name));
