@@ -26,6 +26,7 @@ import { getCurrentMember } from "@/lib/current-member";
 import { roleFromErp } from "@/lib/erp-auth";
 import { photoSrcs } from "@/lib/member-photo";
 import { isAdminRole } from "@/lib/permissions";
+import { removeAccessRefusal, restoreAccessRefusal } from "@/lib/team-scope";
 
 const GRANTABLE = ["ADMIN", "MANAGER", "AGENT", "SALES", "VIEWER", "DRIVER"] as const;
 type Grantable = (typeof GRANTABLE)[number];
@@ -77,6 +78,8 @@ export interface RemovedPerson {
   name: string;
   removedBy: string | null;
   removedAt: string;
+  /** The viewer may restore them (lib/team-scope.ts): the button is shown only then. */
+  canRestore: boolean;
 }
 export interface TeamView {
   permitted: boolean;
@@ -121,12 +124,12 @@ export async function fetchTeam(): Promise<TeamView> {
     }),
     db.execute(sql`select email from connect.role_override where ${bypassReadCache()}`) as unknown as Promise<{ email: string }[]>,
     db.execute(sql`
-      select r.email, r.name, r.removed_at, b.name as removed_by
+      select r.email, r.name, r.removed_at, b.name as removed_by, b.role::text as removed_by_role
       from connect.access_removed r
       left join connect.member b on b.id = r.removed_by_member_id
       where ${bypassReadCache()}
       order by r.removed_at desc
-    `) as unknown as Promise<{ email: string; name: string | null; removed_at: string; removed_by: string | null }[]>,
+    `) as unknown as Promise<{ email: string; name: string | null; removed_at: string; removed_by: string | null; removed_by_role: string | null }[]>,
     // Raw: division is not in db/schema.ts (migration 0022).
     db.execute(sql`select id, division from connect.member where division is not null and ${bypassReadCache()}`) as unknown as Promise<
       { id: string; division: string }[]
@@ -210,6 +213,7 @@ export async function fetchTeam(): Promise<TeamView> {
     name: r.name || r.email,
     removedBy: r.removed_by,
     removedAt: new Date(r.removed_at).toISOString(),
+    canRestore: !restoreAccessRefusal(me, members.filter((m) => m.email.toLowerCase() === r.email), r.removed_by_role ?? null),
   }));
   return { permitted: true, companies, people, removed };
 }
@@ -336,9 +340,10 @@ export async function removeAccess(email: string): Promise<{ ok: boolean; error?
   const rs = await db.query.member.findMany({ where: and(eq(member.email, target), bypassReadCache()) });
   const live = rs.filter((r) => r.active);
   if (!live.length) return { ok: false, error: "Not found." };
-  if (rs.some((r) => r.role === "SUPER_ADMIN") && me.role !== "SUPER_ADMIN") {
-    return { ok: false, error: "Only a Super Admin can remove a Super Admin." };
-  }
+  // Removal is global (every company, at sign-in): an owner / admin only for
+  // someone wholly in their own company, never a Super Admin (lib/team-scope.ts, CN-03).
+  const refused = removeAccessRefusal(me, rs);
+  if (refused) return { ok: false, error: refused };
   await db.execute(sql`
     insert into connect.access_removed (email, name, member_ids, removed_by_member_id)
     values (${target}, ${live[0].name}, ${JSON.stringify(live.map((r) => r.id))}::jsonb, ${me.id})
@@ -362,6 +367,16 @@ export async function restoreAccess(formData: FormData): Promise<void> {
   if (!target) return;
   const db = getDb();
   await ensureAccessTables(db);
+  // Same scope as removeAccess, and a Super Admin's removal stays a Super Admin's to undo (lib/team-scope.ts, CN-03).
+  if (me.role !== "SUPER_ADMIN") {
+    const rows = await db.query.member.findMany({ columns: { companyId: true, role: true }, where: and(eq(member.email, target), bypassReadCache()) });
+    const by = (await db.execute(sql`
+      select m.role::text as role from connect.access_removed a
+      left join connect.member m on m.id = a.removed_by_member_id
+      where a.email = ${target}
+    `)) as unknown as { role: string | null }[];
+    if (!by[0] || restoreAccessRefusal(me, rows, by[0].role ?? null)) return;
+  }
   const r = (await db.execute(sql`
     delete from connect.access_removed where email = ${target} returning member_ids
   `)) as unknown as { member_ids: string[] }[];

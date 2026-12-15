@@ -167,15 +167,17 @@ export function TeamClient({
                   <span className="hidden text-[12px] text-[var(--color-muted)] sm:block">
                     {r.removedBy ? fmt(L.removedBy, { name: r.removedBy, d }) : fmt(L.removedOn, { d })}
                   </span>
-                  <form action={restoreAccess}>
-                    <input type="hidden" name="email" value={r.email} />
-                    <button
-                      type="submit"
-                      className="h-[30px] rounded-[8px] border border-[var(--color-border)] px-3 text-[12.5px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
-                    >
-                      {L.restore}
-                    </button>
-                  </form>
+                  {r.canRestore && (
+                    <form action={restoreAccess}>
+                      <input type="hidden" name="email" value={r.email} />
+                      <button
+                        type="submit"
+                        className="h-[30px] rounded-[8px] border border-[var(--color-border)] px-3 text-[12.5px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
+                      >
+                        {L.restore}
+                      </button>
+                    </form>
+                  )}
                 </div>
               );
             })}
