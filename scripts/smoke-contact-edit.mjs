@@ -52,6 +52,10 @@ const bodyOf = (fn) => {
 const mg = bodyOf("mergeContacts");
 assert(mg.includes("mergeRefusal(") && mg.includes('can(c.me, "settings")') && mg.indexOf("mergeRefusal(") < mg.indexOf("c.db.transaction("), "mergeContacts checks the numbers before moving anything");
 assert(/recordAuditEvent\(c\.db, \{[\s\S]*before: \{ contactId: mergeId, phone: loser\.phone[\s\S]*after: \{ contactId: keepId, phone: keep\.phone/.test(mg), "the merge is written to the audit trail with the number before and after");
+// Re-review of #277: the audit row is written only after the merge has committed, so a
+// failed merge (the transaction throws) leaves none.
+const txEnd = mg.indexOf("await tx.delete(contact).where(eq(contact.id, mergeId));\n  });");
+assert(txEnd > 0 && mg.indexOf("recordAuditEvent(") > txEnd && mg.indexOf("recordAuditEvent(") === mg.lastIndexOf("recordAuditEvent("), "mergeContacts writes its audit row after the transaction commits, never before or inside it");
 const up = bodyOf("updateContactProfile");
 assert(up.includes("editRefusal(c, id, false)") && up.indexOf("editRefusal(c, id, false)") < up.indexOf(".update(contact)"), "updateContactProfile checks visibility before writing");
 assert(up.includes("editRefusal(c, id, true)") && up.indexOf("editRefusal(c, id, true)") < up.indexOf("phoneChange = { from"), "a phone change is checked before it is accepted");
