@@ -158,6 +158,11 @@ jobs:
       - name: Contact edit guard smoke test (pure, no DB)
         run: node scripts/smoke-contact-edit.mjs
 
+      # Security audit 2026-12-15 CN-07: the payments, campaign and dashboard
+      # CSV exports need their page's module and the Roles page's capability.
+      - name: CSV export gate smoke test (pure, no DB)
+        run: node scripts/smoke-export-gate.mjs
+
       # Audit 2026-11-28: inbox writes need the rail's visibility + the Roles
       # page's "Reply to customers" / "Assign chats"; templates need Settings;
       # contact delete needs Manage settings; pages are module-gated by URL.
