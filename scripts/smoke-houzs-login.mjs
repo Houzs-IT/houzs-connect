@@ -111,6 +111,7 @@ const PW = "ZZTEST-pass-1";
 const failed = (email, ip) =>
   recordAuditEvent(db, { table: "auth", recordId: email, action: "sign_in_failed", actor: { kind: "system", email, via: "web" }, detail: { reason: "wrong email or password", ip } });
 
+const tags = [];
 try {
   await client.unsafe(`insert into public.roles (name) values ('Admin') on conflict (name) do nothing`);
   const hash = await hashStaffPassword(PW);
@@ -187,31 +188,52 @@ try {
   r = await L.houzsCodeStep(db, { challenge, code: await L.totpCodeAt(RFC_SECRET, t0 + 600_000), ip: ipA }, SECRET, undefined, t0 + 240_000);
   assert(r.kind === "stopped" && r.message === L.TOO_MANY_ATTEMPTS, "the code step is locked out too");
 
-  // Two-step code guessing (review of #277): 5 wrong codes per challenge, 10 per account from any IP.
-  const brute = await mk("brute", { secret: RFC_SECRET, on: true });
-  assert(brute > 0, "a second two-step account");
-  const wrongCode = async (tag, ip) =>
-    recordAuditEvent(db, { table: "auth", recordId: mail("brute"), action: "sign_in_failed", actor: { kind: "system", email: mail("brute"), via: "web" }, detail: { reason: L.WRONG_CODE_REASON, challenge: tag, ip } });
+  // Two-step code guessing (review of #277; re-review: atomic). Each task does what login()
+  // does: the code step, then the audit row for a wrong code. All fired at once.
+  await mk("brute", { secret: RFC_SECRET, on: true });
+  const tNow = Date.now();
+  const right = await L.totpCodeAt(RFC_SECRET, tNow);
+  const wrong = right === "000000" ? "111111" : "000000";
+  const attempt = async (ch, ip) => {
+    const x = await L.houzsCodeStep(db, { challenge: ch, code: wrong, ip }, SECRET, undefined, tNow);
+    if (x.kind === "wrongCode")
+      await recordAuditEvent(db, { table: "auth", recordId: mail("brute"), action: "sign_in_failed", actor: { kind: "system", email: mail("brute"), via: "web" }, detail: { reason: L.WRONG_CODE_REASON, challenge: x.tag, ip } });
+    return x;
+  };
   r = await L.houzsPasswordStep(db, { email: mail("brute"), password: PW, ip: "192.0.2.1" }, SECRET);
   const c1 = r.challenge;
   const tag1 = await L.challengeTag(c1);
+  tags.push(tag1);
   assert(typeof tag1 === "string" && tag1.length === 16 && !c1.includes(tag1), "the audit trail keeps a fingerprint, not the challenge");
-  for (let i = 0; i < 5; i++) await wrongCode(tag1, `192.0.2.${10 + i}`); // five IPs: the IP lockout never trips
-  const t2 = Date.now();
-  r = await L.houzsCodeStep(db, { challenge: c1, code: await L.totpCodeAt(RFC_SECRET, t2), ip: "192.0.2.99" }, SECRET, undefined, t2);
-  assert(r.kind === "stopped" && r.message === L.TOO_MANY_CODES, `5 wrong codes on one challenge: even the right code is refused (${r.kind})`);
-  r = await L.houzsPasswordStep(db, { email: mail("brute"), password: PW, ip: "192.0.2.1" }, SECRET);
-  const c2 = r.challenge;
-  const tag2 = await L.challengeTag(c2);
-  assert(tag2 !== tag1, "a new password step, a new challenge");
-  for (let i = 0; i < 4; i++) await wrongCode(tag2, `192.0.2.${30 + i}`);
-  r = await L.houzsCodeStep(db, { challenge: c2, code: "000000" === (await L.totpCodeAt(RFC_SECRET, t2)) ? "111111" : "000000", ip: "192.0.2.98" }, SECRET, undefined, t2);
-  assert(r.kind === "wrongCode" && r.tag === tag2, "a wrong code carries its challenge's fingerprint for the trail");
-  await wrongCode(tag2, "192.0.2.98");
-  r = await L.houzsCodeStep(db, { challenge: c2, code: await L.totpCodeAt(RFC_SECRET, t2), ip: "192.0.2.97" }, SECRET, undefined, t2);
-  assert(r.kind === "stopped" && r.message === L.TOO_MANY_ATTEMPTS, `10 wrong codes for the account from 10 IPs: locked (${r.kind})`);
-  const f = await L.recentCodeFailures(db, mail("brute"), tag2);
-  assert(f.challenge === 5 && f.user === 10, `counted per challenge and per account across IPs (${JSON.stringify(f)})`);
+  // 20 parallel wrong codes on one challenge, each from its own IP (the IP lockout never trips).
+  const burst = await Promise.all(Array.from({ length: 20 }, (_, i) => attempt(c1, `192.0.2.${10 + i}`)));
+  const checked = burst.filter((x) => x.kind === "wrongCode").length;
+  assert(checked === L.CODE_MAX_PER_CHALLENGE, `20 parallel codes on one challenge: exactly ${L.CODE_MAX_PER_CHALLENGE} checked (${checked})`);
+  assert(burst.filter((x) => x.kind === "stopped" && x.message === L.TOO_MANY_CODES).length === 20 - L.CODE_MAX_PER_CHALLENGE, "the rest are refused unchecked");
+  r = await L.houzsCodeStep(db, { challenge: c1, code: right, ip: "192.0.2.99" }, SECRET, undefined, tNow);
+  assert(r.kind === "stopped" && r.message === L.TOO_MANY_CODES, `then even the right code is refused on that challenge (${r.kind})`);
+  // The account: 3 fresh challenges, 4 parallel codes each = 12; the account has 5 used already, so 5 more at most.
+  const fresh = [];
+  for (let i = 0; i < 3; i++) {
+    const p2 = await L.houzsPasswordStep(db, { email: mail("brute"), password: PW, ip: "192.0.2.2" }, SECRET);
+    fresh.push(p2.challenge);
+    tags.push(await L.challengeTag(p2.challenge));
+  }
+  const burst2 = await Promise.all(fresh.flatMap((ch, i) => Array.from({ length: 4 }, (_, j) => attempt(ch, `192.0.2.${100 + i * 4 + j}`))));
+  const checked2 = burst2.filter((x) => x.kind === "wrongCode").length;
+  assert(checked2 === L.CODE_MAX_PER_USER - L.CODE_MAX_PER_CHALLENGE, `12 parallel codes over 3 new challenges: the account cap of ${L.CODE_MAX_PER_USER} holds across IPs (${checked2} more checked)`);
+  assert(burst2.filter((x) => x.kind === "stopped" && x.message === L.TOO_MANY_ATTEMPTS).length === 12 - checked2, "the rest are refused as too many attempts");
+
+  // A right code clears the account's count, so a person who mistypes is not held back.
+  await mk("typo", { secret: RFC_SECRET, on: true });
+  r = await L.houzsPasswordStep(db, { email: mail("typo"), password: PW, ip: "192.0.2.3" }, SECRET);
+  const ct = r.challenge;
+  tags.push(await L.challengeTag(ct));
+  for (let i = 0; i < 3; i++) await L.houzsCodeStep(db, { challenge: ct, code: wrong, ip: "192.0.2.3" }, SECRET, undefined, tNow);
+  r = await L.houzsCodeStep(db, { challenge: ct, code: right, ip: "192.0.2.3" }, SECRET, undefined, tNow);
+  assert(r.kind === "ok", `3 typos then the right code: signed in (${r.kind})`);
+  const left = await client`select count(*)::int as n from "connect"."houzs_code_attempt" where key = ${"u:" + mail("typo")}`;
+  assert(left[0].n === 0, "and the account's counter is cleared");
 
   // A lockout read that fails is logged, never silent.
   const errs = [];
@@ -228,6 +250,7 @@ try {
 } finally {
   await client`delete from "connect"."houzs_totp_step" where user_id in (select id from public.users where email like ${T + "-%"})`.catch(() => {});
   await client`delete from public.auth_failed_logins where email like ${T + "-%"}`.catch(() => {});
+  await client`delete from "connect"."houzs_code_attempt" where key like ${"u:" + T + "-%"} or key in ${client(tags.length ? tags.map((t) => "c:" + t) : ["-"])}`.catch(() => {});
   await client`delete from public.users where email like ${T + "-%"}`.catch(() => {});
   await client.end();
   await db.$client.end?.().catch?.(() => {});

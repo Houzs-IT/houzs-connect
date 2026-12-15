@@ -106,8 +106,8 @@ export async function recentFailedSignIns(db: DB, email: string, ip: string | nu
 // ── Two-step code guessing (independent review of #277) ──
 // The IP lockout above lets 10 wrong codes per IP per 15 minutes, and a new IP
 // starts again. A code is 6 digits; so each challenge (one right password)
-// takes at most 5 wrong codes, and each account at most 10 in 15 minutes from
-// anywhere. Only someone with the password can spend these, so the account
+// gets at most 5 codes checked, and each account at most 10 in 15 minutes from
+// anywhere (a right code clears the account's count). Only someone with the password can spend these, so the account
 // cap cannot be used to lock a stranger out.
 
 export const CODE_MAX_PER_CHALLENGE = 5;
@@ -121,27 +121,50 @@ export async function challengeTag(challenge: string): Promise<string> {
   return Array.from(d.slice(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Wrong codes in the window since the last sign-in: for this challenge, and for the account from any IP. */
-export async function recentCodeFailures(db: DB, email: string, tag: string): Promise<{ challenge: number; user: number }> {
-  const who = email.trim().toLowerCase();
-  const since = sql`now() - (${LOCKOUT_WINDOW_MINUTES} * interval '1 minute')`;
-  try {
-    const r = await rowsOf<{ c: number | string; u: number | string }>(db, sql`
-      select count(*) filter (where f.detail ->> 'challenge' = ${tag}) as c, count(*) as u
-      from "connect"."audit_trail" f
-      where f.table_name = 'auth' and f.action = 'sign_in_failed' and f.record_id = ${who}
-        and f.detail ->> 'reason' = ${WRONG_CODE_REASON}
-        and f.at > ${since}
-        and f.at > coalesce((
-          select max(s.at) from "connect"."audit_trail" s
-          where s.table_name = 'auth' and s.action = 'sign_in' and lower(s.actor_email) = ${who} and s.at > ${since}
-        ), '-infinity'::timestamptz)
-    `);
-    return { challenge: Number(r[0]?.c ?? 0), user: Number(r[0]?.u ?? 0) };
-  } catch (e) {
-    lockoutReadFailed("connect.audit_trail (two-step codes)", e);
-    return { challenge: 0, user: 0 };
+/** Memoised per isolate, like ensureTotpStepTable. Owned by the Worker's role. */
+let attemptTable: Promise<void> | null = null;
+export async function ensureCodeAttemptTable(db: DB): Promise<void> {
+  if (!attemptTable) {
+    attemptTable = db
+      .execute(sql`
+        CREATE TABLE IF NOT EXISTS "connect"."houzs_code_attempt" (
+          "key" text PRIMARY KEY NOT NULL,
+          "n" integer NOT NULL,
+          "window_start" timestamp with time zone DEFAULT now() NOT NULL
+        )
+      `)
+      .then(() => undefined)
+      .catch((e) => {
+        attemptTable = null;
+        throw e;
+      });
   }
+  await attemptTable;
+}
+
+/**
+ * Reserve one code attempt against a counter, atomically (re-review of #277,
+ * like the ERP's reserve_attempt): one upsert takes the row lock, bumps the
+ * count (restarting it once the window has passed) and returns the new count,
+ * so N parallel submissions get N distinct numbers and only the first `max`
+ * are let through. Counting audit rows and writing them later let a burst of
+ * parallel guesses all see the same count.
+ */
+export async function reserveAttempt(db: DB, key: string, max: number): Promise<boolean> {
+  await ensureCodeAttemptTable(db);
+  const r = await rowsOf<{ n: number | string }>(db, sql`
+    insert into "connect"."houzs_code_attempt" as t (key, n, window_start) values (${key}, 1, now())
+    on conflict (key) do update set
+      n = case when t.window_start < now() - (${LOCKOUT_WINDOW_MINUTES} * interval '1 minute') then 1 else t.n + 1 end,
+      window_start = case when t.window_start < now() - (${LOCKOUT_WINDOW_MINUTES} * interval '1 minute') then now() else t.window_start end
+    returning n
+  `);
+  return Number(r[0]?.n ?? Infinity) <= max;
+}
+
+/** A right code clears the account's counter, so a person who mistypes now and then is never locked out by it. */
+export async function clearUserAttempts(db: DB, email: string): Promise<void> {
+  await db.execute(sql`delete from "connect"."houzs_code_attempt" where key = ${"u:" + email.trim().toLowerCase()}`);
 }
 
 // ── TOTP (the ERP's services/totp.ts, ported so codes match exactly) ──
@@ -411,9 +434,6 @@ export async function houzsCodeStep(
   // Two-step switched off on the ERP between the two steps: the password was right.
   if (!totpOn(u.totp_enabled)) return { kind: "ok", who };
   const tag = await challengeTag(input.challenge);
-  const tries = await recentCodeFailures(db, email, tag);
-  if (tries.user >= CODE_MAX_PER_USER) return { kind: "stopped", email, message: TOO_MANY_ATTEMPTS, reason: "locked out (too many attempts)" };
-  if (tries.challenge >= CODE_MAX_PER_CHALLENGE) return { kind: "stopped", email, message: TOO_MANY_CODES, reason: "too many wrong codes for one sign-in" };
   const plain = u.totp_secret ? await openTotpSecret(totpKey, Number(u.id), u.totp_secret) : null;
   if (!plain) {
     console.error("[login] a Houzs two-step secret could not be opened (TOTP_ENCRYPTION_KEY unset or wrong?) for user", u.id);
@@ -421,6 +441,14 @@ export async function houzsCodeStep(
   }
   const digits = input.code.replace(/\D/g, "");
   if (digits.length !== DIGITS) return { kind: "wrongCode", email, tag, message: BACKUP_CODE_HINT };
+  // Every code checked is reserved first, atomically: CODE_MAX_PER_CHALLENGE per
+  // challenge, CODE_MAX_PER_USER per account in the window from any IP.
+  if (!(await reserveAttempt(db, "c:" + tag, CODE_MAX_PER_CHALLENGE))) {
+    return { kind: "stopped", email, message: TOO_MANY_CODES, reason: "too many wrong codes for one sign-in" };
+  }
+  if (!(await reserveAttempt(db, "u:" + email, CODE_MAX_PER_USER))) {
+    return { kind: "stopped", email, message: TOO_MANY_ATTEMPTS, reason: "locked out (too many attempts)" };
+  }
   const step = await matchTotpStep(plain, digits, 1, nowMs);
   if (step == null) return { kind: "wrongCode", email, tag, message: "That code is not right." };
   // Once only: later than the ERP's last accepted step and Connect's own, claimed atomically.
@@ -434,5 +462,6 @@ export async function houzsCodeStep(
     returning user_id
   `);
   if (!won.length) return { kind: "wrongCode", email, tag, message: "That code was already used. Wait for the next one." };
+  await clearUserAttempts(db, email);
   return { kind: "ok", who };
 }
