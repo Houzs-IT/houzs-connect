@@ -52,6 +52,11 @@ jobs:
       - name: Lint
         run: pnpm run lint
 
+      # Re-review of #277: the database smokes refuse a non-localhost database
+      # and WHATSAPP_MODE=LIVE before touching anything.
+      - name: Smoke script guards (no DB, no network)
+        run: node scripts/smoke-script-guards.mjs
+
       - name: Trigger smoke test (real Postgres, real engine)
         run: node scripts/smoke-trigger.mjs
 
