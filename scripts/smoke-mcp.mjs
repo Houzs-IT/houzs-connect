@@ -228,9 +228,9 @@ assert(core.appLabel("Claude") === "Claude" && core.appLabel("ChatGPT connector"
 const reads = await import("../src/lib/mcp/reads.ts");
 const { MODULES } = await import("../src/lib/module-access.ts");
 for (const ep of reads.ENDPOINTS) {
-  assert(core.classifyPath(ep.path.replace(/:id/g, "x1")).ok, `endpoint ${ep.path} is not blocked`);
+  assert(core.classifyPath(ep.path.replace(/:\w+/g, "x1")).ok, `endpoint ${ep.path} is not blocked`);
   assert(MODULES.includes(ep.module), `endpoint ${ep.path} belongs to a real module`);
-  assert(reads.findEndpoint(ep.path.replace(/:id/g, "x1"))?.ep === ep, `endpoint ${ep.path} is found by its own path`);
+  assert(reads.findEndpoint(ep.path.replace(/:\w+/g, "x1"))?.ep === ep, `endpoint ${ep.path} is found by its own path`);
 }
 assert(reads.findEndpoint("/nope") === null, "unknown path finds nothing");
 
