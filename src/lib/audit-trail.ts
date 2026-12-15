@@ -8,6 +8,7 @@
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { auditActorOf, setAuditActor, type AuditActor, type AuditPerson } from "@/db/audit-actor";
+export { auditActorOf };
 import { ensureAuditTrail } from "@/db/ensure-audit-trail";
 
 export type { AuditActor, AuditPerson };
@@ -50,21 +51,31 @@ const json = (v: unknown) => (v === undefined || v === null ? null : JSON.string
 export async function recordAuditEvent(db: DB, e: AuditEvent): Promise<void> {
   try {
     await ensureAuditTrail(db);
-    const a = e.actor ?? auditActorOf(db);
-    await db.execute(sql`
-      INSERT INTO "connect"."audit_trail"
-        ("company_id","actor_kind","actor_member_id","actor_name","actor_email","on_behalf_of","via",
-         "table_name","record_id","conversation_id","contact_id","action","before","after","detail")
-      VALUES (
-        ${e.companyId ?? a?.companyId ?? null}, ${a?.kind ?? "system"}, ${a?.memberId ?? null}, ${a?.name ?? null}, ${a?.email ?? null},
-        ${json(a?.onBehalfOf)}::jsonb, ${a?.via ?? "system"},
-        ${e.table}, ${e.recordId ?? null}, ${e.conversationId ?? null}, ${e.contactId ?? null}, ${e.action},
-        "connect"."audit_mask"(${json(e.before)}::jsonb), "connect"."audit_mask"(${json(e.after)}::jsonb),
-        "connect"."audit_mask"(${json(e.detail)}::jsonb))
-    `);
+    await insertAuditEvent(db, e);
   } catch (err) {
     console.warn("[audit-trail] event not recorded:", e.table, e.action, (err as Error).message);
   }
+}
+
+/**
+ * The same insert, but it throws: for a change that must not happen unaudited,
+ * run inside that change's transaction (lib/member-login.ts). The caller makes
+ * sure the trail exists first (ensureAuditTrail) and passes the actor when the
+ * handle is a transaction (the request's actor is kept on the outer db).
+ */
+export async function insertAuditEvent(db: DB, e: AuditEvent): Promise<void> {
+  const a = e.actor ?? auditActorOf(db);
+  await db.execute(sql`
+    INSERT INTO "connect"."audit_trail"
+      ("company_id","actor_kind","actor_member_id","actor_name","actor_email","on_behalf_of","via",
+       "table_name","record_id","conversation_id","contact_id","action","before","after","detail")
+    VALUES (
+      ${e.companyId ?? a?.companyId ?? null}, ${a?.kind ?? "system"}, ${a?.memberId ?? null}, ${a?.name ?? null}, ${a?.email ?? null},
+      ${json(a?.onBehalfOf)}::jsonb, ${a?.via ?? "system"},
+      ${e.table}, ${e.recordId ?? null}, ${e.conversationId ?? null}, ${e.contactId ?? null}, ${e.action},
+      "connect"."audit_mask"(${json(e.before)}::jsonb), "connect"."audit_mask"(${json(e.after)}::jsonb),
+      "connect"."audit_mask"(${json(e.detail)}::jsonb))
+  `);
 }
 
 export type TrailRow = {

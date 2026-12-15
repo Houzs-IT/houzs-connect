@@ -17,7 +17,8 @@
 
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
-import { recordAuditEvent } from "@/lib/audit-trail";
+import { auditActorOf, insertAuditEvent } from "@/lib/audit-trail";
+import { ensureAuditTrail } from "@/db/ensure-audit-trail";
 import { asLoginSystem, markerRefusal, type LoginSystem } from "@/lib/login-erp";
 
 const rowsOf = async <T,>(db: DB, q: ReturnType<typeof sql>) => (await db.execute(q)) as unknown as T[];
@@ -40,9 +41,21 @@ export function ensureMemberLoginColumns(db: DB): Promise<void> {
 
 export type MemberLogin = { loginSystem: LoginSystem | null; sessionsValidAfter: Date | null };
 
-/** Each row's marker and session cut-off. Unreadable = unmarked, no cut-off (logged). */
-export async function memberLogins(db: DB, ids: string[]): Promise<Map<string, MemberLogin>> {
-  const out = new Map<string, MemberLogin>();
+/** Postgres error code of a (possibly Drizzle-wrapped) error. */
+export function pgCode(e: unknown): string | undefined {
+  const x = e as { code?: unknown; cause?: { code?: unknown } } | null;
+  const c = x?.code ?? x?.cause?.code;
+  return typeof c === "string" ? c : undefined;
+}
+
+/**
+ * Each row's marker and session cut-off. `failed` is true when they could not
+ * be read for any reason but a missing column (42703: nobody marked yet):
+ * sessions then fail closed (current-member.ts, the handoff route), while
+ * sign-in treats every row as its own ERP's, the stricter answer.
+ */
+export async function memberLogins(db: DB, ids: string[]): Promise<Map<string, MemberLogin> & { failed?: boolean }> {
+  const out: Map<string, MemberLogin> & { failed?: boolean } = new Map<string, MemberLogin>();
   if (!ids.length) return out;
   try {
     // No ensure here: this runs on every request (current-member.ts), and an
@@ -62,10 +75,22 @@ export async function memberLogins(db: DB, ids: string[]): Promise<Map<string, M
       });
     }
   } catch (e) {
-    const code = (e as { code?: unknown; cause?: { code?: unknown } } | null)?.code ?? (e as { cause?: { code?: unknown } } | null)?.cause?.code;
-    if (code !== "42703") console.error("[login] member.login_system could not be read; every row counts as its own ERP's", e);
+    if (pgCode(e) !== "42703") {
+      out.failed = true;
+      console.error("[login] member.login_system could not be read: sessions refused, sign-in rows count as their own ERP's", e);
+    }
   }
   return out;
+}
+
+/**
+ * The session (or handoff pass) for `memberId`, signed at `issuedAtMs`, still
+ * counts: its cut-off could be read and it was signed after it. Fail closed.
+ */
+export async function sessionStillValidFor(db: DB, memberId: string, issuedAtMs: number | null): Promise<boolean> {
+  const l = await memberLogins(db, [memberId]);
+  if (l.failed || issuedAtMs == null) return false;
+  return sessionStillValid(issuedAtMs, l.get(memberId));
 }
 
 /** A session or handoff pass for this row issued at `issuedAtMs` still counts. */
@@ -97,21 +122,39 @@ export async function setLoginSystem(
   if (refused) return { ok: false, error: refused };
   const before = asLoginSystem(row.login_system);
   if (before === value) return { ok: true, changed: false };
-  await db.execute(sql`
-    update "connect"."member" set login_system = ${value}, sessions_valid_after = now() where id = ${memberId}
-  `);
-  // The AI Connector's tokens for this row were issued under the old rule.
-  await db
-    .execute(sql`update "connect"."mcp_tokens" set revoked_at = now() where member_id = ${memberId} and revoked_at is null`)
-    .catch(() => undefined); // no AI Connector table here: nothing to revoke
-  await recordAuditEvent(db, {
-    table: "member",
-    recordId: memberId,
-    action: "login_system_changed",
-    companyId: row.company_id,
-    before: { loginSystem: before, email: row.email },
-    after: { loginSystem: value, email: row.email },
-    detail: { company: row.name, sessionsEnded: true },
+  // One transaction: the marker and the session cut-off, the AI Connector's
+  // tokens and unused sign-in codes for this row (issued under the old rule),
+  // and the audit row. All or nothing; a missing AI Connector table (42P01)
+  // is the only failure passed over, inside its own savepoint.
+  await ensureAuditTrail(db);
+  const actor = auditActorOf(db) ?? { kind: "member" as const, memberId: me.id, name: null, email: null, companyId: null, via: "web", onBehalfOf: null };
+  await db.transaction(async (tx) => {
+    const t = tx as unknown as DB;
+    await t.execute(sql`
+      update "connect"."member" set login_system = ${value}, sessions_valid_after = now() where id = ${memberId}
+    `);
+    for (const q of [
+      sql`update "connect"."mcp_tokens" set revoked_at = now() where member_id = ${memberId} and revoked_at is null`,
+      sql`update "connect"."mcp_oauth_codes" set used_at = now() where member_id = ${memberId} and used_at is null`,
+    ]) {
+      try {
+        await tx.transaction(async (sp) => {
+          await (sp as unknown as DB).execute(q);
+        });
+      } catch (e) {
+        if (pgCode(e) !== "42P01") throw e; // no AI Connector tables here: nothing to revoke
+      }
+    }
+    await insertAuditEvent(t, {
+      table: "member",
+      recordId: memberId,
+      action: "login_system_changed",
+      companyId: row.company_id,
+      actor,
+      before: { loginSystem: before, email: row.email },
+      after: { loginSystem: value, email: row.email },
+      detail: { company: row.name, sessionsEnded: true },
+    });
   });
   return { ok: true, changed: true };
 }

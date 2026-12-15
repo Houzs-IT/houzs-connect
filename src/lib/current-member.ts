@@ -5,7 +5,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
 import { SESSION_COOKIE, sessionIssuedAt, verifySession } from "@/lib/erp-auth";
-import { memberLogins, sessionStillValid } from "@/lib/member-login";
+import { sessionStillValidFor } from "@/lib/member-login";
 import { isAccessRemoved } from "@/lib/team-access";
 import { actAs, memberActor } from "@/lib/audit-trail";
 import { actingMember, type ActingMember } from "@/lib/acting-member";
@@ -41,7 +41,8 @@ const sessionMember = cache(async () => {
   if (!m || !m.active) return null;
   // A sign-in rule changed for this row since the session was signed (its
   // login_system marker, lib/member-login.ts): signed out.
-  if (!sessionStillValid(sessionIssuedAt(token) ?? 0, (await memberLogins(db, [m.id])).get(m.id))) return null;
+  // Fails closed: a cut-off that cannot be read ends the session.
+  if (!(await sessionStillValidFor(db, m.id, sessionIssuedAt(token)))) return null;
   // Access removed on the Team page: signed out everywhere, not just at the next sign-in.
   if (await isAccessRemoved(db, m.email)) return null;
   // Audit trail: every write of this request is stamped with this person.

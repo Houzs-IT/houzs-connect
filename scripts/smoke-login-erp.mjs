@@ -100,11 +100,12 @@ const team = src("../src/app/(app)/settings/(center)/team/actions.ts");
 const sh = team.slice(team.indexOf("export async function setHouzsLogin("));
 assert(/me\.role !== "SUPER_ADMIN"\) return;/.test(sh) && sh.indexOf('"SUPER_ADMIN"') < sh.indexOf("setLoginSystem("), "setHouzsLogin is a Super Admin's, checked before the change");
 const ml = src("../src/lib/member-login.ts");
-assert(/markerRefusal\(me,/.test(ml) && /action: "login_system_changed"/.test(ml) && /sessions_valid_after = now\(\)/.test(ml), "setLoginSystem re-checks, audits and ends the row's sessions");
+assert(/markerRefusal\(me,/.test(ml) && /action: "login_system_changed"/.test(ml) && /sessions_valid_after = now\(\)/.test(ml) && /mcp_oauth_codes" set used_at = now\(\)/.test(ml), "setLoginSystem re-checks, audits, ends the row's sessions and voids its sign-in codes");
 assert(!/^\s*["']use server["']/m.test(ml), "member-login.ts is not a public server action");
 assert(/no\(TEAM, "setHouzsLogin", "set_houzs_login"/.test(src("../src/lib/mcp/write-catalog.ts")) && !/setHouzsLogin|setLoginSystem|set_houzs_login/.test(src("../src/lib/mcp/write-registry.ts")), "excluded from the AI Connector's catalogue and absent from its registry");
 const cm = src("../src/lib/current-member.ts");
-assert(/sessionStillValid\(sessionIssuedAt\(token\)/.test(cm), "a web session signed before a marker change is refused");
-assert(/sessionStillValid\(handoffIssuedAt\(pass\)/.test(src("../src/app/api/session/handoff/route.ts")), "and so is a handoff pass");
+assert(/sessionStillValidFor\(db, m\.id, sessionIssuedAt\(token\)\)/.test(cm), "a web session signed before a marker change, or whose cut-off cannot be read, is refused");
+assert(/sessionStillValidFor\(db, m\.id, handoffIssuedAt\(pass\)\)/.test(src("../src/app/api/session/handoff/route.ts")), "and so is a handoff pass");
+assert(!/\.catch\(\(\) => undefined\)/.test(ml) && /pgCode\(e\) !== "42P01"\) throw e/.test(ml) && /db\.transaction\(/.test(ml) && /insertAuditEvent\(t,/.test(ml), "setLoginSystem: one transaction, audit inside it, only a missing table passed over");
 
 console.log(`smoke-login-erp: ok (${n} assertions)`);

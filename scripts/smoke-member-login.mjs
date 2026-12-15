@@ -90,6 +90,8 @@ try {
   // An AI Connector token and a web session issued before the change.
   await client`insert into connect.mcp_tokens (id, member_id, email, client_id, access_hash, access_expires_at, refresh_hash, refresh_expires_at)
     values (${id("tok")}, ${id("m-hookka")}, ${email}, 'zztest-client', 'zztest-a', now() + interval '1 hour', 'zztest-r', now() + interval '1 day')`;
+  await client`insert into connect.mcp_oauth_codes (code_hash, client_id, member_id, redirect_uri, code_challenge, expires_at)
+    values (${id("code")}, 'zztest-client', ${id("m-hookka")}, 'https://zztest.invalid/cb', 'zztest-challenge', now() + interval '10 minutes')`;
   const issuedBefore = Date.now() - 1000;
 
   r = await ML.setLoginSystem(db, sup, id("m-hookka"), "houzs");
@@ -101,6 +103,10 @@ try {
   assert(!ML.sessionStillValid(issuedBefore, lg) && ML.sessionStillValid(Date.now() + 1000, lg), "a session signed before the change ends; one signed after stands");
   const tok = await client`select revoked_at from connect.mcp_tokens where id = ${id("tok")}`;
   assert(tok[0].revoked_at !== null, "the row's AI Connector tokens are revoked");
+  const code = await client`select used_at from connect.mcp_oauth_codes where code_hash = ${id("code")}`;
+  assert(code[0].used_at !== null, "and its unused AI Connector sign-in codes are voided");
+  assert(!(await ML.sessionStillValidFor(db, id("m-hookka"), issuedBefore)) && (await ML.sessionStillValidFor(db, id("m-hookka"), Date.now() + 1000)), "sessionStillValidFor: before the change refused, after it accepted");
+  assert(!(await ML.sessionStillValidFor(db, id("m-hookka"), null)), "an unreadable issue time is refused");
   r = await ML.setLoginSystem(db, sup, id("m-hookka"), "houzs");
   assert(r.ok && !r.changed && (await audits(id("m-hookka"))).length === 1, "setting the same value again changes and audits nothing");
 
@@ -120,9 +126,25 @@ try {
   assert(r.ok && a.length === 2 && a[1].before.loginSystem === "houzs" && a[1].after.loginSystem === null, "clearing is audited too");
   assert((await choiceIds(asHouzs)) === [id("2990"), id("houzs")].sort().join() && (await loginRows("hookka")) === id("m-hookka"), "and the row is Hookka's again");
 
+  // Fail closed: a cut-off that cannot be read ends the session; a missing column (nobody marked yet) does not.
+  const broken = (code) => ({ execute: async () => { throw Object.assign(new Error(`zztest ${code}`), { code }); } });
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    const f = await ML.memberLogins(broken("57P01"), [id("m-houzs")]);
+    assert(f.failed === true, "a read error is flagged");
+    assert((await ML.sessionStillValidFor(broken("57P01"), id("m-houzs"), Date.now())) === false, "and the session is refused");
+    assert((await ML.sessionStillValidFor({ execute: async () => { throw Object.assign(new Error("wrapped"), { cause: { code: "42501" } }); } }, id("m-houzs"), Date.now())) === false, "a wrapped permission error too");
+    const missing = await ML.memberLogins(broken("42703"), [id("m-houzs")]);
+    assert(!missing.failed && (await ML.sessionStillValidFor(broken("42703"), id("m-houzs"), Date.now())) === true, "a missing column is nobody marked: the session stands");
+  } finally {
+    console.error = quiet;
+  }
+
   console.log(`OK smoke-member-login: ${n} assertions`);
 } finally {
   await client`delete from connect.mcp_tokens where id = ${id("tok")}`.catch(() => {});
+  await client`delete from connect.mcp_oauth_codes where code_hash = ${id("code")}`.catch(() => {});
   await client`delete from connect.member where id like ${T + "_%"}`.catch(() => {});
   await client`delete from connect.company where id like ${T + "_%"}`.catch(() => {});
   await client.end();
