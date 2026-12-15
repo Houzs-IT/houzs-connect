@@ -337,7 +337,8 @@ export async function removeAccess(email: string): Promise<{ ok: boolean; error?
   if (target === me.email.toLowerCase()) return { ok: false, error: "You cannot remove your own access." };
   const db = getDb();
   await ensureAccessTables(db);
-  const rs = await db.query.member.findMany({ where: and(eq(member.email, target), bypassReadCache()) });
+  // Every row of the person, whatever the case the sync stored the email in (review of #277).
+  const rs = await db.query.member.findMany({ where: and(sql`lower(${member.email}) = ${target}`, bypassReadCache()) });
   const live = rs.filter((r) => r.active);
   if (!live.length) return { ok: false, error: "Not found." };
   // Removal is global (every company, at sign-in): an owner / admin only for
@@ -350,7 +351,7 @@ export async function removeAccess(email: string): Promise<{ ok: boolean; error?
     on conflict (email) do update set name = excluded.name, member_ids = excluded.member_ids,
       removed_by_member_id = excluded.removed_by_member_id, removed_at = now()
   `);
-  await db.update(member).set({ active: false }).where(eq(member.email, target));
+  await db.update(member).set({ active: false }).where(sql`lower(${member.email}) = ${target}`);
   revalidatePath("/settings/team");
   revalidatePath("/inbox");
   return { ok: true };
@@ -369,7 +370,7 @@ export async function restoreAccess(formData: FormData): Promise<void> {
   await ensureAccessTables(db);
   // Same scope as removeAccess, and a Super Admin's removal stays a Super Admin's to undo (lib/team-scope.ts, CN-03).
   if (me.role !== "SUPER_ADMIN") {
-    const rows = await db.query.member.findMany({ columns: { companyId: true, role: true }, where: and(eq(member.email, target), bypassReadCache()) });
+    const rows = await db.query.member.findMany({ columns: { companyId: true, role: true }, where: and(sql`lower(${member.email}) = ${target}`, bypassReadCache()) });
     const by = (await db.execute(sql`
       select m.role::text as role from connect.access_removed a
       left join connect.member m on m.id = a.removed_by_member_id
@@ -384,7 +385,7 @@ export async function restoreAccess(formData: FormData): Promise<void> {
   const ids = Array.isArray(r[0].member_ids) ? r[0].member_ids : [];
   await db.execute(sql`
     update connect.member set active = true
-    where email = ${target} and (${ids.length === 0} or erp_user_id is not null or id in (select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)))
+    where lower(email) = ${target} and (${ids.length === 0} or erp_user_id is not null or id in (select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)))
   `);
   revalidatePath("/settings/team");
   revalidatePath("/inbox");
