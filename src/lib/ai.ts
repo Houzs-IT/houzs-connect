@@ -21,8 +21,8 @@ export interface AgentContext {
 
 /** System prompt and turns for Claude; null when there is nothing to answer (no customer message, or a person already replied after it). */
 export function buildAgentRequest(ctx: AgentContext): { system: string; messages: Anthropic.MessageParam[] } | null {
-  const newest = ctx.history.at(-1);
-  if (newest?.direction === "OUT" && !newest.isBot) return null;
+  const lastIn = ctx.history.findLastIndex((m) => m.direction === "IN");
+  if (lastIn < 0 || ctx.history.slice(lastIn + 1).some((m) => !m.isBot)) return null;
   const turns: Anthropic.MessageParam[] = ctx.history.map((m) => ({
     role: m.direction === "IN" ? "user" : "assistant",
     content: m.body?.trim() || "(attachment)",
@@ -30,7 +30,6 @@ export function buildAgentRequest(ctx: AgentContext): { system: string; messages
   // The API needs the first turn from the customer and refuses a trailing assistant turn (prefill).
   const first = turns.findIndex((t) => t.role === "user");
   const last = turns.findLastIndex((t) => t.role === "user");
-  if (first < 0) return null;
 
   const q = (v: string) => JSON.stringify(v).replaceAll("<", "\\u003c");
   const details = [

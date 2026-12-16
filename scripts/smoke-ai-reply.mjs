@@ -65,6 +65,7 @@ assert(keyed.messages[0].content[0].text.split("</customer_details>").length ===
 assert(buildAgentRequest({ history: [IN("hi"), { direction: "OUT", body: "We are closed now.", isBot: true }] }) !== null, "a bot message (away reply, earlier send_text) after the customer still gets an AI reply");
 const staffAnswered = [IN("price of sofa?"), { direction: "OUT", body: "RM 2,400", isBot: false }];
 assert(buildAgentRequest({ history: staffAnswered }) === null, "a person already replied after the customer: no request");
+assert(buildAgentRequest({ history: [...staffAnswered, { direction: "OUT", body: "Thanks for chatting!", isBot: true }] }) === null, "a person replied, then a bot message: still no request");
 
 // --- no key ----------------------------------------------------------------
 delete process.env.ANTHROPIC_API_KEY;
