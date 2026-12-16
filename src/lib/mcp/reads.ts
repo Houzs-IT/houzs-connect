@@ -53,6 +53,9 @@ import { SLA_MINUTES } from "@/lib/sla";
 import { ensureConversationMemberTable } from "@/db/ensure-conversation-member";
 import { ensureDripTables } from "@/db/ensure-drip";
 import { intParam, matchPattern, strParam } from "./core";
+import { ReadError } from "./read-error";
+import { INTERNAL_ENDPOINTS } from "./reads-internal";
+import { SETTINGS_ENDPOINTS } from "./reads-settings";
 import { DESCRIBE_MAX, typeFromName, type DocCandidate } from "./get-document";
 import { searchResult, summariseInbox, summariseService, type InboxGroupRow, type SearchResult } from "./quick";
 import {
@@ -102,15 +105,18 @@ export type ReadCtx = {
 };
 type Query = Record<string, unknown>;
 
-export class ReadError extends Error {
-  constructor(public status: number, message: string) {
-    super(message);
-  }
-}
+export { ReadError };
+
+/**
+ * A read's gate: a Connect module (Settings → Access), or "account" for the
+ * person's own pages every signed-in member opens (My profile, Notifications,
+ * AI actions), which have no module of their own.
+ */
+export type EndpointModule = Module | "account";
 
 export type Endpoint = {
   path: string;
-  module: Module;
+  module: EndpointModule;
   /** A Roles-page capability the data also needs, as on the web (review of #277: Payments = "payments", like its CSV). */
   cap?: Capability;
   description: string;
@@ -1036,6 +1042,8 @@ export const ENDPOINTS: Endpoint[] = [
       return { departments: rows };
     },
   },
+  ...INTERNAL_ENDPOINTS,
+  ...SETTINGS_ENDPOINTS,
 ];
 
 // ── quick answer: inbox overview ──────────────────────────────────────────
@@ -1551,6 +1559,11 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
   ];
 }
 
+/** The person may call this read: "account" reads need only a sign-in, the rest their module. */
+export function endpointOpenTo(ep: Pick<Endpoint, "module">, modules: readonly string[]): boolean {
+  return ep.module === "account" || modules.includes(ep.module);
+}
+
 /** Find the endpoint for a concrete (already classified) path. */
 export function findEndpoint(path: string): { ep: Endpoint; params: Record<string, string> } | null {
   for (const ep of ENDPOINTS) {
@@ -1561,9 +1574,9 @@ export function findEndpoint(path: string): { ep: Endpoint; params: Record<strin
 }
 
 /** The modules this person may read, with how many endpoints each has. */
-export function moduleCatalog(modules: Module[]): { module: Module; endpoints: number }[] {
-  const out = new Map<Module, number>();
-  for (const ep of ENDPOINTS) if (modules.includes(ep.module)) out.set(ep.module, (out.get(ep.module) ?? 0) + 1);
+export function moduleCatalog(modules: Module[]): { module: EndpointModule; endpoints: number }[] {
+  const out = new Map<EndpointModule, number>();
+  for (const ep of ENDPOINTS) if (endpointOpenTo(ep, modules)) out.set(ep.module, (out.get(ep.module) ?? 0) + 1);
   return [...out.entries()].map(([module, endpoints]) => ({ module, endpoints }));
 }
 

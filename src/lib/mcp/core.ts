@@ -200,16 +200,19 @@ export function authorizationServerMetadata(origin: string) {
 // ── what the connector may read ───────────────────────────────────────────
 
 /**
- * Never readable through the connector, whatever the person's role: staff-only
- * private chat (Internal), settings (API keys, numbers, roles), sign-in, IT
- * support tickets, the raw APIs and the connector itself.
+ * Never readable through the connector, whatever the person's role: API keys
+ * and webhooks (Settings → Developers), sign-in security, the connector's own
+ * page, sign-in, IT support tickets and the raw APIs. Internal chat and the
+ * other Settings pages are read through their own catalogue reads, each with
+ * its page's gate (owner 2026-12-16: the connector covers what staff can do).
  */
 export const MCP_BLOCKED_PREFIXES = [
-  "/internal",
-  "/settings",
+  "/settings/developers",
+  "/settings/security",
+  "/settings/ai-connector",
+  "/login",
   "/developers",
   "/security",
-  "/login",
   "/session",
   "/api",
   "/mcp",
@@ -255,7 +258,7 @@ export function classifyPath(raw: unknown): PathDecision {
   if (isBlockedPath(clean)) {
     return {
       ok: false,
-      reason: "That part of Houzs Connect is not available through the AI connector (internal staff chat, settings, sign-in and keys are never shared).",
+      reason: "That part of Houzs Connect is not available through the AI connector (API keys, sign-in security and the connector's own settings are never shared).",
     };
   }
   return { ok: true, path: clean };

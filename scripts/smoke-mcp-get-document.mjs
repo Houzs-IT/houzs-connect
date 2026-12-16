@@ -51,6 +51,9 @@ assert(d.list.length === 31 && String(d.list[30]).includes("10 more"), "a long l
 // ── fileIds ──
 assert(g.parseFileId("conversation:v1:msg/m1")?.key === "msg/m1" && g.parseFileId("payment:p1:receipt")?.kind === "payment", "fileIds parse");
 assert(!g.parseFileId("payment:p1:msg/m1") && !g.parseFileId("conversation:v1:receipt") && !g.parseFileId("contact:c1:msg/m1") && !g.parseFileId("conversation:v1:msg/../x"), "a fileId whose kind and key do not belong together is refused");
+// Owner 2026-12-16: a colleague's photo and a template's header file, each re-read through its own read first.
+assert(g.parseFileId("member:mb1:photo")?.kind === "member" && g.parseFileId("template:123:header/tm1")?.key === "header/tm1", "photo and template-header fileIds parse");
+assert(!g.parseFileId("member:mb1:header/x") && !g.parseFileId("template:1:photo") && !g.parseFileId("member:mb1:receipt") && !g.parseFileId("template:1:header/../x") && !g.parseFileId("conversation:v1:photo"), "photo / header keys only on their own kind");
 
 // ── fakes: what the person can read ──
 const PDF = new TextEncoder().encode("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF");

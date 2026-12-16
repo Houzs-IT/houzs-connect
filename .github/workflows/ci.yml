@@ -110,6 +110,12 @@ jobs:
       - name: AI Connector smoke test (real Postgres)
         run: node scripts/smoke-mcp-db.mjs
 
+      # AI Connector coverage reads (owner 2026-12-16): Internal chat, Settings and
+      # the person's own pages, each with its page's gate (module, admin, channel
+      # membership, company); photos through get_file; settings before-reads.
+      - name: AI Connector coverage reads smoke test (real Postgres)
+        run: node scripts/smoke-mcp-gap-reads.mjs
+
       # AI Connector page (owner 2026-12-14): Turn all on / off and the single
       # switch write every switch and its audit row in ONE statement (forced
       # failures change nothing), expected / 409, idempotence, parallel Turn all,

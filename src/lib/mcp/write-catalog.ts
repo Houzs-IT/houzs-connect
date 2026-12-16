@@ -111,6 +111,8 @@ const NEVER_DELETE = NEVER_DELETE_REASON;
 const AI_APPROVAL = "A person's own approval inside Houzs Connect of something proposed through the AI connector: the connector can never approve its own proposals.";
 
 const CONVO = { conversationId: "id!" };
+/** An Internal channel's settings and members as the person sees them (lib/mcp/reads-internal.ts). */
+const CHANNEL_READ = "/internal/channels/:id";
 const CONVO_READ = { target: "conversationId", read: "/conversations/:conversationId" };
 
 // File paths, relative to src/app (as the ratchet reads them).
@@ -246,27 +248,27 @@ export const WRITE_CATALOG: WriteEntry[] = [
 
   // ── WhatsApp forms (Settings → Forms) ──
   act(FORMS, "createForm", "create_form", "settings", "normal", "create", "Create a WhatsApp form (draft).", "Signed in; the form goes into the person's company.", { name: "str!", fields: "text" }, { successRedirect: "^/settings/forms\\?f=[A-Za-z0-9_-]+$" }),
-  act(FORMS, "updateForm", "update_form", "settings", "high", "update", "Change a form's name and fields.", "Signed in; form in the person's company.", { formId: "id!", name: "str!", fields: "arr!" }, { target: "formId" }),
-  act(FORMS, "setFormStatus", "set_form_status", "settings", "high", "update", "Publish a form to WhatsApp (Meta: publishing cannot be undone) or set it back to draft.", "Signed in; form in the person's company.", { formId: "id!", published: "bool!" }, { target: "formId", openWorld: true }),
-  act(FORMS, "duplicateForm", "duplicate_form", "settings", "normal", "create", "Copy a form as a new draft.", "Signed in; form in the person's company.", { formId: "id!" }, { target: "formId" }),
+  act(FORMS, "updateForm", "update_form", "settings", "high", "update", "Change a form's name and fields.", "Signed in; form in the person's company.", { formId: "id!", name: "str!", fields: "arr!" }, { target: "formId", read: "/settings/forms/:formId" }),
+  act(FORMS, "setFormStatus", "set_form_status", "settings", "high", "update", "Publish a form to WhatsApp (Meta: publishing cannot be undone) or set it back to draft.", "Signed in; form in the person's company.", { formId: "id!", published: "bool!" }, { target: "formId", read: "/settings/forms/:formId", openWorld: true }),
+  act(FORMS, "duplicateForm", "duplicate_form", "settings", "normal", "create", "Copy a form as a new draft.", "Signed in; form in the person's company.", { formId: "id!" }, { target: "formId", read: "/settings/forms/:formId" }),
   no(FORMS, "deleteForm", "delete_form", "settings", "Delete a form.", NEVER_DELETE),
 
   // ── Internal chat (staff only, never leaves the company) ──
   act(INTERNAL, "postMessage", "post_internal_message", "internal", "normal", "create", "Post a message in an internal channel or DM (optionally in a thread, or about a customer conversation).", "Signed in; a member of the channel; posting allowed by the channel's settings.", { channelId: "id!", body: "text!", parentId: "id", alsoInChannel: "bool", conversationId: "id" }, { target: "channelId" }),
   no(INTERNAL, "postAttachmentMessage", "post_internal_attachment", "internal", "Post files in an internal channel.", UPLOAD),
   act(INTERNAL, "createChannel", "create_channel", "internal", "normal", "create", "Create an internal channel (open or private) with its first members.", "Signed in.", { name: "str!", topic: "str", access: "enum:open|approval", memberIds: "ids" }),
-  act(INTERNAL, "updateChannel", "update_channel", "internal", "normal", "update", "Rename a channel, change its topic or who may join.", "A channel admin (or an app admin); changing access needs manage rights.", { id: "id!", name: "str!", topic: "str", access: "enum:open|approval" }, { target: "id" }),
+  act(INTERNAL, "updateChannel", "update_channel", "internal", "normal", "update", "Rename a channel, change its topic or who may join.", "A channel admin (or an app admin); changing access needs manage rights.", { id: "id!", name: "str!", topic: "str", access: "enum:open|approval" }, { target: "id", read: CHANNEL_READ }),
   no(INTERNAL, "setChannelIcon", "set_channel_icon", "internal", "Set a channel's photo.", UPLOAD),
-  act(INTERNAL, "setChannelPermissions", "set_channel_permissions", "internal", "high", "update", "Change who may edit, post in or add people to a channel, and whether joining needs approval.", "Manage rights on the channel.", { id: "id!", edit: "enum:all|admins", post: "enum:all|admins", add: "enum:all|admins", approval: "bool" }, { target: "id" }),
-  act(INTERNAL, "setChannelMuted", "set_channel_muted", "internal", "normal", "update", "Mute or unmute a channel for the person.", "Signed in (the person's own setting).", { id: "id!", muted: "bool!" }, { target: "id" }),
+  act(INTERNAL, "setChannelPermissions", "set_channel_permissions", "internal", "high", "update", "Change who may edit, post in or add people to a channel, and whether joining needs approval.", "Manage rights on the channel.", { id: "id!", edit: "enum:all|admins", post: "enum:all|admins", add: "enum:all|admins", approval: "bool" }, { target: "id", read: CHANNEL_READ }),
+  act(INTERNAL, "setChannelMuted", "set_channel_muted", "internal", "normal", "update", "Mute or unmute a channel for the person.", "Signed in (the person's own setting).", { id: "id!", muted: "bool!" }, { target: "id", read: CHANNEL_READ }),
   no(INTERNAL, "deleteChannel", "delete_channel", "internal", "Delete a channel and its messages.", NEVER_DELETE),
-  act(INTERNAL, "joinChannel", "join_channel", "internal", "normal", "update", "Join a channel (or ask to, when it needs approval).", "Signed in; an open channel, or an app admin.", { id: "id!" }, { target: "id" }),
+  act(INTERNAL, "joinChannel", "join_channel", "internal", "normal", "update", "Join a channel (or ask to, when it needs approval).", "Signed in; an open channel, or an app admin.", { id: "id!" }, { target: "id", read: CHANNEL_READ }),
   no(INTERNAL, "cancelJoinRequest", "cancel_join_request", "internal", "Withdraw the person's request to join a channel.", NEVER_DELETE),
   no(INTERNAL, "leaveChannel", "leave_channel", "internal", "Leave a channel.", NEVER_DELETE),
-  act(INTERNAL, "decideJoinRequest", "decide_join_request", "internal", "high", "update", "Approve someone's request to join a channel (gives access). approve must be true: refusing deletes the request, so it is done in Houzs Connect.", "Manage rights on the channel.", { id: "id!", memberId: "id!", approve: "bool!" }, { target: "id", never: { approve: false } }),
-  act(INTERNAL, "addChannelMembers", "add_channel_members", "internal", "normal", "update", "Add colleagues to a channel.", "Add rights on the channel.", { id: "id!", memberIds: "ids!" }, { target: "id" }),
+  act(INTERNAL, "decideJoinRequest", "decide_join_request", "internal", "high", "update", "Approve someone's request to join a channel (gives access). approve must be true: refusing deletes the request, so it is done in Houzs Connect.", "Manage rights on the channel.", { id: "id!", memberId: "id!", approve: "bool!" }, { target: "id", read: CHANNEL_READ, never: { approve: false } }),
+  act(INTERNAL, "addChannelMembers", "add_channel_members", "internal", "normal", "update", "Add colleagues to a channel.", "Add rights on the channel.", { id: "id!", memberIds: "ids!" }, { target: "id", read: CHANNEL_READ }),
   no(INTERNAL, "removeChannelMember", "remove_channel_member", "internal", "Remove a colleague from a channel.", NEVER_DELETE),
-  act(INTERNAL, "setChannelRole", "set_channel_role", "internal", "high", "update", "Make a colleague a channel admin, or a plain member again.", "Manage rights on the channel.", { id: "id!", memberId: "id!", role: "enum:admin|member!" }, { target: "id" }),
+  act(INTERNAL, "setChannelRole", "set_channel_role", "internal", "high", "update", "Make a colleague a channel admin, or a plain member again.", "Manage rights on the channel.", { id: "id!", memberId: "id!", role: "enum:admin|member!" }, { target: "id", read: CHANNEL_READ }),
   act(INTERNAL, "openDm", "open_dm", "internal", "normal", "create", "Open (or find) a direct-message chat with a colleague.", "Signed in; the colleague in the same company.", { otherId: "id!" }),
   no(INTERNAL, "findConversations", "find_conversations_for_link", "internal", "Find a customer conversation to link in a post.", READ_ONLY),
   act(INTERNAL, "markChannelRead", "mark_channel_read", "internal", "normal", "update", "Mark a channel read for the person.", "Signed in (the person's own read marker).", { channelId: "id!" }, { target: "channelId" }),
@@ -310,11 +312,11 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(SETTINGS, "deleteContactField", "delete_contact_field", "settings", "Delete a custom contact field.", NEVER_DELETE),
   act(SETTINGS, "addTag", "add_tag", "settings", "normal", "create", "Add a tag (Settings → Tags).", "Signed in; Settings module; saved in the person's company.", { name: "str!", color: "str" }),
   no(SETTINGS, "deleteTag", "delete_tag", "settings", "Delete a tag (Settings → Tags) from every contact and conversation.", NEVER_DELETE),
-  act(AUTOASSIGN, "saveAutoAssign", "save_auto_assign", "settings", "normal", "update", "Turn round-robin auto-assignment on or off, and for which department.", "Owner / Admin.", { enabled: "bool!", departmentId: "str" }, { role: "admin" }),
-  act(AUTOREPLY, "saveAutoReplies", "save_auto_replies", "settings", "high", "update", "Change the automatic replies (welcome, away, outside hours).", "Owner / Admin.", { settings: "obj!" }, { role: "admin" }),
+  act(AUTOASSIGN, "saveAutoAssign", "save_auto_assign", "settings", "normal", "update", "Turn round-robin auto-assignment on or off, and for which department.", "Owner / Admin.", { enabled: "bool!", departmentId: "str" }, { role: "admin", read: "/settings/auto-assign" }),
+  act(AUTOREPLY, "saveAutoReplies", "save_auto_replies", "settings", "high", "update", "Change the automatic replies (welcome, away, outside hours).", "Owner / Admin.", { settings: "obj!" }, { role: "admin", read: "/settings/auto-replies" }),
   no(DEV, "newApiKey", "new_api_key", "settings", "Create an API key (shown once).", "Creates a secret token: a token is never minted or shown through the AI chat."),
   act(DEV, "revokeApiKey", "revoke_api_key", "settings", "high", "update", "Revoke an API key (whatever uses it stops working).", "\"Manage settings\"; key in the person's company.", { id: "id!" }, { target: "id", caps: ["settings"] }),
-  no(INTEG, "testReceiptAi", "test_receipt_ai", "settings", "Test the receipt-reading AI service.", "A connectivity probe of an outside service; changes nothing."),
+  no(INTEG, "testReceiptAi", "test_receipt_ai", "settings", "Test the receipt-reading AI service.", "A connectivity test that calls the outside receipt-reading AI service and changes nothing; whether that service is on is read through /settings/integrations."),
 
   // ── Settings: WhatsApp numbers (Meta; admin) ──
   no(NUMBERS, "fetchNumbers", "fetch_numbers", "settings", "The WhatsApp numbers list.", READ_ONLY),
@@ -361,7 +363,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   // ── The person's own settings ──
   no(MYPHOTO, "uploadMyPhoto", "upload_my_photo", "account", "Upload my photo.", UPLOAD),
   no(MYPHOTO, "removeMyPhoto", "remove_my_photo", "account", "Remove the person's own photo.", NEVER_DELETE),
-  act(NOTIFY, "setNotifyPref", "set_notify_pref", "account", "normal", "update", "Turn one kind of notification on or off for the person, in the browser or by email.", "Signed in (their own preference).", { kind: "str!", channel: "enum:browser|email!", on: "bool!" }),
+  act(NOTIFY, "setNotifyPref", "set_notify_pref", "account", "normal", "update", "Turn one kind of notification on or off for the person, in the browser or by email.", "Signed in (their own preference).", { kind: "str!", channel: "enum:browser|email!", on: "bool!" }, { read: "/settings/notifications" }),
   no(NOTIFY, "checkNotices", "check_notices", "account", "New notices since a time.", READ_ONLY),
   no(NOTIFY, "recentNotices", "recent_notices", "account", "Recent notices.", READ_ONLY),
   no(PRESENCE, "pingPresence", "ping_presence", "account", "The browser's online heartbeat.", "Internal heartbeat the open page sends every minute; not a user action."),
@@ -369,7 +371,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
 
   // ── Sign-in and company switching ──
   no(COMPANY, "switchCompany", "switch_company", "system", "Switch to another company.", SESSION),
-  no(COMPANY, "createCompany", "create_company", "system", "Create a company and switch into it.", `${SESSION} Creating a company also signs the person into it.`),
+  no(COMPANY, "createCompany", "create_company", "system", "Create a company and switch into it.", "Creates a new company (another tenant, outside the company the person connected from) and signs the creator into it: a sign-in / session change. A Super Admin does it from the company switcher."),
   no(LOGIN, "login", "login", "system", "Sign in.", "Sign-in endpoint."),
   no(LOGIN, "logout", "logout", "system", "Sign out.", "Sign-out endpoint."),
   no(LOGINREQ, "submitAccessRequest", "submit_access_request", "system", "Ask for an account (before sign-in).", "Public sign-up request, made before sign-in."),
