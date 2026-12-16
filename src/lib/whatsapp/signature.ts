@@ -43,12 +43,18 @@ export async function signatureState(
 /**
  * Whether an unverified delivery must be refused.
  *
- * Enforcement ARMS ITSELF on the first delivery that verifies. Until then a
- * failing signature is let through and flagged: a secret pasted wrong would
- * otherwise reject every real customer message, silently, from the moment it
- * was set. Once one real delivery has proven the secret right, anything that
- * does not verify is refused. A LIVE Worker with no secret refuses everything.
+ * `armed` is true unless WHATSAPP_SIGNATURE_ARMING=1 (security audit
+ * 2026-12-15, CN-21): with a secret set, anything that does not verify is
+ * refused. The self-arming mode is for setting up a new secret only — a
+ * failing signature is let through and flagged until one real delivery proves
+ * the secret right. It used to be the normal mode, and it disarmed itself after
+ * 30 days without a verified delivery. A LIVE Worker with no secret refuses everything.
  */
+export function signatureEnforced(armingMode: boolean, armedByDelivery: boolean): boolean {
+  return !armingMode || armedByDelivery;
+}
+
+/** See signatureEnforced: `armed` comes from it. */
 export function mustRefuse(state: SignatureState, armed: boolean): boolean {
   return state === "unconfigured" || (armed && (state === "invalid" || state === "absent"));
 }

@@ -1,5 +1,6 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { getDb } from "@/db/client";
+import { sql } from "drizzle-orm";
+import { getDb, type DB } from "@/db/client";
 import { payment as paymentTable } from "@/db/schema";
 import { downloadMedia } from "@/lib/whatsapp/download";
 import { paidBy, readingNote, readReceipt, receiptVisionConfigured } from "@/lib/receipt-vision";
@@ -22,8 +23,64 @@ type Intake = {
   caption: string | null;
 };
 
+// ── Cost and flood cap (security audit 2026-12-15, CN-16) ──
+// Every image or document from any WhatsApp sender was read by Claude (a paid
+// call) and could leave a payment to check. Now each customer gets at most
+// RECEIPT_READS_PER_DAY intakes a day (Malaysia time); past that a picture
+// stays a chat message only, with nothing read and no payment row. A file too
+// big to be a slip is not sent to Claude: a blank payment lets a person decide.
+export const RECEIPT_READS_PER_DAY = 20;
+export const RECEIPT_MAX_BYTES = 8 * 1024 * 1024;
+
+let counterTable: Promise<void> | null = null;
+export function ensureReceiptReadTable(db: DB): Promise<void> {
+  if (!counterTable) {
+    counterTable = db
+      .execute(sql`
+        CREATE TABLE IF NOT EXISTS "connect"."receipt_read_count" (
+          "contact_id" text NOT NULL,
+          "day" date NOT NULL,
+          "n" integer NOT NULL,
+          CONSTRAINT "receipt_read_count_pkey" PRIMARY KEY ("contact_id", "day")
+        )
+      `)
+      .then(() => undefined)
+      .catch((e) => {
+        counterTable = null;
+        throw e;
+      });
+  }
+  return counterTable;
+}
+
+/**
+ * Take one of today's intakes for this customer, atomically (one upsert, so a
+ * burst of parallel images gets distinct counts). True = under the cap. A
+ * counter that cannot be written lets the intake through, logged: a real slip
+ * is never dropped because of the counter.
+ */
+export async function takeReceiptRead(db: DB, contactId: string): Promise<boolean> {
+  try {
+    await ensureReceiptReadTable(db);
+    const r = (await db.execute(sql`
+      insert into "connect"."receipt_read_count" as t (contact_id, day, n)
+      values (${contactId}, (now() at time zone 'Asia/Kuala_Lumpur')::date, 1)
+      on conflict (contact_id, day) do update set n = t.n + 1
+      returning n
+    `)) as unknown as { n: number | string }[];
+    return Number(r[0]?.n ?? 0) <= RECEIPT_READS_PER_DAY;
+  } catch (e) {
+    console.error("RECEIPT_CAP_UNAVAILABLE", e);
+    return true;
+  }
+}
+
 async function intake(p: Intake): Promise<void> {
   const db = getDb();
+  if (!(await takeReceiptRead(db, p.contactId))) {
+    console.warn("RECEIPT_CAP_REACHED", p.contactId);
+    return;
+  }
   const blank = () =>
     db.insert(paymentTable).values({
       contactId: p.contactId,
@@ -42,7 +99,7 @@ async function intake(p: Intake): Promise<void> {
     return;
   }
   const file = await downloadMedia(p.mediaId);
-  if (!file.ok) {
+  if (!file.ok || file.bytes.byteLength > RECEIPT_MAX_BYTES) {
     await blank();
     return;
   }

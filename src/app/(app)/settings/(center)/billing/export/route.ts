@@ -1,4 +1,5 @@
 import { getCurrentMember } from "@/lib/current-member";
+import { recordExport } from "@/lib/export-gate";
 import { isAdminRole } from "@/lib/permissions";
 import { loadBilling, pickMonth } from "@/lib/billing";
 
@@ -26,6 +27,7 @@ export async function GET(req: Request) {
     ),
     ...bill.unassigned.map((r) => line(month, "Not assigned to a company", "", "", "", r.category, r.volume, r.cost.toFixed(2), bill.currency)),
   ];
+  await recordExport(me, "billing", lines.length - 1, { month });
   return new Response("﻿" + lines.join("\r\n"), {
     headers: {
       "content-type": "text/csv; charset=utf-8",

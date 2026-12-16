@@ -4,6 +4,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
 import { getDb } from "@/db/client";
 import { contact } from "@/db/schema";
+import { myModules } from "@/lib/full-access";
 import { contactsWhere } from "./contacts/queries";
 import { searchConversations } from "./inbox/actions";
 import { attrs, displayName, formatPhone, waIdentifier } from "@/lib/format";
@@ -40,9 +41,12 @@ export async function globalSearch(term: string): Promise<GlobalSearchResult> {
   if (!me || !cleaned) return { conversations: [], contacts: [], degraded: [] };
   const db = getDb();
 
+  // Contacts are the Contacts module's (security audit 2026-12-15, CN-11): a
+  // driver or anyone without it finds only the chats the rail shows them.
+  const contactsModule = (await myModules()).includes("contacts");
   const [convos, contacts] = await Promise.allSettled([
     searchConversations(cleaned),
-    searchContacts(db, me.companyId, cleaned),
+    contactsModule ? searchContacts(db, me.companyId, cleaned) : Promise.resolve([] as GlobalHit[]),
   ]);
 
   const degraded: string[] = [];

@@ -29,3 +29,14 @@ export async function verifyTurnstile(
     return false;
   }
 }
+
+export const TURNSTILE_NOT_CONFIGURED = "Sign-in is not available right now (bot check not set up). Ask IT.";
+
+/**
+ * Why the password step cannot run at all, or null (security audit 2026-12-15,
+ * CN-15). With TURNSTILE_REQUIRED=1 the bot check is mandatory: a Worker that
+ * lost its secret refuses sign-in rather than skipping the check unseen.
+ */
+export function turnstileRefusal(secret: string | undefined, required: string | undefined): string | null {
+  return required === "1" && !secret ? TURNSTILE_NOT_CONFIGURED : null;
+}

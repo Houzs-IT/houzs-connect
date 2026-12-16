@@ -60,3 +60,19 @@ export async function graph<T>(
   }
   return { ok: true, data: (json ?? {}) as T };
 }
+
+// ── A phone number id in a Graph path (security audit 2026-12-15, CN-26) ──
+// The id arrives from the browser and goes into the URL path, so "123/../456"
+// or "me/assigned_users" would aim the system-user token at another Graph
+// object. Meta's phone number ids are digits only.
+
+export const BAD_PHONE_ID = "That is not a WhatsApp phone number id.";
+
+export function isPhoneNumberId(id: unknown): id is string {
+  return typeof id === "string" && /^\d{1,32}$/.test(id);
+}
+
+/** The refusal for a phoneId that is not one, as a GraphResult. */
+export function badPhoneId<T>(): GraphResult<T> {
+  return { ok: false, error: BAD_PHONE_ID };
+}

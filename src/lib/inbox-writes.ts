@@ -76,15 +76,35 @@ export async function authorizeInboxWrite(
 ): Promise<{ ok: true; convo: AuthorizedConversation } | { ok: false; error: string }> {
   const convo = await authorizeConversationFor(db, me, conversationId);
   if (!convo) return { ok: false, error: "Conversation not found in this company." };
-  const [seeAll, reply, assign] = await Promise.all([can(me, "seeAll"), can(me, "reply"), can(me, "assign")]);
+  const [visible, reply, assign] = await Promise.all([conversationVisibleTo(db, me, convo), can(me, "reply"), can(me, "assign")]);
+  const refusal = inboxWriteRefusal(write, visible, { reply, assign }, me.role);
+  return refusal ? { ok: false, error: refusal } : { ok: true, convo };
+}
+
+/** The rail's org-chart visibility of one conversation for this person, or a chat member of it. */
+async function conversationVisibleTo(
+  db: DB,
+  me: Actor,
+  convo: { id: string; assignedAgentId: string | null; assignedDepartmentId: string | null }
+): Promise<boolean> {
+  const seeAll = await can(me, "seeAll");
   const allMembers = await db.query.member.findMany({
     where: eq(member.companyId, me.companyId),
     columns: { id: true, managerId: true },
   });
   const vis = getVisibility(me, allMembers, seeAll);
-  const visible = conversationVisible(vis, convo) || (await isChatMember(db, convo.id, me.id));
-  const refusal = inboxWriteRefusal(write, visible, { reply, assign });
-  return refusal ? { ok: false, error: refusal } : { ok: true, convo };
+  return conversationVisible(vis, convo) || (await isChatMember(db, convo.id, me.id));
+}
+
+/**
+ * May this person READ the conversation (security audit 2026-12-15, CN-07 /
+ * CN-11): the company rule and the rail's visibility, no Roles switch. For the
+ * chat media routes and for linking a chat into an internal post.
+ */
+export async function authorizeConversationRead(db: DB, me: Actor, conversationId: string): Promise<AuthorizedConversation | null> {
+  const convo = await authorizeConversationFor(db, me, conversationId);
+  if (!convo) return null;
+  return (await conversationVisibleTo(db, me, convo)) ? convo : null;
 }
 
 /**

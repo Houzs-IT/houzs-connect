@@ -7,6 +7,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { ensureInternalTables } from "@/db/ensure-internal";
 import { getCurrentMember } from "@/lib/current-member";
+import { authorizeConversationRead } from "@/lib/inbox-writes";
 import { isAdminRole } from "@/lib/permissions";
 import { MAX_ATTACHMENTS, MAX_FILE_BYTES, MAX_TOTAL_BYTES, kindFor } from "@/lib/internal-media";
 import { channelInfo, markRead, slug } from "./data";
@@ -74,6 +75,8 @@ export async function postMessage(input: {
       where cv.id = ${input.conversationId} and ct.company_id = ${me.companyId}
     `);
     if (!c[0]) return { ok: false, error: "That conversation is not in this company." };
+    // Linking renders a card of the chat's latest message: only a chat the poster can see in Service (CN-11).
+    if (!(await authorizeConversationRead(getDb(), me, c[0].id))) return { ok: false, error: "That conversation is not in this company." };
     conversationId = c[0].id;
   }
 
@@ -147,6 +150,8 @@ export async function postAttachmentMessage(
       where cv.id = ${conversationIdIn} and ct.company_id = ${me.companyId}
     `);
     if (!c[0]) return { ok: false, error: "That conversation is not in this company." };
+    // Linking renders a card of the chat's latest message: only a chat the poster can see in Service (CN-11).
+    if (!(await authorizeConversationRead(getDb(), me, c[0].id))) return { ok: false, error: "That conversation is not in this company." };
     conversationId = c[0].id;
   }
 
@@ -565,9 +570,16 @@ export async function findConversations(text: string): Promise<{ id: string; nam
     where ct.company_id = ${me.companyId}
       and (ct.name ilike ${like} or ct.attributes->>'ref_1' ilike ${like} ${digits.length >= 3 ? sql`or ct.phone like ${`%${digits}%`}` : sql``})
     order by ct.id, cv.last_message_at desc nulls last
-    limit 8
+    limit 40
   `);
-  return r.map((x) => ({ id: x.id, name: x.name || x.phone, phone: x.phone, orderRef: x.ref }));
+  // Only chats the person can see in Service (security audit 2026-12-15, CN-11).
+  const db = getDb();
+  const out: { id: string; name: string; phone: string; orderRef: string | null }[] = [];
+  for (const x of r) {
+    if (out.length >= 8) break;
+    if (await authorizeConversationRead(db, me, x.id)) out.push({ id: x.id, name: x.name || x.phone, phone: x.phone, orderRef: x.ref });
+  }
+  return out;
 }
 
 export async function markChannelRead(channelId: string): Promise<void> {

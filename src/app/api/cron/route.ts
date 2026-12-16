@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { sameSecret } from "@/lib/webhook-auth";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { webhookEvent } from "@/db/schema";
@@ -34,7 +35,8 @@ export async function POST(req: NextRequest) {
       { status: 503 }
     );
   }
-  if (req.headers.get("x-cron-key") !== secret) {
+  // Hashed, constant-time compare (lib/webhook-auth.ts, security audit 2026-12-15 CN-22).
+  if (!(await sameSecret(req.headers.get("x-cron-key") ?? "", secret))) {
     return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
   }
 

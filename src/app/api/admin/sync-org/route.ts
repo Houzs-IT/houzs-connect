@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { sameSecret } from "@/lib/webhook-auth";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import {
@@ -34,8 +35,8 @@ export async function POST(req: NextRequest) {
 
   const adminToken = env.SYNC_ADMIN_TOKEN;
   const provided = req.headers.get("x-sync-token");
-  // Constant-ish check; also fail if the secret isn't configured at all.
-  if (!adminToken || provided !== adminToken) {
+  // Hashed, constant-time compare (lib/webhook-auth.ts, CN-22); also fail if the secret isn't configured at all.
+  if (!adminToken || !(await sameSecret(provided ?? "", adminToken))) {
     return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
   }
 

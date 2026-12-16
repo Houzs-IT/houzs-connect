@@ -37,3 +37,23 @@ export function restoreAccessRefusal(me: ScopeActor, rows: ScopeRow[], removedBy
   if (rows.some((r) => r.companyId !== me.companyId)) return OTHER_COMPANY;
   return null;
 }
+
+// ── The Team page's directory (security audit 2026-12-15, CN-12) ──
+// It listed every member row of every company (name, email, role, department,
+// manager, photo) to any company's owner or admin. Now a Super Admin sees
+// everyone; an owner / admin sees their own company's rows only.
+
+/** The member rows (and companies) `me` may see on the Team page. */
+export function teamRowsInView<T extends { companyId: string }>(me: ScopeActor, rows: T[]): T[] {
+  return me.role === "SUPER_ADMIN" ? rows : rows.filter((r) => r.companyId === me.companyId);
+}
+
+export const PHOTO_NOT_YOURS = "forbidden";
+
+/** Why `me` may not change this person's photo (all their member rows), or null. */
+export function photoRefusal(me: ScopeActor, rows: ScopeRow[]): string | null {
+  if (me.role === "SUPER_ADMIN") return rows.length ? null : PHOTO_NOT_YOURS;
+  if (!rows.some((r) => r.companyId === me.companyId)) return PHOTO_NOT_YOURS;
+  if (rows.some((r) => r.role === "SUPER_ADMIN")) return PHOTO_NOT_YOURS;
+  return null;
+}

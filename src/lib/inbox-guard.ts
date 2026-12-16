@@ -13,7 +13,11 @@
 //   - "reply" (Reply to customers) for anything that reaches the customer:
 //     a typed reply, a template, an attachment, a voice note, a contact card;
 //   - "assign" (Assign chats) to change who or which department holds it.
-// Internal notes, status, tags and read marks need visibility only.
+// Internal notes, status, tags and read marks need visibility only, except for
+// a VIEWER (security audit 2026-12-15, CN-10): the read-only role, also the
+// fallback for an ERP role Connect does not know. A viewer changes nothing in a
+// chat unless their company ticked "Reply to customers" or "Assign chats" for
+// viewers on the Roles page.
 //
 // Pure (no DB) so scripts/smoke-inbox-guard.mjs can pin it.
 
@@ -25,6 +29,7 @@ export type InboxCaps = { reply: boolean; assign: boolean };
 export const NOT_VISIBLE = "Conversation not found, or not one you can see in Service.";
 export const NO_REPLY = 'Your role may not reply to customers (Settings → Roles & permissions: "Reply to customers").';
 export const NO_ASSIGN = 'Your role may not assign chats (Settings → Roles & permissions: "Assign chats").';
+export const VIEWER_READ_ONLY = "Viewers can read chats but not change them. Ask an admin if you need more.";
 
 /** The in-memory twin of conversationVisibilityWhere, for one conversation. */
 export function conversationVisible(
@@ -40,9 +45,10 @@ export function conversationVisible(
 }
 
 /** Why this write is refused, or null when it may go ahead. Visibility first. */
-export function inboxWriteRefusal(write: InboxWrite, visible: boolean, caps: InboxCaps): string | null {
+export function inboxWriteRefusal(write: InboxWrite, visible: boolean, caps: InboxCaps, role?: string | null): string | null {
   if (!visible) return NOT_VISIBLE;
   if (write === "reply" && !caps.reply) return NO_REPLY;
   if (write === "assign" && !caps.assign) return NO_ASSIGN;
+  if (write === "other" && role === "VIEWER" && !caps.reply && !caps.assign) return VIEWER_READ_ONLY;
   return null;
 }

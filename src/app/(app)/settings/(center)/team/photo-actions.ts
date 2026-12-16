@@ -8,10 +8,12 @@ import { getCurrentMember } from "@/lib/current-member";
 import { deletePhoto, photoKey, savePhoto } from "@/lib/member-photo";
 import type { PhotoResult } from "@/lib/member-photo-limits";
 import { isAdminRole } from "@/lib/permissions";
+import { photoRefusal } from "@/lib/team-scope";
 
 /*
   An owner or admin setting someone else's profile photo from Settings → Team
-  — the same people who may open that page (team/actions.ts `manager()`).
+  — the same people who may open that page (team/actions.ts `manager()`), for
+  the people that page shows them (lib/team-scope.ts photoRefusal).
   Everyone can still change their own on My profile.
 */
 
@@ -22,12 +24,13 @@ async function target(email: string): Promise<{ key: string; byId: string } | Ph
   if (!isAdminRole(me.role)) return { ok: false, error: "forbidden" };
   const key = photoKey(email);
   if (!key) return { ok: false, error: "forbidden" };
-  // Any company: Team lists people across all of them.
-  const who = await getDb().query.member.findFirst({
+  // A Super Admin: anyone. An owner / admin: someone in their own company, not
+  // a Super Admin (security audit 2026-12-15, CN-12), the people Team shows them.
+  const rows = await getDb().query.member.findMany({
     where: sql`lower(trim(${member.email})) = ${key}`,
-    columns: { id: true },
+    columns: { companyId: true, role: true },
   });
-  return who ? { key, byId: me.id } : { ok: false, error: "forbidden" };
+  return photoRefusal(me, rows) ? { ok: false, error: "forbidden" } : { key, byId: me.id };
 }
 
 export async function uploadPhotoFor(formData: FormData): Promise<PhotoResult> {

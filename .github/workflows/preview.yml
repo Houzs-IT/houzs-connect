@@ -1,17 +1,18 @@
 name: Preview
 
 # A clickable preview for every PR. Uploads the PR's build as a NON-production
-# version of the houzs-connect Worker with a `pr-<number>` alias, then comments
-# the URL on the PR. Production traffic (chat.houzscentury.com) keeps running
-# the deployed version — `versions upload` never shifts it; only deploy.yml on
-# main does.
+# version of the STAGING Worker (houzs-connect-staging, wrangler.toml
+# [env.staging]) with a `pr-<number>` alias, then comments the URL on the PR.
 #
-# A preview shares the production database (same Hyperdrive binding), so data
-# changes made there are real. What it can NOT do is reach WhatsApp:
+# Security audit 2026-12-15, CN-17: previews used to be versions of the
+# production Worker, so every PR's code (and every old alias, long after its PR
+# closed) ran against the production database and production secrets on a
+# public workers.dev address. On the staging Worker a preview has staging's own
+# database, bucket and secrets, and:
 #   - WHATSAPP_MODE=DEMO stubs every message send, and
 #   - CONNECT_PREVIEW=1 makes metaToken() (src/lib/whatsapp/token.ts) return
-#     nothing, so template submits, number/profile edits and media uploads see
-#     "WhatsApp not connected" instead of calling Meta with the live token.
+#     nothing and keeps automations' call_rest_api inside.
+# Production (chat.houzscentury.com) is never touched by a PR.
 #
 # Same-repo PRs only: a fork's PR gets no secrets, and must not get a deploy.
 on:
@@ -56,7 +57,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: "816e457307d7fa0491c2a08a72ad5dcd"
         run: |
           set -o pipefail
-          node node_modules/@opennextjs/cloudflare/dist/cli/index.js upload \
+          node node_modules/@opennextjs/cloudflare/dist/cli/index.js upload --env staging \
             --preview-alias "$ALIAS" \
             --tag "$ALIAS" \
             --message "PR #${{ github.event.pull_request.number }} @ ${HEAD_SHA::7}" \
@@ -74,6 +75,6 @@ jobs:
         run: |
           body="**Preview:** $URL
 
-          Commit ${HEAD_SHA::7}. WhatsApp is off here (DEMO, no Meta token), but the database is production — changes you make are real."
+          Commit ${HEAD_SHA::7}. Runs on the staging Worker: staging database, WhatsApp off (DEMO, no Meta token). Nothing here touches production."
           gh pr comment "${{ github.event.pull_request.number }}" --repo "$GITHUB_REPOSITORY" \
             --edit-last --create-if-none --body "$body"

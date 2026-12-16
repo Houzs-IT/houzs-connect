@@ -35,7 +35,7 @@ export function RoleSelect({
   email: string;
   name: string;
   role: string;
-  /** The viewer may grant SUPER_ADMIN (they are one, or none exists yet). */
+  /** The viewer may grant SUPER_ADMIN (they are one). */
   canSuper: boolean;
   /** The viewer may change roles: a Super Admin. */
   canManage: boolean;

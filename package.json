@@ -21,12 +21,12 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.131.0",
-    "@opennextjs/cloudflare": "^1.20.2",
+    "@opennextjs/cloudflare": "^1.21.0",
     "@paralleldrive/cuid2": "^3.3.0",
     "@xyflow/react": "^12.11.2",
     "drizzle-orm": "^0.45.2",
     "geist": "^1.7.2",
-    "next": "16.2.12",
+    "next": "16.4.6",
     "pdf-lib": "^1.17.1",
     "postgres": "^3.4.9",
     "react": "19.2.4",
@@ -41,10 +41,10 @@
     "@types/react-dom": "^19",
     "drizzle-kit": "^0.31.10",
     "eslint": "^9",
-    "eslint-config-next": "16.2.12",
+    "eslint-config-next": "16.4.6",
     "tailwindcss": "^4",
     "tsx": "^4.19.2",
     "typescript": "^5",
-    "wrangler": "^4.114.0"
+    "wrangler": "~4.172.1"
   }
 }

@@ -11,6 +11,7 @@ import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
 import { handoffIssuedAt, SESSION_COOKIE, signSession, verifyHandoff } from "@/lib/erp-auth";
 import { sessionStillValidFor } from "@/lib/member-login";
+import { revokeToken } from "@/lib/session-revoke";
 import { isAccessRemoved } from "@/lib/team-access";
 import { memberActor, recordAuditEvent } from "@/lib/audit-trail";
 
@@ -29,6 +30,9 @@ export async function GET(req: NextRequest) {
   // A pass signed before this row's sign-in rule changed (lib/member-login.ts) is spent.
   const pass = req.nextUrl.searchParams.get("t") ?? "";
   if (!(await sessionStillValidFor(db, m.id, handoffIssuedAt(pass)))) return NextResponse.redirect(login);
+  // The pass rode in an address (logs, history): it signs in once only.
+  const issued = handoffIssuedAt(pass);
+  if (issued == null || !(await revokeToken(db, pass, issued + 2 * 60 * 1000))) return NextResponse.redirect(login);
   await recordAuditEvent(db, {
     table: "auth",
     recordId: m.id,

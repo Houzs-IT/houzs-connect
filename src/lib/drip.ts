@@ -45,7 +45,13 @@ export async function enrollContactInDrip(
   contactId: string
 ): Promise<EnrollResult> {
   await ensureDripTables(db);
-  const drip = await db.query.dripCampaign.findFirst({ where: eq(dripCampaign.id, dripId) });
+  // The drip must be the contact's own company's (security audit 2026-12-15,
+  // CN-08): another company's drip sends from another company's number.
+  const who = await db.query.contact.findFirst({ where: eq(contactTable.id, contactId), columns: { companyId: true } });
+  if (!who) return "not_found";
+  const drip = await db.query.dripCampaign.findFirst({
+    where: and(eq(dripCampaign.id, dripId), eq(dripCampaign.companyId, who.companyId)),
+  });
   if (!drip) return "not_found";
   if (drip.status !== "live") return "not_live";
   const steps = await stepsOf(db, dripId);

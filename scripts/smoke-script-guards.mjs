@@ -26,7 +26,7 @@ const run = (script, env) => {
 };
 
 {
-  for (const script of ["smoke-trigger.mjs", "smoke-houzs-login.mjs", "smoke-member-login.mjs"]) {
+  for (const script of ["smoke-trigger.mjs", "smoke-houzs-login.mjs", "smoke-member-login.mjs", "smoke-security-medlow-db.mjs"]) {
     const remote = run(script, { DATABASE_URL: "postgres://zztest:zztest@db.invalid:5432/postgres?sslmode=disable" });
     assert(remote.code !== 0 && /Refusing a non-localhost database \(db\.invalid\)/.test(remote.out), `${script} refuses a non-localhost DATABASE_URL (${remote.out.slice(0, 200)})`);
   }

@@ -1,8 +1,9 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, ne } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
+import { authorizeInboxWrite } from "@/lib/inbox-writes";
 import { can } from "@/lib/permissions";
 import { getDb } from "@/db/client";
 import { channel, contact, conversation } from "@/db/schema";
@@ -45,9 +46,22 @@ export async function startConversation(formData: FormData): Promise<{ ok: true;
   });
   if (!ch) return { ok: false, error: "no_channel" };
 
-  const convo = await getOrCreateConversation(ch.id, contactId);
-  // A new conversation started by an agent is theirs to follow up.
-  if (!convo.assignedAgentId) {
+  // An open conversation with this customer is reused (getOrCreateConversation),
+  // and reusing it must not hand someone a chat the rail does not show them
+  // (security audit 2026-12-15, CN-09): the same rule as a reply from the thread.
+  const open = await db.query.conversation.findFirst({
+    where: and(eq(conversation.channelId, ch.id), eq(conversation.contactId, contactId), ne(conversation.status, "CLOSED")),
+    orderBy: desc(conversation.createdAt),
+    columns: { id: true, assignedAgentId: true },
+  });
+  if (open) {
+    const auth = await authorizeInboxWrite(db, me, open.id, "reply");
+    if (!auth.ok) return { ok: false, error: "forbidden" };
+  }
+  const convo = open ? { id: open.id, assignedAgentId: open.assignedAgentId } : await getOrCreateConversation(ch.id, contactId);
+  // A new conversation started by an agent is theirs to follow up. Taking an
+  // existing unassigned one is assigning it: "Assign chats".
+  if (!convo.assignedAgentId && (!open || (await can(me, "assign")))) {
     await db.update(conversation).set({ assignedAgentId: me.id }).where(eq(conversation.id, convo.id));
   }
   const sent = await sendOutbound(convo.id, preview || `[template: ${templateName}]`, {

@@ -6,6 +6,7 @@ import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
 import { SESSION_COOKIE, sessionIssuedAt, verifySession } from "@/lib/erp-auth";
 import { sessionStillValidFor } from "@/lib/member-login";
+import { isTokenRevoked } from "@/lib/session-revoke";
 import { isAccessRemoved } from "@/lib/team-access";
 import { actAs, memberActor } from "@/lib/audit-trail";
 import { actingMember, type ActingMember } from "@/lib/acting-member";
@@ -43,6 +44,8 @@ const sessionMember = cache(async () => {
   // login_system marker, lib/member-login.ts): signed out.
   // Fails closed: a cut-off that cannot be read ends the session.
   if (!(await sessionStillValidFor(db, m.id, sessionIssuedAt(token)))) return null;
+  // Signed out with this very token (security audit 2026-12-15, CN-13): it stays out.
+  if (await isTokenRevoked(db, token)) return null;
   // Access removed on the Team page: signed out everywhere, not just at the next sign-in.
   if (await isAccessRemoved(db, m.email)) return null;
   // Audit trail: every write of this request is stamped with this person.

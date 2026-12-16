@@ -20,7 +20,7 @@ async function sha256(text: string): Promise<Uint8Array> {
  * Compare without leaking where the first difference is — or the secret's length:
  * both sides are hashed first, so the loop always runs over 32 bytes.
  */
-async function sameSecret(a: string, b: string): Promise<boolean> {
+export async function sameSecret(a: string, b: string): Promise<boolean> {
   const [x, y] = await Promise.all([sha256(a), sha256(b)]);
   let diff = 0;
   for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];

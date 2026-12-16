@@ -103,6 +103,34 @@ export async function recentFailedSignIns(db: DB, email: string, ip: string | nu
   return connect + erp;
 }
 
+// ── One address trying many accounts (security audit 2026-12-15, CN-15) ──
+// The lockout above counts one email from one address, so a password spray (one
+// address, many emails, a few guesses each) never reaches it. Failed sign-ins
+// from one address across every email, Connect's own, stop that address's
+// password step. High enough that an office behind one address is never
+// stopped by its own typos.
+export const IP_LOCKOUT_MAX_FAILURES = 50;
+
+/** Connect's failed sign-ins and wrong codes from this address, any email, inside the window. Never throws. */
+export async function recentFailedFromIp(db: DB, ip: string | null): Promise<number> {
+  if (!ip) return 0;
+  try {
+    const r = await rowsOf<{ n: number | string }>(db, sql`
+      select count(*) as n from "connect"."audit_trail" f
+      where f.table_name = 'auth' and f.action = 'sign_in_failed' and f.detail ->> 'ip' = ${ip}::text
+        and f.at > now() - (${LOCKOUT_WINDOW_MINUTES} * interval '1 minute')
+    `);
+    return Number(r[0]?.n ?? 0);
+  } catch (e) {
+    lockoutReadFailed("connect.audit_trail", e);
+    return 0;
+  }
+}
+
+export function isIpLockedOut(failures: number): boolean {
+  return failures >= IP_LOCKOUT_MAX_FAILURES;
+}
+
 // ── Two-step code guessing (independent review of #277) ──
 // The IP lockout above lets 10 wrong codes per IP per 15 minutes, and a new IP
 // starts again. A code is 6 digits; so each challenge (one right password)
