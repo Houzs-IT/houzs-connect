@@ -18,11 +18,15 @@ import {
   tag,
 } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
-import { mayDeleteContacts } from "@/lib/contact-access";
+import { contactEditFacts, mayDeleteContacts } from "@/lib/contact-access";
+import { CONTACT_NOT_VISIBLE, contactEditRefusal, mergeRefusal } from "@/lib/contact-edit-guard";
+import { can } from "@/lib/permissions";
+import { recordAuditEvent } from "@/lib/audit-trail";
+import { myModules } from "@/lib/full-access";
 import { logActivity } from "@/lib/activity";
 import { saveContactRemarksCore } from "@/lib/inbox-writes";
 import { saveMemberContactCols } from "@/lib/member-prefs";
-import { attrs } from "@/lib/format";
+import { attrs, formatPhone } from "@/lib/format";
 import {
   CHUNK_ROWS,
   checkPhone,
@@ -36,7 +40,25 @@ import {
 async function ctx() {
   const me = await getCurrentMember();
   if (!me) return null;
-  return { db: getDb(), companyId: me.companyId, actorId: me.id };
+  return { db: getDb(), companyId: me.companyId, actorId: me.id, me };
+}
+
+/**
+ * The inbox's profile / remarks / star (security audit 2026-12-15, CN-06): the
+ * Contacts module, or a conversation with this customer the person can see in
+ * Service — not just any contact id in the company. A phone change needs more
+ * (lib/contact-edit-guard.ts). Returns the refusal, or null.
+ */
+async function editRefusal(c: NonNullable<Awaited<ReturnType<typeof ctx>>>, contactId: string, phoneChange: boolean): Promise<string | null> {
+  const facts = await contactEditFacts(c.db, c.me, contactId);
+  return facts ? contactEditRefusal(facts, phoneChange) : CONTACT_NOT_VISIBLE;
+}
+
+/** For the Contacts page's own actions: also the Contacts module, the page's gate
+ *  (contacts/layout.tsx). The inbox's profile / remarks / star stay on ctx(). */
+async function pageCtx() {
+  if (!(await myModules()).includes("contacts")) return null;
+  return ctx();
 }
 
 /**
@@ -63,7 +85,7 @@ export async function setContactCols(cols: string[]): Promise<void> {
  * fix; both callers are what makes a deploy that lands first survive.
  */
 export async function ensureContactColumns(): Promise<void> {
-  const c = await ctx();
+  const c = await pageCtx();
   if (!c) return;
   await ensureColumns(c.db);
 }
@@ -94,7 +116,7 @@ export async function addContact(
   _prev: AddContactState,
   formData: FormData
 ): Promise<AddContactState> {
-  const c = await ctx();
+  const c = await pageCtx();
   if (!c) return { error: "Your session has expired. Sign in again." };
   const rawPhone = String(formData.get("phone") ?? "").trim();
   const name = String(formData.get("name") ?? "").trim();
@@ -126,7 +148,7 @@ export async function addContact(
 
 /** Block / unblock — Seampify's "Mark as Block". */
 export async function setContactBlocked(formData: FormData): Promise<void> {
-  const c = await ctx();
+  const c = await pageCtx();
   if (!c) return;
   const id = String(formData.get("contactId") ?? "");
   const blocked = String(formData.get("blocked") ?? "") === "1";
@@ -228,6 +250,7 @@ export async function setContactRemarks(formData: FormData) {
   const id = String(formData.get("contactId") ?? "");
   const remarks = String(formData.get("remarks") ?? "").trim().slice(0, 2000);
   if (!id) return;
+  if (await editRefusal(c, id, false)) return;
 
   // lib/inbox-writes.ts — the AI Connector's confirmed contact note saves through this same core.
   if (!(await saveContactRemarksCore(c.db, c.companyId, id, remarks))) return;
@@ -252,7 +275,7 @@ export async function setContactRemarks(formData: FormData) {
  * a customer's history across two records with no way back.
  */
 export async function mergeContacts(formData: FormData) {
-  const c = await ctx();
+  const c = await pageCtx();
   if (!c) return { ok: false, error: "Not signed in." };
   const keepId = String(formData.get("keepId") ?? "");
   const mergeId = String(formData.get("mergeId") ?? "");
@@ -268,6 +291,9 @@ export async function mergeContacts(formData: FormData) {
     }),
   ]);
   if (!keep || !loser) return { ok: false, error: "One of those contacts no longer exists." };
+  // The loser's records move to the keeper's number (review of #277, M2).
+  const refused = mergeRefusal({ contactsModule: true, manageSettings: await can(c.me, "settings") }, keep.phone, loser.phone);
+  if (refused) return { ok: false, error: refused };
 
   await c.db.transaction(async (tx) => {
     // Point the loser's records at the keeper.
@@ -309,6 +335,18 @@ export async function mergeContacts(formData: FormData) {
     await tx.delete(contact).where(eq(contact.id, mergeId));
   });
 
+  // Audit trail: whose chats now go to which number, the same row as a direct phone change.
+  await recordAuditEvent(c.db, {
+    table: "contact",
+    recordId: mergeId,
+    action: keep.phone !== loser.phone ? "phone_changed" : "merged",
+    companyId: c.companyId,
+    contactId: keepId,
+    before: { contactId: mergeId, phone: loser.phone, name: loser.name },
+    after: { contactId: keepId, phone: keep.phone, name: keep.name ?? loser.name },
+    detail: { via: "merge" },
+  });
+
   await logActivity(c.db, {
     companyId: c.companyId,
     actorMemberId: c.actorId,
@@ -324,22 +362,91 @@ export async function mergeContacts(formData: FormData) {
   return { ok: true as const };
 }
 
-/** Rename a contact / fix their email from the conversation panel. */
-export async function updateContactProfile(formData: FormData) {
+/** What the profile form gets back, so a refused phone number can say why. */
+export type ProfileResult = { ok: true } | { error: string };
+
+/**
+ * Rename a contact / fix their email or phone number from the conversation panel.
+ *
+ * The phone is the number every send to this customer goes to (transport.ts
+ * reads contact.phone at send time) and the wa_id an inbound message is matched
+ * on, so correcting it here is what rescues a contact the ERP filed under the
+ * wrong country code: a non-Malaysian number typed with a leading 0 gets "60"
+ * from normalisePhone and every message to it fails. `phone` is optional: a
+ * caller that does not send it (the AI Connector) leaves the number alone.
+ */
+export async function updateContactProfile(formData: FormData): Promise<ProfileResult> {
   const c = await ctx();
-  if (!c) return;
+  if (!c) return { error: "Your session has expired. Sign in again." };
   const id = String(formData.get("contactId") ?? "");
   const name = String(formData.get("name") ?? "").trim();
   const email = String(formData.get("email") ?? "").trim();
-  if (!id) return;
-  await c.db
-    .update(contact)
-    // Blank clears the field rather than storing "", so an emptied box reverts
-    // the row to "no name known" and the UI falls back to the phone number.
-    .set({ name: name || null, email: email || null })
-    .where(and(eq(contact.id, id), eq(contact.companyId, c.companyId)));
+  const rawPhone = String(formData.get("phone") ?? "").trim();
+  if (!id) return { error: "No contact to update." };
+  const mine = and(eq(contact.id, id), eq(contact.companyId, c.companyId));
+  const seen = await editRefusal(c, id, false);
+  if (seen) return { error: seen };
+
+  let phoneChange: { from: string; to: string } | null = null;
+  if (rawPhone) {
+    const phone = await normalisePhone(rawPhone);
+    const current = await c.db.query.contact.findFirst({ where: mine });
+    if (!current) return { error: "That contact no longer exists." };
+    if (phone !== current.phone) {
+      // E.164 allows at most 15 digits; under 8 is not a full number anywhere.
+      if (phone.length < 8 || phone.length > 15) {
+        return { error: "Enter the full number with its country code, e.g. +60 12-345 6789." };
+      }
+      const clash = await c.db.query.contact.findFirst({
+        where: and(eq(contact.companyId, c.companyId), eq(contact.phone, phone)),
+      });
+      if (clash) {
+        return {
+          error: `${formatPhone(phone)} already belongs to ${clash.name ?? "another contact"}. Merge the two on the Contacts page instead.`,
+        };
+      }
+      // Every later message goes to the new number: "Manage settings" too (CN-06).
+      const refused = await editRefusal(c, id, true);
+      if (refused) return { error: refused };
+      phoneChange = { from: current.phone, to: phone };
+    }
+  }
+
+  try {
+    await c.db
+      .update(contact)
+      // Blank clears the field rather than storing "", so an emptied box reverts
+      // the row to "no name known" and the UI falls back to the phone number.
+      .set({ name: name || null, email: email || null, ...(phoneChange ? { phone: phoneChange.to } : {}) })
+      .where(mine);
+  } catch (e) {
+    // contact_company_phone_key: someone took the number between the check and the write.
+    if (phoneChange) return { error: "That number was just taken by another contact. Reload and try again." };
+    throw e;
+  }
+  if (phoneChange) {
+    // Audit trail (CN-06): who moved this customer's messages to which number.
+    await recordAuditEvent(c.db, {
+      table: "contact",
+      recordId: id,
+      action: "phone_changed",
+      companyId: c.companyId,
+      contactId: id,
+      before: { phone: phoneChange.from },
+      after: { phone: phoneChange.to },
+    });
+    await logActivity(c.db, {
+      companyId: c.companyId,
+      actorMemberId: c.actorId,
+      entityType: "contact",
+      entityId: id,
+      action: "phone_changed",
+      detail: { from: formatPhone(phoneChange.from), to: formatPhone(phoneChange.to) },
+    });
+  }
   revalidatePath("/contacts");
   revalidatePath("/inbox");
+  return { ok: true };
 }
 
 /**
@@ -354,6 +461,7 @@ export async function setContactStarred(formData: FormData) {
   const id = String(formData.get("contactId") ?? "");
   const starred = String(formData.get("starred") ?? "") === "1";
   if (!id) return;
+  if (await editRefusal(c, id, false)) return;
   const target = await c.db.query.contact.findFirst({
     where: and(eq(contact.id, id), eq(contact.companyId, c.companyId)),
   });
@@ -388,7 +496,7 @@ export async function setContactStarred(formData: FormData) {
  * oracle, and the guard costs one memoised session read.
  */
 export async function previewImportPhones(raws: string[]): Promise<PhonePreview[]> {
-  const c = await ctx();
+  const c = await pageCtx();
   if (!c) return [];
   const list = Array.isArray(raws) ? raws.slice(0, 20) : [];
   const out: PhonePreview[] = [];
@@ -459,7 +567,7 @@ interface PreparedRow {
 export async function importContactsChunk(
   input: ImportChunkInput
 ): Promise<ImportChunkResult> {
-  const c = await ctx();
+  const c = await pageCtx();
   if (!c) {
     return { ok: false, error: "Your session has expired. Sign in again, then re-run the import." };
   }
@@ -602,7 +710,7 @@ export async function importContactsChunk(
 
 /** Bulk "Add tag" from the Contacts selection bar. Only this company's rows/tag. */
 export async function bulkTagContacts(ids: string[], tagId: string): Promise<{ ok: boolean }> {
-  const c = await ctx();
+  const c = await pageCtx();
   if (!c || !tagId || !Array.isArray(ids) || ids.length === 0 || ids.length > 500) return { ok: false };
   const t = await c.db.query.tag.findFirst({ where: and(eq(tag.id, tagId), eq(tag.companyId, c.companyId)) });
   if (!t) return { ok: false };
@@ -622,7 +730,7 @@ export async function bulkTagContacts(ids: string[], tagId: string): Promise<{ o
 
 /** Bulk Block / Unblock from the Contacts selection bar. */
 export async function bulkBlockContacts(ids: string[], blocked: boolean): Promise<{ ok: boolean }> {
-  const c = await ctx();
+  const c = await pageCtx();
   if (!c || !Array.isArray(ids) || ids.length === 0 || ids.length > 500) return { ok: false };
   await ensureContactColumns();
   await c.db

@@ -101,6 +101,43 @@ export function lastScheduledDate(history: DeliveryDateEntry[]): string | undefi
   return undefined;
 }
 
+/** Most orders one opener can name (the 4+ template prints three; headroom). */
+const MAX_PROPOSED_ORDERS = 10;
+
+/**
+ * The date(s) ONE ERP send asks the customer to confirm, as a single line of
+ * text — what "Confirm Date" on that send's message means. Computed from the
+ * send's own payload (never the contact's live fields, which the next send or
+ * the contact sync overwrites) and pinned on the run it starts (order-pin.ts
+ * PROPOSED_DATE_KEY), so a tap is reported with the date that was on the
+ * message it was tapped on.
+ *
+ *  - Postpone proposes `new_delivery_date`.
+ *  - The confirm/amend openers propose `delivery_date_1..N`, N = the ERP's
+ *    `order_total` (unset = 1). One date, or the same date on every order, reads
+ *    as just the date; different dates read "date (order), date (order)".
+ * Undefined for a send that proposes nothing (reminders, driver info, the
+ * contact sync) or carries no date.
+ */
+export function proposedDateText(
+  automation: string,
+  attributes: Record<string, string> | undefined
+): string | undefined {
+  if (!DATE_PROPOSAL_AUTOMATIONS.has(automation)) return undefined;
+  const a = attributes ?? {};
+  if (automation === POSTPONE_AUTOMATION) return a.new_delivery_date?.trim() || undefined;
+
+  const count = Math.min(Math.max(parseInt(a.order_total ?? "", 10) || 1, 1), MAX_PROPOSED_ORDERS);
+  const orders: { ref: string; date: string }[] = [];
+  for (let n = 1; n <= count; n++) {
+    const date = a[`delivery_date_${n}`]?.trim();
+    if (date) orders.push({ ref: a[`ref_${n}`]?.trim() ?? "", date });
+  }
+  if (orders.length === 0) return undefined;
+  if (new Set(orders.map((o) => o.date)).size === 1) return orders[0].date;
+  return orders.map((o) => (o.ref ? `${o.date} (${o.ref})` : o.date)).join(", ");
+}
+
 /**
  * The delivery-date side effects of one ERP webhook, computed from the contact's
  * current history. Pure (no DB, no clock beyond appendDeliveryDate's stamp) so the

@@ -18,6 +18,8 @@ import { and, asc, eq } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
 import { company, member } from "@/db/schema";
+import { rowSystem, type LoginSystem } from "@/lib/login-erp";
+import { memberLogins } from "@/lib/member-login";
 
 export interface CompanyChoice {
   id: string;
@@ -27,9 +29,13 @@ export interface CompanyChoice {
   connectOnly: boolean;
   /** The ERP company code (HOUZS, 2990), shown beside the name; null for Connect-only. */
   code: string | null;
+  /** The ERP whose password opens this person's row there (lib/login-erp.ts rowSystem). */
+  system: LoginSystem;
 }
 
 interface Who {
+  /** The session's member row. */
+  id?: string;
   companyId: string;
   email: string;
   role: string;
@@ -50,17 +56,29 @@ export async function companyChoices(db: DB, me: Who): Promise<CompanyChoice[]> 
       orderBy: asc(company.createdAt),
     }),
     db.query.member.findMany({
-      columns: { companyId: true },
+      columns: { id: true, companyId: true },
       where: and(eq(member.email, me.email), eq(member.active, true), bypassReadCache()),
     }),
   ]);
-  const memberOf = new Set(rows.map((r) => r.companyId));
+  const rowIn = new Map(rows.map((r) => [r.companyId, r.id]));
+  const ids = [...new Set([...(me.id ? [me.id] : []), ...rows.map((r) => r.id)])];
+  const markers = await memberLogins(db, ids);
+  // Each company's ERP for this person: their row's marker there, else the
+  // company's own ERP (lib/login-erp.ts; owner decision 2026-12-16). A Super
+  // Admin's first entry into a Connect-only company has no row yet: its ERP.
+  const systemOf = (c: { id: string; code: string | null; name: string }): LoginSystem => {
+    const rowId = c.id === me.companyId && me.id ? me.id : rowIn.get(c.id);
+    return rowSystem({ loginSystem: rowId ? markers.get(rowId)?.loginSystem : null, companyCode: c.code, companyName: c.name });
+  };
+  // Only rows the same ERP signs in to: the session's own row says which ERP checked the password.
+  const own = companies.find((c) => c.id === me.companyId);
+  const mine = own ? systemOf(own) : null;
+  const sameErp = (c: { id: string; code: string | null; name: string }) => !mine || systemOf(c) === mine;
   return companies
     .filter(
       (c) =>
         c.id === me.companyId ||
-        memberOf.has(c.id) ||
-        (isSuperAdmin(me.role) && c.erpCompanyId == null)
+        (sameErp(c) && (rowIn.has(c.id) || (isSuperAdmin(me.role) && c.erpCompanyId == null)))
     )
     .map((c) => ({
       id: c.id,
@@ -68,5 +86,6 @@ export async function companyChoices(db: DB, me: Who): Promise<CompanyChoice[]> 
       current: c.id === me.companyId,
       connectOnly: c.erpCompanyId == null,
       code: c.code ?? null,
+      system: systemOf(c),
     }));
 }

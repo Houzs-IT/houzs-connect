@@ -5,7 +5,7 @@
 
 import type { DB } from "@/db/client";
 import type { CurrentMember } from "@/lib/current-member";
-import { CORS_HEADERS, appLabel, isInternalClient, esc, pkceS256, validCodeChallenge, validCodeVerifier, validRedirectUri } from "./core";
+import { CORS_HEADERS, REDIRECT_HOSTS, appLabel, isInternalClient, isLoopbackRedirect, knownApp, esc, pkceS256, validCodeChallenge, validCodeVerifier, validRedirectUri } from "./core";
 import {
   consumeCode,
   createAuthRequest,
@@ -19,7 +19,7 @@ import {
   registerClient,
   takeAuthRequest,
 } from "./store";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { member } from "@/db/schema";
 import { bypassReadCache } from "@/db/fresh";
 import { isAccessRemoved } from "@/lib/team-access";
@@ -39,9 +39,18 @@ export async function handleRegister(db: DB, req: Request): Promise<Response> {
   }
   const uris = Array.isArray(body.redirect_uris) ? body.redirect_uris.map(String) : [];
   if (uris.length === 0 || uris.length > 5 || uris.some((u) => !validRedirectUri(u))) {
-    return json({ error: "invalid_redirect_uri", error_description: "1-5 redirect URIs required: https, or http on localhost only" }, 400);
+    return json({ error: "invalid_redirect_uri", error_description: `1-5 redirect URIs required: https on ${REDIRECT_HOSTS.join(", ")}, or http on localhost / 127.0.0.1 (a program on this computer)` }, 400);
   }
-  const cl = await registerClient(db, typeof body.client_name === "string" ? body.client_name : "AI app", uris);
+  // Registration is open to anyone (RFC 7591), so it is throttled: per caller
+  // and in total, counted from the clients table itself (security review 12).
+  const ipHash = await callerHash(req);
+  if (await registerThrottled(db, ipHash)) {
+    return new Response(JSON.stringify({ error: "slow_down", error_description: "Too many registrations. Try again later." }), {
+      status: 429,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Retry-After": "3600", ...CORS_HEADERS },
+    });
+  }
+  const cl = await registerClient(db, typeof body.client_name === "string" ? body.client_name : "AI app", uris, ipHash);
   return json(
     {
       client_id: cl.clientId,
@@ -54,6 +63,25 @@ export async function handleRegister(db: DB, req: Request): Promise<Response> {
     },
     201
   );
+}
+
+/** Registrations per hour: from one caller, and from everyone together. */
+export const REGISTER_LIMITS = { perCaller: 10, total: 200 } as const;
+
+/** The caller's address, hashed: enough to count, nothing kept about a person. */
+async function callerHash(req: Request): Promise<string> {
+  const ip = req.headers.get("cf-connecting-ip") || req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`mcp-register:${ip}`));
+  return [...new Uint8Array(buf)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function registerThrottled(db: DB, ipHash: string): Promise<boolean> {
+  const r = (await db.execute(sql`
+    select count(*)::int as total, count(*) filter (where registered_ip = ${ipHash})::int as mine
+    from connect.mcp_oauth_clients where created_at > now() - interval '1 hour'
+  `)) as unknown as { total: number; mine: number }[];
+  const x = r[0] ?? { total: 0, mine: 0 };
+  return Number(x.mine) >= REGISTER_LIMITS.perCaller || Number(x.total) >= REGISTER_LIMITS.total;
 }
 
 // ── authorize ─────────────────────────────────────────────────────────────
@@ -74,6 +102,8 @@ export async function startAuthorize(db: DB, url: URL): Promise<AuthorizeStart> 
   if (!cl) return { kind: "error", response: plain("This AI app is not registered. Remove the connector and add it again.") };
   // Never redirect to an address the client did not register (no open redirect).
   if (!cl.redirectUris.includes(redirectUri)) return { kind: "error", response: plain("Invalid request: the return address does not match this app.") };
+  // A client registered before the host allowlist may hold another address: refused here too.
+  if (!validRedirectUri(redirectUri)) return { kind: "error", response: plain("This AI app's return address is not allowed any more. Remove the connector and add it again from Claude or ChatGPT.") };
   const back = (error: string, desc: string): AuthorizeStart => {
     const u = new URL(redirectUri);
     u.searchParams.set("error", error);
@@ -123,7 +153,15 @@ export async function consentPage(db: DB, requestId: string, me: CurrentMember, 
   const req = await getAuthRequest(db, requestId);
   if (!req) return expiredPage();
   const cl = await getClient(db, req.clientId);
-  const app = appLabel(cl?.clientName);
+  const app = appLabel(cl?.clientName, cl?.redirectUris ?? []);
+  const known = cl ? knownApp(cl.redirectUris) : null;
+  // client_name is typed by whoever registered the client: never shown as a
+  // trusted name (security review 12). Unknown apps get a plain warning.
+  const unverified = known
+    ? ""
+    : cl && cl.redirectUris.length && cl.redirectUris.every(isLoopbackRedirect)
+      ? `<div class="warn"><b>Local app on your computer, unverified.</b> A program on this computer (for example Claude Code) asks to connect; its name is not verified. Allow it only if you started it yourself, just now.</div>`
+      : `<div class="warn"><b>Unknown app.</b> This app's name is not verified; whoever registered it typed it. Allow it only if you started this connection yourself, just now, from Claude or ChatGPT.</div>`;
   let host = "";
   try {
     host = new URL(req.redirectUri).host;
@@ -143,9 +181,9 @@ export async function consentPage(db: DB, requestId: string, me: CurrentMember, 
   }
   return page(
     "Connect an AI app",
-    `<h1>Allow ${esc(app)} to read Houzs Connect?</h1>${who}
-<p>${esc(cl?.clientName ?? "This app")} will be able to:</p>
-<ul><li><b>Read only</b> unless your admin turns on AI actions — and even then nothing is sent or changed until you say yes. It can never delete anything.</li><li>See only what <b>your own login</b> can see.</li><li>Every lookup is recorded; the admin can disconnect it at any time.</li></ul>
+    `<h1>Allow ${esc(app)} to read Houzs Connect?</h1>${who}${unverified}
+<p>${esc(known ?? "This app")} will be able to:</p>
+<ul><li><b>Read only</b> unless your admin turns on AI actions — and even then nothing is changed until you say yes, and a message to a customer waits for a person's approval inside Houzs Connect.</li><li>See only what <b>your own login</b> can see.</li><li>Every lookup is recorded; the admin can disconnect it at any time.</li></ul>
 <p><small>After you allow, you go back to ${esc(host || "the app")}.</small></p>` +
       form(`<div class="row"><button name="decision" value="cancel">Cancel</button><button class="allow" name="decision" value="allow">Allow</button></div>`)
   );
@@ -159,6 +197,8 @@ export async function decideConsent(db: DB, requestId: string, allow: boolean, m
   }
   const req = await takeAuthRequest(db, requestId);
   if (!req) return expiredPage();
+  // Checked again here: a request parked before the allow-list changed never redirects a code elsewhere.
+  if (!validRedirectUri(req.redirectUri)) return page("Connect an AI app", `<h1>Not allowed</h1><p>This AI app's return address is not allowed. Remove the connector and add it again.</p>`);
   const back = new URL(req.redirectUri);
   if (req.state) back.searchParams.set("state", req.state);
   if (!allow) {

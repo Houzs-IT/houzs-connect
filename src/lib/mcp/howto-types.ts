@@ -15,7 +15,7 @@
 //   - cap: the company's role matrix (lib/permissions.ts can(); defaults
 //     DEFAULTS, editable on Settings → Roles & permissions).
 //   - supervisor: lib/mcp/round3.ts moodScanAllowed (chat content, owner 2026-11-26).
-//   - mcpAdmin: lib/mcp/core.ts isMcpAdminRole (SUPER_ADMIN / OWNER).
+//   - mcpAdmin: lib/mcp/core.ts isMcpAdminRole (SUPER_ADMIN only).
 // The honesty smoke (scripts/smoke-mcp-howto.mjs) fails when a page gate here
 // drifts from the requireModule / requireAdmin calls in src/app.
 // ---------------------------------------------------------------------------
@@ -202,7 +202,7 @@ export function blockedNote(g: Pick<HowtoGuide, "page" | "needs">, v: Viewer): s
     if (gate.admin && !isAdminRole(v.role)) return "Only an owner, admin or Super Admin can open this page in Houzs Connect.";
     if (gate.superAdmin && v.role !== "SUPER_ADMIN") return "Only a Super Admin can do this in Houzs Connect.";
     if (gate.cap && !v.caps.has(gate.cap)) return `Your role does not have "${gate.cap}" in your company's Roles & permissions — ask a Super Admin.`;
-    if (gate.mcpAdmin && !isMcpAdminRole(v.role)) return "Only the connector admin (a Super Admin or Owner) can do this.";
+    if (gate.mcpAdmin && !isMcpAdminRole(v.role)) return "Only the connector admin (a Super Admin) can do this.";
   }
   return NO_PERMISSION_NOTE;
 }

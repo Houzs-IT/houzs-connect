@@ -1,42 +1,31 @@
-// AI Connector round 4b — write actions (owner approved 2026-11-26). Same
-// pattern as Hookka's mcp-write-actions.ts (hookka-erp-testing PR #1633):
-// propose → the person sees a summary → confirm_action → ONE call to Connect's
-// OWN existing write code, as the person.
+// The named write tools (round 4b, owner 2026-11-26; on the catalog since
+// 2026-12-13): the things staff do most, with a friendly schema. Each one is a
+// THIN layer over propose_change (catalog-actions.ts): it finds the record the
+// way a person names it (a conversation by customer name / phone / order, a
+// person or department by name, a tag by name), as the person, and turns the
+// request into ONE catalog action with its changes. The proposal, the
+// confirmation, the switches, the limits and the call of the app's own server
+// action are all propose_change / confirm_action's.
 //
-//   propose_chat_reply           lib/inbox-writes.ts sendReplyCore — the
-//                                composer's send (sendOutbound: blocked
-//                                contacts refused; LIVE → Meta). Only inside
-//                                the 24-hour window (the composer refuses free
-//                                text outside it; a template is sent from the
-//                                inbox). SENDS TO THE CUSTOMER — its own switch.
-//   propose_conversation_assign  assignConversationCore / setConversationStatusCore
-//                                — the inbox's Assign and Resolve buttons.
-//   propose_contact_note         saveContactRemarksCore (the contact's Remarks,
-//                                one dated line appended) or
-//                                addConversationNoteCore (the composer's
-//                                internal Note — never reaches the customer).
+//   propose_chat_reply            send_message (kind reply) — SENDS TO THE CUSTOMER
+//   propose_conversation_assign   assign_conversation, or set_conversation_status
+//   propose_contact_note          send_message (kind note), or set_contact_remarks
+//   propose_close_conversation    set_conversation_status CLOSED
+//   propose_reopen_conversation   set_conversation_status OPEN
+//   propose_unassign_conversation unassign_conversation
+//   propose_tag_conversation      toggle_conversation_tag
+//   propose_send_template         send_template_message — SENDS TO THE CUSTOMER
+//   propose_update_contact        update_contact_profile
+//   propose_block_contact         set_contact_blocked
+//   propose_confirm_payment       review_payment VERIFIED (high; onto the ERP Sales Order)
+//   propose_reject_payment        review_payment REJECTED (high)
+//   propose_record_payment        record_payment (high)
+//   propose_resend_message        resend_message — SENDS TO THE CUSTOMER
 //
-// Never: campaigns / broadcasts, deletes, contact imports.
-//
-// RBAC is Connect's own, applied in the same order the app applies it:
-//   1. the module (Settings → Access): inbox for chats, contacts for a contact
-//      found on the Contacts page;
-//   2. the conversation must pass the inbox rail's visibility predicate for
-//      this person — the connector reads it through readEndpoint
-//      (/conversations/:id), so an agent who cannot see a chat gets Connect's
-//      own "not one this person can see" and nothing is proposed;
-//   3. the inbox's company rule (inbox-writes.ts authorizeConversationFor),
-//      the same check every server action runs.
-// Then the admin switches (main + per action), then — at confirm — the daily
-// cap and the single-use claim, the payload fence and the re-checks.
-//
-// Pure, or I/O through `WriteDeps`, so the whole propose → confirm path is
-// tested with fakes (scripts/smoke-mcp-actions.mjs) and end to end against
-// Postgres (scripts/smoke-mcp-db.mjs).
+// Pure, or I/O through `WrapperDeps`.
 
 import type { Module } from "@/lib/module-access";
-import { inboxWriteRefusal, type InboxCaps } from "@/lib/inbox-guard";
-import { ACTIONS_PER_DAY, CONFIRMATION_ID, kindRefusal, myDayStartIso, type ActionStore, type WriteKind } from "./actions";
+import type { Changes } from "./write-catalog";
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
@@ -49,17 +38,6 @@ export const MAX_REPLY = 4096; // WhatsApp's text limit
 export const MAX_NOTE = 1000;
 export const REMARKS_MAX = 2000; // lib/inbox-writes.ts REMARKS_MAX
 const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
-export const ASSIGN_STATUSES = ["OPEN", "PENDING", "CLOSED"] as const;
-type AssignStatus = (typeof ASSIGN_STATUSES)[number];
-
-/** What a tool's module gate needs. */
-export const KIND_MODULES: Record<WriteKind, Module[]> = {
-  chat_reply: ["inbox"],
-  conversation_assign: ["inbox"],
-  contact_note: ["inbox", "contacts"], // any one: from a chat (inbox) or from the Contacts page (contacts)
-};
-
-// ── the I/O a proposal / confirmation needs ─────────────────────────────────
 
 export type ReadReply = { status: number; body: unknown; message: string };
 
@@ -74,59 +52,33 @@ export type ConvoState = {
   assignedDepartmentId: string | null;
 };
 
-export type ExecPort = {
+/** Company-scoped lookups a wrapper needs to turn names into ids (write-exec.ts). */
+export type LookupPort = {
   /** inbox-writes.ts authorizeConversationFor as the person; null = not in their company. */
   conversation(id: string): Promise<ConvoState | null>;
-  /** The newest message a PERSON (not the bot) sent on this chat after `sinceIso`, if any. */
-  humanReplySince(conversationId: string, sinceIso: string): Promise<{ by: string; at: string } | null>;
-  /** Active members / departments of the person's company (who a chat can be assigned to — the Assign menu's list). */
   members(): Promise<{ id: string; name: string; email: string }[]>;
   departments(): Promise<{ id: string; name: string }[]>;
+  tags(): Promise<{ id: string; name: string }[]>;
   /** A contact of the person's company with its current Remarks, or null. */
   contact(id: string): Promise<{ id: string; name: string; remarks: string } | null>;
-  reply(conversationId: string, text: string): Promise<{ sent: boolean; status: string; reason?: string }>;
-  assign(conversationId: string, set: { assignedAgentId?: string | null; assignedDepartmentId?: string | null }, status?: AssignStatus): Promise<void>;
-  saveRemarks(contactId: string, remarks: string): Promise<boolean>;
-  addNote(conversationId: string, text: string): Promise<void>;
-  /** Connect's activity log, for the writes whose core does not record one itself. */
-  audit(entry: { entityType: "conversation" | "contact"; entityId: string; action: "replied" | "note_added" | "remarks_updated" }): Promise<void>;
 };
 
-export type WriteDeps = {
-  store: ActionStore;
-  tokenId: string;
-  me: { id: string; email: string; name: string };
+export type WrapperDeps = {
+  me: { id: string; name: string };
   modules: Module[];
   /** A catalogue read as the person (server.ts readEndpoint). */
   read: (path: string, query?: Obj) => Promise<ReadReply>;
-  exec: ExecPort;
-  /** The Roles page's "Reply to customers" / "Assign chats" for the person — the inbox's own switches (lib/inbox-guard.ts). */
-  caps: () => Promise<InboxCaps>;
+  exec: LookupPort;
   now?: () => number;
 };
 
-/**
- * The Roles switch a chat write needs, as the inbox buttons apply it: a reply
- * needs "Reply to customers"; changing who or which department holds a chat
- * needs "Assign chats" (a status-only change does not). Visibility was already
- * checked by the caller (conversationAsPerson / the confirm re-read).
- */
-async function capRefusal(deps: WriteDeps, kind: WriteKind, payload: Obj): Promise<string | null> {
-  if (kind === "chat_reply") return inboxWriteRefusal("reply", true, await deps.caps());
-  if (kind === "conversation_assign" && ("agentId" in payload || "departmentId" in payload)) return inboxWriteRefusal("assign", true, await deps.caps());
-  return null;
-}
+export type WrapperPlan =
+  | { ok: true; actionId: string; changes: Changes; labels?: Record<string, string>; warnings?: string[] }
+  | { ok: false; error: string; status: number };
 
-export type Outcome = { ok: boolean; text: string; status: number; target: string };
-export type ProposeOutcome = Outcome & { confirmationId?: string; summary?: string; warnings?: string[] };
-
-// ── pure: helpers ───────────────────────────────────────────────────────────
+// ── pure helpers ────────────────────────────────────────────────────────────
 
 const myDate = (now: number) => new Date(now + 8 * 3600_000).toISOString().slice(0, 10);
-const myTime = (iso: string) => {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : new Date(d.getTime() + 8 * 3600_000).toISOString().slice(0, 16).replace("T", " ") + " (Malaysia time)";
-};
 
 /** Is the 24-hour customer-service window open at `now`? (the composer's own test) */
 export function windowOpen(windowExpiresAt: string | null, now: number): boolean {
@@ -161,8 +113,6 @@ export function readThread(body: unknown) {
     customerId: s(customer.id),
     customer: s(customer.name) || "the customer",
     lastCustomerMessage: lastIn ? cut(oneLine(s(lastIn.text)), 300) : "",
-    lastCustomerAt: lastIn ? s(lastIn.at) : "",
-    newestAt: msgs.length ? s(msgs[msgs.length - 1].at) : "",
   };
 }
 export type ThreadView = ReturnType<typeof readThread>;
@@ -178,145 +128,6 @@ export function appendRemarks(existing: string, line: string): string | null {
   return next.length > REMARKS_MAX ? null : next;
 }
 
-/** The call-log line: kind + which record. Never a message body or note text. */
-export function writeTarget(kind: WriteKind, p: Obj): string {
-  if (kind === "contact_note") return s(p.target) === "internal_note" ? `contact_note: internal note on conversation ${s(p.conversationId)}` : `contact_note: remarks of contact ${s(p.contactId)}`;
-  if (kind === "conversation_assign") {
-    const parts = [
-      "agentId" in p ? `agent ${s(p.agentId) || "none"}` : "",
-      "departmentId" in p ? `department ${s(p.departmentId) || "none"}` : "",
-      p.status ? `status ${s(p.status)}` : "",
-    ].filter(Boolean);
-    return `conversation_assign: ${s(p.conversationId)} → ${parts.join(", ")}`;
-  }
-  return `chat_reply: conversation ${s(p.conversationId)} (${s(p.text).length} chars)`;
-}
-
-// ── the write fence: what a confirmed payload may carry ─────────────────────
-
-const PAYLOAD_KEYS: Record<WriteKind, readonly string[]> = {
-  chat_reply: ["conversationId", "text", "proposedAt"],
-  conversation_assign: ["conversationId", "agentId", "departmentId", "status"],
-  contact_note: ["target", "contactId", "conversationId", "text"],
-};
-
-/** True when `p` carries only the keys and shapes `kind` may send — anything else is never written. */
-export function payloadAllowed(kind: WriteKind, p: unknown): boolean {
-  const keys = PAYLOAD_KEYS[kind];
-  if (!keys || !p || typeof p !== "object" || Array.isArray(p)) return false;
-  const o = p as Obj;
-  if (!Object.keys(o).every((k) => keys.includes(k))) return false;
-  const id = (v: unknown) => typeof v === "string" && SAFE_ID.test(v);
-  const idOrNull = (v: unknown) => v === null || id(v);
-  if (kind === "chat_reply") return id(o.conversationId) && typeof o.text === "string" && o.text.trim().length > 0 && o.text.length <= MAX_REPLY && typeof o.proposedAt === "string";
-  if (kind === "conversation_assign") {
-    if (!id(o.conversationId)) return false;
-    if ("agentId" in o && !idOrNull(o.agentId)) return false;
-    if ("departmentId" in o && !idOrNull(o.departmentId)) return false;
-    if ("status" in o && !(ASSIGN_STATUSES as readonly string[]).includes(s(o.status))) return false;
-    return "agentId" in o || "departmentId" in o || "status" in o;
-  }
-  if (typeof o.text !== "string" || !o.text.trim() || o.text.length > MAX_NOTE) return false;
-  if (o.target === "remarks") return id(o.contactId) && (!("conversationId" in o) || id(o.conversationId));
-  if (o.target === "internal_note") return id(o.conversationId) && !("contactId" in o);
-  return false;
-}
-
-// ── pure: proposals ─────────────────────────────────────────────────────────
-
-export type Proposal = { ok: true; payload: Obj; summary: string; warnings: string[] } | { ok: false; error: string; status: number };
-
-export function buildReplyProposal(args: Obj, t: ThreadView, c: ConvoState, now: number): Proposal {
-  const text = s(args.text ?? args.message).trim();
-  if (!text) return { ok: false, error: "Write the reply (text).", status: 400 };
-  if (text.length > MAX_REPLY) return { ok: false, error: `The reply is too long (WhatsApp allows ${MAX_REPLY} characters).`, status: 400 };
-  if (c.contactBlocked) return { ok: false, error: `${t.customer} is blocked in Houzs Connect — unblock them on the Contacts page first. Nothing was sent.`, status: 409 };
-  if (!windowOpen(c.windowExpiresAt, now)) {
-    return {
-      ok: false,
-      status: 409,
-      error: `The 24-hour reply window with ${t.customer} is closed, so WhatsApp refuses a typed reply. Send an approved template from the conversation in Houzs Connect instead. Nothing was sent.`,
-    };
-  }
-  const warnings: string[] = [];
-  if (c.status === "CLOSED") warnings.push("This conversation is resolved (closed); the reply goes out anyway.");
-  const closesAt = c.windowExpiresAt ? myTime(c.windowExpiresAt) : "";
-  const summary =
-    `SEND a WhatsApp reply to ${t.customer} — this goes to the customer, from Houzs Connect, as you.\n` +
-    `Conversation: ${t.status || c.status}, assigned to ${t.assignedTo ?? "nobody"}${t.department ? ` (${t.department})` : ""}.\n` +
-    (t.lastCustomerMessage ? `Their last message: "${t.lastCustomerMessage}"\n` : "") +
-    `Reply (exactly as it will be sent):\n${text}\n` +
-    (closesAt ? `The 24-hour reply window closes ${closesAt}. ` : "") +
-    "If a colleague replies to this chat before you confirm, it will NOT be sent.";
-  return { ok: true, payload: { conversationId: c.id, text, proposedAt: new Date(now).toISOString() }, summary, warnings };
-}
-
-export function buildAssignProposal(
-  args: Obj,
-  t: ThreadView,
-  c: ConvoState,
-  people: { members: { id: string; name: string; email: string }[]; departments: { id: string; name: string }[] },
-  me: { id: string; name: string }
-): Proposal {
-  const payload: Obj = { conversationId: c.id };
-  const lines: string[] = [];
-  const who = s(args.assign_to ?? args.assignTo).trim();
-  if (who) {
-    const w = who.toLowerCase();
-    if (["nobody", "none", "unassign", "no one"].includes(w)) {
-      payload.agentId = null;
-      lines.push(`Person: ${t.assignedTo ?? "nobody"} → nobody (unassigned)`);
-    } else {
-      const m = w === "me" ? { ok: true as const, item: people.members.find((x) => x.id === me.id) ?? { id: me.id, name: me.name, email: "" } } : pickByName(people.members, who);
-      if (!m.ok) return { ok: false, error: `${m.error} Only active people of this company can have a chat.`, status: 400 };
-      payload.agentId = m.item.id;
-      lines.push(`Person: ${t.assignedTo ?? "nobody"} → ${m.item.name}`);
-    }
-  }
-  const dept = s(args.department).trim();
-  if (dept) {
-    if (["none", "no department", "nobody"].includes(dept.toLowerCase())) {
-      payload.departmentId = null;
-      lines.push(`Department: ${t.department ?? "none"} → none`);
-    } else {
-      const d = pickByName(people.departments, dept);
-      if (!d.ok) return { ok: false, error: `${d.error} Departments: ${people.departments.map((x) => x.name).join(", ") || "none"}.`, status: 400 };
-      payload.departmentId = d.item.id;
-      lines.push(`Department: ${t.department ?? "none"} → ${d.item.name}`);
-    }
-  }
-  const st0 = s(args.status).trim().toUpperCase();
-  if (st0) {
-    const st = st0 === "RESOLVED" || st0 === "RESOLVE" || st0 === "CLOSE" ? "CLOSED" : st0;
-    if (!(ASSIGN_STATUSES as readonly string[]).includes(st)) return { ok: false, error: "status must be open, pending or resolved.", status: 400 };
-    payload.status = st;
-    lines.push(`Status: ${t.status || c.status} → ${st === "CLOSED" ? "resolved (closed)" : st.toLowerCase()}`);
-  }
-  if (lines.length === 0) return { ok: false, error: "Say what to change: assign_to (a person, \"me\" or \"nobody\"), department, and/or status (open, pending, resolved).", status: 400 };
-  const summary = `Change the conversation with ${t.customer} in Houzs Connect (no message is sent to the customer):\n${lines.join("\n")}`;
-  return { ok: true, payload, summary, warnings: [] };
-}
-
-export function buildRemarksProposal(text: string, contact: { id: string; name: string; remarks: string }, viaConversationId: string | null, me: { name: string }, now: number): Proposal {
-  const line = remarksLine(text, me.name, myDate(now));
-  if (appendRemarks(contact.remarks, line) === null) return { ok: false, error: `${contact.name}'s Remarks are full (${REMARKS_MAX} characters). Tidy them on the Contacts page first.`, status: 409 };
-  return {
-    ok: true,
-    payload: { target: "remarks", contactId: contact.id, text, ...(viaConversationId ? { conversationId: viaConversationId } : {}) },
-    summary: `Add a line to ${contact.name}'s Remarks in Houzs Connect (not sent to the customer):\n${line}`,
-    warnings: [],
-  };
-}
-
-export function buildInternalNoteProposal(text: string, t: ThreadView): Proposal {
-  return {
-    ok: true,
-    payload: { target: "internal_note", conversationId: t.id, text },
-    summary: `Add an internal note to the conversation with ${t.customer} (only staff see it; it is never sent to the customer):\n"${text}"`,
-    warnings: [],
-  };
-}
-
 /** The note text the person asked for: one paragraph, capped. */
 export function noteText(args: Obj): { ok: true; text: string } | { ok: false; error: string } {
   const text = oneLine(s(args.note ?? args.text));
@@ -325,28 +136,44 @@ export function noteText(args: Obj): { ok: true; text: string } | { ok: false; e
   return { ok: true, text };
 }
 
-// ── propose → confirm (I/O through deps) ────────────────────────────────────
+const STATUS_WORDS: Record<string, string> = { OPEN: "OPEN", REOPEN: "OPEN", PENDING: "PENDING", RESOLVED: "CLOSED", RESOLVE: "CLOSED", CLOSE: "CLOSED", CLOSED: "CLOSED" };
 
-const modulesOk = (deps: WriteDeps, kind: WriteKind) => KIND_MODULES[kind].some((m) => deps.modules.includes(m));
-const NO_MODULE: Record<WriteKind, string> = {
-  chat_reply: "Not available to your role: Service (the inbox) is not turned on for this account in Houzs Connect.",
-  conversation_assign: "Not available to your role: Service (the inbox) is not turned on for this account in Houzs Connect.",
-  contact_note: "Not available to your role: neither Service nor Contacts is turned on for this account in Houzs Connect.",
-};
+// ── finding the record as the person ─────────────────────────────────────────
+
+/** Most matches a lookup lists for the person to pick from. */
+export const MAX_CHOICES = 25;
+type Choice = { id: string; contact: string | null; date: string | null; amount: string | null; status: string | null } & Obj;
+/**
+ * Live test 12 (owner 2026-12-14): a name / reference / number that matches more
+ * than one record never picks one. Every match is listed with what tells them
+ * apart (date, amount, contact, status) and nothing is proposed until the person
+ * names one.
+ */
+function several(q: string, what: string, giveKey: string, matches: Choice[]): { ok: false; error: string; status: number } {
+  const n = matches.length >= MAX_CHOICES ? `${MAX_CHOICES} or more` : String(matches.length);
+  return {
+    ok: false,
+    status: 409,
+    error: `"${q}" matches ${n} ${what}; none was picked. Ask the person which one, then call again with the ${giveKey}. Matches: ${JSON.stringify(matches)}`,
+  };
+}
+
 const OTHER_COMPANY = "That conversation is in another company of your inbox — switch to that company in Houzs Connect first. Nothing was done.";
+const NO_INBOX = "Not available to your role: Service (the inbox) is not turned on for this account in Houzs Connect.";
 
 /** The conversation, as the person: Connect's visibility (read) then the company rule (exec). */
-async function conversationAsPerson(deps: WriteDeps, args: Obj): Promise<{ ok: true; t: ThreadView; c: ConvoState } | { ok: false; error: string; status: number }> {
-  if (!deps.modules.includes("inbox")) return { ok: false, error: NO_MODULE.chat_reply, status: 403 };
+export async function conversationAsPerson(deps: WrapperDeps, args: Obj): Promise<{ ok: true; t: ThreadView; c: ConvoState } | { ok: false; error: string; status: number }> {
+  if (!deps.modules.includes("inbox")) return { ok: false, error: NO_INBOX, status: 403 };
   let id = s(args.conversationId ?? args.conversation_id).trim();
   if (!id) {
     const q = s(args.query).trim().slice(0, 100);
     if (!q) return { ok: false, error: "Give the conversationId (from waiting_now, search or another answer), or a customer name / phone / order number (query).", status: 400 };
-    const r = await deps.read("/conversations", { q, limit: 5 });
+    const r = await deps.read("/conversations", { q, limit: MAX_CHOICES });
     if (r.status !== 200) return { ok: false, error: r.message, status: r.status };
     const list = arr(obj(r.body).conversations);
     if (list.length === 0) return { ok: false, error: `No conversation you can see in Service matches "${q}".`, status: 404 };
-    if (list.length > 1) return { ok: false, error: `"${q}" matches ${list.length} conversations: ${list.map((v) => `${s(v.customer) || "?"} (${s(v.id)})`).join(", ")} — give the conversationId.`, status: 400 };
+    if (list.length > 1)
+      return several(q, "conversations", "conversationId", list.map((v) => ({ id: s(v.id), contact: s(v.customer) || null, date: s(obj(v.lastMessage).at ?? v.lastMessageAt) || null, amount: null, status: s(v.status) || null, assignedTo: s(v.assignedTo) || null })));
     id = s(list[0].id);
   }
   if (!SAFE_ID.test(id)) return { ok: false, error: "That conversationId cannot be read.", status: 400 };
@@ -357,175 +184,240 @@ async function conversationAsPerson(deps: WriteDeps, args: Obj): Promise<{ ok: t
   return { ok: true, t: readThread(r.body), c };
 }
 
-/** propose_*: switches → module → the record as the person → validate → ONE pending row. Nothing is written to Connect. */
-export async function proposeWrite(deps: WriteDeps, kind: WriteKind, args: Obj): Promise<ProposeOutcome> {
-  const now = deps.now?.() ?? Date.now();
-  let target = `propose:${kind}`;
-  const fail = (text: string, status: number): ProposeOutcome => ({ ok: false, text, status, target });
-  const off = kindRefusal(await deps.store.switches(), kind);
-  if (off) return fail(off, 403);
-  if (!modulesOk(deps, kind)) return fail(NO_MODULE[kind], 403);
+/** One contact by id, or a name / phone that matches exactly one (the Contacts page's search, as the person). */
+async function contactAsPerson(deps: WrapperDeps, raw0: unknown): Promise<{ ok: true; id: string } | { ok: false; error: string; status: number }> {
+  if (!deps.modules.includes("contacts")) return { ok: false, error: "Not available to your role: Contacts is not turned on for this account in Houzs Connect.", status: 403 };
+  const raw = s(raw0).trim().slice(0, 100);
+  if (!raw) return { ok: false, error: "Give the contact (name, phone or id).", status: 400 };
+  if (SAFE_ID.test(raw)) {
+    const direct = await deps.read(`/contacts/${raw}`);
+    if (direct.status === 200) return { ok: true, id: raw };
+  }
+  const r = await deps.read("/contacts", { q: raw, limit: MAX_CHOICES });
+  if (r.status !== 200) return { ok: false, error: r.message, status: r.status };
+  const list = arr(obj(r.body).contacts);
+  if (list.length === 0) return { ok: false, error: `No contact matches "${raw}".`, status: 404 };
+  if (list.length > 1)
+    return several(raw, "contacts", "contact (its id)", list.map((x) => ({ id: s(x.id), contact: [s(x.name), s(x.phone)].filter(Boolean).join(" ") || null, date: s(x.lastMessageAt ?? x.updatedAt ?? x.createdAt) || null, amount: null, status: x.blocked === true ? "blocked" : null })));
+  return { ok: true, id: s(list[0].id) };
+}
 
-  let p: Proposal;
-  if (kind === "chat_reply" || kind === "conversation_assign") {
-    const cv = await conversationAsPerson(deps, args);
-    if (!cv.ok) return fail(cv.error, cv.status);
-    if (kind === "chat_reply") p = buildReplyProposal(args, cv.t, cv.c, now);
-    else {
-      const [members, departments] = await Promise.all([deps.exec.members(), deps.exec.departments()]);
-      p = buildAssignProposal(args, cv.t, cv.c, { members, departments }, deps.me);
-    }
-  } else {
+/** One payment by id, or a reference / order / customer that matches exactly one (the Payments page's search, as the person). */
+async function paymentAsPerson(deps: WrapperDeps, raw0: unknown): Promise<{ ok: true; id: string } | { ok: false; error: string; status: number }> {
+  if (!deps.modules.includes("payments")) return { ok: false, error: "Not available to your role: Payments is not turned on for this account in Houzs Connect.", status: 403 };
+  const raw = s(raw0).trim().slice(0, 100);
+  if (!raw) return { ok: false, error: "Give the payment (its id, reference, order number or customer).", status: 400 };
+  if (SAFE_ID.test(raw)) {
+    const direct = await deps.read(`/payments/${raw}`);
+    if (direct.status === 200) return { ok: true, id: raw };
+  }
+  const r = await deps.read("/payments", { q: raw, limit: MAX_CHOICES });
+  if (r.status !== 200) return { ok: false, error: r.message, status: r.status };
+  const list = arr(obj(r.body).payments);
+  if (list.length === 0) return { ok: false, error: `No payment matches "${raw}".`, status: 404 };
+  if (list.length > 1)
+    return several(raw, "payments", "payment (its id)", list.map((x) => ({ id: s(x.id), contact: s(x.customer) || null, date: s(x.createdAt) || null, amount: `${s(x.currency)} ${s(x.amount)}`.trim() || null, status: s(x.status) || null, reference: s(x.referenceNo) || null, order: s(x.orderRef) || null })));
+  return { ok: true, id: s(list[0].id) };
+}
+
+// ── the wrappers ────────────────────────────────────────────────────────────
+
+type Wrapper = (deps: WrapperDeps, args: Obj) => Promise<WrapperPlan>;
+const fail = (error: string, status = 400): WrapperPlan => ({ ok: false, error, status });
+
+async function viaConversation(deps: WrapperDeps, args: Obj, then: (t: ThreadView, c: ConvoState) => WrapperPlan | Promise<WrapperPlan>): Promise<WrapperPlan> {
+  const cv = await conversationAsPerson(deps, args);
+  if (!cv.ok) return fail(cv.error, cv.status);
+  return then(cv.t, cv.c);
+}
+
+const status = (to: "OPEN" | "CLOSED"): Wrapper => (deps, args) => viaConversation(deps, args, (_t, c) => ({ ok: true, actionId: "set_conversation_status", changes: { conversationId: c.id, status: to } }));
+
+export const WRAPPERS: Record<string, Wrapper> = {
+  async propose_chat_reply(deps, args) {
+    const now = deps.now?.() ?? Date.now();
+    const text = s(args.text ?? args.message).trim();
+    if (!text) return fail("Write the reply (text).");
+    if (text.length > MAX_REPLY) return fail(`The reply is too long (WhatsApp allows ${MAX_REPLY} characters).`);
+    return viaConversation(deps, args, (t, c) => {
+      if (c.contactBlocked) return fail(`${t.customer} is blocked in Houzs Connect — unblock them on the Contacts page first. Nothing was sent.`, 409);
+      // The composer refuses typed text outside the window (WhatsApp would refuse it): say so before proposing.
+      if (!windowOpen(c.windowExpiresAt, now)) return fail(`The 24-hour reply window with ${t.customer} is closed, so WhatsApp refuses a typed reply. Send an approved template instead (propose_send_template). Nothing was sent.`, 409);
+      const warnings = c.status === "CLOSED" ? ["This conversation is resolved (closed); the reply goes out anyway."] : [];
+      return { ok: true, actionId: "send_message", changes: { conversationId: c.id, body: text, kind: "reply" }, labels: { body: `${text} (FOR ${t.customer.toUpperCase()} on WhatsApp: sent only after the chat's agent or a supervisor approves it in Houzs Connect)` }, warnings };
+    });
+  },
+
+  async propose_conversation_assign(deps, args) {
+    const who = s(args.assign_to ?? args.assignTo).trim();
+    const dept = s(args.department).trim();
+    const st0 = s(args.status).trim().toUpperCase();
+    if ((who || dept) && st0) return fail("One change per proposal: propose the assignment first, then the status (propose_close_conversation / propose_reopen_conversation).");
+    if (!who && !dept && !st0) return fail('Say what to change: assign_to (a person, "me" or "nobody"), department, or status (open, pending, resolved).');
+    return viaConversation(deps, args, async (t, c) => {
+      if (st0) {
+        const st = STATUS_WORDS[st0];
+        if (!st) return fail("status must be open, pending or resolved.");
+        return { ok: true, actionId: "set_conversation_status", changes: { conversationId: c.id, status: st } };
+      }
+      const changes: Changes = { conversationId: c.id };
+      const labels: Record<string, string> = {};
+      if (who) {
+        const w = who.toLowerCase();
+        if (["nobody", "none", "unassign", "no one"].includes(w)) {
+          changes.assignedAgentId = "";
+          labels.assignedAgentId = "nobody";
+        } else {
+          const members = await deps.exec.members();
+          const m = w === "me" ? { ok: true as const, item: members.find((x) => x.id === deps.me.id) ?? { id: deps.me.id, name: deps.me.name, email: "" } } : pickByName(members, who);
+          if (!m.ok) return fail(`${m.error} Only active people of this company can have a chat.`);
+          changes.assignedAgentId = m.item.id;
+          labels.assignedAgentId = m.item.name;
+        }
+      }
+      if (dept) {
+        if (["none", "no department", "nobody"].includes(dept.toLowerCase())) {
+          changes.assignedDepartmentId = "";
+          labels.assignedDepartmentId = "none";
+        } else {
+          const departments = await deps.exec.departments();
+          const d = pickByName(departments, dept);
+          if (!d.ok) return fail(`${d.error} Departments: ${departments.map((x) => x.name).join(", ") || "none"}.`);
+          changes.assignedDepartmentId = d.item.id;
+          labels.assignedDepartmentId = d.item.name;
+        }
+      }
+      void t;
+      return { ok: true, actionId: "assign_conversation", changes, labels };
+    });
+  },
+
+  async propose_contact_note(deps, args) {
+    const now = deps.now?.() ?? Date.now();
     const nt = noteText(args);
-    if (!nt.ok) return fail(nt.error, 400);
+    if (!nt.ok) return fail(nt.error);
     const as = s(args.as).trim() || "remarks";
-    if (as !== "remarks" && as !== "internal_note") return fail('as must be "remarks" (the contact\'s Remarks) or "internal_note" (a staff-only note on a chat).', 400);
-    const fromChat = !!(s(args.conversationId ?? args.conversation_id).trim() || (as === "internal_note" && s(args.query).trim()));
-    if (as === "internal_note" || fromChat) {
-      // From a chat: the inbox's visibility + company rule, as the Remarks box / Note mode in the chat's side panel.
+    if (as !== "remarks" && as !== "internal_note") return fail('as must be "remarks" (the contact\'s Remarks) or "internal_note" (a staff-only note on a chat).');
+    if (as === "internal_note") return viaConversation(deps, args, (_t, c) => ({ ok: true, actionId: "send_message", changes: { conversationId: c.id, body: nt.text, kind: "note" }, labels: { body: `${nt.text} (staff-only note, never sent to the customer)` } }));
+    // Remarks: the whole Remarks with one dated line appended. If anyone changes them before the
+    // confirmation, the before check refuses it, so nobody's line is lost.
+    let contactId = "";
+    if (s(args.conversationId ?? args.conversation_id).trim() || (!s(args.contact ?? args.contactId).trim() && s(args.query).trim())) {
       const cv = await conversationAsPerson(deps, args);
       if (!cv.ok) return fail(cv.error, cv.status);
-      if (as === "internal_note") p = buildInternalNoteProposal(nt.text, cv.t);
-      else {
-        const ct = await deps.exec.contact(cv.c.contactId);
-        if (!ct) return fail("That customer could not be read.", 404);
-        p = buildRemarksProposal(nt.text, ct, cv.c.id, deps.me, now);
-      }
+      contactId = cv.c.contactId;
     } else {
-      // From the Contacts page: the contacts module, company scope.
-      if (!deps.modules.includes("contacts")) return fail("Not available to your role: Contacts is not turned on for this account — give the conversationId instead (a chat you can see).", 403);
-      const raw = s(args.contact ?? args.contactId ?? args.query).trim().slice(0, 100);
-      if (!raw) return fail("Give the contact (name, phone or id) or a conversationId.", 400);
-      let contactId = SAFE_ID.test(raw) ? raw : "";
-      const direct = contactId ? await deps.read(`/contacts/${contactId}`) : null;
-      if (!direct || direct.status !== 200) {
-        const r = await deps.read("/contacts", { q: raw, limit: 5 });
-        if (r.status !== 200) return fail(r.message, r.status);
-        const list = arr(obj(r.body).contacts);
-        if (list.length === 0) return fail(`No contact matches "${raw}".`, 404);
-        if (list.length > 1) return fail(`"${raw}" matches ${list.length} contacts: ${list.map((x) => `${s(x.name)} (${s(x.id)})`).join(", ")} — give the contact id.`, 400);
-        contactId = s(list[0].id);
-      }
-      const ct = await deps.exec.contact(contactId);
-      if (!ct) return fail("Contact not found in this company.", 404);
-      p = buildRemarksProposal(nt.text, ct, null, deps.me, now);
+      const ct = await contactAsPerson(deps, args.contact ?? args.contactId ?? args.query);
+      if (!ct.ok) return fail(ct.error, ct.status);
+      contactId = ct.id;
     }
-  }
-  if (!p.ok) return fail(p.error, p.status);
-  if (!payloadAllowed(kind, p.payload)) return fail("That action is not allowed.", 400);
-  const capOff = await capRefusal(deps, kind, p.payload);
-  if (capOff) return fail(`Not available to your role: ${capOff}`, 403);
-  target = writeTarget(kind, p.payload);
-  const id = await deps.store.create({ tokenId: deps.tokenId, memberId: deps.me.id, email: deps.me.email, kind, payload: p.payload, summary: p.summary });
-  return { ok: true, text: "", status: 200, target, confirmationId: id, summary: p.summary, warnings: p.warnings };
-}
-
-/**
- * confirm_action: the main switch → under the daily cap → the action's own
- * switch (peeked, so a switched-off action is refused without using it up) →
- * single-use claim → the payload fence → re-check as the person NOW (module,
- * visibility, company, window, colleague replied) → ONE write.
- */
-export async function confirmWrite(deps: WriteDeps, raw: unknown): Promise<Outcome> {
-  const now = deps.now?.() ?? Date.now();
-  const cid = s(raw).trim();
-  let target = `confirm:${cid.slice(0, 40)}`;
-  const fail = (text: string, status: number): Outcome => ({ ok: false, text, status, target });
-  if (!CONFIRMATION_ID.test(cid)) return fail("Give the confirmationId from the propose_… tool.", 400);
-  const sw = await deps.store.switches();
-  if (!sw.main) return fail(kindRefusal(sw, "chat_reply") ?? "AI actions are switched off.", 403);
-  if ((await deps.store.confirmedSince(deps.me.email, myDayStartIso(now))) >= ACTIONS_PER_DAY) {
-    return fail(`You have reached today's limit of ${ACTIONS_PER_DAY} AI actions. Do it in Houzs Connect instead, or try again tomorrow.`, 429);
-  }
-  const peek = await deps.store.peek(cid, deps.tokenId, deps.me.id);
-  if (peek) {
-    const off = kindRefusal(sw, peek);
-    if (off) return fail(off, 403);
-  }
-  const act = await deps.store.consume(cid, deps.tokenId, deps.me.id);
-  if (!act) return fail("That confirmation is unknown, already used, cancelled, expired (10 minutes) or not yours. Propose it again.", 404);
-  const p = act.payload;
-  target = writeTarget(act.kind, p);
-  const done = async (text: string, status: number, ok = false): Promise<Outcome> => {
-    await deps.store.finish(cid, status, text);
-    return { ok, text, status, target };
-  };
-  if (!payloadAllowed(act.kind, p)) return done("Not done — the request was blocked by the AI connector's write fence.", 400);
-  if (!modulesOk(deps, act.kind)) return done(`Not done — ${NO_MODULE[act.kind]}`, 403);
-  // Re-checked now: the role's switch may have been turned off since the proposal.
-  const capOff = await capRefusal(deps, act.kind, p);
-  if (capOff) return done(`Not done — ${capOff}`, 403);
-
-  // Re-check the conversation as the person now: access may have changed in the last 10 minutes.
-  const convId = s(p.conversationId);
-  let c: ConvoState | null = null;
-  if (convId) {
-    if (!deps.modules.includes("inbox")) return done(`Not done — ${NO_MODULE.chat_reply}`, 403);
-    const r = await deps.read(`/conversations/${convId}`, { limit: 1 });
-    if (r.status !== 200) return done(`Not done — ${r.message}`, r.status);
-    c = await deps.exec.conversation(convId);
-    if (!c) return done(`Not done — ${OTHER_COMPANY}`, 403);
-  }
-
-  try {
-    if (act.kind === "chat_reply") {
-      if (!c) return done("Not done — that conversation could not be read now.", 404);
-      if (c.contactBlocked) return done("Not sent — the customer is blocked in Houzs Connect.", 409);
-      if (!windowOpen(c.windowExpiresAt, now)) return done("Not sent — the 24-hour reply window closed after the proposal. Send an approved template from the conversation in Houzs Connect.", 409);
-      const other = await deps.exec.humanReplySince(convId, s(p.proposedAt));
-      if (other) return done(`Not sent — ${other.by} already replied at ${myTime(other.at)}. Read their reply first; propose again if you still want to send.`, 409);
-      const out = await deps.exec.reply(convId, s(p.text));
-      if (!out.sent) return done(`Not sent — ${out.reason ?? "Houzs Connect refused it"}.`, 409);
-      await deps.exec.audit({ entityType: "conversation", entityId: convId, action: "replied" });
-      if (out.status === "FAILED") return done(`Recorded in the chat, but WhatsApp did not deliver it: ${out.reason ?? "Meta refused the message"}. It is in System Logs to retry.`, 502);
-      return done("Reply sent to the customer. It is in the conversation in Houzs Connect.", 200, true);
-    }
-    if (act.kind === "conversation_assign") {
-      if (!c) return done("Not done — that conversation could not be read now.", 404);
-      const set: { assignedAgentId?: string | null; assignedDepartmentId?: string | null } = {};
-      if ("agentId" in p) {
-        const id = p.agentId === null ? null : s(p.agentId);
-        if (id && !(await deps.exec.members()).some((m) => m.id === id)) return done("Not done — that person is no longer an active member of this company.", 409);
-        set.assignedAgentId = id;
-      }
-      if ("departmentId" in p) {
-        const id = p.departmentId === null ? null : s(p.departmentId);
-        if (id && !(await deps.exec.departments()).some((d) => d.id === id)) return done("Not done — that department no longer exists.", 409);
-        set.assignedDepartmentId = id;
-      }
-      await deps.exec.assign(convId, set, p.status ? (s(p.status) as AssignStatus) : undefined);
-      return done("Done — the conversation is updated in Houzs Connect.", 200, true);
-    }
-    // contact_note
-    if (p.target === "internal_note") {
-      await deps.exec.addNote(convId, s(p.text));
-      await deps.exec.audit({ entityType: "conversation", entityId: convId, action: "note_added" });
-      return done("Internal note added to the conversation (staff only).", 200, true);
-    }
-    const contactId = s(p.contactId);
-    if (!convId && !deps.modules.includes("contacts")) return done("Not done — Contacts is not turned on for this account.", 403);
-    if (c && c.contactId !== contactId) return done("Not done — that conversation now belongs to another contact.", 409);
     const ct = await deps.exec.contact(contactId);
-    if (!ct) return done("Not done — contact not found in this company.", 404);
-    // Appended to what is stored NOW, so a line added by someone else since the proposal is kept.
-    const next = appendRemarks(ct.remarks, remarksLine(s(p.text), deps.me.name, myDate(now)));
-    if (next === null) return done(`Not saved — ${ct.name}'s Remarks are full (${REMARKS_MAX} characters).`, 409);
-    if (!(await deps.exec.saveRemarks(contactId, next))) return done("Not saved — contact not found in this company.", 404);
-    await deps.exec.audit({ entityType: "contact", entityId: contactId, action: "remarks_updated" });
-    return done(`Note added to ${ct.name}'s Remarks.`, 200, true);
-  } catch (e) {
-    console.error("[mcp] confirmed action failed:", act.kind, e);
-    return done("Not done — Houzs Connect could not do that just now. Check the conversation before trying again.", 500);
-  }
-}
+    if (!ct) return fail("That customer could not be read.", 404);
+    const next = appendRemarks(ct.remarks, remarksLine(nt.text, deps.me.name, myDate(now)));
+    if (next === null) return fail(`${ct.name}'s Remarks are full (${REMARKS_MAX} characters). Tidy them on the Contacts page first.`, 409);
+    return { ok: true, actionId: "set_contact_remarks", changes: { contactId, remarks: next } };
+  },
 
-/** cancel_action: drop a pending proposal of this token + person. */
-export async function cancelWrite(deps: Pick<WriteDeps, "store" | "tokenId" | "me">, raw: unknown): Promise<Outcome> {
-  const cid = s(raw).trim();
-  const target = `cancel:${cid.slice(0, 40)}`;
-  if (!CONFIRMATION_ID.test(cid)) return { ok: false, text: "Give the confirmationId from the propose_… tool.", status: 400, target };
-  const ok = await deps.store.cancel(cid, deps.tokenId, deps.me.id);
-  return ok
-    ? { ok: true, text: "Cancelled. Nothing was sent or changed.", status: 200, target }
-    : { ok: false, text: "Nothing to cancel: that confirmation is unknown, already used or not yours.", status: 404, target };
+  propose_close_conversation: status("CLOSED"),
+  propose_reopen_conversation: status("OPEN"),
+  propose_unassign_conversation: (deps, args) => viaConversation(deps, args, (_t, c) => ({ ok: true, actionId: "unassign_conversation", changes: { conversationId: c.id } })),
+
+  async propose_tag_conversation(deps, args) {
+    const name = s(args.tag).trim();
+    if (!name) return fail("Give the tag's name.");
+    if ("remove" in args) return fail("Taking a tag off is never done through the AI Connector (owner rule: no delete or remove). Do it in Houzs Connect.", 403);
+    return viaConversation(deps, args, async (_t, c) => {
+      const tags = await deps.exec.tags();
+      const tg = pickByName(tags, name);
+      if (!tg.ok) return fail(`${tg.error.replace("No one called", "No tag called")} Tags: ${tags.map((x) => x.name).slice(0, 30).join(", ") || "none"}.`);
+      return { ok: true, actionId: "toggle_conversation_tag", changes: { conversationId: c.id, tagId: tg.item.id }, labels: { tagId: `add tag "${tg.item.name}"` } };
+    });
+  },
+
+  async propose_send_template(deps, args) {
+    const name = s(args.template ?? args.templateName).trim();
+    if (!name) return fail("Give the approved template's name.");
+    const params = Array.isArray(args.params) ? (args.params as unknown[]).map((p) => oneLine(s(p))) : [];
+    return viaConversation(deps, args, (t, c) => {
+      if (c.contactBlocked) return fail(`${t.customer} is blocked in Houzs Connect — unblock them on the Contacts page first. Nothing was sent.`, 409);
+      return {
+        ok: true,
+        actionId: "send_template_message",
+        changes: { conversationId: c.id, templateName: name, ...(s(args.language).trim() ? { language: s(args.language).trim() } : {}), ...(params.length ? { params: params.join("\n") } : {}), ...(s(args.preview).trim() ? { preview: s(args.preview).trim() } : {}) },
+        labels: { templateName: `${name} (FOR ${t.customer.toUpperCase()} on WhatsApp: sent only after the chat's agent or a supervisor approves it in Houzs Connect)` },
+      };
+    });
+  },
+
+  async propose_update_contact(deps, args) {
+    const ct = await contactAsPerson(deps, args.contact ?? args.contactId);
+    if (!ct.ok) return fail(ct.error, ct.status);
+    const changes: Changes = { contactId: ct.id };
+    for (const k of ["name", "email"]) if (typeof args[k] === "string") changes[k] = s(args[k]).trim();
+    if (Object.keys(changes).length === 1) return fail("Say what to change: name and/or email.");
+    return { ok: true, actionId: "update_contact_profile", changes };
+  },
+
+  async propose_block_contact(deps, args) {
+    const ct = await contactAsPerson(deps, args.contact ?? args.contactId);
+    if (!ct.ok) return fail(ct.error, ct.status);
+    return { ok: true, actionId: "set_contact_blocked", changes: { contactId: ct.id, blocked: args.blocked !== false } };
+  },
+
+  async propose_confirm_payment(deps, args) {
+    const p = await paymentAsPerson(deps, args.payment ?? args.paymentId);
+    if (!p.ok) return fail(p.error, p.status);
+    return { ok: true, actionId: "review_payment", changes: { paymentId: p.id, status: "VERIFIED" }, labels: { status: "VERIFIED (confirmed: pushed onto the ERP Sales Order)" } };
+  },
+
+  async propose_reject_payment(deps, args) {
+    const p = await paymentAsPerson(deps, args.payment ?? args.paymentId);
+    if (!p.ok) return fail(p.error, p.status);
+    return { ok: true, actionId: "review_payment", changes: { paymentId: p.id, status: "REJECTED" } };
+  },
+
+  async propose_record_payment(deps, args) {
+    const ct = await contactAsPerson(deps, args.contact ?? args.contactId);
+    if (!ct.ok) return fail(ct.error, ct.status);
+    const amount = s(args.amount).trim();
+    if (!amount) return fail("Give the amount.");
+    return {
+      ok: true,
+      actionId: "record_payment",
+      changes: { contactId: ct.id, amount, method: s(args.method).trim(), referenceNo: s(args.reference ?? args.referenceNo).trim(), orderRef: s(args.order ?? args.orderRef).trim(), confirmed: args.confirmed === true },
+    };
+  },
+
+  async propose_resend_message(_deps, args) {
+    const id = s(args.messageId).trim();
+    if (!SAFE_ID.test(id)) return fail("Give the failed message's id (from message_delivery or /logs/messages).");
+    return { ok: true, actionId: "resend_message", changes: { messageId: id } };
+  },
+};
+
+/** The catalog action each named tool proposes (for the tool list's switches). */
+export const WRAPPER_ACTION: Record<string, string> = {
+  propose_chat_reply: "send_message",
+  propose_conversation_assign: "assign_conversation",
+  propose_contact_note: "set_contact_remarks",
+  propose_close_conversation: "set_conversation_status",
+  propose_reopen_conversation: "set_conversation_status",
+  propose_unassign_conversation: "unassign_conversation",
+  propose_tag_conversation: "toggle_conversation_tag",
+  propose_send_template: "send_template_message",
+  propose_update_contact: "update_contact_profile",
+  propose_block_contact: "set_contact_blocked",
+  propose_confirm_payment: "review_payment",
+  propose_reject_payment: "review_payment",
+  propose_record_payment: "record_payment",
+  propose_resend_message: "resend_message",
+};
+
+export const isWrapper = (name: string): boolean => name in WRAPPERS;
+
+/** A named tool's request → ONE catalog action and its changes. */
+export async function planWrapper(deps: WrapperDeps, name: string, args: Obj): Promise<WrapperPlan> {
+  const w = WRAPPERS[name];
+  if (!w) return fail(`Unknown tool: ${name}`, 404);
+  return w(deps, args);
 }

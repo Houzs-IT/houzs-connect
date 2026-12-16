@@ -15,6 +15,7 @@ export type ActivityAction =
   | "merged"
   | "blocked"
   | "unblocked"
+  | "phone_changed"
   // AI Connector round 4b (detail.via = "AI Connector"): a confirmed reply, internal note or Remarks line.
   | "replied"
   | "note_added"

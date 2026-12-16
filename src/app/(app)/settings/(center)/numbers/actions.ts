@@ -26,6 +26,7 @@ import {
   type WabaNumber,
 } from "@/lib/whatsapp/numbers";
 import { isAdminRole } from "@/lib/permissions";
+import { mayManageWaba, numberRefusal, WABA_SUPER_ONLY } from "@/lib/whatsapp/number-scope";
 
 /**
  * Only OWNER and ADMIN.
@@ -37,6 +38,27 @@ import { isAdminRole } from "@/lib/permissions";
 async function requireAdmin(): Promise<boolean> {
   const me = await getCurrentMember();
   return !!me && isAdminRole(me.role);
+}
+
+/**
+ * The gate for a change to ONE number (security audit 2026-12-15, CN-04): a
+ * Super Admin, or an owner / admin of the company the number is assigned to.
+ * Every company's numbers share one WABA, so an admin gate alone let any
+ * company's admin deregister or re-verify another company's number.
+ */
+async function numberGate(phoneId: string): Promise<ActionResult | null> {
+  const me = await getCurrentMember();
+  if (me?.role === "SUPER_ADMIN") return null;
+  const owner = me && isAdminRole(me.role) ? channelForNumber(await loadRoutingTable(getDb()), phoneId)?.channel.companyId ?? null : null;
+  const refused = numberRefusal(me, owner);
+  return refused ? { ok: false, error: refused } : null;
+}
+
+/** Add a number to the shared account, or move one between companies: Super Admin only (CN-04). */
+async function wabaGate(): Promise<ActionResult | null> {
+  const me = await getCurrentMember();
+  if (!me || !isAdminRole(me.role)) return DENIED;
+  return mayManageWaba(me) ? null : { ok: false, error: WABA_SUPER_ONLY };
 }
 
 /** Where a number's messages go, as the page shows it. */
@@ -63,6 +85,8 @@ export interface NumbersView {
   assignments: Record<string, NumberAssignment | null>;
   /** Active companies a number can be assigned to. */
   companies: { id: string; name: string }[];
+  /** Super Admin: may add numbers and assign them to companies (CN-04). Others see their company's numbers only. */
+  wabaAdmin: boolean;
   error?: string;
 }
 
@@ -71,7 +95,9 @@ export async function fetchNumbers(): Promise<NumbersView> {
   const activeId = activePhoneNumberId();
   const wabaId = wabaIdForLinks();
   const managerUrl = wabaId ? whatsAppManagerNumbersUrl(wabaId) : null;
-  const empty = { assignments: {}, companies: [] };
+  const me = await getCurrentMember();
+  const wabaAdmin = mayManageWaba(me);
+  const empty = { assignments: {}, companies: [], wabaAdmin };
   if (!(await requireAdmin())) {
     return {
       configured: true,
@@ -128,14 +154,17 @@ export async function fetchNumbers(): Promise<NumbersView> {
       : null;
   }
 
+  // An owner / admin sees and changes only their own company's numbers (CN-04).
+  const mine = (id: string) => wabaAdmin || (!!me && assignments[id]?.companyId === me.companyId);
   return {
     configured: true,
     permitted: true,
-    numbers: res.data,
-    activeId,
-    managerUrl,
-    assignments,
-    companies,
+    numbers: res.data.filter((x) => mine(x.id)),
+    activeId: activeId && mine(activeId) ? activeId : null,
+    managerUrl: wabaAdmin ? managerUrl : null,
+    assignments: Object.fromEntries(Object.entries(assignments).filter(([id]) => mine(id))),
+    companies: wabaAdmin ? companies : companies.filter((c) => c.id === me?.companyId),
+    wabaAdmin,
   };
 }
 
@@ -165,7 +194,8 @@ export async function addPhoneNumber(input: {
   phoneNumber: string;
   verifiedName: string;
 }): Promise<ActionResult> {
-  if (!(await requireAdmin())) return DENIED;
+  const denied = await wabaGate();
+  if (denied) return denied;
   const cfg = wabaConfig();
   if (!cfg) return UNCONFIGURED;
 
@@ -191,7 +221,8 @@ export async function sendVerificationCode(
   phoneId: string,
   method: CodeMethod
 ): Promise<ActionResult> {
-  if (!(await requireAdmin())) return DENIED;
+  const denied = await numberGate(phoneId);
+  if (denied) return denied;
   const cfg = wabaConfig();
   if (!cfg) return UNCONFIGURED;
   const res = await requestCode(cfg, phoneId, method);
@@ -218,7 +249,8 @@ export async function confirmVerificationCode(
   phoneId: string,
   code: string
 ): Promise<ActionResult> {
-  if (!(await requireAdmin())) return DENIED;
+  const denied = await numberGate(phoneId);
+  if (denied) return denied;
   const cfg = wabaConfig();
   if (!cfg) return UNCONFIGURED;
   const digits = code.replace(/\D/g, "");
@@ -237,7 +269,8 @@ export async function registerForCloudApi(
   phoneId: string,
   pin: string
 ): Promise<ActionResult> {
-  if (!(await requireAdmin())) return DENIED;
+  const denied = await numberGate(phoneId);
+  if (denied) return denied;
   const cfg = wabaConfig();
   if (!cfg) return UNCONFIGURED;
   const digits = pin.replace(/\D/g, "");
@@ -265,7 +298,8 @@ export async function registerForCloudApi(
  * WHATSAPP_PHONE_NUMBER_ID somewhere else first.
  */
 export async function releaseFromCloudApi(phoneId: string): Promise<ActionResult> {
-  if (!(await requireAdmin())) return DENIED;
+  const denied = await numberGate(phoneId);
+  if (denied) return denied;
   const cfg = wabaConfig();
   if (!cfg) return UNCONFIGURED;
   if (phoneId === activePhoneNumberId()) {
@@ -291,7 +325,8 @@ export async function assignNumberToCompany(
   phoneId: string,
   target: AssignTarget
 ): Promise<ActionResult> {
-  if (!(await requireAdmin())) return DENIED;
+  const denied = await wabaGate();
+  if (denied) return denied;
   const cfg = wabaConfig();
   if (!cfg) return UNCONFIGURED;
 
@@ -357,5 +392,5 @@ async function demoNumbers(): Promise<NumbersView> {
   channels.forEach((ch, i) => {
     assignments[numbers[i].id] = { companyId: ch.companyId, companyName: nameOf.get(ch.companyId) ?? "", companySlug: slugOf.get(ch.companyId) ?? null, legacy: false };
   });
-  return { configured: true, permitted: true, numbers, activeId: numbers[0]?.id ?? null, managerUrl: null, assignments, companies };
+  return { configured: true, permitted: true, numbers, activeId: numbers[0]?.id ?? null, managerUrl: null, assignments, companies, wabaAdmin: true };
 }

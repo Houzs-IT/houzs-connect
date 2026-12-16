@@ -19,6 +19,12 @@ interface CloudflareEnv {
   // site key is a build-time NEXT_PUBLIC_TURNSTILE_SITE_KEY env, not a binding.
   TURNSTILE_SECRET_KEY?: string;
 
+  // The Houzs ERP's TOTP_ENCRYPTION_KEY (same value, `wrangler secret put`), so
+  // a Houzs account's two-step code can be checked at sign-in when the ERP has
+  // sealed its secret (lib/houzs-login.ts). Unset => such an account cannot
+  // sign in to Connect (the code step is never skipped).
+  TOTP_ENCRYPTION_KEY?: string;
+
   // WhatsApp transport (see src/lib/whatsapp/cloud-api.ts).
   WHATSAPP_MODE?: string;
   WHATSAPP_TOKEN?: string;
@@ -51,6 +57,11 @@ interface CloudflareEnv {
   // `{secret:ERP_CALLBACK_KEY}` (see src/lib/automation/rest.ts); never an
   // attribute, never in a body.
   ERP_CALLBACK_KEY?: string;
+  // Extra hosts a call_rest_api node may reach, comma-separated, beyond the
+  // built-in erp.houzscentury.com, script.google.com and
+  // script.googleusercontent.com (src/lib/automation/rest.ts). A private or
+  // internal address is refused even when listed.
+  REST_API_ALLOWED_HOSTS?: string;
 
   // Service Binding to the ERP worker (autocount-sync-api, same account). The
   // automation engine's call_rest_api uses it for erp.houzscentury.com instead

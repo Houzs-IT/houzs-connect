@@ -38,3 +38,21 @@ export async function downloadMedia(mediaId: string): Promise<Downloaded> {
     return { ok: false, status: 504, error: (e as Error)?.message ?? "Network error while asking Meta for the file." };
   }
 }
+
+/**
+ * A media's type and size without downloading it: only the first hop
+ * (GET /{media-id} answers mime_type and file_size). For file lists.
+ */
+export async function mediaInfo(mediaId: string): Promise<{ ok: true; mimeType: string | null; size: number | null } | { ok: false }> {
+  const token = metaToken();
+  if (!token) return { ok: false };
+  try {
+    const meta = await fetch(`${GRAPH}/${encodeURIComponent(mediaId)}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) });
+    if (!meta.ok) return { ok: false };
+    const info = (await meta.json()) as { mime_type?: string; file_size?: number | string };
+    const size = Number(info.file_size);
+    return { ok: true, mimeType: info.mime_type || null, size: Number.isFinite(size) && size >= 0 ? size : null };
+  } catch {
+    return { ok: false };
+  }
+}

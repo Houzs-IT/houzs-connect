@@ -1,0 +1,475 @@
+// The generic write path over the catalog (owner 2026-12-13), on the existing
+// confirm-first framework (actions.ts store + switches, confirm_action /
+// cancel_action):
+//
+//   list_write_actions(module?)        what this person can do now: the catalog
+//                                      filtered by the switches, their modules
+//                                      and the role rules the action checks.
+//   propose_change(action_id, target?, changes)
+//                                      switches → module → role rule → the
+//                                      write fence → the record BEFORE, read
+//                                      as the person (Connect's own visibility
+//                                      and company scope) → ONE pending row
+//                                      with the summary (before → after per
+//                                      field). Writes no business data.
+//   confirm_action(confirmationId)    switches → daily limit (counted and
+//                                      claimed in ONE statement) → the fence
+//                                      again → module → re-read BEFORE as the
+//                                      person and refuse if it changed → then:
+//                                      a message to a customer becomes an AI
+//                                      reply draft and a HIGH-tier action an
+//                                      in-app approval (lib/ai-drafts.ts):
+//                                      nothing runs, nothing is sent, and no
+//                                      code or phrase reaches the AI; a normal
+//                                      action runs ONCE (runApproved): the app's
+//                                      own server action / route as the person
+//                                      (write-registry.ts) → the AFTER, read as
+//                                      the person → an audit row (via
+//                                      ai_connector, before / after,
+//                                      confirmationId, action_id).
+//   in-app approval (Houzs Connect)    the same runApproved, as the signed-in
+//                                      person who clicks Approve.
+//
+// Pure, or I/O through `CatalogDeps`, so the whole path is tested with fakes
+// (scripts/smoke-mcp-actions.mjs) and end to end against Postgres with the
+// real server actions (scripts/smoke-mcp-db.mjs).
+
+import type { Module } from "@/lib/module-access";
+import { needsInAppApproval } from "@/lib/ai-draft-rules";
+import { hiddenTemplateText, sameTemplate, withRealTemplates } from "./real-template";
+import type { Capability } from "@/lib/permissions";
+import { CONFIRMATION_ID, DAILY_LIMITS, dailyLimitRefusal, switchRefusal, usedToday, type ActionStore, type Switches } from "./actions";
+import { redactSecrets } from "./core";
+import type { BindingOutcome } from "./write-registry";
+import {
+  beforeView,
+  catalogEntry,
+  entryDeleteRefusal,
+  entryModules,
+  fingerprint,
+  pickRow,
+  readPlan,
+  keepCountRefusal,
+  checkReadPath,
+  neverDeleteRefusal,
+  shapeWords,
+  validateChanges,
+  WRITE_CATALOG,
+  type Changes,
+  type WriteEntry,
+} from "./write-catalog";
+
+type Obj = Record<string, unknown>;
+
+export type ReadReply = { status: number; body: unknown; message: string };
+
+export type CatalogDeps = {
+  store: ActionStore;
+  tokenId: string;
+  me: { id: string; email: string; name: string; role: string; companyId: string };
+  modules: Module[];
+  /** A catalogue read as the person (server.ts readEndpoint). */
+  read: (path: string, query?: Obj) => Promise<ReadReply>;
+  /** The role matrix for the person (lib/permissions.ts can). */
+  can: (cap: Capability) => Promise<boolean>;
+  /** ONE call of the entry's binding as the person (write-registry.ts runBinding). */
+  run: (e: WriteEntry, changes: Changes, confirmationId: string) => Promise<BindingOutcome>;
+  /** The database's clock now (ISO), taken just before the call. */
+  clock: () => Promise<string>;
+  /** Rows the audit trail recorded for this person via the connector since `sinceIso` (null = the trail cannot say). */
+  writesSince: (sinceIso: string) => Promise<number | null>;
+  /** One audit trail row for the confirmed action. Never throws. */
+  audit: (e: { entry: WriteEntry; confirmationId: string; before: unknown; after: unknown; changes: Changes; status: number; outcome: string }) => Promise<void>;
+  /**
+   * A send to a customer: store it as an AI reply draft for approval inside
+   * Houzs Connect (lib/ai-drafts.ts createDraft). Absent, such a send is refused:
+   * confirm_action never sends to a customer by itself.
+   */
+  draft?: (e: WriteEntry, changes: Changes, confirmationId: string) => Promise<{ id: string; approver: string; changes?: Changes } | { error: string }>;
+  /**
+   * A high-tier action: store it for the proposer's own click inside Houzs
+   * Connect (lib/ai-drafts.ts queueAction), with the summary and the BEFORE it
+   * was proposed against. Absent, a high-tier confirm is refused.
+   */
+  queue?: (e: WriteEntry, changes: Changes, confirmationId: string, summary: string, before: Obj | null, beforeFp: string | null) => Promise<{ id: string } | { error: string }>;
+  now?: () => number;
+};
+
+export type Outcome = { ok: boolean; text: string; status: number; target: string; structured?: Obj };
+
+const s = (v: unknown): string => (v === undefined || v === null ? "" : v instanceof Date ? v.toISOString() : String(v));
+/**
+ * A value in a summary, IN FULL (security review round 2 B): what the person
+ * approves is exactly what runs. Strings are shown as JSON strings, so line
+ * breaks and spaces are visible rather than folded away.
+ */
+const show = (v: unknown): string => {
+  if (v === undefined) return "(not shown)";
+  if (v === null || v === "") return "(empty)";
+  return JSON.stringify(v);
+};
+
+/** Past this, a value cannot be read on a summary or an approval screen: the proposal is refused instead of cut. */
+export const MAX_SHOWN_CHARS = 4000;
+
+/** The first change value too large (or binary) to show in full, or null. */
+export function unshowable(changes: Changes): string | null {
+  for (const [k, v] of Object.entries(changes)) {
+    if (typeof v === "string" && /[\u0000-\u0008\u000e-\u001f]/.test(v)) return `"${k}" looks like binary data`;
+    const t = v === undefined ? "" : JSON.stringify(v) ?? "";
+    if (t.length > MAX_SHOWN_CHARS) return `"${k}" is ${t.length} characters`;
+  }
+  return null;
+}
+
+const ADMIN_ROLES = ["SUPER_ADMIN", "OWNER", "ADMIN"];
+
+/** The role rule and capability the action itself checks, asked up front so a proposal it would refuse is never made. */
+async function roleRefusal(deps: Pick<CatalogDeps, "me" | "can">, e: WriteEntry): Promise<string | null> {
+  if (e.role === "super" && deps.me.role !== "SUPER_ADMIN") return `Not available to your role: ${e.id} is for a Super Admin only.`;
+  if (e.role === "admin" && !ADMIN_ROLES.includes(deps.me.role)) return `Not available to your role: ${e.id} is for an owner or admin only.`;
+  if (e.caps?.length) {
+    for (const c of e.caps) if (await deps.can(c)) return null;
+    return `Not available to your role: ${e.id} needs "${e.caps.join('" or "')}" on Settings → Roles & permissions.`;
+  }
+  return null;
+}
+
+function moduleRefusal(modules: Module[], e: WriteEntry): string | null {
+  const need = entryModules(e);
+  if (!need.length || need.some((m) => modules.includes(m))) return null;
+  return `Not available to your role: ${need.join(" or ")} is not turned on for this account in Houzs Connect.`;
+}
+
+/** The entries this person may propose right now. */
+export async function usableEntries(deps: Pick<CatalogDeps, "me" | "can" | "modules">, sw: Switches, module?: string): Promise<WriteEntry[]> {
+  const out: WriteEntry[] = [];
+  for (const e of WRITE_CATALOG) {
+    if (module && e.module !== module) continue;
+    if (switchRefusal(sw, e) || moduleRefusal(deps.modules, e)) continue;
+    if (await roleRefusal(deps, e)) continue;
+    out.push(e);
+  }
+  return out;
+}
+
+/** list_write_actions: the catalog as this person may use it now. */
+export async function listWriteActions(deps: Pick<CatalogDeps, "me" | "can" | "modules" | "store">, module?: unknown): Promise<Outcome> {
+  const mod = typeof module === "string" ? module.trim() : "";
+  const sw = await deps.store.switches();
+  const target = `list_write_actions${mod ? `:${mod}` : ""}`;
+  if (!sw.main) return { ok: true, status: 200, target, text: JSON.stringify({ actions: [], note: "AI actions are switched off by your admin: the connector is read-only." }) };
+  const list = await usableEntries(deps, sw, mod || undefined);
+  const off = [...new Set(WRITE_CATALOG.filter((e) => e.tier !== "excluded" && (!mod || e.module === mod) && switchRefusal(sw, e)).map((e) => (e.tier === "high" && sw.modules[e.module] ? `${e.module} (high-risk)` : e.module)))];
+  const actions = list.map((e) => ({
+    action_id: e.id,
+    module: e.module,
+    tier: e.tier,
+    summary: e.summary,
+    takes: Object.fromEntries(Object.entries(e.body).map(([k, v]) => [k, `${shapeWords(v)}${v.endsWith("!") ? " (required)" : ""}`])),
+    ...(e.target ? { target: e.target } : {}),
+    showsBefore: !!e.read,
+    ...(e.openWorld ? { sendsOutsideTheCompany: true } : {}),
+    ...(e.tier === "high" || needsInAppApproval(e.id, {}) ? { approvedInHouzsConnect: true } : {}),
+  }));
+  return {
+    ok: true,
+    status: 200,
+    target,
+    text: JSON.stringify({
+      actions,
+      ...(off.length ? { switchedOff: off, note: "These modules' actions are switched off by the admin (Settings → AI Connector)." } : {}),
+      how: "propose_change {action_id, target?, changes} returns a summary and a confirmationId; nothing is done until confirm_action. High-tier actions and messages to customers are then approved by a person inside Houzs Connect, never from the chat.",
+    }),
+  };
+}
+
+/** One summary line per change: field: before → after. */
+export function diffLines(e: WriteEntry, changes: Changes, view: Obj | null, labels: Record<string, unknown> = {}): string[] {
+  if (e.effect === "delete") return [`${e.target ?? "record"} ${show(e.target ? changes[e.target] : "")}: exists → deleted`];
+  const ALIAS: Record<string, string> = { assignedAgentId: "assignedTo", assignedDepartmentId: "department", blocked: "blocked", body: "", remarks: "remarks" };
+  const lines: string[] = [];
+  for (const [k, v] of Object.entries(changes)) {
+    if (k === e.target && e.effect !== "create") continue;
+    const key = k in ALIAS ? ALIAS[k] : k;
+    const before = e.effect === "create" || e.effect === "send" || !view ? undefined : key ? view[key] : undefined;
+    const after = labels[k] ?? v;
+    lines.push(e.effect === "create" || e.effect === "send" ? `${k}: ${show(after)}` : `${k}: ${show(before)} → ${show(after)}`);
+  }
+  return lines;
+}
+
+/** The record before, read as the person; null view when the entry has no read. */
+async function readBefore(deps: Pick<CatalogDeps, "read">, e: WriteEntry, changes: Changes): Promise<{ ok: true; path: string | null; view: Obj | null } | { ok: false; status: number; error: string }> {
+  const plan = readPlan(e, changes);
+  if (!plan) return { ok: true, path: null, view: null };
+  const r = await deps.read(plan.path, plan.pick ? { limit: 200 } : { limit: 10 });
+  if (r.status !== 200) return { ok: false, status: r.status, error: r.message }; // Connect's own visibility / company refusal
+  if (plan.pick) {
+    const row = pickRow(r.body, plan.pick);
+    if (!row) return { ok: false, status: 404, error: `That ${e.target ?? "record"} is not one you can see in this company.` };
+    return { ok: true, path: plan.path, view: row };
+  }
+  return { ok: true, path: plan.path, view: beforeView(plan.path, r.body) };
+}
+
+/** Owner rule, with the record read: no child rows dropped (keepCount), nothing removing in what a restore puts back (checkRead). */
+async function readDeleteRefusal(deps: Pick<CatalogDeps, "read">, e: WriteEntry, changes: Changes, view: Obj | null): Promise<string | null> {
+  const short = keepCountRefusal(e, changes, view);
+  if (short) return short;
+  if (!e.checkRead) return null;
+  const path = checkReadPath(e, changes);
+  if (!path) return "Not done: give the ids so the connector can read what would be put back.";
+  const r = await deps.read(path, { limit: 10 });
+  if (r.status !== 200) return `Not done — ${r.message}`;
+  const removing = neverDeleteRefusal(e.method, "", r.body);
+  return removing ? `${removing} (in the version that would be put back)` : null;
+}
+
+export type ProposeOutcome = Outcome & { confirmationId?: string; summary?: string; tier?: string };
+
+/**
+ * propose_change: nothing is written to Connect; one pending row is stored.
+ * `labels` (from a named wrapper) show a person's or department's name in the
+ * summary instead of an id.
+ */
+export async function proposeChange(deps: CatalogDeps, actionId: unknown, targetArg: unknown, rawChanges: unknown, labels: Record<string, string> = {}, warnings: string[] = []): Promise<ProposeOutcome> {
+  const e = catalogEntry(actionId);
+  let target = `propose:${s(actionId).slice(0, 60)}`;
+  const fail = (text: string, status: number): ProposeOutcome => ({ ok: false, text, status, target });
+  if (!e) return fail("Unknown action_id. Call list_write_actions to see what you can do.", 404);
+  const off = switchRefusal(await deps.store.switches(), e);
+  if (off) return fail(off, 403);
+  const noModule = moduleRefusal(deps.modules, e);
+  if (noModule) return fail(noModule, 403);
+  const noRole = await roleRefusal(deps, e);
+  if (noRole) return fail(noRole, 403);
+
+  const given: Changes = rawChanges && typeof rawChanges === "object" && !Array.isArray(rawChanges) ? { ...(rawChanges as Changes) } : rawChanges === undefined ? {} : (rawChanges as Changes);
+  if (e.target && typeof targetArg === "string" && targetArg.trim() && given && typeof given === "object" && !(e.target in given)) given[e.target] = targetArg.trim();
+  const v = validateChanges(e, given);
+  if (!v.ok) return fail(v.error, 400);
+  const changes = v.changes;
+  const targetValue = e.target ? s(changes[e.target]) : "";
+  target = `${e.id}${targetValue ? ` ${targetValue}` : ""}`;
+
+  const tooBig = unshowable(changes);
+  if (tooBig) return fail(`Not proposed: ${tooBig}, too large to show in full for the person to check (at most ${MAX_SHOWN_CHARS}). Do it in Houzs Connect instead.`, 413);
+
+  const b = await readBefore(deps, e, changes);
+  if (!b.ok) return fail(b.error, b.status);
+  const readRefusal = await readDeleteRefusal(deps, e, changes, b.view);
+  if (readRefusal) return fail(readRefusal, 403);
+  // The AI's own template text is not shown next to the real one (re-review of #266).
+  const lines = diffLines(e, changes, b.view, { ...labels, ...hiddenTemplateText(e.id, changes) });
+  const summary =
+    `${e.tier === "high" ? "HIGH-RISK — " : ""}${e.summary}\n` +
+    `Action: ${e.id}${targetValue ? ` on ${e.target} ${targetValue}` : ""} (${e.module}, ${e.tier} tier${e.openWorld ? ", goes outside the company" : ""}).\n` +
+    (lines.length ? `Changes:\n${lines.map((l) => `- ${l}`).join("\n")}\n` : "") +
+    (b.view ? "" : e.effect === "create" ? "Before: none (a new record).\n" : "Before: Houzs Connect has no read for this record, so it cannot be shown or checked for later changes.\n") +
+    (needsInAppApproval(e.id, changes)
+      ? "A message to the customer: confirming only drafts it. It is sent after the chat's agent or a supervisor approves it inside Houzs Connect.\n"
+      : e.tier === "high"
+        ? "High risk: confirming does not run it. It then waits for YOUR click on Approve inside Houzs Connect (AI actions page).\n"
+        : "") +
+    "Nothing has been done yet. It runs as you, with your own access, and only after you confirm.";
+  const payload = { changes, path: b.path, before: b.view, beforeFp: b.view ? fingerprint(b.view) : null, tier: e.tier };
+  const id = await deps.store.create({ tokenId: deps.tokenId, memberId: deps.me.id, email: deps.me.email, kind: e.id, payload, summary });
+  return { ok: true, text: "", status: 200, target, confirmationId: id, summary, tier: e.tier, structured: { before: b.view, changes, warnings } };
+}
+
+/** What the call did, in words: done, refused by the action itself, or failed. */
+export function interpretOutcome(e: WriteEntry, o: BindingOutcome, wrote: number | null): { ok: boolean; status: number; text: string; value?: unknown } {
+  if (o.kind === "redirect") {
+    if (e.successRedirect && new RegExp(e.successRedirect).test(o.to)) return { ok: true, status: 200, text: `Done in Houzs Connect (${o.to}).`, value: { opened: o.to } };
+    return { ok: false, status: 403, text: `Not done — Houzs Connect refused it (it sent the request to ${o.to}: not signed in, or no access to that page).` };
+  }
+  // The error itself can carry SQL, ids or a stack: logged server-side, never returned (security review 13).
+  if (o.kind === "threw") {
+    console.error(`[mcp] action ${e.id} threw:`, o.message);
+    return { ok: false, status: 500, text: "Not done — Houzs Connect could not do that just now. Try again in a minute, or do it in Houzs Connect." };
+  }
+  if (o.kind === "response") {
+    const body = o.body && typeof o.body === "object" ? (o.body as Obj) : {};
+    if (o.status >= 200 && o.status < 300) return { ok: true, status: 200, text: "Done.", value: o.body };
+    if (o.status >= 500) {
+      console.error(`[mcp] action ${e.id} answered ${o.status}:`, JSON.stringify(o.body ?? null).slice(0, 500));
+      return { ok: false, status: o.status, text: "Not done — Houzs Connect could not do that just now. Try again in a minute, or do it in Houzs Connect." };
+    }
+    return { ok: false, status: o.status, text: `Not done — ${s(body.error) || `Houzs Connect answered ${o.status}`}.` };
+  }
+  const v = o.value;
+  if (v && typeof v === "object" && !Array.isArray(v)) {
+    const r = v as Obj;
+    if (r.ok === false || (typeof r.error === "string" && r.ok !== true)) return { ok: false, status: 409, text: `Not done — ${s(r.error) || "Houzs Connect refused it"}.`, value: v };
+    return { ok: true, status: 200, text: "Done.", value: v };
+  }
+  if (Array.isArray(v)) return { ok: true, status: 200, text: "Done.", value: v };
+  // A void server action says nothing either way: what the audit trail recorded decides.
+  if (wrote === null) return { ok: true, status: 200, text: "Done (Houzs Connect did not report back; check the record)." };
+  if (wrote > 0) return { ok: true, status: 200, text: "Done." };
+  return { ok: false, status: 409, text: "Nothing was changed — Houzs Connect refused it (its own permission or state check), or it was already so." };
+}
+
+/** A send to the customer of a conversation (not an internal note). */
+export function customerReply(e: WriteEntry, changes: Changes): boolean {
+  return e.effect === "send" && e.target === "conversationId" && !(e.id === "send_message" && changes.kind === "note");
+}
+
+/** Where the person approves a high-risk action in the app. */
+export const APPROVALS_PAGE = "/ai-actions";
+
+/** confirm_action for a catalog proposal. */
+export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<Outcome> {
+  const now = deps.now?.() ?? Date.now();
+  const cid = s(rawId).trim();
+  let target = `confirm:${cid.slice(0, 40)}`;
+  const fail = (text: string, status: number): Outcome => ({ ok: false, text, status, target });
+  if (!CONFIRMATION_ID.test(cid)) return fail("Give the confirmationId from propose_change (or a propose_… tool).", 400);
+  const gone = "That confirmation is unknown, already used, cancelled, expired (10 minutes) or not yours. Propose it again.";
+  const peek = await deps.store.peek(cid, deps.tokenId, deps.me.id);
+  if (!peek) return fail(gone, 404);
+  const e = catalogEntry(peek.kind);
+  if (!e) return fail("That proposal is from an older version of the connector. Propose it again.", 409);
+  target = `${e.id} ${e.target ? s((peek.payload.changes as Obj | undefined)?.[e.target]) : ""}`.trim();
+  // Switched off since the proposal: refused, and the confirmation is not used up.
+  const off = switchRefusal(await deps.store.switches(), e);
+  if (off) return fail(off, 403);
+  // An early, friendly answer; the claim below is the guard.
+  const limit = dailyLimitRefusal(e.tier, await usedToday(deps.store, deps.me.email, now));
+  if (limit) return fail(limit, 429);
+
+  // The daily cap is counted and the proposal claimed in ONE statement, so
+  // parallel confirms cannot pass the limit together.
+  const act = await deps.store.consume(cid, deps.tokenId, deps.me.id, e.tier === "excluded" ? undefined : { tier: e.tier, limit: DAILY_LIMITS[e.tier] });
+  if (act === "limit") return fail(dailyLimitRefusal(e.tier, DAILY_LIMITS)!, 429);
+  if (!act) return fail(gone, 404);
+  const done = async (text: string, status: number, ok = false, structured?: Obj): Promise<Outcome> => {
+    await deps.store.finish(cid, status, text);
+    return { ok, text, status, target, ...(structured ? { structured } : {}) };
+  };
+  // The write fence again, on what was stored.
+  const v = validateChanges(e, act.payload.changes);
+  if (!v.ok) return done("Not done — the request was blocked by the AI connector's write fence.", 400);
+  const changes = v.changes;
+  const fp = (act.payload.beforeFp as string | null) ?? null;
+
+  if (needsInAppApproval(e.id, changes) || e.tier === "high") {
+    // Nothing runs from the chat. Access and the record are checked now, so a
+    // draft is never stored for something already refused or changed.
+    const noModule = moduleRefusal(deps.modules, e);
+    if (noModule) return done(`Not done — ${noModule}`, 403);
+    const b = await readBefore(deps, e, changes);
+    if (!b.ok) return done(`Not done — ${b.error}`, b.status);
+    const readRefusal = await readDeleteRefusal(deps, e, changes, b.view);
+    if (readRefusal) return done(readRefusal, 403);
+    if (customerReply(e, changes) && b.view && b.view.status === "CLOSED") {
+      return done("Not done — that conversation is CLOSED now. Reopen it first (propose_reopen_conversation), then propose the reply again.", 409);
+    }
+    if (fp !== null && (!b.view || fingerprint(b.view) !== fp)) {
+      return done("Not done — the record changed since the proposal (someone else updated it). Read it again and propose again.", 409, false, { before: act.payload.before ?? null, now: b.view });
+    }
+    if (needsInAppApproval(e.id, changes)) {
+      // Owner rule: a message to a customer is approved by a person INSIDE
+      // Houzs Connect before it is sent.
+      const dr = deps.draft ? await deps.draft(e, changes, cid) : { error: "AI drafts are not available here, so nothing was sent." };
+      if ("error" in dr) return done(`Not done — ${dr.error}`, 409);
+      const msg = `Drafted. It will be sent only after ${dr.approver} approves it in Houzs Connect.`;
+      await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: { draftId: dr.id, status: "PENDING_APPROVAL" }, changes: dr.changes ?? changes, status: 202, outcome: msg });
+      return done(msg, 202, true, { done: false, drafted: true, pendingApproval: true, draftId: dr.id, approver: dr.approver, action_id: e.id });
+    }
+    // Security review round 2 A: a high-risk action is never completed from the
+    // chat. It waits for the proposer's own click in the app; no code or phrase
+    // is handed to the AI.
+    // Re-review of #266, S1: a template send is queued with the approved body
+    // Meta holds (not the AI's text), and the card shows it in full.
+    const rt = await withRealTemplates(e.id, changes);
+    if ("error" in rt) return done(`Not done — ${rt.error}`, 409);
+    const card = rt.shown ? `${peek.summary}\n\nThe message as WhatsApp will send it (approved template, not the AI's text):\n${rt.shown}` : peek.summary;
+    if (rt.shown && unshowable({ message: rt.shown })) return done("Not done — the message is too large to show in full on the approval screen.", 413);
+    const q = deps.queue ? await deps.queue(e, rt.changes, cid, card, b.view, fp) : { error: "In-app approval is not available here, so nothing was done." };
+    if ("error" in q) return done(`Not done — ${q.error}`, 409);
+    const msg = `Not done yet: high-risk actions are approved only inside Houzs Connect. Open Houzs Connect > AI actions (${APPROVALS_PAGE}) and click Approve. It waits there for 24 hours; nothing has been changed.`;
+    await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: { approvalId: q.id, status: "PENDING_APPROVAL" }, changes: rt.changes, status: 202, outcome: msg });
+    return done(msg, 202, true, { done: false, pendingApproval: true, approvalId: q.id, approveAt: APPROVALS_PAGE, action_id: e.id });
+  }
+
+  const r = await runApproved(deps, e, changes, cid, fp, act.payload.before ?? null);
+  return done(r.text, r.status, r.ok, r.structured);
+}
+
+/**
+ * The in-app Approve of a high-risk action (/ai-actions): the stored changes go
+ * through the write fence again, a template send is re-read from Meta (and
+ * refused if its approved text changed since the card was shown; re-review of
+ * #266, S1), then ONE run as the person. decideAction has already checked the
+ * proposer, the switches, their access, the expiry and the single-use claim.
+ */
+export async function runQueued(
+  deps: Parameters<typeof runApproved>[0],
+  d: { id: string; actionId: string; changes: Changes; preview: string; beforeFp: string | null; before: unknown }
+): Promise<{ ok: boolean; text: string; status: number; structured?: Obj }> {
+  const e = catalogEntry(d.actionId);
+  if (!e) return { ok: false, status: 409, text: "That action is from an older version of the connector. Propose it again." };
+  const v = validateChanges(e, d.changes);
+  if (!v.ok) return { ok: false, status: 400, text: "Blocked by the AI connector's write fence." };
+  const rt = await withRealTemplates(e.id, v.changes);
+  if ("error" in rt) return { ok: false, status: 409, text: rt.error };
+  if (!sameTemplate(v.changes, rt.changes)) {
+    return { ok: false, status: 409, text: "The approved template changed at WhatsApp since this was proposed, so nothing was run. Reject it and propose it again." };
+  }
+  return runApproved(deps, e, rt.changes, d.id, d.beforeFp, d.before);
+}
+
+/**
+ * ONE run of a confirmed (normal tier) or approved (in the app) action as the
+ * person: module gate → re-read BEFORE and refuse if it changed → the app's own
+ * action → AFTER → audit. Used by confirm_action and by the in-app Approve.
+ */
+export async function runApproved(
+  deps: Pick<CatalogDeps, "modules" | "read" | "run" | "clock" | "writesSince" | "audit" | "me">,
+  e: WriteEntry,
+  changes: Changes,
+  cid: string,
+  fp: string | null,
+  proposedBefore: unknown
+): Promise<{ ok: boolean; text: string; status: number; structured?: Obj }> {
+  // Owner rule, the last gate before the app's own action: never a delete.
+  const neverDelete = entryDeleteRefusal(e, changes);
+  if (neverDelete) return { ok: false, status: 403, text: neverDelete };
+  // Access may have changed since the proposal: the module gate again (the
+  // role rules are the action's own, and it checks them itself below).
+  const noModule = moduleRefusal(deps.modules, e);
+  if (noModule) return { ok: false, status: 403, text: `Not done — ${noModule}` };
+  // The record again, as the person: refused when it changed since the proposal.
+  const b = await readBefore(deps, e, changes);
+  if (!b.ok) return { ok: false, status: b.status, text: `Not done — ${b.error}` };
+  const readRefusal = await readDeleteRefusal(deps, e, changes, b.view);
+  if (readRefusal) return { ok: false, status: 403, text: readRefusal };
+  if (fp !== null && (!b.view || fingerprint(b.view) !== fp)) {
+    return { ok: false, status: 409, text: "Not done — the record changed since the proposal (someone else updated it). Read it again and propose again.", structured: { before: proposedBefore, now: b.view } };
+  }
+
+  const since = await deps.clock();
+  const outcome = await deps.run(e, changes, cid);
+  // The record after, as the person (a delete: gone when the read now refuses it).
+  const a = b.path ? await readBefore(deps, e, changes) : null;
+  const afterView = a && a.ok ? a.view : null;
+  const vanished = !!a && !a.ok;
+  // A server action that returns nothing says nothing either way. Evidence that it
+  // wrote: rows the audit trail recorded for this person via the connector since the
+  // call, or the record read differently afterwards (a sent message is not an audited
+  // row, but the conversation's newest reply from us moves).
+  let wrote: number | null = null;
+  if (outcome.kind === "returned" && (outcome.value === undefined || outcome.value === null)) {
+    wrote = await deps.writesSince(since);
+    const changedView = b.view !== null && (e.effect === "delete" ? vanished : !!afterView && fingerprint(afterView) !== fingerprint(b.view));
+    if (changedView) wrote = Math.max(wrote ?? 0, 1);
+    else if (wrote === 0 && b.view === null && !e.read) wrote = null; // no read to check against: not provable either way
+  }
+  const r = interpretOutcome(e, outcome, wrote);
+  const after: unknown = !r.ok ? null : e.effect === "delete" ? { deleted: true } : (afterView ?? changes);
+  await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: r.ok ? after : null, changes, status: r.status, outcome: r.text });
+  const value = r.value === undefined ? undefined : redactSecrets(r.value).value;
+  return { ok: r.ok, status: r.status, text: r.ok ? `${r.text} (${e.id}, as ${deps.me.name})` : r.text, structured: { done: r.ok, action_id: e.id, before: b.view, after, ...(value !== undefined ? { result: value } : {}) } };
+}

@@ -7,6 +7,8 @@ import { MarkRead } from "@/components/inbox/MarkRead";
 import { EscToClose } from "@/components/inbox/EscToClose";
 import { Thread, type ThreadItem } from "@/components/inbox/Thread";
 import { Composer } from "@/components/inbox/Composer";
+import { AiDrafts, type AiDraftView } from "@/components/inbox/AiDrafts";
+import { editable as draftEditable, listDrafts, mayApprove } from "@/lib/ai-drafts";
 import { ContactPanel, type FirstReply } from "@/components/inbox/ContactPanel";
 import { ConversationMenu } from "@/components/inbox/ConversationMenu";
 import { AssignButton, ResolveButton } from "@/components/inbox/HeaderActions";
@@ -111,6 +113,26 @@ export default async function ConversationPage({
       orderBy: asc(dripCampaign.name),
     })
     .catch(() => [] as { id: string; name: string }[]);
+
+  // Replies the AI connector drafted for this chat: shown until a person decides
+  // (owner rule: an AI reply is sent only after approval here). A failure to read
+  // them must not take the thread down; with none listed nothing can be sent anyway.
+  const [drafts, canDecideDrafts] = await Promise.all([
+    listDrafts(db, convo.id).catch(() => []),
+    mayApprove(db, me, convo.id).catch(() => false),
+  ]);
+  const draftViews: AiDraftView[] = drafts.map((d) => ({
+    id: d.id,
+    status: d.status,
+    text: d.sentText ?? d.preview,
+    draftedBy: d.draftedByName,
+    viaApp: d.viaApp,
+    createdAt: d.createdAt.toISOString(),
+    expiresAt: d.expiresAt.toISOString(),
+    editable: draftEditable(d.actionId),
+    decidedBy: d.decidedByName,
+    note: d.note,
+  }));
 
   // Newest-first off the index, oldest-first on screen.
   const messages = convo.messages.slice().reverse();
@@ -227,6 +249,18 @@ export default async function ConversationPage({
     photoSrcs(chatMembers.slice(0, 3).map((m) => m.id)),
   ]);
 
+  // A tap whose bubble already carries its date (engine.ts stampTapDate) needs
+  // no separate line; taps from before bubbles were stamped keep theirs.
+  const stampedTaps = messages.flatMap((m) => {
+    const p = m.direction === "IN" ? (m.interactivePayload as { proposedDate?: unknown; stale?: unknown } | null) : null;
+    return p && (typeof p.proposedDate === "string" || p.stale === true)
+      ? [{ at: m.createdAt.getTime(), stale: p.stale === true }]
+      : [];
+  });
+  const onBubble = (e: (typeof automationEvents)[number]) =>
+    (e.kind === "date_tap" || e.kind === "stale_tap") &&
+    stampedTaps.some((t) => t.stale === (e.kind === "stale_tap") && Math.abs(e.at.getTime() - t.at) < 120_000);
+
   const items: ThreadItem[] = [
     ...messages.map((m) => ({
       ...m,
@@ -244,11 +278,13 @@ export default async function ConversationPage({
       author: memberNames.get(n.memberId) ?? null,
       createdAt: n.createdAt,
     })),
-    ...automationEvents.map((e) => ({
+    ...automationEvents.filter((e) => !onBubble(e)).map((e) => ({
       kind: "event" as const,
       id: e.id,
       event: e.kind,
       name: e.name,
+      button: e.button,
+      date: e.date,
       createdAt: e.at,
     })),
   ].sort((x, y) => new Date(x.createdAt).getTime() - new Date(y.createdAt).getTime());
@@ -414,6 +450,7 @@ export default async function ConversationPage({
             <DemoReplyBar conversationId={convo.id} />
           </div>
         )}
+        <AiDrafts drafts={draftViews} canDecide={canDecideDrafts} />
         <Composer
           conversationId={convo.id}
           // The expiry, not a boolean: comparing it to the clock is the client's

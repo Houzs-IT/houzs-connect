@@ -13,7 +13,7 @@
 //
 // Docs: https://developers.facebook.com/docs/whatsapp/business-management-api/message-templates
 
-import { graph } from "./graph";
+import { graph, type GraphResult } from "./graph";
 import { metaToken } from "./token";
 
 const GRAPH = "https://graph.facebook.com/v21.0";
@@ -245,14 +245,35 @@ function flatten(t: RawTemplate): RemoteTemplate {
   };
 }
 
-/** Every template on the WABA, newest first. Seampify's "Synchronize". */
+type TemplatePage = { data?: RawTemplate[]; paging?: { next?: string } };
+
+/** Pages listTemplates follows (200 each): past this the list is reported incomplete, never guessed. */
+export const MAX_TEMPLATE_PAGES = 25;
+
+/**
+ * Every template on the WABA, newest first. Seampify's "Synchronize".
+ *
+ * Meta pages the list (200 a page); every page is read, following
+ * paging.next on Meta's own host only (re-review of #277: ownership checks
+ * read the whole list, or a template on page 2 looked like a free name).
+ * `complete` is false when a next page could not be followed — callers that
+ * decide ownership refuse then.
+ */
 export async function listTemplates(
   cfg: TemplateApiConfig
-): Promise<{ ok: true; templates: RemoteTemplate[] } | { ok: false; error: string }> {
-  const url = `${GRAPH}/${cfg.wabaId}/message_templates?limit=200&fields=id,name,language,category,status,components,rejected_reason`;
-  const res = await graph<{ data?: RawTemplate[] }>(url, cfg.token);
-  if (!res.ok) return res;
-  return { ok: true, templates: (res.data.data ?? []).map(flatten) };
+): Promise<{ ok: true; templates: RemoteTemplate[]; complete: boolean } | { ok: false; error: string }> {
+  let url: string | null = `${GRAPH}/${cfg.wabaId}/message_templates?limit=200&fields=id,name,language,category,status,components,rejected_reason`;
+  const raw: RawTemplate[] = [];
+  for (let page = 0; url; page++) {
+    if (page >= MAX_TEMPLATE_PAGES || !url.startsWith("https://graph.facebook.com/")) {
+      return { ok: true, templates: raw.map(flatten), complete: false };
+    }
+    const res: GraphResult<TemplatePage> = await graph<TemplatePage>(url, cfg.token);
+    if (!res.ok) return res;
+    raw.push(...(res.data.data ?? []));
+    url = res.data.paging?.next || null;
+  }
+  return { ok: true, templates: raw.map(flatten), complete: true };
 }
 
 // Approved bodies by name|language, for showing in the thread what a flow's
@@ -266,20 +287,30 @@ let approvedBodies: { at: number; byKey: Map<string, string> } | null = null;
 /** The approved body of one template, or null when it cannot be read (not
  *  connected, Meta refused the list, template not approved). Never throws. */
 export async function approvedTemplateBody(name: string, language: string): Promise<string | null> {
+  return (await approvedBodyMap())?.get(`${name}|${language}`) ?? null;
+}
+
+/** The languages Meta has an APPROVED body for under this template name. */
+export async function approvedTemplateLanguages(name: string): Promise<string[]> {
+  const m = await approvedBodyMap();
+  return m ? [...m.keys()].filter((k) => k.startsWith(`${name}|`)).map((k) => k.slice(name.length + 1)) : [];
+}
+
+async function approvedBodyMap(): Promise<Map<string, string> | null> {
   if (!approvedBodies || Date.now() - approvedBodies.at > BODY_TTL_MS) {
     const cfg = templateConfig();
     if (!cfg) return null;
     const res = await listTemplates(cfg);
+    // A failed list is not cached (it would read as "no approved template" for
+    // five minutes), nor is an old one used past its time: unknown now, and the
+    // next caller asks Meta again.
+    if (!res.ok) return null;
     approvedBodies = {
       at: Date.now(),
-      byKey: new Map(
-        res.ok
-          ? res.templates.filter((t) => t.status === "APPROVED" && t.body).map((t) => [`${t.name}|${t.language}`, t.body])
-          : []
-      ),
+      byKey: new Map(res.templates.filter((t) => t.status === "APPROVED" && t.body).map((t) => [`${t.name}|${t.language}`, t.body])),
     };
   }
-  return approvedBodies.byKey.get(`${name}|${language}`) ?? null;
+  return approvedBodies.byKey;
 }
 
 /**
