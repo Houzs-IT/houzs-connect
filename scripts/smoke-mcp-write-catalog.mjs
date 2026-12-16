@@ -244,6 +244,7 @@ const NOT_AUDIENCE = {
   api_key: "the REST API's own keys (checked, not chosen by the AI)",
   audit_mask: "the audit trail's masking",
   audit_trail: "the audit trail",
+  chat_reminder: "a staff member's own \"Remind me\" on a chat (staff notices, never a customer)",
   conversation: "the chat a send goes into (status, assignment, unread); no sender filters on it",
   conversation_member: "staff following a chat",
   driver_event: "the driver app's inbound log",
