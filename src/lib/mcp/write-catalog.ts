@@ -115,6 +115,7 @@ const CONVO_READ = { target: "conversationId", read: "/conversations/:conversati
 
 // File paths, relative to src/app (as the ratchet reads them).
 const ROOT = "actions.ts";
+const VIEWAS = "view-as-actions.ts";
 const AUTO = "(app)/automations/actions.ts";
 const CAMP = "(app)/campaigns/actions.ts";
 const CONT = "(app)/contacts/actions.ts";
@@ -371,6 +372,8 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(COMPANY, "createCompany", "create_company", "system", "Create a company and switch into it.", `${SESSION} Creating a company also signs the person into it.`),
   no(LOGIN, "login", "login", "system", "Sign in.", "Sign-in endpoint."),
   no(LOGIN, "logout", "logout", "system", "Sign out.", "Sign-out endpoint."),
+  no(VIEWAS, "viewAs", "view_as", "system", "Staging only: view the app as another member of the company.", `${SESSION} Staging-only endpoint.`),
+  no(VIEWAS, "stopViewAs", "stop_view_as", "system", "Staging only: stop viewing as another member.", `${SESSION} Staging-only endpoint.`),
   no(LOGINREQ, "submitAccessRequest", "submit_access_request", "system", "Ask for an account (before sign-in).", "Public sign-up request, made before sign-in."),
 
   // ── Route handlers (src/app/api) ──
