@@ -528,7 +528,7 @@ export async function testRunAutomation(automationId: string) {
         automation: callbackId,
         attributes: { ...TEST_CONTACT_ATTRS, status: callbackId },
       });
-      fired = res.ok ? (res.runs?.length ?? 0) : 0;
+      fired = "runs" in res ? (res.runs?.length ?? 0) : 0;
       break;
     }
     case "WEBHOOK": {
@@ -539,7 +539,7 @@ export async function testRunAutomation(automationId: string) {
         automation: auto.name,
         attributes: { ...TEST_CONTACT_ATTRS },
       });
-      fired = res.ok ? (res.runs?.length ?? 0) : 0;
+      fired = "runs" in res ? (res.runs?.length ?? 0) : 0;
       break;
     }
     case "DRIVER_EVENT": {
