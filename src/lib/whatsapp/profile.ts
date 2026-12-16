@@ -11,7 +11,7 @@
 //   display name  https://developers.facebook.com/documentation/business-messaging/whatsapp/display-names
 //   photo upload  https://developers.facebook.com/docs/graph-api/guides/upload (Resumable Upload API)
 
-import { graph, type GraphResult } from "./graph";
+import { badPhoneId, graph, isPhoneNumberId, type GraphResult } from "./graph";
 import type { WabaConfig } from "./numbers";
 import type { BusinessProfile, ProfileInput } from "./profile-limits";
 
@@ -40,6 +40,7 @@ export async function getBusinessProfile(
   cfg: WabaConfig,
   phoneId: string
 ): Promise<GraphResult<BusinessProfile>> {
+  if (!isPhoneNumberId(phoneId)) return badPhoneId();
   const res = await graph<{ data?: RawProfile[] }>(
     `${GRAPH}/${phoneId}/whatsapp_business_profile?fields=about,address,description,email,profile_picture_url,websites,vertical`,
     cfg.token
@@ -66,6 +67,7 @@ export async function updateBusinessProfile(
   phoneId: string,
   p: Partial<ProfileInput> & { profilePictureHandle?: string }
 ): Promise<GraphResult<{ success?: boolean }>> {
+  if (!isPhoneNumberId(phoneId)) return badPhoneId();
   const body: Record<string, unknown> = { messaging_product: "whatsapp" };
   if (p.about !== undefined) body.about = p.about;
   if (p.address !== undefined) body.address = p.address;
@@ -159,6 +161,7 @@ export async function requestDisplayName(
   phoneId: string,
   name: string
 ): Promise<GraphResult<{ success?: boolean }>> {
+  if (!isPhoneNumberId(phoneId)) return badPhoneId();
   return graph(`${GRAPH}/${phoneId}`, cfg.token, {
     method: "POST",
     body: JSON.stringify({ new_display_name: name }),

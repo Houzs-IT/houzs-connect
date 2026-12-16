@@ -16,6 +16,16 @@
 // Not an approval queue: the people allowed are the ones who would approve.
 
 export const CONTACT_NOT_VISIBLE = "Contact not found, or not one you can see.";
+export const VIEWER_READ_ONLY_CONTACTS = "Viewers can look at contacts but not change them. Ask an admin if you need more.";
+
+/**
+ * A VIEWER is the read-only role, and the fallback for an ERP role Connect does
+ * not know (security audit 2026-12-15, CN-10): no contact write, unless their
+ * company ticked "Manage settings" for viewers on the Roles page.
+ */
+export function readOnlyRefusal(role: string | null | undefined, manageSettings: boolean): string | null {
+  return role === "VIEWER" && !manageSettings ? VIEWER_READ_ONLY_CONTACTS : null;
+}
 export const NO_PHONE_CHANGE =
   'Only someone with "Manage settings" (Settings → Roles & permissions) can change a customer\'s phone number, because every later message goes to it. Ask an admin.';
 

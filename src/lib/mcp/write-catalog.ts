@@ -185,7 +185,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(INBOX, "removeChatMember", "remove_chat_member", "inbox", "Remove a colleague from a conversation's members (they may lose sight of it).", NEVER_DELETE),
   act(INBOX, "unassignConversation", "unassign_conversation", "inbox", "normal", "update", "Unassign a conversation (no person, no department).", "Signed in; conversation visible to the person; \"Assign chats\".", CONVO, CONVO_READ),
   act(INBOX, "setAutomationRunPaused", "set_automation_run_paused", "inbox", "high", "update", "Pause or resume an automation running on a conversation.", "Signed in; conversation visible to the person; the run on that conversation.", { ...CONVO, runId: "id!", pause: "bool!" }, CONVO_READ),
-  act(START, "startConversation", "start_conversation", "inbox", "high", "send", "Start a conversation with a contact by sending an approved template (one message to one customer).", "\"Reply to customers\"; the contact in the person's company and not blocked.", { contactId: "id!", templateName: "str!", language: "str", preview: "text", params: "text" }, { target: "contactId", read: "/contacts/:contactId", modules: ["inbox"], caps: ["reply"], openWorld: true }),
+  act(START, "startConversation", "start_conversation", "inbox", "high", "send", "Start a conversation with a contact by sending an approved template (one message to one customer).", "\"Reply to customers\"; the contact in the person's company and not blocked; an open chat with them must be visible to the person in the inbox rail, and taking an unassigned one needs \"Assign chats\".", { contactId: "id!", templateName: "str!", language: "str", preview: "text", params: "text" }, { target: "contactId", read: "/contacts/:contactId", modules: ["inbox"], caps: ["reply"], openWorld: true }),
   no(MEDIA, "sendAttachment", "send_attachment", "inbox", "Send a file to the customer.", UPLOAD),
   no(MEDIA, "sendVoiceNote", "send_voice_note", "inbox", "Send a voice note to the customer.", UPLOAD),
   no(MEDIA, "listInboxContacts", "list_inbox_contacts", "inbox", "Contacts for the contact-card picker.", READ_ONLY),
@@ -244,10 +244,10 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(DRIP, "deleteDrip", "delete_drip", "drip", "Delete a drip campaign.", NEVER_DELETE),
 
   // ── WhatsApp forms (Settings → Forms) ──
-  act(FORMS, "createForm", "create_form", "settings", "normal", "create", "Create a WhatsApp form (draft).", "Signed in; the form goes into the person's company.", { name: "str!", fields: "text" }, { successRedirect: "^/settings/forms\\?f=[A-Za-z0-9_-]+$" }),
-  act(FORMS, "updateForm", "update_form", "settings", "high", "update", "Change a form's name and fields.", "Signed in; form in the person's company.", { formId: "id!", name: "str!", fields: "arr!" }, { target: "formId" }),
-  act(FORMS, "setFormStatus", "set_form_status", "settings", "high", "update", "Publish a form to WhatsApp (Meta: publishing cannot be undone) or set it back to draft.", "Signed in; form in the person's company.", { formId: "id!", published: "bool!" }, { target: "formId", openWorld: true }),
-  act(FORMS, "duplicateForm", "duplicate_form", "settings", "normal", "create", "Copy a form as a new draft.", "Signed in; form in the person's company.", { formId: "id!" }, { target: "formId" }),
+  act(FORMS, "createForm", "create_form", "settings", "normal", "create", "Create a WhatsApp form (draft).", "The Settings module and \"Manage settings\"; the form goes into the person's company.", { name: "str!", fields: "text" }, { successRedirect: "^/settings/forms\\?f=[A-Za-z0-9_-]+$", modules: ["settings"], caps: ["settings"] }),
+  act(FORMS, "updateForm", "update_form", "settings", "high", "update", "Change a form's name and fields.", "The Settings module and \"Manage settings\"; form in the person's company.", { formId: "id!", name: "str!", fields: "arr!" }, { target: "formId", modules: ["settings"], caps: ["settings"] }),
+  act(FORMS, "setFormStatus", "set_form_status", "settings", "high", "update", "Publish a form to WhatsApp (Meta: publishing cannot be undone) or set it back to draft.", "The Settings module and \"Manage settings\"; form in the person's company.", { formId: "id!", published: "bool!" }, { target: "formId", openWorld: true, modules: ["settings"], caps: ["settings"] }),
+  act(FORMS, "duplicateForm", "duplicate_form", "settings", "normal", "create", "Copy a form as a new draft.", "The Settings module and \"Manage settings\"; form in the person's company.", { formId: "id!" }, { target: "formId", modules: ["settings"], caps: ["settings"] }),
   no(FORMS, "deleteForm", "delete_form", "settings", "Delete a form.", NEVER_DELETE),
 
   // ── Internal chat (staff only, never leaves the company) ──
@@ -271,7 +271,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(INTERNAL, "markChannelRead", "mark_channel_read", "internal", "normal", "update", "Mark a channel read for the person.", "Signed in (the person's own read marker).", { channelId: "id!" }, { target: "channelId" }),
 
   // ── System Logs ──
-  act(LOGS, "resendMessage", "resend_message", "logs", "normal", "send", "Send a failed outgoing WhatsApp message again (text or template), to the same customer.", "Signed in; message in the person's company; only a FAILED outgoing message.", { messageId: "id!" }, { target: "messageId", openWorld: true }),
+  act(LOGS, "resendMessage", "resend_message", "logs", "normal", "send", "Send a failed outgoing WhatsApp message again (text or template), to the same customer.", "Signed in; only a FAILED outgoing message; its conversation visible to the person in the inbox rail and \"Reply to customers\" (lib/inbox-writes.ts authorizeInboxWrite); a campaign message never to a customer who opted out.", { messageId: "id!" }, { target: "messageId", openWorld: true }),
 
   // ── Payments (money: all high) ──
   act(PAY, "updatePaymentFields", "update_payment_fields", "payments", "high", "update", "Correct a payment slip's amount, reference, method or order number (only while it is To check).", "\"Confirm payments\"; payment in the person's company; not ERP-locked.", { paymentId: "id!", amount: "str!", referenceNo: "str!", method: "str!", orderRef: "str!" }, { target: "paymentId", read: "/payments/:paymentId", caps: ["payments"] }),
@@ -371,6 +371,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(COMPANY, "createCompany", "create_company", "system", "Create a company and switch into it.", `${SESSION} Creating a company also signs the person into it.`),
   no(LOGIN, "login", "login", "system", "Sign in.", "Sign-in endpoint."),
   no(LOGIN, "logout", "logout", "system", "Sign out.", "Sign-out endpoint."),
+  no(LOGIN, "logoutEverywhere", "logout_everywhere", "system", "Sign out on every device.", "Sign-out endpoint."),
   no(LOGINREQ, "submitAccessRequest", "submit_access_request", "system", "Ask for an account (before sign-in).", "Public sign-up request, made before sign-in."),
 
   // ── Route handlers (src/app/api) ──

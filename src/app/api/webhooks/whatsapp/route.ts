@@ -1,4 +1,5 @@
 import { intakeReceipt } from "@/lib/receipt-intake";
+import { sameSecret } from "@/lib/webhook-auth";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextRequest, NextResponse } from "next/server";
 import { eq, sql } from "drizzle-orm";
@@ -15,14 +16,14 @@ import { handleInboundMessage } from "@/lib/automation/dispatch";
 import { loadRoutingTable, pickInboundChannel } from "@/lib/whatsapp/channels";
 import { maybeAutoReply } from "@/lib/auto-reply/run";
 import { autoAssignConversation } from "@/lib/assignment/auto-assign";
-import { mustRefuse, signatureState, type SignatureState } from "@/lib/whatsapp/signature";
+import { mustRefuse, signatureEnforced, signatureState, type SignatureState } from "@/lib/whatsapp/signature";
 import { MEDIA_TYPE, describeNonText } from "@/lib/whatsapp/inbound-text";
 import { storeInboundMedia } from "@/lib/whatsapp/store-inbound-media";
 
 /**
- * Whether signature enforcement has armed (see mustRefuse): some delivery in the
- * last 30 days verified against the configured secret. Remembered per isolate
- * once true — it never un-arms on its own.
+ * Only with WHATSAPP_SIGNATURE_ARMING=1: whether enforcement has armed (see
+ * mustRefuse), i.e. some delivery in the last 30 days verified against the
+ * configured secret. Remembered per isolate once true.
  */
 let armed = false;
 async function signatureArmed(db: ReturnType<typeof getDb>): Promise<boolean> {
@@ -49,10 +50,8 @@ async function signatureArmed(db: ReturnType<typeof getDb>): Promise<boolean> {
  */
 export async function GET(req: NextRequest) {
   const p = req.nextUrl.searchParams;
-  if (
-    p.get("hub.mode") === "subscribe" &&
-    p.get("hub.verify_token") === process.env.WHATSAPP_VERIFY_TOKEN
-  ) {
+  const expected = process.env.WHATSAPP_VERIFY_TOKEN;
+  if (p.get("hub.mode") === "subscribe" && expected && (await sameSecret(p.get("hub.verify_token") ?? "", expected))) {
     return new NextResponse(p.get("hub.challenge") ?? "", { status: 200 });
   }
   return new NextResponse("forbidden", { status: 403 });
@@ -130,7 +129,10 @@ export async function POST(req: NextRequest) {
     process.env.WHATSAPP_MODE
   );
   if (sig === "valid") armed = true;
-  if (mustRefuse(sig, await signatureArmed(db))) {
+  // Always enforced once the secret is set (security audit 2026-12-15, CN-21);
+  // self-arming only while WHATSAPP_SIGNATURE_ARMING=1 (setting up a new secret).
+  const arming = getCloudflareContext().env.WHATSAPP_SIGNATURE_ARMING === "1";
+  if (mustRefuse(sig, signatureEnforced(arming, arming ? await signatureArmed(db) : true))) {
     // The forged body is not kept: it is not a customer's, and storing it
     // would hand the sender a way to write into System Logs.
     await db

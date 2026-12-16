@@ -26,7 +26,7 @@ import { getCurrentMember } from "@/lib/current-member";
 import { roleFromErp } from "@/lib/erp-auth";
 import { photoSrcs } from "@/lib/member-photo";
 import { isAdminRole } from "@/lib/permissions";
-import { removeAccessRefusal, restoreAccessRefusal } from "@/lib/team-scope";
+import { removeAccessRefusal, restoreAccessRefusal, teamRowsInView } from "@/lib/team-scope";
 import { companyErp, type LoginSystem } from "@/lib/login-erp";
 import { memberLogins, setLoginSystem } from "@/lib/member-login";
 
@@ -100,7 +100,7 @@ export async function fetchTeam(): Promise<TeamView> {
   const db = getDb();
   await ensureAccessTables(db);
 
-  const [companies, members, departments, overrides, removedRows, divisions] = await Promise.all([
+  const [allCompanies, allMembers, departments, overrides, allRemovedRows, divisions] = await Promise.all([
     db.query.company.findMany({
       columns: { id: true, name: true, code: true },
       // Fresh (db/fresh.ts): a grant made a moment ago must show at once — without
@@ -141,6 +141,11 @@ export async function fetchTeam(): Promise<TeamView> {
       { id: string; division: string }[]
     >,
   ]);
+  // An owner / admin sees their own company's people only; a Super Admin everyone (CN-12).
+  const companies = teamRowsInView(me, allCompanies.map((c) => ({ ...c, companyId: c.id })));
+  const members = teamRowsInView(me, allMembers);
+  const inView = new Set(members.map((m) => m.email.toLowerCase()));
+  const removedRows = me.role === "SUPER_ADMIN" ? allRemovedRows : allRemovedRows.filter((r) => inView.has(r.email.toLowerCase()));
   const divisionOf = new Map(divisions.map((d) => [d.id, d.division]));
   const marks = await memberLogins(db, members.filter((m) => m.active).map((m) => m.id));
   const setHere = new Set(overrides.map((o) => o.email));
@@ -221,7 +226,7 @@ export async function fetchTeam(): Promise<TeamView> {
     name: r.name || r.email,
     removedBy: r.removed_by,
     removedAt: new Date(r.removed_at).toISOString(),
-    canRestore: !restoreAccessRefusal(me, members.filter((m) => m.email.toLowerCase() === r.email), r.removed_by_role ?? null),
+    canRestore: !restoreAccessRefusal(me, allMembers.filter((m) => m.email.toLowerCase() === r.email), r.removed_by_role ?? null),
   }));
   return {
     permitted: true,
@@ -294,8 +299,11 @@ export async function setRoleForm(formData: FormData): Promise<void> {
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const raw = String(formData.get("role") ?? "AGENT");
   if (!email) return;
-  // Roles are a Super Admin's call. Naming the very first one is checked below.
-  if (me.role !== "SUPER_ADMIN" && raw !== "SUPER_ADMIN") return;
+  // Roles are a Super Admin's call. There is no self-bootstrap any more
+  // (security audit 2026-12-15, CN-25): with no Super Admin left, the first
+  // owner or admin to click could make anyone one, themselves included, across
+  // every company. The first Super Admin is seeded by IT in the database.
+  if (me.role !== "SUPER_ADMIN") return;
   const db = getDb();
   // SUPER_ADMIN is added to the Role enum by migration 0013 (or here, at runtime);
   // role_override by 0021.
@@ -321,11 +329,7 @@ export async function setRoleForm(formData: FormData): Promise<void> {
   const superEmails = new Set(supers.map((x) => x.email.toLowerCase()));
 
   if (raw === "SUPER_ADMIN" || wasSuper) {
-    // Granting or removing SUPER_ADMIN is a Super Admin's call. The one
-    // exception is the very first: with none in the system, an owner or admin
-    // may name one, or nobody ever could.
-    const allowed = me.role === "SUPER_ADMIN" || (raw === "SUPER_ADMIN" && superEmails.size === 0);
-    if (!allowed) return;
+    // Granting or removing SUPER_ADMIN is a Super Admin's call (checked above).
     // Never leave the system without one.
     if (wasSuper && raw !== "SUPER_ADMIN" && superEmails.size <= 1) return;
     // SUPER_ADMIN is held on every one of the person's rows, ERP-synced ones

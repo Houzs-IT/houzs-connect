@@ -50,6 +50,30 @@ const nextConfig: NextConfig = {
   outputFileTracingExcludes: {
     "*": ["**/node_modules/sharp/**", "**/node_modules/@img/**"],
   },
+  // Security headers on every response (security audit 2026-12-15, CN-20).
+  // Deliberately no script-src: Next's inline bootstrap scripts and the
+  // Turnstile widget would need nonces first. What is here cannot break a page:
+  //   - frame-ancestors 'self' / X-Frame-Options: no other site frames Connect
+  //     (clickjacking); the in-app file preview frames our own origin;
+  //   - base-uri / object-src: no <base> hijack, no plugins;
+  //   - nosniff: a file is only ever what its content type says (CN-14);
+  //   - HSTS: https only, from the second visit on.
+  // A route that sets its own (the AI Connector's consent page, the customer
+  // media routes, lib/media-serve.ts) adds to these; browsers enforce both.
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "Content-Security-Policy", value: "frame-ancestors 'self'; base-uri 'self'; object-src 'none'" },
+          { key: "X-Frame-Options", value: "SAMEORIGIN" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        ],
+      },
+    ];
+  },
   // Templates & Forms moved under Settings; keep old links and bookmarks working.
   async redirects() {
     return [

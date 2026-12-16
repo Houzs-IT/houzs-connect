@@ -20,7 +20,7 @@
 //
 // Docs: https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers
 
-import { graph, type GraphResult } from "./graph";
+import { badPhoneId, graph, isPhoneNumberId, type GraphResult } from "./graph";
 import { metaToken } from "./token";
 
 // v23.0 to match cloud-api.ts. Mixing versions across modules is how you get a
@@ -140,6 +140,7 @@ export async function getNumber(
   cfg: WabaConfig,
   phoneId: string
 ): Promise<GraphResult<WabaNumber>> {
+  if (!isPhoneNumberId(phoneId)) return badPhoneId();
   const res = await graph<RawNumber>(`${GRAPH}/${phoneId}?fields=${FIELDS}`, cfg.token);
   if (!res.ok) return res;
   return { ok: true, data: toWabaNumber(res.data, activePhoneNumberId()) };
@@ -186,6 +187,7 @@ export async function requestCode(
   method: CodeMethod,
   language = "en"
 ): Promise<GraphResult<{ success?: boolean }>> {
+  if (!isPhoneNumberId(phoneId)) return badPhoneId();
   return graph(`${GRAPH}/${phoneId}/request_code`, cfg.token, {
     method: "POST",
     body: JSON.stringify({ code_method: method, language }),
@@ -198,6 +200,7 @@ export async function verifyCode(
   phoneId: string,
   code: string
 ): Promise<GraphResult<{ success?: boolean }>> {
+  if (!isPhoneNumberId(phoneId)) return badPhoneId();
   return graph(`${GRAPH}/${phoneId}/verify_code`, cfg.token, {
     method: "POST",
     body: JSON.stringify({ code }),
@@ -219,6 +222,7 @@ export async function registerNumber(
   phoneId: string,
   pin: string
 ): Promise<GraphResult<{ success?: boolean }>> {
+  if (!isPhoneNumberId(phoneId)) return badPhoneId();
   return graph(`${GRAPH}/${phoneId}/register`, cfg.token, {
     method: "POST",
     body: JSON.stringify({ messaging_product: "whatsapp", pin }),
@@ -237,6 +241,7 @@ export async function deregisterNumber(
   cfg: WabaConfig,
   phoneId: string
 ): Promise<GraphResult<{ success?: boolean }>> {
+  if (!isPhoneNumberId(phoneId)) return badPhoneId();
   return graph(`${GRAPH}/${phoneId}/deregister`, cfg.token, { method: "POST" });
 }
 

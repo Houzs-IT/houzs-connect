@@ -19,7 +19,7 @@ import {
 } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { contactEditFacts, mayDeleteContacts } from "@/lib/contact-access";
-import { CONTACT_NOT_VISIBLE, contactEditRefusal, mergeRefusal } from "@/lib/contact-edit-guard";
+import { CONTACT_NOT_VISIBLE, contactEditRefusal, mergeRefusal, readOnlyRefusal } from "@/lib/contact-edit-guard";
 import { can } from "@/lib/permissions";
 import { recordAuditEvent } from "@/lib/audit-trail";
 import { myModules } from "@/lib/full-access";
@@ -51,7 +51,13 @@ async function ctx() {
  */
 async function editRefusal(c: NonNullable<Awaited<ReturnType<typeof ctx>>>, contactId: string, phoneChange: boolean): Promise<string | null> {
   const facts = await contactEditFacts(c.db, c.me, contactId);
-  return facts ? contactEditRefusal(facts, phoneChange) : CONTACT_NOT_VISIBLE;
+  if (!facts) return CONTACT_NOT_VISIBLE;
+  return readOnlyRefusal(c.me.role, facts.manageSettings) ?? contactEditRefusal(facts, phoneChange);
+}
+
+/** A viewer changes no contact (lib/contact-edit-guard.ts readOnlyRefusal, CN-10). Returns the refusal, or null. */
+async function viewerRefusal(c: NonNullable<Awaited<ReturnType<typeof ctx>>>): Promise<string | null> {
+  return c.me.role === "VIEWER" ? readOnlyRefusal(c.me.role, await can(c.me, "settings")) : null;
 }
 
 /** For the Contacts page's own actions: also the Contacts module, the page's gate
@@ -118,6 +124,8 @@ export async function addContact(
 ): Promise<AddContactState> {
   const c = await pageCtx();
   if (!c) return { error: "Your session has expired. Sign in again." };
+  const ro = await viewerRefusal(c);
+  if (ro) return { error: ro };
   const rawPhone = String(formData.get("phone") ?? "").trim();
   const name = String(formData.get("name") ?? "").trim();
   const email = String(formData.get("email") ?? "").trim();
@@ -149,7 +157,7 @@ export async function addContact(
 /** Block / unblock — Seampify's "Mark as Block". */
 export async function setContactBlocked(formData: FormData): Promise<void> {
   const c = await pageCtx();
-  if (!c) return;
+  if (!c || (await viewerRefusal(c))) return;
   const id = String(formData.get("contactId") ?? "");
   const blocked = String(formData.get("blocked") ?? "") === "1";
   if (!id) return;
@@ -277,6 +285,8 @@ export async function setContactRemarks(formData: FormData) {
 export async function mergeContacts(formData: FormData) {
   const c = await pageCtx();
   if (!c) return { ok: false, error: "Not signed in." };
+  const ro = await viewerRefusal(c);
+  if (ro) return { ok: false, error: ro };
   const keepId = String(formData.get("keepId") ?? "");
   const mergeId = String(formData.get("mergeId") ?? "");
   if (!keepId || !mergeId) return { ok: false, error: "Pick two contacts." };
@@ -571,6 +581,8 @@ export async function importContactsChunk(
   if (!c) {
     return { ok: false, error: "Your session has expired. Sign in again, then re-run the import." };
   }
+  const ro = await viewerRefusal(c);
+  if (ro) return { ok: false, error: ro };
 
   const rows = Array.isArray(input?.rows) ? input.rows.slice(0, CHUNK_ROWS) : [];
   if (rows.length === 0) return { ok: true, outcomes: [] };
@@ -712,6 +724,7 @@ export async function importContactsChunk(
 export async function bulkTagContacts(ids: string[], tagId: string): Promise<{ ok: boolean }> {
   const c = await pageCtx();
   if (!c || !tagId || !Array.isArray(ids) || ids.length === 0 || ids.length > 500) return { ok: false };
+  if (await viewerRefusal(c)) return { ok: false };
   const t = await c.db.query.tag.findFirst({ where: and(eq(tag.id, tagId), eq(tag.companyId, c.companyId)) });
   if (!t) return { ok: false };
   const mine = await c.db
@@ -732,6 +745,7 @@ export async function bulkTagContacts(ids: string[], tagId: string): Promise<{ o
 export async function bulkBlockContacts(ids: string[], blocked: boolean): Promise<{ ok: boolean }> {
   const c = await pageCtx();
   if (!c || !Array.isArray(ids) || ids.length === 0 || ids.length > 500) return { ok: false };
+  if (await viewerRefusal(c)) return { ok: false };
   await ensureContactColumns();
   await c.db
     .update(contact)

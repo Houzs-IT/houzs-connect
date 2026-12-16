@@ -1,6 +1,6 @@
 import { PageChrome } from "@/components/PageChrome";
 import { getDict } from "@/lib/i18n/server";
-import { logout } from "@/app/login/actions";
+import { logout, logoutEverywhere } from "@/app/login/actions";
 import { SetCard, SettingsHead } from "../ui";
 
 /** Sign-in is the Houzs ERP account; nothing here stores a password. */
@@ -23,6 +23,19 @@ export default async function SecurityPage() {
             <form action={logout}>
               <button className="h-[34px] rounded-[8px] bg-[var(--color-danger-soft)] px-3.5 text-[13px] font-semibold text-[var(--color-danger)]">
                 {L.signOut}
+              </button>
+            </form>
+          }
+        />
+        <SetCard
+          icon="◎"
+          tone="pink"
+          title={L.everywhereTitle}
+          sub={L.everywhereBody}
+          right={
+            <form action={logoutEverywhere}>
+              <button className="h-[34px] rounded-[8px] bg-[var(--color-danger-soft)] px-3.5 text-[13px] font-semibold text-[var(--color-danger)]">
+                {L.signOutEverywhere}
               </button>
             </form>
           }

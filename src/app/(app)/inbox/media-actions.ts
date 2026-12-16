@@ -15,6 +15,7 @@ import { revalidatePath } from "next/cache";
 import { and, asc, eq, ilike, or } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
+import { myModules } from "@/lib/full-access";
 import { getDb } from "@/db/client";
 import { contact, conversation, message } from "@/db/schema";
 import { isLive } from "@/lib/whatsapp/cloud-api";
@@ -242,6 +243,9 @@ export async function listInboxContacts(
 ): Promise<{ id: string; name: string | null; phone: string; email: string | null }[]> {
   const me = await getCurrentMember();
   if (!me) return [];
+  // The company's address book is the Contacts module's (security audit
+  // 2026-12-15, CN-11), not everyone who can open a chat.
+  if (!(await myModules()).includes("contacts")) return [];
   const db = getDb();
 
   // Strip the LIKE wildcards so a typed "%" searches for a literal %, not
@@ -290,6 +294,10 @@ export async function sendContactCard(
     where: eq(contact.id, contactId),
   });
   if (!row || row.companyId !== auth.me.companyId) {
+    return { ok: false, error: "That contact is not in your company." };
+  }
+  // Another customer's details are the Contacts module's to hand out (CN-11).
+  if (row.id !== auth.convo.contactId && !(await myModules()).includes("contacts")) {
     return { ok: false, error: "That contact is not in your company." };
   }
 

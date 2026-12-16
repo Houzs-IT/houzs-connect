@@ -6,8 +6,23 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { form as formTable, formResponse as formResponseTable } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
+import { myModules } from "@/lib/full-access";
+import { can } from "@/lib/permissions";
 import { normaliseFields, parseFieldLines, type FormField } from "./fields";
 import { isFlowsConfigured, publishFlow } from "@/lib/whatsapp/flows";
+
+/**
+ * Forms live under Settings and a published one is a real Meta Flow customers
+ * fill in, so changing them needs the Settings module and the Roles page's
+ * "Manage settings" (security audit 2026-12-15, CN-23), not just a sign-in.
+ */
+async function formEditor() {
+  const me = await getCurrentMember();
+  if (!me) return null;
+  if (!(await myModules()).includes("settings")) return null;
+  if (!(await can(me, "settings"))) return null;
+  return me;
+}
 
 /**
  * A signed-in member, and the form must belong to their company.
@@ -19,7 +34,7 @@ import { isFlowsConfigured, publishFlow } from "@/lib/whatsapp/flows";
  */
 async function authorizeForm(formId: string) {
   if (!formId) return null;
-  const me = await getCurrentMember();
+  const me = await formEditor();
   if (!me) return null;
   const db = getDb();
   const row = await db.query.form.findFirst({
@@ -38,7 +53,7 @@ export async function createForm(formData: FormData) {
   const name = String(formData.get("name") ?? "").trim();
   const fieldsText = String(formData.get("fields") ?? "");
   if (!name) return;
-  const me = await getCurrentMember();
+  const me = await formEditor();
   if (!me) return;
 
   const fields = parseFieldLines(fieldsText);

@@ -18,6 +18,13 @@ interface CloudflareEnv {
   // secret in prod; the login action skips the check when it's unset. The public
   // site key is a build-time NEXT_PUBLIC_TURNSTILE_SITE_KEY env, not a binding.
   TURNSTILE_SECRET_KEY?: string;
+  // "1": the bot check is mandatory; a missing TURNSTILE_SECRET_KEY refuses
+  // sign-in instead of skipping the check (security audit 2026-12-15, CN-15).
+  TURNSTILE_REQUIRED?: string;
+  // "1" only while setting up a new WhatsApp app secret: unverified webhook
+  // deliveries are let through until one verifies (lib/whatsapp/signature.ts,
+  // CN-21). Unset, every delivery must verify once WHATSAPP_APP_SECRET is set.
+  WHATSAPP_SIGNATURE_ARMING?: string;
 
   // The Houzs ERP's TOTP_ENCRYPTION_KEY (same value, `wrangler secret put`), so
   // a Houzs account's two-step code can be checked at sign-in when the ERP has

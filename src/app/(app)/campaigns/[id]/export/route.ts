@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { campaign } from "@/db/schema";
-import { exportGate } from "@/lib/export-gate";
+import { exportGate, recordExport } from "@/lib/export-gate";
 import { campaignMessages } from "@/lib/campaign-messages";
 
 /**
@@ -29,6 +29,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     line("Customer", "Phone", "Status", "Replied", "Sent at (UTC)", "Message"),
     ...msgs.map((m) => line(m.contactName, m.phone, m.status, m.replied ? "yes" : "no", m.createdAt.toISOString(), m.body)),
   ];
+  await recordExport(me, "campaign", msgs.length, { campaignId: row.id, campaign: row.name });
   const safe = row.name.replace(/[^\w.-]+/g, "_").slice(0, 60) || "campaign";
   return new Response("﻿" + lines.join("\r\n"), {
     headers: {

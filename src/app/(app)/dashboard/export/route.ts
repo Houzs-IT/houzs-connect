@@ -1,4 +1,4 @@
-import { exportGate } from "@/lib/export-gate";
+import { exportGate, recordExport } from "@/lib/export-gate";
 import { agentsReport, conversationStatus, messageVolume, replyStats, resolutionStats, supportStats } from "../queries";
 import { parsePeriod, periodWindow } from "../util";
 
@@ -54,6 +54,7 @@ export async function GET(req: Request) {
     ...agents.list.map((a) => row(a.name, a.dept, a.assigned, a.open, a.closed, a.replied, secs(a.first), secs(a.avg))),
   ];
 
+  await recordExport(me, "dashboard", agents.list.length, { days: w.days });
   const day = w.buckets[w.buckets.length - 1]?.key ?? "export";
   return new Response("﻿" + lines.join("\r\n"), {
     headers: {

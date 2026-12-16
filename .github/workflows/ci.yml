@@ -139,6 +139,20 @@ jobs:
       - name: Houzs sign-in two-step + lockout smoke test (real Postgres)
         run: node scripts/smoke-houzs-login.mjs
 
+      # Security audit 2026-12-15, medium / low findings in the database: a
+      # drip of another company (CN-08), a signed-out session and a reused
+      # handoff pass (CN-13), failed sign-ins per address (CN-15), the receipt
+      # reading cap under a parallel burst (CN-16).
+      - name: Security medium / low smoke test (real Postgres)
+        run: node scripts/smoke-security-medlow-db.mjs
+
+      # Security audit 2026-12-15, medium / low findings: visibility of media,
+      # chats and contacts, read-only viewers, Team scope, safe file serving,
+      # sign-in throttles, previews on staging, headers, webhook signature,
+      # constant-time compares, forms / tag / phone id / export audit.
+      - name: Security medium / low smoke test (pure, no DB)
+        run: node scripts/smoke-security-medlow.mjs
+
       # Security audit 2026-12-15 CN-03: removing / restoring someone's sign-in
       # is global, so an owner / admin only for their own company's people,
       # never a Super Admin, never undoing a Super Admin's removal.

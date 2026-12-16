@@ -16,14 +16,32 @@ import { memberLogins } from "@/lib/member-login";
 import { MCP_RETURN_COOKIE } from "@/lib/mcp/core";
 import { actAs, recordAuditEvent } from "@/lib/audit-trail";
 import { getCurrentMember } from "@/lib/current-member";
-import { houzsCodeStep, houzsPasswordStep, isLockedOut, recentFailedSignIns, TOO_MANY_ATTEMPTS, WRONG_CODE_REASON, type HouzsStep } from "@/lib/houzs-login";
+import {
+  challengeTag,
+  CODE_MAX_PER_CHALLENGE,
+  houzsCodeStep,
+  houzsPasswordStep,
+  isIpLockedOut,
+  isLockedOut,
+  recentFailedFromIp,
+  recentFailedSignIns,
+  reserveAttempt,
+  TOO_MANY_ATTEMPTS,
+  TOO_MANY_CODES,
+  WRONG_CODE_REASON,
+  type HouzsStep,
+} from "@/lib/houzs-login";
+import { turnstileRefusal } from "@/lib/turnstile";
 import {
   roleFromErp,
+  sessionIssuedAt,
   signHandoff,
   signSession,
   SESSION_COOKIE,
   SESSION_COOKIE_OPTIONS,
+  SESSION_TTL_MS,
 } from "@/lib/erp-auth";
+import { endAllSessionsOf, revokeToken } from "@/lib/session-revoke";
 
 /** Audit trail: a refused sign-in, by the email typed (never the password or code). */
 async function signInRefused(db: ReturnType<typeof getDb>, email: string, reason: string, system?: string, extra?: Record<string, string>): Promise<void> {
@@ -117,19 +135,35 @@ export async function login(
     if (system === "houzs" || !(system in OTHER_ERPS)) return { error: "Enter your email and password again." };
     const code = String(formData.get("code") ?? "").trim();
     if (!code) return { error: "Enter the code from your authenticator app.", twoStep: prev.twoStep };
+    // Connect's own cap on this step (security audit 2026-12-15, CN-15): each
+    // challenge gets CODE_MAX_PER_CHALLENGE codes passed on to the ERP, and an
+    // address that keeps failing is stopped, as on the password step.
+    const tag = await challengeTag(challenge);
+    if (isIpLockedOut(await recentFailedFromIp(db, ip))) {
+      await signInBlocked(db, "");
+      return { error: TOO_MANY_ATTEMPTS };
+    }
+    if (!(await reserveAttempt(db, `x:${system}:${tag}`, CODE_MAX_PER_CHALLENGE))) {
+      await signInRefused(db, "", "too many wrong two-step codes", system, { challenge: tag });
+      return { error: TOO_MANY_CODES };
+    }
     const a = await askErp(env, system, { challenge, code });
     if (a.kind === "ok") {
       who = { email: a.email, name: a.name, houzs: null };
       verifiedBy = system;
     } else if (a.kind === "wrong") {
-      await signInRefused(db, "", "wrong two-step code", system);
+      await signInRefused(db, "", WRONG_CODE_REASON, system, { challenge: tag });
       return { error: a.message || "That code is not right.", twoStep: prev.twoStep };
     }
     else if (a.kind === "stopped") return { error: a.message };
     else return { error: `Cannot reach ${OTHER_ERPS[system].name} right now. Try again in a moment.`, twoStep: prev.twoStep };
   } else {
-    // Bot check (Cloudflare Turnstile) on the email/password step. Enforced only
-    // when the secret is set on the Worker; the code step above carries no token.
+    // Bot check (Cloudflare Turnstile) on the email/password step. Enforced
+    // when the secret is set on the Worker; with TURNSTILE_REQUIRED=1 a missing
+    // secret refuses every sign-in instead of quietly skipping the check
+    // (security audit 2026-12-15, CN-15). The code step above carries no token.
+    const notConfigured = turnstileRefusal(env.TURNSTILE_SECRET_KEY, env.TURNSTILE_REQUIRED);
+    if (notConfigured) return { error: notConfigured };
     if (env.TURNSTILE_SECRET_KEY) {
       const ok = await verifyTurnstile(
         env.TURNSTILE_SECRET_KEY,
@@ -141,6 +175,12 @@ export async function login(
     const email = String(formData.get("email") ?? "").trim().toLowerCase();
     const password = String(formData.get("password") ?? "");
     if (!email || !password) return { error: "Enter your email and password." };
+
+    // One address failing across many accounts (a password spray) is stopped too (CN-15).
+    if (isIpLockedOut(await recentFailedFromIp(db, ip))) {
+      await signInBlocked(db, email);
+      return { error: TOO_MANY_ATTEMPTS };
+    }
 
     // Too many failed tries stop every account's sign-in before any ERP is asked.
     if (isLockedOut(await recentFailedSignIns(db, email, ip))) {
@@ -264,6 +304,36 @@ export async function logout() {
   const me = await getCurrentMember();
   if (me) await recordAuditEvent(getDb(), { table: "auth", recordId: me.id, action: "sign_out" });
   const jar = await cookies();
+  await spendSessionCookie(jar.get(SESSION_COOKIE)?.value);
+  jar.delete(SESSION_COOKIE);
+  redirect("/login");
+}
+
+/** The signed-out token stops working everywhere a copy of it is (security audit 2026-12-15, CN-13). */
+async function spendSessionCookie(token: string | undefined): Promise<void> {
+  if (!token) return;
+  const issued = sessionIssuedAt(token);
+  if (issued == null) return;
+  try {
+    await revokeToken(getDb(), token, issued + SESSION_TTL_MS);
+  } catch (e) {
+    console.error("[logout] the session could not be ended on the server; the cookie is still deleted", e);
+  }
+}
+
+/**
+ * Sign out on every device: every session of this person, on every company
+ * row, signed until now stops working (CN-13). Their AI Connector stays connected.
+ */
+export async function logoutEverywhere() {
+  const me = await getCurrentMember();
+  const jar = await cookies();
+  if (me) {
+    const db = getDb();
+    await endAllSessionsOf(db, me.email);
+    await recordAuditEvent(db, { table: "auth", recordId: me.id, action: "sign_out", detail: { everywhere: true } });
+  }
+  await spendSessionCookie(jar.get(SESSION_COOKIE)?.value);
   jar.delete(SESSION_COOKIE);
   redirect("/login");
 }

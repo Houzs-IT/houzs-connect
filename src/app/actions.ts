@@ -206,6 +206,10 @@ export async function toggleConversationTag(formData: FormData) {
   const auth = await authorizeConversation(conversationId);
   if (!auth) return;
   const { db, convo } = auth;
+  // The tag must be this company's (security audit 2026-12-15, CN-24): another
+  // company's tag would fire its TAG_ADDED automations under its name.
+  const own = await db.query.tag.findFirst({ where: and(eq(tag.id, tagId), eq(tag.companyId, convo.contact.companyId)), columns: { id: true } });
+  if (!own) return;
 
   if (remove) {
     await db
