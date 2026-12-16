@@ -15,6 +15,10 @@ on:
         description: "Name to greet in the message"
         required: false
         default: "Test"
+      date:
+        description: "Delivery date shown in the message (send twice with different dates to test a re-arranged delivery)"
+        required: false
+        default: "2026/10/15"
 
 concurrency:
   group: send-test
@@ -29,8 +33,9 @@ jobs:
           CONNECT_WEBHOOK_KEY: ${{ secrets.CONNECT_WEBHOOK_KEY }}
           PHONE: ${{ inputs.phone }}
           NAME: ${{ inputs.name }}
+          DATE: ${{ inputs.date }}
         run: |
-          payload=$(printf '{"phone":"%s","name":"%s","automation":"New Delivery Follow-up","attributes":{"ref_1":"HC-SO-TEST01","delivery_date_1":"2026/10/15","brand_1":"SlumberLand","order_total":"1"}}' "$PHONE" "$NAME")
+          payload=$(printf '{"phone":"%s","name":"%s","automation":"New Delivery Follow-up","attributes":{"ref_1":"HC-SO-TEST01","delivery_date_1":"%s","brand_1":"SlumberLand","order_total":"1"}}' "$PHONE" "$NAME" "$DATE")
           echo "POST https://chat.houzscentury.com/api/webhooks/erp  (phone=$PHONE)"
           code=$(curl -sS -o /tmp/resp.json -w '%{http_code}' -X POST "https://chat.houzscentury.com/api/webhooks/erp" \
             -H "content-type: application/json" \

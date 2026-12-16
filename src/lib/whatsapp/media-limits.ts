@@ -160,3 +160,43 @@ export function safeFileName(raw: string): string {
 
 /** Meta caps media captions at 1024 characters. */
 export const MAX_CAPTION_CHARS = 1024;
+
+/** Mime → extension for chat media saved without one. The reverse of EXTENSION_MIME, plus the
+ *  video and audio types WhatsApp sends. */
+const MIME_EXTENSION: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "video/mp4": "mp4",
+  "video/3gpp": "3gp",
+  "video/quicktime": "mov",
+  "audio/ogg": "ogg",
+  "audio/mpeg": "mp3",
+  "audio/mp4": "m4a",
+  "audio/aac": "aac",
+  "audio/amr": "amr",
+  "application/pdf": "pdf",
+};
+
+/**
+ * The name a chat file is saved under. WhatsApp only names documents, so a
+ * video arrives nameless; without an extension Windows saves it as a plain
+ * "File" that no player opens (HC-0283). Adds the type's extension unless the
+ * name already ends in it.
+ */
+export function mediaFileName(fileName: string | null | undefined, fallback: string, mimeType: string): string {
+  const name = (fileName || fallback).replace(/\.+$/, "");
+  const mime = mimeType.split(";")[0].trim().toLowerCase();
+  const ext = MIME_EXTENSION[mime];
+  if (!ext) return name;
+  const own = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
+  return own === ext || EXTENSION_MIME[own] === mime ? name : `${name}.${ext}`;
+}
+
+/** Content-Disposition for a file name in any language: an ASCII fallback, plus the
+ *  RFC 5987 UTF-8 name. A raw non-ASCII name makes the Response constructor throw. */
+export function contentDisposition(type: "inline" | "attachment", name: string): string {
+  const ascii = name.replace(/[^\x20-\x7E]/g, "_").replace(/["\\]/g, "_");
+  return `${type}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+}

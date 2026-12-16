@@ -6,7 +6,7 @@
 // "customer message": it lands in an inbox, and with auto replies on, the system
 // answers it. WebCrypto, because this runs in a Cloudflare Worker.
 
-export type SignatureState = "valid" | "invalid" | "absent" | "off";
+export type SignatureState = "valid" | "invalid" | "absent" | "off" | "unconfigured";
 
 function hex(buf: ArrayBuffer): string {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -23,9 +23,11 @@ function sameText(a: string, b: string): boolean {
 export async function signatureState(
   rawBody: string,
   header: string | null,
-  appSecret: string | undefined
+  appSecret: string | undefined,
+  whatsappMode: string | undefined
 ): Promise<SignatureState> {
-  if (!appSecret) return "off";
+  // Fail closed: with no secret only DEMO (local dev, previews) skips the check.
+  if (!appSecret) return whatsappMode === "DEMO" ? "off" : "unconfigured";
   if (!header || !header.startsWith("sha256=")) return "absent";
   const key = await crypto.subtle.importKey(
     "raw",
@@ -45,8 +47,8 @@ export async function signatureState(
  * failing signature is let through and flagged: a secret pasted wrong would
  * otherwise reject every real customer message, silently, from the moment it
  * was set. Once one real delivery has proven the secret right, anything that
- * does not verify is refused.
+ * does not verify is refused. A LIVE Worker with no secret refuses everything.
  */
 export function mustRefuse(state: SignatureState, armed: boolean): boolean {
-  return armed && (state === "invalid" || state === "absent");
+  return state === "unconfigured" || (armed && (state === "invalid" || state === "absent"));
 }

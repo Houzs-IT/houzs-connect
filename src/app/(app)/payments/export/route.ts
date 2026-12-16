@@ -1,12 +1,14 @@
 import { desc, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { contact, payment } from "@/db/schema";
-import { getCurrentMember } from "@/lib/current-member";
+import { exportGate } from "@/lib/export-gate";
 
 /** Payments → Export: every receipt of the member's company as CSV. */
 export async function GET() {
-  const me = await getCurrentMember();
-  if (!me) return new Response("Unauthorized", { status: 401 });
+  // The Payments module and "payments" (lib/export-rule.ts, CN-07).
+  const gate = await exportGate("payments");
+  if ("res" in gate) return gate.res;
+  const { me } = gate;
   const rows = await getDb()
     .select({
       createdAt: payment.createdAt,

@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
+import { actAs } from "@/lib/audit-trail";
 import {
   automation as automationTable,
   automationRun as automationRunTable,
@@ -8,17 +9,20 @@ import {
   conversation as conversationTable,
   driverEvent as driverEventTable,
   member as memberTable,
+  message as messageTable,
   payment as paymentTable,
   webhookEvent,
 } from "@/db/schema";
 import { attrs } from "@/lib/format";
 import { ensureAutomationRunColumns } from "@/db/ensure-automation-run";
 import { removeRepliedEnrollments } from "@/lib/drip";
-import { startRun, resumeRun, supersedeRuns } from "./engine";
+import { startRun, resumeRun, supersedeRuns, answerStaleTap } from "./engine";
+import { PROPOSED_DATE_KEY, pinOrderAttrs } from "./order-pin";
 import {
   DELIVERY_DATE_HISTORY_KEY,
   applyErpDateEffects,
   parseDeliveryDateHistory,
+  proposedDateText,
 } from "./delivery-history";
 import { getOrCreateConversation } from "@/lib/whatsapp/transport";
 import { runOcr } from "@/lib/ocr";
@@ -93,6 +97,9 @@ export async function handleErpWebhook(payload: ErpWebhookPayload) {
   const db = getDb();
   const company = await resolveErpCompany(payload);
   if (!company) return { ok: false, error: "no company" as const };
+  // Audit trail: the ERP's one shared secret, and the staff who pressed Send there (sent_by_email).
+  const sentByEmail = payload.attributes?.sent_by_email?.trim().toLowerCase() || null;
+  await actAs(db, { kind: "erp", name: "ERP", via: "erp_webhook", companyId: company.id, onBehalfOf: sentByEmail ? { email: sentByEmail } : null });
 
   const phone = payload.phone.replace(/[^\d]/g, "");
 
@@ -204,18 +211,34 @@ export async function handleErpWebhook(payload: ErpWebhookPayload) {
       })
     : undefined;
   const sentByMemberId = sender?.id ?? null;
+  if (sentByMemberId) {
+    await actAs(db, { kind: "erp", name: "ERP", via: "erp_webhook", companyId: company.id, onBehalfOf: { memberId: sentByMemberId, email: senderEmail } });
+  }
+
+  // The order THIS send is about, pinned on each run it starts: the contact's
+  // ref_1 / refs_all / amount are overwritten by the next ERP webhook for this
+  // phone (another order's send, the half-hourly contact sync), and the run must
+  // keep answering for the order its opener named (order-pin.ts).
+  const pinned = pinOrderAttrs(payload.attributes);
+  // Plus the date(s) this send asks the customer to confirm, when the automation
+  // it starts is a confirm/amend opener: the run's thank-you and the thread's
+  // line for the tap name THAT date, not whatever the contact holds by then.
+  const pinnedFor = (automationName: string) => {
+    const proposed = proposedDateText(automationName, payload.attributes);
+    return proposed ? { ...pinned, [PROPOSED_DATE_KEY]: proposed } : pinned;
+  };
 
   const runs: string[] = [];
   for (const a of webhookAutomations) {
     await supersedeRuns(a.id, contact.id, "new ERP send");
-    const run = await startRun(a.id, contact.id, { sentByMemberId });
+    const run = await startRun(a.id, contact.id, { sentByMemberId, pinned: pinnedFor(a.name) });
     if (run) runs.push(run.id);
   }
   // ACTION_CALLBACK: pass the matched callback id so a multi-entry flow starts
   // from the trigger node configured for exactly this callback.
   for (const a of callbackAutomations) {
     await supersedeRuns(a.id, contact.id, "new ERP send");
-    const run = await startRun(a.id, contact.id, { callbackId: callbackKey ?? undefined, sentByMemberId });
+    const run = await startRun(a.id, contact.id, { callbackId: callbackKey ?? undefined, sentByMemberId, pinned: pinnedFor(a.name) });
     if (run) runs.push(run.id);
   }
 
@@ -392,7 +415,15 @@ export async function handleReceipt(
  */
 export async function handleCustomerReply(
   contactId: string,
-  input: { buttonId?: string; text?: string; flow?: { fields: Record<string, string> } }
+  input: {
+    buttonId?: string;
+    tappedWaId?: string;
+    /** The customer's own message row for this tap, so the date the tap was
+     *  about can be written onto its bubble (engine.ts stampTapDate). */
+    inboundMessageId?: string;
+    text?: string;
+    flow?: { fields: Record<string, string> };
+  }
 ) {
   const db = getDb();
   await ensureAutomationRunColumns(db);
@@ -421,12 +452,45 @@ export async function handleCustomerReply(
   // customer — a Delivery opener and a Postpone, say — both took it, and each
   // sent its next prompt (2026-10-07; the same-automation case is prevented
   // earlier, by supersedeRuns on the ERP send).
+  //
+  // A tap also names the message it was on (WhatsApp context.id). Once that
+  // message is a run's question, no OTHER run's question may take the tap: a
+  // customer with two orders who taps Confirm on the older order's message must
+  // not move the newer order's run. A run with no recorded question (waiting
+  // since before askedMessageId existed) stays eligible.
+  const tapped =
+    input.buttonId != null && input.tappedWaId
+      ? await db.query.message.findFirst({ where: eq(messageTable.waMessageId, input.tappedWaId), columns: { id: true } })
+      : undefined;
+  const askedOf = (c: unknown) => (c && typeof c === "object" && "askedMessageId" in c ? c.askedMessageId : null);
+  const eligible = tapped
+    ? waiting.filter((r) => askedOf(r.context) == null || askedOf(r.context) === tapped.id)
+    : waiting;
   let advanced = 0;
-  for (const run of waiting) {
+  for (const run of eligible) {
     if (await resumeRun(run.id, input)) {
       advanced++;
       break;
     }
+  }
+  // A tap nothing took, on a message whose run a NEWER send has since replaced
+  // (the customer scrolled up and tapped the old date's button). It is rightly
+  // not counted — the new date was never the one on that message — but in the
+  // thread it is a bare "Confirm Date" bubble under the newer opener and reads
+  // as a confirmation of the new date. Mark it on the replaced run so the thread
+  // says which message, and which date, it was (progress.ts "stale_tap"), and
+  // tell the customer the date has moved (engine.ts answerStaleTap). A tap
+  // answered that way counts as dealt with: no welcome / away message on top.
+  if (advanced === 0 && tapped && input.buttonId != null) {
+    const replaced = await db.query.automationRun.findFirst({
+      where: and(
+        eq(automationRunTable.contactId, contactId),
+        eq(automationRunTable.status, "superseded"),
+        sql`${automationRunTable.context} ->> 'askedMessageId' = ${tapped.id}`
+      ),
+      columns: { id: true },
+    });
+    if (replaced && (await answerStaleTap(replaced.id, input.buttonId, input.inboundMessageId))) advanced++;
   }
   return advanced;
 }
@@ -439,7 +503,15 @@ export async function handleCustomerReply(
  */
 export async function handleInboundMessage(
   contactId: string,
-  input: { buttonId?: string; text?: string; flow?: { fields: Record<string, string> } }
+  input: {
+    buttonId?: string;
+    tappedWaId?: string;
+    /** The customer's own message row for this tap, so the date the tap was
+     *  about can be written onto its bubble (engine.ts stampTapDate). */
+    inboundMessageId?: string;
+    text?: string;
+    flow?: { fields: Record<string, string> };
+  }
 ) {
   const db = getDb();
   await ensureAutomationRunColumns(db);

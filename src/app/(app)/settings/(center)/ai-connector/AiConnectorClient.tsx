@@ -11,7 +11,6 @@ import {
   leakCheck,
   removeMcpAccess,
   requestMcpAccess,
-  setMcpActionSwitch,
   turnOnMcp,
 } from "./actions";
 
@@ -116,56 +115,11 @@ export function AiConnectorClient({
       {o?.limits && (
         <p className="text-[12px] text-[var(--color-faint)]">
           Limits per person: {o.limits.perMinute} lookups a minute and {o.limits.perDay} a day (the leak check is not counted). Excel exports: up to{" "}
-          {o.limits.exportRows.toLocaleString("en")} rows, download link valid {o.limits.exportLinkMinutes} minutes.
+          {o.limits.exportRows.toLocaleString("en")} rows. Files come back in the reply itself (no links), in {o.limits.partMB} MB parts; over {o.limits.fileMaxMB} MB a file is not sent.
         </p>
       )}
 
-      {/* Admin: AI actions (round 4b) — everything OFF until turned on here */}
-      {o && (
-        <SetCard
-          icon="⚑"
-          tone="orange"
-          title="AI actions"
-          sub={`Off by default. When on, the AI can only PROPOSE; nothing happens until the person says yes to the exact summary. Each confirmation is single use and expires after ${o.actions.ttlMinutes} minutes; at most ${o.actions.perDay} confirmed actions per person a day. It always runs as the person, with their own access.`}
-        >
-          <div className={rowCls}>
-            <Person
-              name="Allow AI actions"
-              sub={`Main switch. Off = the connector is read-only for everyone, whatever is ticked below. Confirmed in the last 24 h: ${o.actions.confirmedToday}.`}
-            />
-            <button
-              type="button"
-              role="switch"
-              aria-checked={o.actions.switches.main}
-              disabled={pending}
-              onClick={() => run(() => setMcpActionSwitch("actions", !o.actions.switches.main))}
-              className={o.actions.switches.main ? danger : primary}
-            >
-              {o.actions.switches.main ? "Turn off" : "Turn on"}
-            </button>
-          </div>
-          {o.actions.kinds.map((k) => {
-            const on = o.actions.switches[k.kind];
-            return (
-              <div key={k.kind} className={rowCls}>
-                <Person name={`${on ? "On" : "Off"} · ${k.title}`} sub={o.actions.switches.main ? k.sub : `${k.sub} (needs the main switch on too)`} />
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={on}
-                  aria-label={k.title}
-                  disabled={pending}
-                  onClick={() => run(() => setMcpActionSwitch(k.kind, !on))}
-                  className={on ? danger : soft}
-                >
-                  {on ? "Turn off" : "Turn on"}
-                </button>
-              </div>
-            );
-          })}
-          <div className={empty}>Never possible through the AI: campaigns or broadcasts, deleting anything, importing contacts.</div>
-        </SetCard>
-      )}
+      {/* The AI action switches, approvals and change history are above this (AiActionSwitches, page.tsx). */}
 
       {/* My status */}
       {!mine.allowed && (
@@ -249,7 +203,7 @@ export function AiConnectorClient({
 
       {/* Admin: allowed list */}
       {o && (
-        <SetCard icon="✓" tone="green" title="Allowed list" sub="People who may connect. Super Admins and Owners always may. Remove also disconnects them.">
+        <SetCard icon="✓" tone="green" title="Allowed list" sub="People who may connect. Super Admins always may. Remove also disconnects them.">
           {o.allowed.length === 0 && <div className={empty}>Nobody yet.</div>}
           {o.allowed.map((a) => (
             <div key={a.email} className={rowCls}>

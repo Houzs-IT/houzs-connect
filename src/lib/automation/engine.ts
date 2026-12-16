@@ -1,10 +1,12 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
+import { recordAuditEvent } from "@/lib/audit-trail";
 import { ensureAutomationRunColumns } from "@/db/ensure-automation-run";
 import { setConversationClosedAt } from "@/db/ensure-conversation-closed-at";
 import {
   automation as automationTable,
   automationRun,
+  company,
   contact as contactTable,
   contactTag,
   conversation as conversationTable,
@@ -16,14 +18,21 @@ import {
 import { asGraph, type FlowGraph, type FlowNode } from "./types";
 import { CUSTOMER_DATE_KEYS, DELIVERY_DATE_HISTORY_KEY } from "./delivery-history";
 import { dueAt } from "./time";
-import { callRestApi, type RestBindings, type RestSecrets } from "./rest";
+import { callRestApi, restPolicy, secretsForCompany, type RestBindings, type RestSecrets } from "./rest";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { applyParams, cleanParam, interpolate } from "./vars";
+import { PROPOSED_DATE_KEY, readPinned, withPinned, type PinnedAttrs } from "./order-pin";
 import { attrs } from "@/lib/format";
 import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport";
 import { approvedTemplateBody } from "@/lib/whatsapp/templates";
 import { generateAgentReply } from "@/lib/ai";
 import { enrollContactInDrip, removeContactFromDrip } from "@/lib/drip";
+import {
+  STALE_TAP_CONFIRMED,
+  STALE_TAP_CONFIRMED_SERVICE,
+  STALE_TAP_PENDING,
+  STALE_TAP_PENDING_SERVICE,
+} from "./flows/shared";
 
 /**
  * Automation runtime. Interprets a FlowGraph node-by-node, performing side
@@ -46,6 +55,14 @@ function erpBindings(): RestBindings {
   }
   if (!erp) return {};
   return Object.fromEntries(ERP_HOSTS.map((h) => [h, erp]));
+}
+/** REST_API_ALLOWED_HOSTS: hosts a call_rest_api node may reach beyond the built-in list. */
+function extraRestHosts(): string | undefined {
+  try {
+    return getCloudflareContext().env.REST_API_ALLOWED_HOSTS ?? process.env.REST_API_ALLOWED_HOSTS;
+  } catch {
+    return process.env.REST_API_ALLOWED_HOSTS;
+  }
 }
 /** PR preview or staging. Read from the Worker env as well: `next dev` puts
  *  .dev.vars there but not on process.env. */
@@ -146,6 +163,9 @@ interface RunCtx {
   /** Staff member who started this run from the ERP ("Send Now"), so a failed
    *  bot send alerts them (HC-0232). Null for every other trigger. */
   sentByMemberId: string | null;
+  /** The order fields of the ERP send that started this run (order-pin.ts),
+   *  read in place of the contact's live ones. Empty for every other trigger. */
+  pinned: PinnedAttrs;
 }
 
 /** Append ONE entry to the run's log in Postgres — one statement, not a read
@@ -164,15 +184,18 @@ async function logStep(runId: string, entry: Record<string, unknown>) {
 async function execNode(
   node: FlowNode,
   ctx: RunCtx
-): Promise<{ next?: string } | { pause: "button" | "text" | "form" | "delay"; resumeAt?: Date; branch?: never }> {
+): Promise<{ next?: string } | { pause: "button" | "text" | "form" | "delay"; resumeAt?: Date; askedMessageId?: string; branch?: never }> {
   const db = getDb();
   const d = node.data ?? {};
   const varCtx = {
     full_name: ctx.contactName,
     phone: ctx.contactPhone,
-    attributes: (
-      await db.query.contact.findFirst({ where: eq(contactTable.id, ctx.contactId) })
-    )?.attributes,
+    // Live contact attributes, with the order this run was sent for laid over
+    // them: the contact's ref_1 / amount may by now describe another order.
+    attributes: withPinned(
+      (await db.query.contact.findFirst({ where: eq(contactTable.id, ctx.contactId) }))?.attributes,
+      ctx.pinned
+    ),
     run_id: ctx.runId,
   };
 
@@ -189,12 +212,12 @@ async function execNode(
     }
 
     case "ask_buttons": {
-      await sendOutbound(ctx.conversationId, interpolate(d.message ?? "", varCtx), {
+      const asked = await sendOutbound(ctx.conversationId, interpolate(d.message ?? "", varCtx), {
         isBot: true, sentByMemberId: ctx.sentByMemberId ?? undefined,
         buttons: d.buttons ?? [],
       });
       await logStep(ctx.runId, { node: node.id, type: node.type, awaiting: "button" });
-      return { pause: "button" };
+      return { pause: "button", askedMessageId: asked?.id };
     }
 
     case "collect_input": {
@@ -226,7 +249,7 @@ async function execNode(
       // for DEMO and for a template Meta's list cannot give us.
       const approved = d.templateName ? await approvedTemplateBody(d.templateName, d.templateLang ?? "en") : null;
       const shown = approved ? applyParams(approved, params) : interpolate(d.message ?? "", varCtx);
-      await sendOutbound(ctx.conversationId, shown, {
+      const asked = await sendOutbound(ctx.conversationId, shown, {
         isBot: true, sentByMemberId: ctx.sentByMemberId ?? undefined,
         ...(d.templateName
           ? { template: { name: d.templateName, lang: d.templateLang, params } }
@@ -239,7 +262,7 @@ async function execNode(
         template: d.templateName,
         ...(awaiting ? { awaiting: "button" } : {}),
       });
-      return awaiting ? { pause: "button" } : { next: nextNodeId(ctx.graph, node.id) };
+      return awaiting ? { pause: "button", askedMessageId: asked?.id } : { next: nextNodeId(ctx.graph, node.id) };
     }
 
     case "send_form": {
@@ -412,12 +435,17 @@ async function execNode(
       // customer conversation must survive a failed ERP/Sheet write.
       // Header-only secrets (`{secret:NAME}`), read here so rest.ts stays
       // pure. ERP_CALLBACK_KEY = the ERP's CHAT_CALLBACK_KEY, which
-      // /api/chat-callback checks as X-Chat-Key.
-      const secrets: RestSecrets = { ERP_CALLBACK_KEY: process.env.ERP_CALLBACK_KEY };
+      // /api/chat-callback checks as X-Chat-Key. rest.ts puts a secret only on
+      // a request to its own endpoint (SECRET_TARGETS), and the node reaches
+      // only the allowed hosts (REST_ALLOWED_HOSTS + REST_API_ALLOWED_HOSTS),
+      // never a private address (security audit 2026-12-15, CN-02).
+      // Only a Houzs ERP company's flow resolves ERP_CALLBACK_KEY (rest.ts SECRET_COMPANIES).
+      const flowCompany = await getDb().query.company.findFirst({ columns: { code: true }, where: eq(company.id, ctx.companyId) });
+      const secrets: RestSecrets = secretsForCompany(flowCompany?.code, { ERP_CALLBACK_KEY: process.env.ERP_CALLBACK_KEY });
       // The ERP over its Service Binding when the Worker has one (wrangler.toml
       // [[services]] ERP -> autocount-sync-api); absent in local dev / scripts,
       // where the call simply goes over the network.
-      const res = await callRestApi(d, varCtx, { secrets, bindings: erpBindings() });
+      const res = await callRestApi(d, varCtx, { secrets, bindings: erpBindings(), policy: restPolicy(extraRestHosts()) });
       await logStep(ctx.runId, {
         node: node.id,
         type: node.type,
@@ -428,11 +456,34 @@ async function execNode(
         response: res.snippet,
         ...(res.error ? { error: res.error } : {}),
         ...(res.missingSecrets ? { missingSecrets: res.missingSecrets } : {}),
+        ...(res.refusedSecrets ? { refusedSecrets: res.refusedSecrets } : {}),
         // Who answered a failed call (edge vs the ERP worker) and which path it
         // took — the two questions the 2026-10-05 callback hunt needed answered.
         ...(res.via ? { via: res.via } : {}),
         ...(res.responseHeaders ? { responseHeaders: res.responseHeaders } : {}),
       });
+      // Audit trail: a write to the ERP or a sheet (an order confirmed / amended by
+      // the customer's tap). Who: the staff who sent it from the ERP when known,
+      // otherwise the customer's reply that drove the flow.
+      if (res.method !== "GET") {
+        const order = (varCtx.attributes as Record<string, unknown> | null)?.ref_1;
+        await recordAuditEvent(db, {
+          table: "erp_order",
+          recordId: order ? String(order) : null,
+          action: "outbound_call",
+          companyId: ctx.companyId,
+          conversationId: ctx.conversationId,
+          contactId: ctx.contactId,
+          detail: {
+            method: res.method,
+            url: res.url,
+            ok: res.ok,
+            status: res.status,
+            automationRun: ctx.runId,
+            drivenBy: ctx.sentByMemberId ? `staff ${ctx.sentByMemberId} (ERP Send Now)` : `customer ${ctx.contactPhone}`,
+          },
+        });
+      }
       // Only a successful call may overwrite an attribute — persisting an error
       // page would poison later criteria_router branches on that key.
       if (res.ok && d.saveResponseTo) {
@@ -477,7 +528,8 @@ async function execNode(
       const canJump = target !== "" && target !== ctx.automationId && ctx.jumpDepth < MAX_JUMP_DEPTH;
       await logStep(ctx.runId, { node: node.id, type: node.type, target, jumped: canJump });
       if (canJump) {
-        await startRun(target, ctx.contactId, undefined, ctx.jumpDepth + 1);
+        // The target carries on the same send, so it answers for the same order.
+        await startRun(target, ctx.contactId, { pinned: ctx.pinned }, ctx.jumpDepth + 1);
         return { next: undefined };
       }
       return { next: nextNodeId(ctx.graph, node.id) };
@@ -535,6 +587,10 @@ async function advance(ctx: RunCtx, startNodeId: string | undefined) {
             waitingFor: res.pause,
             saveTo: node.data?.saveTo ?? null,
             sentByMemberId: ctx.sentByMemberId,
+            pinned: ctx.pinned,
+            // The question's own message row: a tap names the message it was on
+            // (WhatsApp context.id), which is how it finds THIS run (handleCustomerReply).
+            askedMessageId: res.askedMessageId ?? null,
           },
         })
         .where(eq(automationRun.id, ctx.runId));
@@ -574,6 +630,7 @@ async function buildCtx(runId: string, jumpDepth = 0): Promise<RunCtx | null> {
     contactPhone: contact.phone,
     jumpDepth,
     sentByMemberId: (run.context as { sentByMemberId?: string | null } | null)?.sentByMemberId ?? null,
+    pinned: readPinned(run.context),
   };
 }
 
@@ -639,11 +696,108 @@ export async function supersedeRuns(
   return live.map((r) => r.id);
 }
 
+/**
+ * Write the date a button tap was about onto the customer's own message row, so
+ * the "Confirm Date" bubble itself says which date (`proposedDate`) — and, for a
+ * tap on a message a newer send replaced, that it was the older one (`stale`).
+ * Merged into the row's interactivePayload ({ tapped }) in one statement. A tap
+ * with no message row (the simulator, a manual resume) has no bubble to mark.
+ */
+async function stampTapDate(messageId: string | undefined, mark: { proposedDate?: string; stale?: boolean }) {
+  if (!messageId) return;
+  const patch = JSON.stringify(mark);
+  await getDb()
+    .update(message)
+    .set({ interactivePayload: sql`coalesce(${message.interactivePayload}, '{}'::jsonb) || ${patch}::jsonb` })
+    .where(eq(message.id, messageId));
+}
+
+/**
+ * The customer tapped a button on the message of a run that a NEWER send of the
+ * same automation has replaced (they scrolled up to the old date's opener).
+ * Nothing is confirmed and nothing goes to the ERP — a superseded run never
+ * resumes, and the newer date was not the one on that message. What this does:
+ *
+ *  - logs the tap on the replaced run (with the date ITS message proposed), so
+ *    the thread says which message it was instead of reading as an answer to
+ *    the new one (progress.ts "stale_tap");
+ *  - tells the customer where they stand, from the LATEST run's pinned date:
+ *      "pending"   — the latest opener is still unanswered: the date has been
+ *                    updated to X, please use the buttons on the latest message;
+ *      "confirmed" — they already confirmed X on the latest opener and tapped
+ *                    Confirm again on the old one: already confirmed, nothing to do.
+ *    Free text inside the 24h window the tap itself opened. Each of the two is
+ *    said once per replaced message, however often the button is tapped.
+ *
+ * No reply when there is nothing safe to say: the latest run has no pinned date
+ * (sent before dates were pinned), is mid-conversation (amending), or the tap
+ * was "Amend" after a confirmation (the Delivery Lock flow answers that one).
+ *
+ * Returns whether the tap has been answered here, so the caller does not also
+ * run the welcome / away auto-reply on it.
+ */
+export async function answerStaleTap(runId: string, buttonId: string, inboundMessageId?: string): Promise<boolean> {
+  const db = getDb();
+  const run = await db.query.automationRun.findFirst({ where: eq(automationRun.id, runId) });
+  if (!run || !run.contactId) return false;
+  type TapLog = { type?: string; button?: string; replied?: string | null };
+  const logOf = (r: { log: unknown }) => (Array.isArray(r.log) ? (r.log as (TapLog | null)[]) : []);
+
+  const latest = await db.query.automationRun.findFirst({
+    where: and(
+      eq(automationRun.automationId, run.automationId),
+      eq(automationRun.contactId, run.contactId),
+      ne(automationRun.status, "superseded")
+    ),
+    orderBy: desc(automationRun.createdAt),
+  });
+
+  let reply: "pending" | "confirmed" | null = null;
+  let text = "";
+  let conversationId: string | null = null;
+  if (latest && latest.createdAt > run.createdAt) {
+    const pinned = readPinned(latest.context);
+    const date = pinned[PROPOSED_DATE_KEY];
+    const latestCtx = (latest.context as { waitingFor?: string; conversationId?: string } | null) ?? {};
+    // A "tap" entry is written only for a tap on the date opener (resumeRun).
+    const taps = logOf(latest).filter((e) => e?.type === "tap");
+    const isConfirm = (b?: string) => String(b ?? "").startsWith("Confirm");
+    if (date) {
+      if (latest.status === "waiting" && latestCtx.waitingFor === "button" && taps.length === 0) reply = "pending";
+      else if (taps.some((e) => isConfirm(e?.button)) && isConfirm(buttonId)) reply = "confirmed";
+    }
+    if (reply) {
+      // assr_leg is on every Service Case send (arrangement and postpone).
+      const service = !!pinned.assr_leg;
+      const copy =
+        reply === "pending"
+          ? service ? STALE_TAP_PENDING_SERVICE : STALE_TAP_PENDING
+          : service ? STALE_TAP_CONFIRMED_SERVICE : STALE_TAP_CONFIRMED;
+      text = copy.replace("{proposed_date}", date);
+      conversationId =
+        latestCtx.conversationId ?? (run.context as { conversationId?: string } | null)?.conversationId ?? null;
+    }
+  }
+
+  const alreadySaid = reply != null && logOf(run).some((e) => e?.type === "stale_tap" && e.replied === reply);
+  const proposedDate = readPinned(run.context)[PROPOSED_DATE_KEY];
+  const send = reply != null && !alreadySaid && !!conversationId;
+  await logStep(run.id, {
+    type: "stale_tap",
+    button: buttonId,
+    ...(proposedDate ? { proposedDate } : {}),
+    replied: send ? reply : null,
+  });
+  await stampTapDate(inboundMessageId, { ...(proposedDate ? { proposedDate } : {}), stale: true });
+  if (send) await sendOutbound(conversationId!, text, { isBot: true });
+  return send || alreadySaid;
+}
+
 /** Start a fresh run of an automation for a contact (from a trigger). */
 export async function startRun(
   automationId: string,
   contactId: string,
-  entry?: { callbackId?: string; tag?: string; sentByMemberId?: string | null },
+  entry?: { callbackId?: string; tag?: string; sentByMemberId?: string | null; pinned?: PinnedAttrs },
   jumpDepth = 0
 ) {
   const db = getDb();
@@ -658,7 +812,13 @@ export async function startRun(
 
   const [run] = await db
     .insert(automationRun)
-    .values({ automationId, contactId, status: "running", log: [], context: { sentByMemberId: entry?.sentByMemberId ?? null } })
+    .values({
+      automationId,
+      contactId,
+      status: "running",
+      log: [],
+      context: { sentByMemberId: entry?.sentByMemberId ?? null, pinned: entry?.pinned ?? {} },
+    })
     .returning();
   const ctx = await buildCtx(run.id, jumpDepth);
   if (!ctx) return run;
@@ -679,7 +839,7 @@ export async function startRun(
  */
 export async function resumeRun(
   runId: string,
-  input: { buttonId?: string; text?: string; flow?: { fields: Record<string, string> } }
+  input: { buttonId?: string; inboundMessageId?: string; text?: string; flow?: { fields: Record<string, string> } }
 ): Promise<boolean> {
   const db = getDb();
   await ensureAutomationRunColumns(db);
@@ -703,6 +863,15 @@ export async function resumeRun(
     if (!offered) {
       await logStep(ctx.runId, { node: cursor, type: "resume", ignored: input.buttonId });
       return false;
+    }
+    // A tap on the opener that proposed a date (a template with quick replies)
+    // goes on the log with THAT send's date, so the thread can say which date
+    // "Confirm Date" / "Amend Date" was about (progress.ts "date_tap"). Later
+    // button questions of the same run (reason, yes/no) are not about the date.
+    const proposedDate = ctx.pinned[PROPOSED_DATE_KEY];
+    if (proposedDate && findNode(ctx.graph, cursor)?.type === "send_template") {
+      await logStep(ctx.runId, { node: cursor, type: "tap", button: input.buttonId, proposedDate });
+      await stampTapDate(input.inboundMessageId, { proposedDate });
     }
     await advance(ctx, nextNodeId(ctx.graph, cursor, input.buttonId));
     return true;

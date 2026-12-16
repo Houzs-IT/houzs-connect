@@ -45,7 +45,15 @@ export type LogRow = {
   sendError: string | null;
 };
 
-export type LogFilter = { q: string; status: string; direction: string; type: string; days: number | null };
+export type LogFilter = {
+  q: string;
+  status: string;
+  direction: string;
+  type: string;
+  days: number | null;
+  /** false: q matches name and phone only, never the message words (the AI Connector for non-supervisors). */
+  wordsToo?: boolean;
+};
 
 /** `offset` pages further back (the AI Connector export); the page itself always starts at 0. */
 export async function logRows(companyId: string, f: LogFilter, limit = 200, offset = 0): Promise<LogRow[]> {
@@ -63,7 +71,7 @@ export async function logRows(companyId: string, f: LogFilter, limit = 200, offs
       ${f.direction ? sql`and m.direction = ${f.direction}` : sql``}
       ${f.type ? sql`and m.type = ${f.type}` : sql``}
       ${f.days ? sql`and m.created_at >= now() - make_interval(days => ${f.days})` : sql``}
-      ${like ? sql`and (ct.name ilike ${like} or m.body ilike ${like} ${digits ? sql`or ct.phone like ${`%${digits}%`}` : sql``})` : sql``}
+      ${like ? sql`and (ct.name ilike ${like} ${f.wordsToo === false ? sql`` : sql`or m.body ilike ${like}`} ${digits ? sql`or ct.phone like ${`%${digits}%`}` : sql``})` : sql``}
     order by m.created_at desc
     limit ${limit} offset ${offset}
   `)) as unknown as {

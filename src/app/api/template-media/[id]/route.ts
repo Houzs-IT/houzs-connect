@@ -1,6 +1,7 @@
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
 import { storedHeaderFile } from "@/lib/whatsapp/templateMedia";
+import { contentDisposition } from "@/lib/whatsapp/media-limits";
 
 const notFound = () =>
   new Response("Not found", { status: 404, headers: { "cache-control": "private, no-store" } });
@@ -22,7 +23,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       headers: {
         // Only JPEG, PNG or PDF: the upload actions refuse anything else.
         "content-type": file.mimeType,
-        "content-disposition": `inline; filename="${file.fileName.replace(/["\\\r\n]/g, "_")}"`,
+        "content-disposition": contentDisposition("inline", file.fileName),
         "cache-control": current ? "private, max-age=31536000, immutable" : "private, no-cache",
         "x-content-type-options": "nosniff",
       },

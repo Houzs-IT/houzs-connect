@@ -399,9 +399,6 @@ export function buildDailyBrief(
 
 // ── export_excel ────────────────────────────────────────────────────────────
 
-export const EXPORT_ROW_CAP = 5000;
-export const EXPORT_TTL_MS = 15 * 60 * 1000;
-
 export type ExportColumn = { key: string; header: string; kind?: "text" | "number" | "money" | "date"; get?: (r: Obj) => unknown };
 
 /**
@@ -502,6 +499,12 @@ export const EXPORT_LISTS: Record<string, { path: string; rowsKey: string; page:
 };
 
 /** The chosen columns (by key or header, any case), in list order; all when none match. */
+/** The requested fields no column matches (by key or header, case ignored): said in the reply, never dropped silently. */
+export function unknownFields(all: ExportColumn[], fields: unknown): string[] {
+  const want = Array.isArray(fields) ? (fields as unknown[]).map((f) => str(f).trim()).filter(Boolean) : [];
+  return want.filter((f) => !all.some((c) => c.key.toLowerCase() === f.toLowerCase() || c.header.toLowerCase() === f.toLowerCase()));
+}
+
 export function pickColumns(all: ExportColumn[], fields: unknown): ExportColumn[] {
   const want = Array.isArray(fields) ? (fields as unknown[]).map((f) => str(f).trim().toLowerCase()).filter(Boolean) : [];
   if (!want.length) return all;
@@ -521,7 +524,7 @@ export function exportFileName(list: string, day: string): string {
 // ── rate limit ──────────────────────────────────────────────────────────────
 
 /** Per person (by email), tool calls only. Mutable only so the DB smoke can exercise it. */
-export const RATE_LIMITS = { perMinute: 30, perDay: 600 };
+export const RATE_LIMITS = { perMinute: 60, perDay: 3000 };
 
 export function rateLimitMessage(counts: { minute: number; day: number }, limits = RATE_LIMITS): string | null {
   if (counts.day >= limits.perDay) return `Daily limit reached: ${limits.perDay} AI Connector lookups in 24 hours. Try again later.`;

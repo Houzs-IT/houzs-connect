@@ -55,6 +55,9 @@ Please tap "Confirm Date" if this works for you. If you need another date, pleas
 
 const CONFIRM_THANKS = `Thank you for confirming! Our team will contact you again before the visit if anything changes.`;
 
+// Names the date just confirmed — see shared.ts CONFIRM_THANKS_DATED.
+const CONFIRM_THANKS_DATED = `Thank you for confirming *{proposed_date}*! Our team will contact you again before the visit if anything changes.`;
+
 const LOCKED = `This date is already confirmed. If you need to change it, please reply here and our team will assist you.`;
 
 const AMEND_START = `No problem, we can help you find another date. May I know the reason for the change?`;
@@ -127,7 +130,15 @@ export function buildServiceDateGraph(opts: {
       y: 120 + yo,
       data: { method: "POST", url: "{callback_url}", headers: ERP_CALLBACK_HEADERS, body: callbackBody("confirm") },
     },
+    {
+      id: id("thanks_router"),
+      type: "criteria_router",
+      x: 1030,
+      y: 120 + yo,
+      data: { rules: [{ branch: "dated", field: "proposed_date", op: "set" }] },
+    },
     { id: id("thanks_confirm"), type: "send_text", x: 1140, y: 120 + yo, data: { message: CONFIRM_THANKS } },
+    { id: id("thanks_confirm_dated"), type: "send_text", x: 1140, y: 20 + yo, data: { message: CONFIRM_THANKS_DATED } },
     { id: id("confirm_end"), type: "end", x: 1360, y: 120 + yo, data: {} },
 
     // ── Amend ──
@@ -203,8 +214,11 @@ export function buildServiceDateGraph(opts: {
 
     { from: id("set_confirm"), to: id("tag_sched") },
     { from: id("tag_sched"), to: id("cb_confirm") },
-    { from: id("cb_confirm"), to: id("thanks_confirm") },
+    { from: id("cb_confirm"), to: id("thanks_router") },
+    { from: id("thanks_router"), to: id("thanks_confirm_dated"), branch: "dated" },
+    { from: id("thanks_router"), to: id("thanks_confirm"), branch: "default" },
     { from: id("thanks_confirm"), to: id("confirm_end") },
+    { from: id("thanks_confirm_dated"), to: id("confirm_end") },
 
     { from: id("amend_guard"), to: id("locked_msg"), branch: "locked" },
     { from: id("amend_guard"), to: id("set_amend"), branch: "default" },

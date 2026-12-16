@@ -467,7 +467,7 @@ export async function ContactPanel({
             <ContactNameToggle className="min-w-0 truncate text-left text-[15px] font-semibold text-[var(--color-ink)] transition-colors hover:text-[var(--color-accent-ink)] xl:cursor-pointer">
               {contactName}
             </ContactNameToggle>
-            <ProfileEditor contactId={contactId} name={contactName} email={email} starred={starred} />
+            <ProfileEditor contactId={contactId} name={contactName} email={email} phone={id.isPhone ? phone : undefined} starred={starred} />
           </div>
           <div className="flex items-center gap-1.5 text-[12px] tabular-nums text-[var(--color-muted)]" title={id.label}>
             <span className="truncate">{id.text}</span>

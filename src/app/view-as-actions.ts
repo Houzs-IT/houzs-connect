@@ -13,7 +13,7 @@ import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
 import { getSignedInMember, VIEW_AS_COOKIE } from "@/lib/current-member";
 import { SESSION_COOKIE_OPTIONS } from "@/lib/erp-auth";
-import { isAdminRole } from "@/lib/permissions";
+import { isAdminRole, mayViewAs } from "@/lib/permissions";
 
 async function signedInAdmin() {
   if (getCloudflareContext().env.CONNECT_STAGING !== "1") return null;
@@ -30,10 +30,10 @@ export async function viewAs(formData: FormData) {
     jar.delete(VIEW_AS_COOKIE);
   } else {
     const target = await getDb().query.member.findFirst({
-      columns: { id: true },
+      columns: { id: true, role: true },
       where: and(eq(member.id, id), eq(member.companyId, real.companyId), eq(member.active, true)),
     });
-    if (!target) return;
+    if (!target || !mayViewAs(real.role, target.role)) return;
     jar.set(VIEW_AS_COOKIE, target.id, SESSION_COOKIE_OPTIONS);
   }
   // Home, not the current page: the person viewed as may not open the page you were on.

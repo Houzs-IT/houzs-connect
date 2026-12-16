@@ -2,7 +2,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
 import { getCurrentMember, getSignedInMember } from "@/lib/current-member";
-import { isAdminRole } from "@/lib/permissions";
+import { isAdminRole, mayViewAs } from "@/lib/permissions";
 import { stopViewAs, viewAs } from "@/app/view-as-actions";
 
 /** The staging banner's "View as" picker (app/view-as-actions.ts). Admins only; the layout shows it on staging only. */
@@ -36,7 +36,7 @@ export async function StagingViewAs() {
           Choose a person
         </option>
         {people
-          .filter((p) => p.id !== real.id)
+          .filter((p) => p.id !== real.id && mayViewAs(real.role, p.role))
           .map((p) => (
             <option key={p.id} value={p.id}>
               {p.name} ({p.role.toLowerCase()})

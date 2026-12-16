@@ -31,7 +31,9 @@ assert(/myModules\(\)\)\.includes\("settings"\)/.test(gate), "templates requireM
 assert(read("src/app/(app)/settings/templates/layout.tsx").includes('requireModule("settings")'), "the Templates pages are gated on the Settings module");
 for (const fn of exportedFns(tpl)) {
   if (fn === "syncTemplates") continue; // revalidatePath only — reads and writes nothing
-  assert(bodyOf(tpl, fn).includes("requireMember()"), `templates/actions.ts ${fn} goes through requireMember()`);
+  // requireManager() / templateGate() (security audit 2026-12-15, CN-05) start with requireMember().
+  const b = bodyOf(tpl, fn);
+  assert(b.includes("requireMember()") || b.includes("requireManager()") || b.includes("templateGate("), `templates/actions.ts ${fn} goes through requireMember()`);
 }
 
 // ── Contacts: delete ──
@@ -41,6 +43,18 @@ const access = read("src/lib/contact-access.ts");
 assert(access.includes('includes("contacts")') && access.includes('can(me, "settings")'), "mayDeleteContacts = Contacts module + the Roles page's Manage settings");
 assert(!/^\s*["']use server["']/m.test(access), "mayDeleteContacts is not itself a public server action");
 assert(read("src/app/(app)/contacts/page.tsx").includes("mayDeleteContacts(me)"), "the Contacts page hides Delete for everyone else");
+
+// ── Settings library + Contacts page actions (rnd 2026-12-04 #2): a sign-in was
+// the only check, so a driver could delete tags or merge contacts by POST.
+const setAct = read("src/app/(app)/settings/(center)/actions.ts");
+const setGate = setAct.slice(setAct.indexOf("async function ctx()"), setAct.indexOf("\n}\n", setAct.indexOf("async function ctx()")));
+assert(setGate.includes('can(me, "settings")'), "settings ctx() needs the Roles page's Manage settings, like contacts/tag-actions.ts");
+for (const fn of exportedFns(setAct)) assert(bodyOf(setAct, fn).includes("await ctx()"), `settings actions.ts ${fn} goes through ctx()`);
+const pageGate = contacts.slice(contacts.indexOf("async function pageCtx()"), contacts.indexOf("\n}\n", contacts.indexOf("async function pageCtx()")));
+assert(pageGate.includes('(await myModules()).includes("contacts")'), "pageCtx() needs the Contacts module (contacts/layout.tsx)");
+for (const fn of ["ensureContactColumns", "addContact", "setContactBlocked", "mergeContacts", "previewImportPhones", "importContactsChunk", "bulkTagContacts", "bulkBlockContacts"]) {
+  assert(bodyOf(contacts, fn).includes("await pageCtx()"), `contacts/actions.ts ${fn} needs the Contacts module`);
+}
 
 // ── Broadcast picker: this company's tag links only ──
 const camp = read("src/app/(app)/campaigns/actions.ts");

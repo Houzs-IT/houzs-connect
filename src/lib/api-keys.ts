@@ -2,6 +2,7 @@ import { createId } from "@paralleldrive/cuid2";
 import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { ensureSettingsExtras } from "@/db/ensure-settings-extras";
+import { actAs } from "@/lib/audit-trail";
 
 /*
   API keys for other systems (connect.api_key, migration 0014). The key is
@@ -62,7 +63,13 @@ export async function revokeKey(companyId: string, id: string): Promise<void> {
   `);
 }
 
-/** The company a request's key belongs to, or null. Marks the key used. */
+/**
+ * The company a request's key belongs to, or null. Marks the key used, and
+ * stamps the key on the request's writes for the audit trail. A key is shared
+ * by a whole system, so the caller may name the real person in
+ * `X-On-Behalf-Of: <staff email>`; it is recorded (as the caller's claim) only
+ * when that email is staff of the key's company.
+ */
 export async function authenticate(req: Request): Promise<{ companyId: string; keyId: string } | null> {
   const header = req.headers.get("authorization") ?? "";
   const key = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
@@ -72,9 +79,21 @@ export async function authenticate(req: Request): Promise<{ companyId: string; k
   const rows = (await db.execute(sql`
     update connect.api_key set last_used_at = now()
     where hash = ${await sha256(key)} and revoked_at is null
-    returning id, company_id
-  `)) as unknown as { id: string; company_id: string }[];
-  return rows[0] ? { companyId: rows[0].company_id, keyId: rows[0].id } : null;
+    returning id, company_id, name
+  `)) as unknown as { id: string; company_id: string; name: string }[];
+  const k = rows[0];
+  if (!k) return null;
+  const claimed = (req.headers.get("x-on-behalf-of") ?? "").trim().toLowerCase().slice(0, 200);
+  let onBehalfOf: { memberId: string; name: string; email: string; claimedByCaller: true } | null = null;
+  if (claimed) {
+    const m = (await db.execute(sql`
+      select id, name, email from connect.member
+      where company_id = ${k.company_id} and lower(email) = ${claimed} and active = true limit 1
+    `)) as unknown as { id: string; name: string; email: string }[];
+    if (m[0]) onBehalfOf = { memberId: m[0].id, name: m[0].name, email: m[0].email, claimedByCaller: true };
+  }
+  await actAs(db, { kind: "api_key", name: `API key "${k.name}"`, companyId: k.company_id, via: "api", onBehalfOf });
+  return { companyId: k.company_id, keyId: k.id };
 }
 
 export const unauthorized = () =>

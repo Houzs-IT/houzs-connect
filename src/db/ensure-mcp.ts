@@ -1,4 +1,4 @@
-// The AI Connector tables (migrations 0027 + 0028 + 0029), self-applied at runtime.
+// The AI Connector tables (migrations 0027 + 0028 + 0029 + 0031), self-applied at runtime.
 //
 // Same reason as the other ensure* modules: production does not run
 // `pnpm db:migrate` (tasks/HANDOFF.md §0). Migrations 0027 / 0028 / 0029 are the record; these
@@ -33,6 +33,16 @@ export const MCP_DDL: string[] = [
   "CREATE INDEX IF NOT EXISTS \"mcp_proactive_keys_day_idx\" ON \"connect\".\"mcp_proactive_keys\" (\"alert_key\", \"day\")",
   "CREATE TABLE IF NOT EXISTS \"connect\".\"mcp_proactive_sends\" (\n  \"id\" text PRIMARY KEY NOT NULL,\n  \"member_id\" text NOT NULL,\n  \"email\" text NOT NULL,\n  \"kind\" text NOT NULL,\n  \"day\" text NOT NULL,\n  \"items\" integer,\n  \"provider_id\" text,\n  \"status\" text NOT NULL,\n  \"note\" text,\n  \"created_at\" timestamp with time zone DEFAULT now() NOT NULL\n)",
   "CREATE INDEX IF NOT EXISTS \"mcp_proactive_sends_member_idx\" ON \"connect\".\"mcp_proactive_sends\" (\"member_id\", \"created_at\")",
+  // Security review + owner rules (migration 0031): /register throttle, AI approvals (replies and
+  // high-risk actions wait for a click inside Houzs Connect), the per-person daily cap counter.
+  "ALTER TABLE \"connect\".\"mcp_oauth_clients\" ADD COLUMN IF NOT EXISTS \"registered_ip\" text",
+  "CREATE INDEX IF NOT EXISTS \"mcp_oauth_clients_created_idx\" ON \"connect\".\"mcp_oauth_clients\" (\"created_at\")",
+  "CREATE TABLE IF NOT EXISTS \"connect\".\"mcp_ai_approvals\" (\n  \"id\" text PRIMARY KEY NOT NULL,\n  \"kind\" text NOT NULL,\n  \"company_id\" text NOT NULL,\n  \"conversation_id\" text,\n  \"action_id\" text NOT NULL,\n  \"tier\" text NOT NULL,\n  \"target\" text,\n  \"changes\" jsonb NOT NULL,\n  \"preview\" text NOT NULL,\n  \"before\" jsonb,\n  \"before_fp\" text,\n  \"drafted_by_member_id\" text NOT NULL,\n  \"drafted_by_name\" text,\n  \"drafted_by_email\" text,\n  \"via_app\" text,\n  \"confirmation_id\" text,\n  \"assigned_agent_id\" text,\n  \"status\" text DEFAULT 'PENDING' NOT NULL,\n  \"created_at\" timestamp with time zone DEFAULT now() NOT NULL,\n  \"expires_at\" timestamp with time zone NOT NULL,\n  \"decided_by_member_id\" text,\n  \"decided_by_name\" text,\n  \"decided_at\" timestamp with time zone,\n  \"sent_text\" text,\n  \"note\" text\n)",
+  "CREATE INDEX IF NOT EXISTS \"mcp_ai_approvals_conversation_idx\" ON \"connect\".\"mcp_ai_approvals\" (\"conversation_id\", \"status\")",
+  "CREATE INDEX IF NOT EXISTS \"mcp_ai_approvals_member_idx\" ON \"connect\".\"mcp_ai_approvals\" (\"drafted_by_member_id\", \"status\")",
+  // Re-review of #266, S2: the approval rules a row was made under; older rows (1) are never approved.
+  "ALTER TABLE \"connect\".\"mcp_ai_approvals\" ADD COLUMN IF NOT EXISTS \"rules_version\" integer DEFAULT 1 NOT NULL",
+  "CREATE TABLE IF NOT EXISTS \"connect\".\"mcp_daily_cap\" (\n  \"email\" text NOT NULL,\n  \"tier\" text NOT NULL,\n  \"used\" timestamp with time zone[] DEFAULT '{}' NOT NULL,\n  PRIMARY KEY (\"email\", \"tier\")\n)",
 ];
 
 let ensured: Promise<void> | null = null;

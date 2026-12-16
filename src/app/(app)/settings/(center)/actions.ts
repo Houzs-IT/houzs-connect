@@ -5,11 +5,13 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { contactField, contactTag, conversationTag, quickReply, tag } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
+import { can } from "@/lib/permissions";
 
-/** Auth + company scope for every settings mutation. Null when unauthenticated. */
+/** Auth + company scope for every settings mutation: the Roles page's "Manage settings",
+ *  the same bar as contacts/tag-actions.ts. Null otherwise. */
 async function ctx() {
   const me = await getCurrentMember();
-  if (!me) return null;
+  if (!me || !(await can(me, "settings"))) return null;
   return { db: getDb(), companyId: me.companyId };
 }
 

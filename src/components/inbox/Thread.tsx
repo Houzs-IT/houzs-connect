@@ -115,8 +115,11 @@ type Note = {
 type FlowEvent = {
   kind: "event";
   id: string;
-  event: "started" | "waiting_button" | "waiting_text" | "waiting_delay" | "completed" | "paused";
+  event: "started" | "waiting_button" | "waiting_text" | "waiting_delay" | "completed" | "paused" | "date_tap" | "stale_tap";
   name: string;
+  /** date_tap / stale_tap: the button tapped and the date its message proposed. */
+  button?: string;
+  date?: string;
   createdAt: Date | string;
 };
 
@@ -192,6 +195,10 @@ export async function Thread({
             waiting_delay: s.evWaitDelay,
             completed: fmt(s.evCompleted, { name: m.name }),
             paused: fmt(s.evPaused, { name: m.name }),
+            date_tap: fmt(s.evDateTap, { button: m.button ?? "", date: m.date ?? "" }),
+            stale_tap: m.date
+              ? fmt(s.evStaleTapDate, { button: m.button ?? "", date: m.date })
+              : fmt(s.evStaleTap, { button: m.button ?? "" }),
           }[m.event];
           return (
             <Fragment key={`e-${m.id}`}>
@@ -204,7 +211,7 @@ export async function Thread({
                     <rect x="15" y="4" width="6" height="5" rx="1.5" />
                     <path d="M6 9v3a2 2 0 0 0 2 2h7M18 9v6" />
                   </svg>
-                  <span className="truncate">{text}</span>
+                  <span className="truncate" title={text}>{text}</span>
                   <span className="shrink-0 text-[var(--color-faint)]" title={stamp(m.createdAt)}>
                     {clockTime(m.createdAt)}
                   </span>
@@ -241,6 +248,13 @@ export async function Thread({
         const out = m.direction === "OUT";
         const payload = (m.interactivePayload as Buttons | null) ?? null;
         const buttons = payload?.buttons ?? [];
+        // A customer's tap on a date opener: which date it was about, and whether
+        // it was on a message a newer one had replaced (engine.ts stampTapDate).
+        const tapRaw = !out ? (m.interactivePayload as { proposedDate?: unknown; stale?: unknown } | null) : null;
+        const tapMark =
+          tapRaw && (typeof tapRaw.proposedDate === "string" || tapRaw.stale === true)
+            ? { proposedDate: typeof tapRaw.proposedDate === "string" ? tapRaw.proposedDate : null, stale: tapRaw.stale === true }
+            : null;
         // A WhatsApp Flow submission: show what the customer actually filled in
         // rather than the "[form submitted]" placeholder the body carries.
         const flowFields = flowReplyFields(m.interactivePayload);
@@ -292,8 +306,7 @@ export async function Thread({
                         src={`/inbox/${conversationId}/media/${m.id}`}
                         kind={media.kind}
                         fileName={media.fileName}
-                        goneLabel={s.mediaGone}
-                        openLabel={s.mediaOpen}
+                        labels={{ gone: s.mediaGone, open: s.mediaOpen, download: s.mediaDownload, noPreview: s.mediaNoPreview, close: s.mediaClose }}
                       />
                     </div>
                   )}
@@ -317,6 +330,15 @@ export async function Thread({
                     </div>
                   )}
                   {text && <p className="whitespace-pre-wrap">{text}</p>}
+                  {tapMark && (
+                    <p className="mt-0.5 text-[11.5px] font-medium text-[var(--color-muted)]">
+                      {tapMark.stale
+                        ? tapMark.proposedDate
+                          ? fmt(s.tapStaleDate, { date: tapMark.proposedDate })
+                          : s.tapStale
+                        : `📅 ${tapMark.proposedDate}`}
+                    </p>
+                  )}
                 </div>
 
                 {/* Quick-reply buttons. On DEMO these are tappable so one person
