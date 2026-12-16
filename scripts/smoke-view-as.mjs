@@ -44,6 +44,7 @@ assert(/isAccessRemoved\(db, m\.email\)/.test(target), "viewAsTarget refuses a m
 assert(/mayViewAs\(real\.role, m\.role\)/.test(target), "viewAsTarget refuses a higher-ranked member");
 const va = read("src/app/view-as-actions.ts");
 const viewAs = bodyOf(va, "export async function viewAs(");
+assert(read("src/components/shell/StagingViewAs.tsx").includes("mayViewAs(real.role, p.role)"), "the picker lists only people the signer may view as");
 assert(/columns: \{[^}]*role: true/.test(viewAs) && /mayViewAs\(real\.role, target\.role\)/.test(viewAs), "viewAs refuses to set the cookie for a higher-ranked member");
 
 // ── Rule 3: session-minting actions use the real signer and drop the cookie ──
