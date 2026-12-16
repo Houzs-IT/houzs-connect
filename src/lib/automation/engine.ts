@@ -310,20 +310,19 @@ async function execNode(
     }
 
     case "ai_agent_reply": {
-      const lastIn = await db.query.message.findFirst({
-        where: and(
-          eq(message.conversationId, ctx.conversationId),
-          eq(message.direction, "IN")
-        ),
+      const recent = await db.query.message.findMany({
+        columns: { direction: true, body: true, isBot: true },
+        where: eq(message.conversationId, ctx.conversationId),
         orderBy: desc(message.createdAt),
+        limit: 20,
       });
       const reply = await generateAgentReply({
         systemPrompt: d.message,
-        lastCustomerMessage: lastIn?.body ?? "",
         contactName: ctx.contactName,
         attributes: attrs(varCtx.attributes),
+        history: recent.reverse(),
       });
-      await sendOutbound(ctx.conversationId, reply, { isBot: true, sentByMemberId: ctx.sentByMemberId ?? undefined });
+      if (reply !== null) await sendOutbound(ctx.conversationId, reply, { isBot: true, sentByMemberId: ctx.sentByMemberId ?? undefined });
       await logStep(ctx.runId, { node: node.id, type: node.type });
       return { next: nextNodeId(ctx.graph, node.id) };
     }

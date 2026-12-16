@@ -134,7 +134,7 @@ function toBase64(bytes: ArrayBuffer): string {
  */
 // Shared now (lib/raw-fetch.ts) — the automation engine's REST node hit the
 // same empty-400 on its POST to the ERP.
-import { rawFetch } from "@/lib/raw-fetch";
+import { apiKey, rawFetch } from "@/lib/raw-fetch";
 
 const loggedFetch: typeof fetch = async (input, init) => {
   const res = await rawFetch()(input, init);
@@ -162,17 +162,6 @@ const loggedFetch: typeof fetch = async (input, init) => {
   }
   return res;
 };
-
-/**
- * The key with everything a key cannot contain taken out. A key pasted into a
- * terminal prompt can pick up a line break or an invisible character (a
- * non-breaking or zero-width space); sent in a header, those bytes can get the
- * request turned away before it ever reaches Claude. Real keys are plain
- * letters, digits, "-" and "_".
- */
-function apiKey(): string {
-  return (process.env.ANTHROPIC_API_KEY ?? "").replace(/[^\x21-\x7E]/g, "");
-}
 
 /** Switched off until RECEIPT_AI=on (paused 2026-10-04: live calls failed). */
 export function receiptVisionConfigured(): boolean {

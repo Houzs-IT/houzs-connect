@@ -41,5 +41,6 @@ pnpm dev        # http://localhost:3000
   `postgresql` and point `DATABASE_URL` at the ERP's Supabase Postgres.
 - **WhatsApp:** `WHATSAPP_MODE=DEMO` stubs the transport (no Meta needed). `LIVE` uses the
   WhatsApp Cloud API once a WABA number + token are available.
+- **AI Agent Reply node:** needs the `ANTHROPIC_API_KEY` secret (the same one receipt reading uses).
 - Prisma note: `pnpm exec` currently trips pnpm's build-approval gate on this machine, so
   the `db:*` scripts invoke Prisma via `node node_modules/prisma/build/index.js`.

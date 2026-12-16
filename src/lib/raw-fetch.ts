@@ -16,3 +16,14 @@ export function rawFetch(): typeof fetch {
   const g = globalThis.fetch as typeof fetch & { _nextOriginalFetch?: typeof fetch };
   return g._nextOriginalFetch ?? g;
 }
+
+/**
+ * The key with everything a key cannot contain taken out. A key pasted into a
+ * terminal prompt can pick up a line break or an invisible character (a
+ * non-breaking or zero-width space); sent in a header, those bytes can get the
+ * request turned away before it ever reaches Claude. Real keys are plain
+ * letters, digits, "-" and "_".
+ */
+export function apiKey(): string {
+  return (process.env.ANTHROPIC_API_KEY ?? "").replace(/[^\x21-\x7E]/g, "");
+}
