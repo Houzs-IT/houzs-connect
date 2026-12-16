@@ -914,6 +914,21 @@ assert(!t.isError && t.structuredContent?.link === `${ORIGIN}/contacts` && lastC
 const calls = await sql.unsafe(`select count(*)::int as n, count(*) filter (where not ok)::int as refused from connect.mcp_calls where member_id = '${id("a")}'`);
 assert(calls[0].n >= 20 && calls[0].refused >= 6, `every call logged (${calls[0].n}, ${calls[0].refused} refused)`);
 
+// Phase 2 (owner 2026-12-16): report_wrong_answer with no hub key (a script has no Worker env), and the
+// call log's new fields: question_redacted (secrets and values scrubbed), metric_ids, error_class.
+t = await call(tok.access_token, "report_wrong_answer", { question: "ZZTEST why is contacts 123456 and not 99999? ali@example.test", mcp_value: "123456", staff_value: "99999", metric_id: "contacts_total" });
+assert(t.isError && t.content[0].text.includes("IT must set the hub key"), `report_wrong_answer without a hub key says IT must set it (${t.content[0].text.slice(0, 120)})`);
+const fb = await sql.unsafe(`select status, kind, metric_id, hub_ticket_code, idempotency_key from connect.mcp_feedback where staff_id = '${id("a")}'`);
+assert(fb.length === 1 && fb[0].status === "hub_not_configured" && fb[0].kind === "wrong_number" && fb[0].metric_id === "contacts_total" && !fb[0].hub_ticket_code && fb[0].idempotency_key.length === 64, `the attempt is in mcp_feedback (${JSON.stringify(fb)})`);
+const wrl = await sql.unsafe(`select question_redacted, metric_ids, error_class, target, note from connect.mcp_calls where member_id = '${id("a")}' and tool = 'report_wrong_answer' order by created_at desc limit 1`);
+assert(wrl[0]?.error_class === "not_configured" && wrl[0]?.metric_ids?.[0] === "contacts_total" && String(wrl[0]?.question_redacted).startsWith("ZZTEST why is contacts"), `the call log has error_class, metric_ids and the question (${JSON.stringify(wrl[0])})`);
+assert(!/123456|99999|ali@example/.test(JSON.stringify(wrl[0])), "the call log holds neither number nor the email");
+t = await call(tok.access_token, "search", { query: "Wong 0123456789" });
+const sl = await sql.unsafe(`select question_redacted, error_class from connect.mcp_calls where member_id = '${id("a")}' and tool = 'search' order by created_at desc limit 1`);
+assert(sl[0]?.question_redacted === "Wong [number]", `search logs its query, the phone number scrubbed (${JSON.stringify(sl[0])})`);
+const ok1 = await sql.unsafe(`select count(*)::int as n from connect.mcp_calls where member_id = '${id("a")}' and ok and error_class is not null and note <> 'no-guide'`);
+assert(ok1[0].n === 0, "an answered call has no error_class");
+
 // ── get_document + get_file (owner 2026-12-12), as Agent A (Delivery: sees v1, not v2) ──
 {
   const enc = new TextEncoder();
