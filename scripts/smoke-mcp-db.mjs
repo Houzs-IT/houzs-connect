@@ -420,7 +420,7 @@ const after = (await sql.unsafe(`select count(*)::int as n from connect.mcp_call
 assert(after === before + 2, `a batch of two calls → two log rows (${before} → ${after})`);
 
 // Blocked + unknown paths.
-for (const p of ["/internal", "/settings/developers", "/api/v1/contacts", "/login"]) {
+for (const p of ["/settings/security", "/settings/developers", "/settings/ai-connector", "/api/v1/contacts", "/login"]) {
   t = await call(tok.access_token, "connect_get", { path: p });
   assert(t.isError && t.content[0].text.includes("not available through the AI connector"), `blocked ${p}`);
 }
