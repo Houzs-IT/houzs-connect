@@ -229,5 +229,21 @@ export function clockMove(tag: string, stageDate: string | null | undefined, tod
   return null;
 }
 
+/**
+ * The ERP's stage signals (flows/stageSignals.ts): automations that send the
+ * customer nothing and only move a tag. They act on a conversation that already
+ * exists and never open one — a customer we have never messaged must not appear
+ * in the inbox because their case was closed (stage-apply.ts applyStageSignal).
+ */
+export const STAGE_SIGNALS = {
+  serviceLegCompleted: "Service Leg Completed",
+  serviceCaseClosed: "Service Case Closed",
+  balancePaid: "Balance Paid",
+} as const;
+
+export function isStageSignal(automation: string | null | undefined): boolean {
+  return (Object.values(STAGE_SIGNALS) as string[]).includes(String(automation ?? "").trim());
+}
+
 /** Tags a customer's own reply takes off. */
 export const CLEARED_BY_REPLY: readonly string[] = [WATCH.noResponse];

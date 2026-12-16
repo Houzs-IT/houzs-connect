@@ -838,6 +838,36 @@ async function main() {
   await handleInboundMessage(stageContactId, { text: "sorry, I was away" });
   assert(sameTags(await contactTags(), [STAGE_D.completed, STAGE_W.balanceDue, "vip"]), `a reply clears No Response only, got ${JSON.stringify(await contactTags())}`);
 
+  // (9) Stage signals: a tag move on an existing conversation, nothing else.
+  const signalGraph = {
+    nodes: [
+      { id: "trigger", type: "trigger", data: {}, x: 0, y: 0 },
+      { id: "stage", type: "remove_tag", data: { tag: STAGE_W.balanceDue }, x: 200, y: 0 },
+      { id: "done", type: "end", data: {}, x: 400, y: 0 },
+    ],
+    edges: [{ from: "trigger", to: "stage" }, { from: "stage", to: "done" }],
+  };
+  await db.insert(automation).values({
+    companyId: companyRow.id, channelId: channelRow.id, name: "Balance Paid", triggerType: "WEBHOOK",
+    triggerConfig: { source: "erp", event: "balance_paid" }, status: "PUBLISHED", enabled: true, graph: signalGraph,
+  });
+  const countRows = async (table, column, id) => (await db.select().from(table).where(eq(column, id))).length;
+  const contactsBefore = await countRows(contact, contact.companyId, companyRow.id);
+  const unknown = await handleErpWebhook({ companySlug: SLUG, phone: "60111111444", name: "Never Messaged", automation: "Balance Paid", attributes: {} });
+  assert(unknown.ok && unknown.triggered.length === 0 && unknown.conversationId === null, "a signal for an unknown phone triggers nothing");
+  assert((await countRows(contact, contact.companyId, companyRow.id)) === contactsBefore, "a signal never creates a contact");
+
+  const convosBefore = await countRows(conversation, conversation.contactId, stageContactId);
+  const runsBefore = await countRows(automationRun, automationRun.contactId, stageContactId);
+  const attrsBefore = JSON.stringify((await db.select().from(contact).where(eq(contact.id, stageContactId)))[0].attributes);
+  await db.update(conversation).set({ status: "CLOSED" }).where(eq(conversation.id, stageConvoId));
+  const paid = await handleErpWebhook({ companySlug: SLUG, phone: STAGE_PHONE, name: "Smoke Stage", automation: "Balance Paid", attributes: { company_code: "X" } });
+  assert(paid.ok && paid.triggered[0] === "Balance Paid" && paid.conversationId === stageConvoId, `a signal acts on the existing conversation, got ${JSON.stringify(paid)}`);
+  assert(sameTags(await contactTags(), [STAGE_D.completed, "vip"]), `Balance Paid takes the balance tag off, got ${JSON.stringify(await contactTags())}`);
+  assert((await countRows(conversation, conversation.contactId, stageContactId)) === convosBefore, "a signal opens no conversation, even when the last one is closed");
+  assert((await countRows(automationRun, automationRun.contactId, stageContactId)) === runsBefore, "a signal starts no run");
+  assert(JSON.stringify((await db.select().from(contact).where(eq(contact.id, stageContactId)))[0].attributes) === attrsBefore, "a signal leaves the contact's attributes alone");
+
   console.log("SMOKE PASS:");
   console.log(`  automation:     ${autoRow.id} (${autoRow.name})`);
   console.log(`  contact:        ${contactId}`);
