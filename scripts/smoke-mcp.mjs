@@ -71,10 +71,10 @@ assert(ok("/conversations") && ok("/contacts/abc123") && ok("/dashboard/summary"
 assert(core.classifyPath("/contacts/").path === "/contacts", "a trailing slash is dropped");
 assert(core.classifyPath("/contacts?q=x").path === "/contacts", "the query string is dropped");
 for (const p of [
-  "/internal",
-  "/internal/abc",
   "/settings/developers",
-  "/settings",
+  "/settings/developers/keys",
+  "/settings/security",
+  "/settings/ai-connector",
   "/Settings/developers",
   "/login",
   "/api/v1/contacts",
@@ -90,11 +90,11 @@ for (const p of ["contacts", "/contacts/../settings", "//contacts", "/contacts/%
   assert(!ok(p), `invalid: ${JSON.stringify(p)}`);
 }
 // Dot segments: new URL() drops "/./" (and a trailing "/.") and folds "/../", so the checked path could name another route.
-for (const p of ["/./internal", "/./settings/developers", "/contacts/./x1", "/contacts/.", "/conversations/x1/.", "/./", "/.", "/contacts/..", "/contacts;x=1", "/contacts/\tx1", "/contacts/x\u007f1"]) {
+for (const p of ["/./settings/security", "/./settings/developers", "/contacts/./x1", "/contacts/.", "/conversations/x1/.", "/./", "/.", "/contacts/..", "/contacts;x=1", "/contacts/\tx1", "/contacts/x\u007f1"]) {
   assert(!ok(p), `dot segment / bad char refused: ${JSON.stringify(p)}`);
 }
 for (const p of ["/./internal", "/contacts/.", "/x/./settings"]) assert(new URL(p, "http://x").pathname !== p && !core.isExactPath(p), `${p} is reshaped by URL and refused`);
-for (const p of ["/INTERNAL", "/Internal/abc", "/SeTtInGs", "/API/v1/contacts", "/It-Support/tickets"]) assert(!ok(p) && core.isBlockedPath(p), `mixed case blocked: ${p}`);
+for (const p of ["/SETTINGS/DEVELOPERS", "/Settings/Security", "/SeTtInGs/Ai-Connector", "/API/v1/contacts", "/It-Support/tickets"]) assert(!ok(p) && core.isBlockedPath(p), `mixed case blocked: ${p}`);
 assert(core.isExactPath("/contacts/x1") && ok("/contacts/x1"), "a plain path is exact");
 assert(core.matchPattern("/conversations/:id", "/conversations/.") === null && core.matchPattern("/conversations/:id", "/conversations/..") === null, "an id is never a dot segment");
 assert(JSON.stringify(core.matchPattern("/conversations/:id", "/conversations/abc_1-2")) === '{"id":"abc_1-2"}', "pattern captures an id");
@@ -229,7 +229,7 @@ const reads = await import("../src/lib/mcp/reads.ts");
 const { MODULES } = await import("../src/lib/module-access.ts");
 for (const ep of reads.ENDPOINTS) {
   assert(core.classifyPath(ep.path.replace(/:\w+/g, "x1")).ok, `endpoint ${ep.path} is not blocked`);
-  assert(MODULES.includes(ep.module), `endpoint ${ep.path} belongs to a real module`);
+  assert(MODULES.includes(ep.module) || ep.module === "account", `endpoint ${ep.path} belongs to a real module (or is the person's own page)`);
   assert(reads.findEndpoint(ep.path.replace(/:\w+/g, "x1"))?.ep === ep, `endpoint ${ep.path} is found by its own path`);
 }
 assert(reads.findEndpoint("/nope") === null, "unknown path finds nothing");
@@ -256,9 +256,21 @@ const capped = await ap.readAllPages(async () => ({ ok: true, value: { messages:
 assert(capped.ok && capped.rows.length === ap.ALL_PAGES_MAX_ROWS, "all_pages stops at the row cap");
 const refusedPages = await ap.readAllPages(async () => ({ ok: false, status: 403, message: "no", note: "no permission" }), 1);
 assert(!refusedPages.ok && refusedPages.status === 403, "all_pages passes the first refusal through");
-assert(!reads.ENDPOINTS.some((e) => e.module === "internal" || e.module === "settings"), "no internal-chat or settings endpoint");
+// Owner 2026-12-16: Internal chat and Settings are read, each with its page's gate; keys, sign-in security and the connector's own page never.
+{
+  const gate = (p) => reads.findEndpoint(p)?.ep.module;
+  for (const p of ["/internal/channels", "/internal/channels/x1", "/internal/channels/x1/messages", "/internal/browse", "/internal/search"]) assert(gate(p) === "internal", `${p} is an Internal read`);
+  for (const p of ["/settings", "/settings/auto-assign", "/settings/auto-replies", "/settings/library", "/settings/files", "/settings/billing", "/settings/integrations", "/settings/numbers", "/settings/access", "/settings/roles", "/settings/team", "/settings/forms", "/settings/forms/x1", "/settings/forms/x1/answers", "/settings/templates", "/settings/templates/new", "/settings/templates/x1"]) assert(gate(p) === "settings", `${p} needs the Settings module`);
+  for (const p of ["/settings/profile", "/settings/notifications", "/ai-actions", "/people/x1"]) assert(gate(p) === "account", `${p} is the person's own page`);
+  assert(reads.findEndpoint("/settings/templates/new")?.ep.path === "/settings/templates/new", "/settings/templates/new is not read as a template id");
+  assert(!reads.ENDPOINTS.some((e) => /^\/settings\/(developers|security|ai-connector)/.test(e.path)), "no read of API keys, sign-in security or the connector's own page");
+  assert(reads.endpointOpenTo({ module: "account" }, []) && !reads.endpointOpenTo({ module: "settings" }, ["inbox"]) && reads.endpointOpenTo({ module: "internal" }, ["internal"]), "account reads need only a sign-in; the rest their module");
+  assert(reads.moduleCatalog(["inbox"]).every((m) => m.module === "inbox" || m.module === "account"), "module catalogue: the person's modules and their own pages");
+  const ri = await import("../src/lib/mcp/reads-internal.ts");
+  assert(ri.customerLabel("Wong") === "Wong" && ri.customerLabel("60123456789") === "60•••••6789" && ri.customerLabel("") === "", "staff chat names a customer by name, else a masked phone");
+}
 assert(reads.listEndpointPaths().every((p) => !p.includes(":")), "leak check reads only parameter-free lists");
-assert(reads.moduleCatalog(["inbox"]).every((m) => m.module === "inbox"), "module catalogue follows the person's modules");
+assert(reads.moduleCatalog(["inbox"]).every((m) => m.module === "inbox" || m.module === "account"), "module catalogue follows the person's modules");
 
 
 // ── Round 3 (owner 2026-11-26): reply speed, delivery, campaigns, mood scan gate, daily brief, export, rate limit ──

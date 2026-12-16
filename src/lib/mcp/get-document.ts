@@ -37,6 +37,8 @@ export const CONTACT_CONVERSATIONS = 4;
 
 export type DocRead = { ok: true; status: number; value: unknown } | { ok: false; status: number; message: string; note: string };
 export type DocKind = "conversation" | "contact" | "payment";
+/** Who owns a file get_file serves: a record get_document opens, or a colleague's photo / a template's header file (owner 2026-12-16). */
+export type FileOwnerKind = DocKind | "member" | "template";
 /** What tells two matching records apart (live test 12): when it was, how much, whose, which state. */
 export type DocDetail = { contact: string | null; date: string | null; amount: string | null; status: string | null; reference?: string | null; order?: string | null };
 export type DocCandidate = { kind: DocKind; id: string; label: string; names: string[]; phone: string | null; contactId: string | null; detail?: DocDetail };
@@ -72,7 +74,7 @@ export function severalReply(tool: string, number: string, exact: DocCandidate[]
 }
 
 /** One file a record's page shows: the record that owns it, its key there, and its safe name. */
-export type FileRef = { owner: { kind: DocKind; id: string }; key: string; name: string; mimeType: string | null; size: number | null };
+export type FileRef = { owner: { kind: FileOwnerKind; id: string }; key: string; name: string; mimeType: string | null; size: number | null };
 /** A fetched file: `body` null when it is over `max` and its size was known before reading. */
 export type FetchedFile = { ok: true; mimeType: string; size: number | null; body: Uint8Array | null } | { ok: false; status: number; error: string };
 
@@ -154,11 +156,36 @@ export function digest(v: unknown, rows = 30, depth = 0): unknown {
 /** `<kind>:<recordId>:<fileKey>`: the owning record travels with the file, so get_file re-reads it first. */
 export const fileIdOf = (ref: FileRef): string => `${ref.owner.kind}:${ref.owner.id}:${ref.key}`;
 
-export function parseFileId(raw: unknown): { kind: DocKind; id: string; key: string } | null {
-  const m = /^(conversation|payment):([A-Za-z0-9_-]{1,64}):(msg\/[A-Za-z0-9_-]{1,64}|receipt)$/.exec(str(raw));
+export function parseFileId(raw: unknown): { kind: FileOwnerKind; id: string; key: string } | null {
+  const m = /^(conversation|payment|member|template):([A-Za-z0-9_-]{1,64}):(msg\/[A-Za-z0-9_-]{1,64}|receipt|photo|header\/[A-Za-z0-9_-]{1,64})$/.exec(str(raw));
   if (!m) return null;
-  if ((m[1] === "payment") !== (m[3] === "receipt")) return null;
-  return { kind: m[1] as DocKind, id: m[2], key: m[3] };
+  const keyKind = m[3].startsWith("msg/") ? "conversation" : m[3] === "receipt" ? "payment" : m[3] === "photo" ? "member" : "template";
+  if (keyKind !== m[1]) return null;
+  return { kind: m[1] as FileOwnerKind, id: m[2], key: m[3] };
+}
+
+/**
+ * A colleague's photo (/people/:id) or a template's header file
+ * (/settings/templates/:id): the owner re-read as the person, so the file is
+ * served only while that read still lists it.
+ */
+async function openFileOwner(deps: GetDocumentDeps, kind: "member" | "template", id: string): Promise<{ page: string; refs: FileRef[] } | Refusal> {
+  const r = await deps.read(kind === "member" ? `/people/${enc(id)}` : `/settings/templates/${enc(id)}`);
+  if (!r.ok) return fromRead(r);
+  const v = obj(r.value);
+  if (kind === "member") {
+    const listed = str(obj(v.photo).fileId) === `member:${id}:photo`;
+    return {
+      page: `${deps.origin}/settings/profile`,
+      refs: listed ? [{ owner: { kind, id }, key: "photo", name: safeName(`${str(v.name) || "photo"}.jpg`), mimeType: "image/jpeg", size: null }] : [],
+    };
+  }
+  const hf = obj(v.headerFile);
+  const key = /^template:[A-Za-z0-9_-]{1,64}:(header\/[A-Za-z0-9_-]{1,64})$/.exec(str(hf.fileId))?.[1];
+  return {
+    page: `${deps.origin}/settings/templates/${enc(id)}`,
+    refs: key ? [{ owner: { kind, id }, key, name: safeName(str(hf.name) || "header"), mimeType: null, size: null }] : [],
+  };
 }
 
 /** A conversation's /files reply -> refs (get_file loads them as the inbox media route does). */
@@ -379,7 +406,7 @@ export async function runGetFile(deps: GetDocumentDeps, rawId: unknown, rawPart?
   if (!parsed) return fail("Use a fileId exactly as get_document listed it.", 400, "bad id");
   const part = partArg(rawPart);
   if (part === null) return fail(BAD_PART, 400, "bad part");
-  const opened = await openRecord(deps, parsed.kind, parsed.id, true);
+  const opened = parsed.kind === "member" || parsed.kind === "template" ? await openFileOwner(deps, parsed.kind, parsed.id) : await openRecord(deps, parsed.kind, parsed.id, true);
   if ("refused" in opened) return fail(opened.refused.message, opened.refused.status, opened.refused.note);
   const ref = opened.refs.find((f) => f.key === parsed.key);
   if (!ref) return fail("That file is not on this record (or no longer is). Call get_document again for the current list.", 404, "not listed");

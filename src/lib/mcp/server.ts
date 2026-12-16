@@ -42,7 +42,8 @@ import { ALL_PAGES_MAX_ROWS, joinedReply, pageShape, readAllPages } from "./all-
 import { CORS_HEADERS, appLabel, classifyPath, fitReply, isBlockedPath, isExactPath, isMcpAdminRole, MAX_RESULT_CHARS, MCP_PROTOCOL_VERSIONS, MCP_BLOCKED_PREFIXES, redactSecrets } from "./core";
 import { createDraft, queueAction } from "@/lib/ai-drafts";
 import { conversationDoc, contactDoc, markQuoted, parseFetchId, PROMPTS, promptText, QUOTED_KEY, recordUrl } from "./quick";
-import { ENDPOINTS, ReadError, companyName, documentCandidates, findEndpoint, moduleCatalog, searchRecords, type McpMember, type ReadCtx } from "./reads";
+import { loadSettingsFile } from "./settings-files";
+import { ENDPOINTS, ReadError, companyName, documentCandidates, endpointOpenTo, findEndpoint, moduleCatalog, searchRecords, type McpMember, type ReadCtx } from "./reads";
 import { runGetDocument, runGetFile, type FetchedFile, type FileRef, type GetDocumentDeps, type GetDocumentReply, type ImageItem, type ResourceItem } from "./get-document";
 import { checkAccessToken, countRecentCalls, getClient, logCalls, mcpDb, type McpCallRow } from "./store";
 import {
@@ -117,7 +118,7 @@ ANSWER FAST — use a quick answer first; it is one call and already summarised:
 Only when no quick answer fits: connect_get with a path from list_endpoints (e.g. /conversations?status=OPEN, /messages?from=YYYY-MM-DD&to=YYYY-MM-DD for the actual chat messages, /conversations/{id}?before=<oldest at> for older messages of one chat, /payments?status=PENDING). Pass q / status / days / limit to keep replies small; all_pages: true reads a whole list in one call.
 A field missing from a reply means it is empty. Times are UTC ISO unless a reply says Malaysia time.
 If a call says "Not available to your role", tell the person they do not have access to that part of Houzs Connect.
-Message templates live in Settings, which the connector never reads.
+Settings pages (/settings, /settings/templates, /settings/library, /settings/files, …), Internal chat (/internal/channels, /internal/search) and the person's own pages (/settings/profile, /settings/notifications, /ai-actions) are read like any other path, each with its page's own gate; API keys, sign-in security and the AI Connector page are never read.
 Each person may make ${RATE_LIMITS.perMinute} tool calls a minute and ${RATE_LIMITS.perDay} a day; over that a call says so — wait instead of retrying at once.
 ACTIONS (only while the admin switched them on; list_write_actions shows what this person can do): named tools for the common ones — propose_chat_reply and propose_send_template (messages to the customer: confirming only DRAFTS them; they are sent after the chat's agent or a supervisor approves them inside Houzs Connect), propose_conversation_assign, propose_unassign_conversation, propose_close_conversation, propose_reopen_conversation, propose_tag_conversation, propose_contact_note, propose_update_contact, propose_block_contact, propose_confirm_payment / propose_reject_payment / propose_record_payment (high risk), propose_resend_message — and propose_change {action_id, target, changes} for any other action in list_write_actions. They do NOTHING yet — they return a summary (before → after) and a confirmationId. Show the person that summary word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; if they say no or want changes, call cancel_action (and propose again). Never confirm on your own, never confirm something the person has not seen. A message to a customer (a reply, a template, a contact card, a resend, a drip enrolment) is never sent by confirm_action: it becomes a draft that the chat's agent or a supervisor approves, edits or rejects in Houzs Connect; tell the person exactly what confirm_action answers (who must approve). Nothing is ever deleted, removed, trashed or archived through the AI Connector (owner rule). A HIGH-RISK action (cancels, money, people and access, campaigns, broadcasts, automations going live, templates) is never run from the chat: confirm_action stores it, and only the person's own click on Approve inside Houzs Connect (AI actions page, within 24 hours) runs it — there is no code or phrase to pass on. A confirmation is single use and expires after ${ACTION_TTL_MS / 60_000} minutes; each person may confirm ${DAILY_LIMITS.normal} actions and ${DAILY_LIMITS.high} high-risk actions in 24 hours. The action runs as the person, through Houzs Connect's own code, so its own permission, company and state checks still apply (a typed reply only inside the 24-hour window, only chats this person can see).
 ${HOWTO_INSTRUCTIONS}`;
@@ -773,7 +774,7 @@ export async function readEndpoint(db: DB, id: Identity, rawPath: unknown, query
   if (!found) {
     return { result: text("Unknown path — call list_endpoints to see what can be read.", true), status: 404, note: "unknown path", target, body: null, removed: [] };
   }
-  if (!id.modules.includes(found.ep.module)) {
+  if (!endpointOpenTo(found.ep, id.modules)) {
     return {
       result: text(`Not available to your role: "${found.ep.module}" is not turned on for this account in Houzs Connect.`, true),
       status: 403,
@@ -1032,6 +1033,8 @@ function filesBucket(): R2Like | null {
  * not read into memory.
  */
 async function fetchRecordFile(db: DB, id: Identity, ref: FileRef, max: number): Promise<FetchedFile> {
+  const settingsFile = await loadSettingsFile(db, id.me.companyId, ref, max);
+  if (settingsFile) return settingsFile;
   let loaded: LoadedFile;
   if (ref.owner.kind === "conversation" && ref.key.startsWith("msg/")) {
     const row = await db.query.message.findFirst({
@@ -1082,6 +1085,7 @@ function documentDeps(db: DB, id: Identity, origin: string): GetDocumentDeps {
 
 /** A listed file's type and size without its bytes (get-document.ts fillFileFacts); same lookups as fetchRecordFile. */
 async function describeRecordFile(db: DB, id: Identity, ref: FileRef): Promise<{ mimeType: string | null; size: number | null }> {
+  if (ref.owner.kind === "member") return { mimeType: "image/jpeg", size: null };
   if (ref.owner.kind === "conversation" && ref.key.startsWith("msg/")) {
     const row = await db.query.message.findFirst({
       where: and(eq(message.id, ref.key.slice(4)), eq(message.conversationId, ref.owner.id)),
@@ -1319,7 +1323,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
     } else if (name === "list_endpoints") {
       const mod = typeof args.module === "string" ? args.module.trim() : "";
       target = mod;
-      const eps = ENDPOINTS.filter((e) => id.modules.includes(e.module) && (!mod || e.module === mod)).map((e) => ({
+      const eps = ENDPOINTS.filter((e) => endpointOpenTo(e, id.modules) && (!mod || e.module === mod)).map((e) => ({
         path: e.path,
         module: e.module,
         description: e.description,
