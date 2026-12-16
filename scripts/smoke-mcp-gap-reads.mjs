@@ -139,6 +139,8 @@ try {
   await refused("a", `/internal/channels/${id("chx")}/messages`, /No such channel/, "another company's messages are not found");
   v = await ok("b", `/internal/channels/${id("ch1")}`);
   assert(v.mine.member === false && v.members == null && v.memberCount === 2, `outside a channel: what Browse shows, no member list (${JSON.stringify(v)})`);
+  v = await ok("adm", `/internal/channels/${id("ch2")}`);
+  assert(v.mine.member === false && v.members == null && v.pendingRequests == null && v.memberCount === 1, `a company admin outside a channel: the member count only, as JoinGate (${JSON.stringify(v)})`);
   v = await ok("a", "/internal/search", { q: "ZZTEST" });
   assert(v.results.some((m) => m.id === id("im3")) && !v.results.some((m) => [id("im2"), id("im4")].includes(m.id)), "search: only channels and DMs the person is in");
   v = await ok("a", "/internal/browse");
@@ -175,6 +177,9 @@ try {
   await refused("a", `/settings/forms/${id("fmx")}/answers`, /No such form/, "another company's form answers");
   v = await ok("a", `/people/${id("adm")}`);
   assert(v.photo?.fileId === `member:${id("adm")}:photo`, "a colleague's photo is listed as a fileId");
+  assert(v.name === "ZZTEST Admin" && !("role" in v) && !("title" in v) && !("active" in v), `a member sees a colleague's name, department and photo only (${JSON.stringify(v)})`);
+  v = await ok("adm", `/people/${id("a")}`);
+  assert(v.role === "AGENT" && v.department === "Delivery" && v.active === true, `an admin sees role, title and active, as on the Team page (${JSON.stringify(v)})`);
   await refused("a", `/people/${id("x")}`, /No such colleague/, "another company's person");
   let t = await call(T.a, "get_file", { id: `member:${id("adm")}:photo` });
   assert(!t.isError && t.content.some((c) => c.type === "image" && c.mimeType === "image/jpeg"), `get_file: a colleague's photo comes back as an image (${t.content[0].text?.slice(0, 200)})`);

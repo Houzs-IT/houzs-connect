@@ -579,7 +579,7 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
   {
     path: "/people/:id",
     module: "account",
-    description: "A colleague in this company by member id (as chats, channels and the team list name them): name, title, department, and their photo (a fileId for get_file).",
+    description: "A colleague in this company by member id (as chats, channels and the team list name them): name, department and their photo (a fileId for get_file). Owners and admins also see title, role and whether the account is active, as on the Team page.",
     async run(ctx, p) {
       const { db, me } = ctx;
       if (!ID.test(p.id)) throw new ReadError(400, "Invalid member id.");
@@ -591,7 +591,10 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
         .limit(1);
       const m = r[0];
       if (!m) throw new ReadError(404, "No such colleague in your company.");
-      return { id: m.id, name: m.name, title: m.title, role: m.role, department: m.dept, active: m.active, photo: (await hasPhoto(ctx, m.email)) ? { fileId: memberPhotoFileId(m.id) } : null };
+      const photo = (await hasPhoto(ctx, m.email)) ? { fileId: memberPhotoFileId(m.id) } : null;
+      // A member sees a colleague as Internal's people list does (name, department); title, role and active are the Team page's, which is admin-only.
+      if (!isAdminRole(me.role)) return { id: m.id, name: m.name, department: m.dept, photo };
+      return { id: m.id, name: m.name, title: m.title, role: m.role, department: m.dept, active: m.active, photo };
     },
   },
 ];

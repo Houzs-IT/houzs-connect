@@ -112,9 +112,10 @@ export const INTERNAL_ENDPOINTS: Endpoint[] = [
     async run(ctx, p) {
       const ch = await openChannel(ctx, p.id);
       const companyAdmin = isAdminRole(ctx.me.role);
-      const canManage = ch.kind === "channel" && (companyAdmin || ch.isChannelAdmin);
-      // The member list is the info panel's; someone outside a channel sees only what Browse shows.
-      const members = ch.isMember || canManage ? (await channelMembers(ch.id)).filter((m) => m.state === "member" || canManage) : null;
+      // The member list and join requests are the info panel's, which only members open; outside a channel the page shows
+      // JoinGate (the member count), so a company admin who is not in it gets that too.
+      const canManage = ch.isMember && ch.kind === "channel" && (companyAdmin || ch.isChannelAdmin);
+      const members = ch.isMember ? (await channelMembers(ch.id)).filter((m) => m.state === "member" || canManage) : null;
       return {
         id: ch.id,
         kind: ch.kind,
