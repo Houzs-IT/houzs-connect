@@ -61,6 +61,12 @@ async function main() {
         "  DATABASE_URL='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' node scripts/smoke-trigger.mjs"
     );
   }
+  // A smoke test writes test rows and runs the real engine: only ever against a
+  // throwaway local Postgres, and never with live WhatsApp sending switched on —
+  // .dev.vars may carry a production DATABASE_URL (re-review of #277).
+  const host = new URL(url).hostname;
+  if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(host)) throw new Error(`Refusing a non-localhost database (${host}).`);
+  if ((process.env.WHATSAPP_MODE ?? "").trim().toUpperCase() === "LIVE") throw new Error("Refusing WHATSAPP_MODE=LIVE: this smoke never sends real WhatsApp messages.");
 
   // Seed the Cloudflare context global so the app's getDb() (which normally reads
   // env from the Worker binding) resolves this same DATABASE_URL when the engine

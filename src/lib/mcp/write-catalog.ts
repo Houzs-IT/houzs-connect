@@ -102,6 +102,7 @@ const READ_ONLY = "Reads only (a server action that changes nothing); reads go t
 const UPLOAD = "File upload: files are handled separately, never through a write proposal.";
 const CONNECTOR = "The AI Connector's own access and settings: never changed through the connector itself.";
 const SESSION = "Changes the browser session (sign-in cookie / company switch), not business data.";
+const SIGN_IN_RULE = "Who may sign in with which ERP account: a Super Admin's call on the Team page, never through the AI connector (owner 2026-12-16).";
 
 /** The owner's rule: the AI connector never deletes anything (delete, remove, trash, discard, archive that hides). No switch or tier turns it back on. */
 export const NEVER_DELETE_REASON = "delete is never offered through the AI connector";
@@ -198,10 +199,10 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(CONT, "addContact", "add_contact", "contacts", "high", "create", "Add a contact (phone, name, email).", "Signed in; the contact goes into the person's company.", { phone: "str!", name: "str", email: "str" }),
   act(CONT, "setContactBlocked", "set_contact_blocked", "contacts", "high", "update", "Block or unblock a contact (a blocked contact gets no messages).", "Signed in; contact in the person's company.", { contactId: "id!", blocked: "bool!" }, { target: "contactId", read: "/contacts/:contactId" }),
   no(CONT, "deleteContact", "delete_contact", "contacts", "Delete a contact with their chats, messages, notes and payments (no undo).", NEVER_DELETE),
-  act(CONT, "setContactRemarks", "set_contact_remarks", "contacts", "high", "update", "Replace a contact's Remarks (at most 2,000 characters).", "Signed in; contact in the person's company.", { contactId: "id!", remarks: "text!" }, { target: "contactId", read: "/contacts/:contactId", modules: ["contacts", "inbox"] }),
+  act(CONT, "setContactRemarks", "set_contact_remarks", "contacts", "high", "update", "Replace a contact's Remarks (at most 2,000 characters).", "Signed in; the Contacts module, or a chat with the customer the person can see.", { contactId: "id!", remarks: "text!" }, { target: "contactId", read: "/contacts/:contactId", modules: ["contacts", "inbox"] }),
   no(CONT, "mergeContacts", "merge_contacts", "contacts", "Merge two contacts: the second one's chats, tags and payments move to the first, then it is deleted (no undo).", NEVER_DELETE),
-  act(CONT, "updateContactProfile", "update_contact_profile", "contacts", "high", "update", "Change a contact's name and email.", "Signed in; contact in the person's company.", { contactId: "id!", name: "str", email: "str" }, { target: "contactId", read: "/contacts/:contactId" }),
-  act(CONT, "setContactStarred", "set_contact_starred", "contacts", "high", "update", "Star or unstar a contact.", "Signed in; contact in the person's company.", { contactId: "id!", starred: "bool!" }, { target: "contactId", read: "/contacts/:contactId" }),
+  act(CONT, "updateContactProfile", "update_contact_profile", "contacts", "high", "update", "Change a contact's name and email.", "Signed in; the Contacts module, or a chat with the customer the person can see.", { contactId: "id!", name: "str", email: "str" }, { target: "contactId", read: "/contacts/:contactId" }),
+  act(CONT, "setContactStarred", "set_contact_starred", "contacts", "high", "update", "Star or unstar a contact.", "Signed in; the Contacts module, or a chat with the customer the person can see.", { contactId: "id!", starred: "bool!" }, { target: "contactId", read: "/contacts/:contactId" }),
   no(CONT, "previewImportPhones", "preview_import_phones", "contacts", "Check phone numbers before an import.", READ_ONLY),
   act(CONT, "importContactsChunk", "import_contacts_chunk", "contacts", "high", "create", "Import a chunk of contacts (up to hundreds of rows at once; may add tags that start automations).", "Signed in; rows go into the person's company.", { rows: "arr!", tagName: "str", final: "bool" }),
   act(CONT, "bulkTagContacts", "bulk_tag_contacts", "contacts", "high", "update", "Tag up to 500 contacts at once (tag automations may message each of them).", "Signed in; contacts and tag in the person's company.", { ids: "ids!", tagId: "id!" }),
@@ -290,8 +291,9 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(TEAM, "fetchTeam", "fetch_team", "settings", "Settings → Team list.", READ_ONLY),
   act(TEAM, "toggleAccess", "toggle_company_access", "settings", "high", "update", "Give a person access to a company. on is the row's CURRENT state, so on must be false: on:true takes access away, which is never done through the AI connector.", "Super Admin only.", { email: "email!", name: "str", role: "str", companyId: "id!", on: "bool!" }, { target: "email", role: "super", never: { on: true } }),
   act(TEAM, "setRoleForm", "set_member_role", "settings", "high", "update", "Change a person's role.", "Owner / Admin; granting or removing Super Admin is a Super Admin's call; the last Super Admin stays.", { email: "email!", role: "str!" }, { target: "email", role: "admin" }),
+  no(TEAM, "setHouzsLogin", "set_houzs_login", "settings", "Allow or stop one person's Hookka / Conts row opening with their Houzs ERP account (ends that row's sessions).", SIGN_IN_RULE),
   no(TEAM, "removeAccess", "remove_member_access", "settings", "Remove a person's access to Houzs Connect (signed out everywhere).", NEVER_DELETE),
-  act(TEAM, "restoreAccess", "restore_member_access", "settings", "high", "update", "Give a removed person their access back.", "Owner / Admin.", { email: "email!" }, { target: "email", role: "admin" }),
+  act(TEAM, "restoreAccess", "restore_member_access", "settings", "high", "update", "Give a removed person their access back.", "Super Admin; an owner / admin only for someone wholly in their own company, never a Super Admin or a Super Admin's removal.", { email: "email!" }, { target: "email", role: "admin" }),
   act(TEAM, "setOrg", "set_member_org", "settings", "high", "update", "Change a person's department, division or manager (decides which chats they and their managers see).", "Super Admin only; ERP-synced people are changed in the ERP.", { email: "email!", department: "str", division: "str", reportsTo: "str" }, { target: "email", role: "super" }),
   no(TEAMPHOTO, "uploadPhotoFor", "upload_member_photo", "settings", "Upload a colleague's photo.", UPLOAD),
   no(TEAMPHOTO, "removePhotoFor", "remove_member_photo", "settings", "Remove a colleague's photo.", NEVER_DELETE),
@@ -316,29 +318,29 @@ export const WRITE_CATALOG: WriteEntry[] = [
 
   // ── Settings: WhatsApp numbers (Meta; admin) ──
   no(NUMBERS, "fetchNumbers", "fetch_numbers", "settings", "The WhatsApp numbers list.", READ_ONLY),
-  act(NUMBERS, "addPhoneNumber", "add_phone_number", "settings", "high", "create", "Add a WhatsApp number to the business account at Meta.", "Owner / Admin.", { cc: "str!", phoneNumber: "str!", verifiedName: "str!" }, { role: "admin", openWorld: true }),
+  act(NUMBERS, "addPhoneNumber", "add_phone_number", "settings", "high", "create", "Add a WhatsApp number to the business account at Meta.", "Super Admin only (one WhatsApp account for every company).", { cc: "str!", phoneNumber: "str!", verifiedName: "str!" }, { role: "super", openWorld: true }),
   no(NUMBERS, "sendVerificationCode", "send_number_verification_code", "settings", "Ask Meta for a number's verification code.", "Part of a verification-code (OTP) sign-up flow: codes are credentials."),
   no(NUMBERS, "confirmVerificationCode", "confirm_number_verification_code", "settings", "Enter a number's verification code.", "Takes a verification code (OTP): a credential is never typed through the AI chat."),
   no(NUMBERS, "registerForCloudApi", "register_number_cloud_api", "settings", "Register a number for the Cloud API with its two-step PIN.", "Takes the number's two-step PIN: a credential is never typed through the AI chat."),
-  act(NUMBERS, "releaseFromCloudApi", "release_number_cloud_api", "settings", "high", "update", "Release a number from the Cloud API (it stops sending and receiving here).", "Owner / Admin.", { phoneId: "str!" }, { target: "phoneId", role: "admin", openWorld: true }),
-  act(NUMBERS, "assignNumberToCompany", "assign_number_to_company", "settings", "high", "update", "Choose which company a WhatsApp number's chats land in.", "Owner / Admin; the number on this business account.", { phoneId: "str!", target: "obj!" }, { target: "phoneId", role: "admin" }),
+  act(NUMBERS, "releaseFromCloudApi", "release_number_cloud_api", "settings", "high", "update", "Release a number from the Cloud API (it stops sending and receiving here).", "Super Admin, or an owner / admin of the company the number is assigned to (one WhatsApp account for every company).", { phoneId: "str!" }, { target: "phoneId", role: "admin", openWorld: true }),
+  act(NUMBERS, "assignNumberToCompany", "assign_number_to_company", "settings", "high", "update", "Choose which company a WhatsApp number's chats land in.", "Super Admin only; the number on this business account.", { phoneId: "str!", target: "obj!" }, { target: "phoneId", role: "super" }),
   no(PROFILE_WA, "loadBusinessProfile", "load_business_profile", "settings", "A number's WhatsApp business profile.", READ_ONLY),
-  act(PROFILE_WA, "saveBusinessProfile", "save_business_profile", "settings", "high", "update", "Change a number's public WhatsApp business profile (about, address, email, websites) at Meta.", "Owner / Admin.", { phoneId: "str!", profile: "obj!" }, { target: "phoneId", role: "admin", openWorld: true }),
+  act(PROFILE_WA, "saveBusinessProfile", "save_business_profile", "settings", "high", "update", "Change a number's public WhatsApp business profile (about, address, email, websites) at Meta.", "Super Admin, or an owner / admin of the company the number is assigned to (one WhatsApp account for every company).", { phoneId: "str!", profile: "obj!" }, { target: "phoneId", role: "admin", openWorld: true }),
   no(PROFILE_WA, "uploadBusinessPhoto", "upload_business_photo", "settings", "Upload a number's profile photo.", UPLOAD),
-  act(PROFILE_WA, "submitDisplayName", "submit_display_name", "settings", "high", "update", "Ask Meta to change a number's display name (Meta reviews it).", "Owner / Admin.", { phoneId: "str!", name: "str!" }, { target: "phoneId", role: "admin", openWorld: true }),
+  act(PROFILE_WA, "submitDisplayName", "submit_display_name", "settings", "high", "update", "Ask Meta to change a number's display name (Meta reviews it).", "Super Admin, or an owner / admin of the company the number is assigned to (one WhatsApp account for every company).", { phoneId: "str!", name: "str!" }, { target: "phoneId", role: "admin", openWorld: true }),
 
   // ── Settings: WhatsApp templates (at Meta) ──
   no(TEMPL, "fetchTemplates", "fetch_templates", "settings", "The template list from Meta.", READ_ONLY),
-  act(TEMPL, "submitTemplate", "submit_template", "settings", "high", "create", "Submit a new WhatsApp message template to Meta for approval.", "Signed in with the Settings module.", { draft: "obj!" }, { openWorld: true }),
-  act(TEMPL, "submitTemplateWithBinding", "submit_template_with_binding", "settings", "high", "create", "Submit a template to Meta and save which contact fields fill its {{n}}.", "Signed in with the Settings module.", { payload: "obj!" }, { openWorld: true }),
+  act(TEMPL, "submitTemplate", "submit_template", "settings", "high", "create", "Submit a new WhatsApp message template to Meta for approval.", "The Settings module and \"Manage settings\".", { draft: "obj!" }, { openWorld: true, caps: ["settings"] }),
+  act(TEMPL, "submitTemplateWithBinding", "submit_template_with_binding", "settings", "high", "create", "Submit a template to Meta and save which contact fields fill its {{n}}.", "The Settings module and \"Manage settings\".", { payload: "obj!" }, { openWorld: true, caps: ["settings"] }),
   no(TEMPL, "submitMediaHeaderTemplate", "submit_media_header_template", "settings", "Submit a template with a header file.", UPLOAD),
   no(TEMPL, "setTemplateHeaderFile", "set_template_header_file", "settings", "Change a template's header file.", UPLOAD),
   no(TEMPL, "templateCurl", "template_curl", "settings", "Show a template as a curl command.", READ_ONLY),
   act(TEMPL, "saveBindingAction", "save_template_binding", "settings", "high", "update", "Save which contact fields fill a template's {{n}}.", "Signed in with the Settings module.", { templateName: "str!", language: "str!", bindings: "arr!" }, { target: "templateName" }),
-  act(TEMPL, "setTemplateOwnerAction", "set_template_owner", "settings", "normal", "update", "Set which company a template belongs to (or none = shared).", "Signed in with the Settings module.", { templateName: "str!", owner: "str" }, { target: "templateName" }),
-  act(TEMPL, "editTemplateAction", "edit_template", "settings", "high", "update", "Edit a template at Meta (Meta reviews it again).", "Signed in with the Settings module.", { payload: "obj!" }, { openWorld: true }),
+  act(TEMPL, "setTemplateOwnerAction", "set_template_owner", "settings", "high", "update", "Set which company a template belongs to (or none = shared).", "\"Manage settings\"; the template is the person's company's and stays it or becomes shared (Super Admin: any).", { templateName: "str!", owner: "str" }, { target: "templateName", caps: ["settings"] }),
+  act(TEMPL, "editTemplateAction", "edit_template", "settings", "high", "update", "Edit a template at Meta (Meta reviews it again).", "\"Manage settings\"; the template is the person's company's (shared ones: Super Admin).", { payload: "obj!" }, { openWorld: true, caps: ["settings"] }),
   no(TEMPL, "removeTemplate", "remove_template", "settings", "Delete a template at Meta (every language of that name).", NEVER_DELETE),
-  act(TEMPL, "submitStarterSet", "submit_starter_templates", "settings", "high", "create", "Submit the starter set of templates to Meta.", "Signed in with the Settings module.", {}, { openWorld: true }),
+  act(TEMPL, "submitStarterSet", "submit_starter_templates", "settings", "high", "create", "Submit the starter set of templates to Meta.", "The Settings module and \"Manage settings\".", {}, { openWorld: true, caps: ["settings"] }),
   act(TEMPL, "syncTemplates", "sync_templates", "settings", "normal", "update", "Refresh the template list from Meta.", "Signed in with the Settings module.", {}),
   no(TEMPL, "submitCarouselTemplate", "submit_carousel_template", "settings", "Submit a carousel template with card images.", UPLOAD),
 

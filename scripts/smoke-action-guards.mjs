@@ -31,7 +31,9 @@ assert(/myModules\(\)\)\.includes\("settings"\)/.test(gate), "templates requireM
 assert(read("src/app/(app)/settings/templates/layout.tsx").includes('requireModule("settings")'), "the Templates pages are gated on the Settings module");
 for (const fn of exportedFns(tpl)) {
   if (fn === "syncTemplates") continue; // revalidatePath only — reads and writes nothing
-  assert(bodyOf(tpl, fn).includes("requireMember()"), `templates/actions.ts ${fn} goes through requireMember()`);
+  // requireManager() / templateGate() (security audit 2026-12-15, CN-05) start with requireMember().
+  const b = bodyOf(tpl, fn);
+  assert(b.includes("requireMember()") || b.includes("requireManager()") || b.includes("templateGate("), `templates/actions.ts ${fn} goes through requireMember()`);
 }
 
 // ── Contacts: delete ──

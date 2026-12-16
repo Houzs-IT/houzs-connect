@@ -20,7 +20,19 @@ import {
   type TemplateStatus,
 } from "@/lib/whatsapp/templates";
 import { saveTemplateBinding } from "@/lib/whatsapp/templateBindings";
-import { setTemplateOwnerOverride, asTemplateOwner } from "@/lib/whatsapp/templateOwnerStore";
+import { setTemplateOwnerOverride, asTemplateOwner, loadTemplateOwnerOverrides } from "@/lib/whatsapp/templateOwnerStore";
+import { templateOwner, type TemplateOwner } from "@/lib/whatsapp/templateCompany";
+import {
+  NO_MANAGE_SETTINGS,
+  nameTakenRefusal,
+  ownerChangeRefusal,
+  LIST_INCOMPLETE,
+  TEMPLATE_GONE,
+  templateById,
+  variantOwners,
+  variantsWriteRefusal,
+} from "@/lib/whatsapp/template-scope";
+import { can } from "@/lib/permissions";
 import { uploadForHandle } from "@/lib/whatsapp/profile";
 import { asBindings, type VarBinding } from "@/lib/automation/vars";
 import { brandForSlug } from "@/lib/brand";
@@ -61,6 +73,66 @@ async function requireMember() {
 
 const NO_ACCESS = "Not signed in, or Templates is not open to you (it needs the Settings module).";
 
+type Member = NonNullable<Awaited<ReturnType<typeof requireMember>>>;
+
+/** A write that reaches Meta's shared account or a store every company reads: also "Manage settings" (CN-05). */
+async function requireManager(): Promise<{ me: Member } | { error: string }> {
+  const me = await requireMember();
+  if (!me) return { error: NO_ACCESS };
+  if (!(await can(me, "settings"))) return { error: NO_MANAGE_SETTINGS };
+  return { me };
+}
+
+/** Every language variant's owner now (manual override, else its wording), the list, and the person's company code. */
+async function ownersAndCode(
+  me: Member,
+  name: string
+): Promise<{ owners: TemplateOwner[]; detected: TemplateOwner[]; templates: RemoteTemplate[]; myCode: string | null } | { error: string }> {
+  const cfg = templateConfig();
+  if (!cfg) return { error: "WhatsApp is not connected yet — WHATSAPP_WABA_ID and WHATSAPP_TOKEN are not set on the Worker." };
+  const [list, overrides, co] = await Promise.all([
+    listTemplates(cfg),
+    loadTemplateOwnerOverrides(),
+    getDb().query.company.findFirst({ columns: { code: true }, where: eq(company.id, me.companyId) }),
+  ]);
+  if (!list.ok) return { error: list.error };
+  // Ownership is decided on the whole list only (re-review of #277).
+  if (!list.complete) return { error: LIST_INCOMPLETE };
+  return {
+    owners: variantOwners(list.templates, name, overrides.get(name), templateOwner),
+    detected: variantOwners(list.templates, name, undefined, templateOwner),
+    templates: list.templates,
+    myCode: co?.code ?? null,
+  };
+}
+
+/**
+ * The gate for changing an EXISTING template (security audit 2026-12-15, CN-05):
+ * "Manage settings", and EVERY language variant of the name belongs to the
+ * person's company (lib/whatsapp/template-scope.ts). Returns the member, or the refusal.
+ */
+async function templateGate(name: string): Promise<{ me: Member } | { error: string }> {
+  const m = await requireManager();
+  if ("error" in m) return m;
+  if (m.me.role === "SUPER_ADMIN") return m;
+  const o = await ownersAndCode(m.me, name);
+  if ("error" in o) return o;
+  const refused = variantsWriteRefusal(m.me, o.myCode, o.owners);
+  return refused ? { error: refused } : m;
+}
+
+/**
+ * A name another company uses is theirs: a new language under it would be a
+ * variant they own and the person could not change. Null when the name is free
+ * or already the person's company's.
+ */
+async function nameGate(me: Member, rawName: string): Promise<string | null> {
+  if (me.role === "SUPER_ADMIN") return null;
+  const o = await ownersAndCode(me, normaliseTemplateName(rawName));
+  if ("error" in o) return o.error;
+  return nameTakenRefusal(me, o.myCode, o.owners);
+}
+
 /** A fallback name for a header file the browser handed over unnamed. */
 function defaultHeaderName(format: HeaderMediaFormat): string {
   return format === "IMAGE" ? "header.jpg" : format === "VIDEO" ? "header.mp4" : "header.pdf";
@@ -91,7 +163,8 @@ export interface SubmitResult {
 
 /** Submit one template to Meta for review. */
 export async function submitTemplate(draft: TemplateDraft): Promise<SubmitResult> {
-  if (!(await requireMember())) return { ok: false, error: NO_ACCESS };
+  const gate = await requireManager();
+  if ("error" in gate) return { ok: false, error: gate.error };
   const cfg = templateConfig();
   if (!cfg) {
     return {
@@ -99,6 +172,8 @@ export async function submitTemplate(draft: TemplateDraft): Promise<SubmitResult
       error: "WhatsApp is not connected yet — WHATSAPP_WABA_ID and WHATSAPP_TOKEN are not set on the Worker.",
     };
   }
+  const taken = await nameGate(gate.me, draft.name);
+  if (taken) return { ok: false, error: taken };
   const res = await createTemplate(cfg, draft);
   await auditTemplate("create", draft.name, null, { language: draft.language, category: draft.category, header: draft.header, body: draft.body, footer: draft.footer, buttons: draft.buttons, kind: draft.kind }, res.ok ? `submitted (${res.status})` : `refused: ${res.error}`);
   revalidatePath("/settings/templates");
@@ -158,8 +233,11 @@ async function saveComposerBinding(companyId: string, payload: ComposerPayload) 
 export async function submitTemplateWithBinding(
   payload: ComposerPayload
 ): Promise<SubmitResult> {
-  const me = await requireMember();
-  if (!me) return { ok: false, error: NO_ACCESS };
+  const gate = await requireManager();
+  if ("error" in gate) return { ok: false, error: gate.error };
+  const { me } = gate;
+  const taken = await nameGate(me, payload.name);
+  if (taken) return { ok: false, error: taken };
 
   // Keyed by the name Meta will actually store (createTemplate normalises it too).
   await saveComposerBinding(me.companyId, payload);
@@ -175,8 +253,9 @@ export async function submitTemplateWithBinding(
  * So once Meta accepts the template, Connect keeps the file for the sends.
  */
 export async function submitMediaHeaderTemplate(fd: FormData): Promise<SubmitResult> {
-  const me = await requireMember();
-  if (!me) return { ok: false, error: NO_ACCESS };
+  const gate = await requireManager();
+  if ("error" in gate) return { ok: false, error: gate.error };
+  const { me } = gate;
   const cfg = templateConfig();
   if (!cfg) return { ok: false, error: "WhatsApp is not connected yet — WHATSAPP_WABA_ID and WHATSAPP_TOKEN are not set on the Worker." };
   let payload: ComposerPayload;
@@ -185,6 +264,8 @@ export async function submitMediaHeaderTemplate(fd: FormData): Promise<SubmitRes
   } catch {
     return { ok: false, error: "The template could not be read." };
   }
+  const taken = await nameGate(me, payload.name);
+  if (taken) return { ok: false, error: taken };
   const format = payload.headerFormat;
   if (!isHeaderMediaFormat(format)) return { ok: false, error: "The header type is missing." };
   const file = fd.get("header");
@@ -226,13 +307,16 @@ export async function submitMediaHeaderTemplate(fd: FormData): Promise<SubmitRes
  * is not asked to review anything; this only changes what each send carries.
  */
 export async function setTemplateHeaderFile(fd: FormData): Promise<{ ok: boolean; error?: string }> {
-  const me = await requireMember();
-  if (!me) return { ok: false, error: NO_ACCESS };
+  if (!(await requireMember())) return { ok: false, error: NO_ACCESS };
   const name = String(fd.get("name") ?? "").trim();
   const language = String(fd.get("language") ?? "").trim();
   const format = String(fd.get("format") ?? "");
   const file = fd.get("file");
   if (!name || !language || !isHeaderMediaFormat(format)) return { ok: false, error: "The template could not be read." };
+  // Every send of this template, by any company, carries this file (CN-05).
+  const gate = await templateGate(name);
+  if ("error" in gate) return { ok: false, error: gate.error };
+  const { me } = gate;
   if (!(file instanceof File)) return { ok: false, error: "Choose the header file." };
   const problem = headerFileProblem(format, file);
   if (problem) return { ok: false, error: problem };
@@ -314,13 +398,28 @@ export async function setTemplateOwnerAction(
   templateName: string,
   owner: string | null
 ): Promise<{ ok: boolean; error?: string }> {
-  const me = await requireMember();
-  if (!me) return { ok: false, error: NO_ACCESS };
+  if (!(await requireMember())) return { ok: false, error: NO_ACCESS };
   const name = templateName.trim();
   if (!name) return { ok: false, error: "Missing template name." };
   // "" / null → clear the override; otherwise it must be a company we know.
   const value = owner ? asTemplateOwner(owner) : null;
   if (owner && !value) return { ok: false, error: "Unknown company." };
+  // The owner decides who may change and delete it (CN-05): only a template that
+  // is yours now, and only to keep it yours or make it shared.
+  const gate = await requireManager();
+  if ("error" in gate) return { ok: false, error: gate.error };
+  const { me } = gate;
+  if (me.role !== "SUPER_ADMIN") {
+    const o = await ownersAndCode(me, name);
+    if ("error" in o) return { ok: false, error: o.error };
+    // Every variant must be yours now, and each must stay yours or become shared.
+    const now = variantsWriteRefusal(me, o.myCode, o.owners);
+    if (now) return { ok: false, error: now };
+    for (const next of value ? [value] : o.detected) {
+      const refused = ownerChangeRefusal(me, o.myCode, o.owners[0], next);
+      if (refused) return { ok: false, error: refused };
+    }
+  }
   await setTemplateOwnerOverride(name, value, me.id);
   revalidatePath("/settings/templates");
   return { ok: true };
@@ -351,8 +450,6 @@ export interface EditPayload {
 export async function editTemplateAction(
   payload: EditPayload
 ): Promise<{ ok: boolean; error?: string }> {
-  const me = await requireMember();
-  if (!me) return { ok: false, error: NO_ACCESS };
   const cfg = templateConfig();
   if (!cfg) {
     return {
@@ -360,11 +457,21 @@ export async function editTemplateAction(
       error: "WhatsApp is not connected yet — WHATSAPP_WABA_ID and WHATSAPP_TOKEN are not set on the Worker.",
     };
   }
+  if (!(await requireMember())) return { ok: false, error: NO_ACCESS };
+  // Meta updates by id: the name and language come from the id, never from the
+  // browser's payload (review of #277: a name of your own with another company's id).
+  const list = await listTemplates(cfg);
+  if (!list.ok) return { ok: false, error: list.error };
+  const target = templateById(list.templates, payload.templateId);
+  if (!target) return { ok: false, error: TEMPLATE_GONE };
+  const gate = await templateGate(target.name);
+  if ("error" in gate) return { ok: false, error: gate.error };
+  const { me } = gate;
 
-  const before = await templateNow(cfg, payload.templateName, payload.language);
-  const res = await updateTemplate(cfg, payload.templateId, payload.status, {
-    name: payload.templateName,
-    language: payload.language,
+  const before = await templateNow(cfg, target.name, target.language);
+  const res = await updateTemplate(cfg, target.id, target.status, {
+    name: target.name,
+    language: target.language,
     category: "UTILITY", // unused by updateTemplate — category is never sent on an edit
     header: payload.header?.trim() || undefined,
     body: payload.body,
@@ -374,9 +481,9 @@ export async function editTemplateAction(
   });
   await auditTemplate(
     "update",
-    payload.templateName,
+    target.name,
     before,
-    { language: payload.language, header: payload.header, body: payload.body, footer: payload.footer, buttons: payload.buttons },
+    { language: target.language, header: payload.header, body: payload.body, footer: payload.footer, buttons: payload.buttons },
     res.ok ? "saved at Meta" : `refused: ${res.error}`
   );
   if (!res.ok) return { ok: false, error: res.error };
@@ -385,8 +492,8 @@ export async function editTemplateAction(
   // body). Save it in the same breath rather than leaving the two out of step.
   await saveTemplateBinding(
     me.companyId,
-    payload.templateName,
-    payload.language,
+    target.name,
+    target.language,
     asBindings(payload.bindings)
   );
   revalidatePath("/settings/templates");
@@ -399,6 +506,8 @@ export async function removeTemplate(formData: FormData): Promise<void> {
   if (!cfg) return;
   const name = String(formData.get("name") ?? "").trim();
   if (!name) return;
+  // Meta deletes by name, every language, for every company (CN-05).
+  if ("error" in (await templateGate(name))) return;
   const before = await templateNow(cfg, name);
   const res = await deleteTemplate(cfg, name);
   await auditTemplate("delete", name, before, null, res.ok ? "deleted at Meta" : `refused: ${res.error}`);
@@ -414,8 +523,9 @@ export interface StarterResult {
 
 /** Submit every starter template that is not already on the WABA. */
 export async function submitStarterSet(): Promise<StarterResult[]> {
-  const me = await requireMember();
-  if (!me) return [];
+  const gate = await requireManager();
+  if ("error" in gate) return [];
+  const { me } = gate;
   // The set is chosen by the signed-in company's slug: The Conts gets its own
   // guest-messaging subset; every other company keeps the Houzs delivery set,
   // worded for its brand (Houzs by default).
@@ -487,8 +597,9 @@ export async function syncTemplates(): Promise<void> {
  * plus `cards` ({ body, buttons }[]); the images arrive as image0, image1, …
  */
 export async function submitCarouselTemplate(fd: FormData): Promise<SubmitResult> {
-  const me = await requireMember();
-  if (!me) return { ok: false, error: NO_ACCESS };
+  const gate = await requireManager();
+  if ("error" in gate) return { ok: false, error: gate.error };
+  const { me } = gate;
   const cfg = templateConfig();
   if (!cfg) return { ok: false, error: "WhatsApp is not connected yet — WHATSAPP_WABA_ID and WHATSAPP_TOKEN are not set on the Worker." };
   let payload: ComposerPayload;
@@ -497,6 +608,8 @@ export async function submitCarouselTemplate(fd: FormData): Promise<SubmitResult
   } catch {
     return { ok: false, error: "The template could not be read." };
   }
+  const taken = await nameGate(me, payload.name);
+  if (taken) return { ok: false, error: taken };
   const cards = payload.cards ?? [];
   const withImages = [];
   for (let i = 0; i < cards.length; i++) {
