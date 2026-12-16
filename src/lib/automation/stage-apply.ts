@@ -5,9 +5,10 @@
 // hands the conversation to the right person and records its day, whoever put
 // it there.
 
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
 import {
+  automation as automationTable,
   company,
   contact as contactTable,
   contactTag,
@@ -17,6 +18,7 @@ import {
   member as memberTable,
   tag as tagTable,
 } from "@/db/schema";
+import { asGraph } from "./types";
 import { earliestDate, roleMemberName, stageDateKey, stageDateSource, stageLine, tagEffect, type StageRole } from "./stages";
 
 const DEFAULT_TAG_COLOR = "#16695f";
@@ -116,4 +118,51 @@ export async function applyTag(args: {
   }
 
   return { tagId: row.id };
+}
+
+/**
+ * Apply an ERP stage signal (stages.ts STAGE_SIGNALS) for a phone: the tag steps
+ * of the company's enabled automation of that name, on the customer's latest
+ * conversation on that automation's number. Starts no run, sends nothing, and
+ * creates nothing — an unknown phone, or a customer with no conversation on that
+ * number, is left alone and reported as not triggered.
+ */
+export async function applyStageSignal(args: {
+  companyId: string;
+  phone: string;
+  automation: string;
+}): Promise<{ contactId: string | null; conversationId: string | null; triggered: string[] }> {
+  const db = getDb();
+  const none = { contactId: null, conversationId: null, triggered: [] };
+  const who = await db.query.contact.findFirst({
+    where: and(eq(contactTable.companyId, args.companyId), eq(contactTable.phone, args.phone)),
+    columns: { id: true },
+  });
+  if (!who) return none;
+  const flow = await db.query.automation.findFirst({
+    where: and(
+      eq(automationTable.companyId, args.companyId),
+      eq(automationTable.name, args.automation),
+      eq(automationTable.enabled, true),
+      eq(automationTable.triggerType, "WEBHOOK")
+    ),
+  });
+  if (!flow) return { ...none, contactId: who.id };
+  const convo = await db.query.conversation.findFirst({
+    where: and(eq(conversationTable.contactId, who.id), eq(conversationTable.channelId, flow.channelId)),
+    orderBy: desc(conversationTable.createdAt),
+    columns: { id: true },
+  });
+  if (!convo) return { ...none, contactId: who.id };
+
+  for (const node of asGraph(flow.graph).nodes) {
+    const tag = typeof node.data?.tag === "string" ? node.data.tag : "";
+    if (!tag) continue;
+    if (node.type === "add_tag") {
+      await applyTag({ companyId: args.companyId, contactId: who.id, conversationId: convo.id, tag });
+    } else if (node.type === "remove_tag") {
+      await removeTagsByName(args.companyId, who.id, [tag]);
+    }
+  }
+  return { contactId: who.id, conversationId: convo.id, triggered: [flow.name] };
 }

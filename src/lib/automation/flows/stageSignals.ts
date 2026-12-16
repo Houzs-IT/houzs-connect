@@ -1,5 +1,5 @@
 import type { SeedFlow } from "./types";
-import { SERVICE, WATCH } from "../stages";
+import { SERVICE, STAGE_SIGNALS, WATCH } from "../stages";
 
 /**
  * Stage signals — flows that send the customer NOTHING. The ERP fires one (by
@@ -17,6 +17,9 @@ import { SERVICE, WATCH } from "../stages";
  *
  * They are seeded PUBLISHED / enabled (SeedFlow.silent): a draft would swallow
  * the ERP's signal, and there is no message for anyone to review first.
+ *
+ * A signal never starts a run: the dispatcher applies the graph's tag steps to
+ * the customer's existing conversation and opens none (applyStageSignal).
  */
 
 function signalFlow(opts: {
@@ -53,7 +56,7 @@ function signalFlow(opts: {
 
 export const serviceLegCompletedFlow = signalFlow({
   key: "service_leg_completed",
-  name: "Service Leg Completed",
+  name: STAGE_SIGNALS.serviceLegCompleted,
   description: "ERP signal, no message: one Service Case leg was done. Sets the Service · Completed stage.",
   event: "service_leg_completed",
   step: { type: "add_tag", tag: SERVICE.completed },
@@ -62,7 +65,7 @@ export const serviceLegCompletedFlow = signalFlow({
 
 export const serviceCaseClosedFlow = signalFlow({
   key: "service_case_closed",
-  name: "Service Case Closed",
+  name: STAGE_SIGNALS.serviceCaseClosed,
   description: "ERP signal, no message: the Service Case was closed. Sets the Service · Closed stage and unassigns the conversation.",
   event: "service_case_closed",
   step: { type: "add_tag", tag: SERVICE.closed },
@@ -71,7 +74,7 @@ export const serviceCaseClosedFlow = signalFlow({
 
 export const balancePaidFlow = signalFlow({
   key: "balance_paid",
-  name: "Balance Paid",
+  name: STAGE_SIGNALS.balancePaid,
   description: "ERP signal, no message: the balance was received. Takes the Payment · Balance Due tag off.",
   event: "balance_paid",
   step: { type: "remove_tag", tag: WATCH.balanceDue },

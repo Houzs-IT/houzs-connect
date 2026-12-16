@@ -25,8 +25,8 @@ import {
   parseDeliveryDateHistory,
   proposedDateText,
 } from "./delivery-history";
-import { removeTagsByName } from "./stage-apply";
-import { CLEARED_BY_REPLY } from "./stages";
+import { applyStageSignal, removeTagsByName } from "./stage-apply";
+import { CLEARED_BY_REPLY, isStageSignal } from "./stages";
 import { getOrCreateConversation } from "@/lib/whatsapp/transport";
 import { runOcr } from "@/lib/ocr";
 
@@ -105,6 +105,14 @@ export async function handleErpWebhook(payload: ErpWebhookPayload) {
   await actAs(db, { kind: "erp", name: "ERP", via: "erp_webhook", companyId: company.id, onBehalfOf: sentByEmail ? { email: sentByEmail } : null });
 
   const phone = payload.phone.replace(/[^\d]/g, "");
+
+  // A stage signal only moves a tag on a conversation that already exists: no
+  // contact upsert, no attribute merge, no run, no new conversation.
+  if (isStageSignal(payload.automation)) {
+    await db.insert(webhookEvent).values({ source: "erp", eventType: payload.automation ?? "stage_signal", payload: payload as object });
+    const applied = await applyStageSignal({ companyId: company.id, phone, automation: String(payload.automation).trim() });
+    return { ok: true as const, ...applied, runs: [] as string[] };
+  }
 
   // Upsert contact + merge incoming ERP attributes.
   const existing = await db.query.contact.findFirst({

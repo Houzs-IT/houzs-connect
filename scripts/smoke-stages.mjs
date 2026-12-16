@@ -17,7 +17,7 @@ function assert(cond, msg) {
 }
 const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
 
-const { DELIVERY, SERVICE, WATCH, tagEffect, stageLine, roleMemberName, earliestDate, stageDateSource, stageDateKey, clockMove, CLEARED_BY_REPLY } =
+const { DELIVERY, SERVICE, WATCH, STAGE_SIGNALS, isStageSignal, tagEffect, stageLine, roleMemberName, earliestDate, stageDateSource, stageDateKey, clockMove, CLEARED_BY_REPLY } =
   await import("../src/lib/automation/stages.ts");
 const { COMPANY_FLOW_SETS, REBUILD_FLOWS, validateGraph } = await import("../src/lib/automation/flows/index.ts");
 
@@ -167,6 +167,10 @@ for (const name of ["Service Leg Completed", "Service Case Closed", "Balance Pai
   assert((flow.line === "service") === name.startsWith("Service "), `"${name}" runs on the right number`);
 }
 assert(REBUILD_FLOWS.filter((f) => f.silent).length === 3, "only the three signals are silent");
+// The dispatcher treats exactly the silent flows as signals (no run, no new conversation).
+assert(same(REBUILD_FLOWS.filter((f) => f.silent).map((f) => f.name), Object.values(STAGE_SIGNALS)), "the silent flows are the stage signals");
+for (const f of REBUILD_FLOWS) assert(isStageSignal(f.name) === (f.silent === true), `"${f.name}" is a signal iff it is silent`);
+assert(!isStageSignal(undefined) && !isStageSignal("") && !isStageSignal("Delivery Completed"), "a message flow is not a signal");
 assert(!co2990.flows.some((f) => f.line === "service"), "2990 has no service-line flow");
 
 // No seeded flow still sets one of the old piled-up names.
