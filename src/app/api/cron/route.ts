@@ -3,6 +3,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { webhookEvent } from "@/db/schema";
 import { resumeDueDelays, sendDueScheduledCampaigns } from "@/lib/automation/sweeper";
+import { sweepStageClock } from "@/lib/automation/stage-sweep";
 import { sendWhatsAppUsageToHub } from "@/lib/billing-hub";
 import { advanceDueDripEnrollments } from "@/lib/drip";
 import { originFor } from "@/lib/mcp/core";
@@ -51,6 +52,12 @@ export async function POST(req: NextRequest) {
     summary.campaigns = await sendDueScheduledCampaigns();
   } catch (e) {
     errors.campaigns = e instanceof Error ? e.message : String(e);
+  }
+  // Stage tags the clock moves: Out Today on the confirmed day, Not Completed after it.
+  try {
+    summary.stages = await sweepStageClock();
+  } catch (e) {
+    errors.stages = e instanceof Error ? e.message : String(e);
   }
   try {
     summary.drip = await advanceDueDripEnrollments();

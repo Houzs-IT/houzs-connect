@@ -26,6 +26,10 @@
 //   7. A Service Case leg (service_job on the send) runs the flow's service-line
 //      copy, on the copy's own number; a normal send, and a leg while the copy is
 //      switched off, keep running the named flow on its number.
+//   8. Stage tags: a stage takes its line's other stages (and the old piled-up
+//      names) off and records its day; a watch tag sits beside it; the clock
+//      moves a confirmed job to Out Today on its day and to Not Completed after;
+//      Completed unassigns; a customer's reply clears No Response.
 //
 // Usage (needs a Postgres it can create the `connect` schema in — CI uses a plain
 // service container, so pass sslmode=disable there):
@@ -137,8 +141,12 @@ async function main() {
           .where(inArray(conversation.contactId, contactIds))
       : [];
     const convoIds = convos.map((c) => c.id);
-    if (convoIds.length)
+    if (convoIds.length) {
       await db.delete(message).where(inArray(message.conversationId, convoIds));
+      await db.delete(schema.conversationTag).where(inArray(schema.conversationTag.conversationId, convoIds));
+    }
+    if (contactIds.length) await db.delete(schema.contactTag).where(inArray(schema.contactTag.contactId, contactIds));
+    await db.delete(schema.tag).where(eq(schema.tag.companyId, prior.id));
     if (contactIds.length)
       await db.delete(conversation).where(inArray(conversation.contactId, contactIds));
     if (autos.length)
@@ -761,6 +769,74 @@ async function main() {
     fallbackSend.triggered.length === 1 && fallbackSend.triggered[0] === sharedCard.name,
     `with the copy switched off a leg must still send through the named flow, got ${JSON.stringify(fallbackSend.triggered)}`
   );
+
+  // (8) Stage tags.
+  const { applyTag } = await import("../src/lib/automation/stage-apply.ts");
+  const { sweepStageClock, businessDay } = await import("../src/lib/automation/stage-sweep.ts");
+  const { DELIVERY: STAGE_D, WATCH: STAGE_W } = await import("../src/lib/automation/stages.ts");
+  const STAGE_PHONE = "60111111333";
+  const stageSend = await handleErpWebhook({ companySlug: SLUG, phone: STAGE_PHONE, name: "Smoke Stage", automation: SHARED_FLOW, attributes: { service_job: "" } });
+  const stageContactId = stageSend.contactId;
+  const stageConvoId = stageSend.conversationId;
+  const stageTarget = { companyId: companyRow.id, contactId: stageContactId, conversationId: stageConvoId };
+  const tagNames = async (table, column, id) =>
+    (
+      await db
+        .select({ name: schema.tag.name })
+        .from(table)
+        .innerJoin(schema.tag, eq(schema.tag.id, table.tagId))
+        .where(eq(column, id))
+    )
+      .map((r) => r.name)
+      .sort();
+  const contactTags = () => tagNames(schema.contactTag, schema.contactTag.contactId, stageContactId);
+  const convoTags = () => tagNames(schema.conversationTag, schema.conversationTag.conversationId, stageConvoId);
+  const sameTags = (got, want) => JSON.stringify(got) === JSON.stringify([...want].sort());
+  const stageDay = async () => (await db.select().from(contact).where(eq(contact.id, stageContactId)))[0].attributes?.stage_date_delivery;
+  const stageToday = businessDay(new Date());
+  const stageYesterday = businessDay(new Date(Date.now() - 86_400_000));
+  const stageTomorrow = businessDay(new Date(Date.now() + 86_400_000));
+
+  // An old piled-up tag and an ordinary one are on the contact already.
+  await applyTag({ ...stageTarget, tag: "scheduling" });
+  await applyTag({ ...stageTarget, tag: "vip" });
+  await applyTag({ ...stageTarget, tag: STAGE_D.awaiting });
+  assert(sameTags(await contactTags(), [STAGE_D.awaiting, "vip"]), `a stage replaces the old name and keeps ordinary tags, got ${JSON.stringify(await contactTags())}`);
+
+  await applyTag({ ...stageTarget, tag: STAGE_D.confirmed, attributes: { proposed_date: stageTomorrow.replaceAll("-", "/") } });
+  assert(sameTags(await contactTags(), [STAGE_D.confirmed, "vip"]), `one delivery stage at a time, got ${JSON.stringify(await contactTags())}`);
+  assert(sameTags(await convoTags(), [STAGE_D.confirmed, "vip"]), `the conversation holds the same stage, got ${JSON.stringify(await convoTags())}`);
+  assert((await stageDay()) === stageTomorrow, `Confirmed records the confirmed day, got ${await stageDay()}`);
+
+  await applyTag({ ...stageTarget, tag: STAGE_W.balanceDue });
+  assert(sameTags(await contactTags(), [STAGE_D.confirmed, STAGE_W.balanceDue, "vip"]), "a watch tag sits beside the stage");
+
+  // The clock: nothing before the day, Out Today on it, Not Completed after it.
+  await sweepStageClock();
+  assert((await contactTags()).includes(STAGE_D.confirmed), "a job for tomorrow is not out today");
+  const setDay = (day) =>
+    db.update(contact).set({ attributes: { ...stageAttrs, stage_date_delivery: day } }).where(eq(contact.id, stageContactId));
+  const stageAttrs = (await db.select().from(contact).where(eq(contact.id, stageContactId)))[0].attributes ?? {};
+  await setDay(stageToday);
+  const onTheDay = await sweepStageClock();
+  assert(onTheDay.outToday >= 1 && (await contactTags()).includes(STAGE_D.outToday) && !(await contactTags()).includes(STAGE_D.confirmed), `on its day a confirmed job is Out Today, got ${JSON.stringify(await contactTags())}`);
+  const again = await sweepStageClock();
+  assert(again.outToday === 0 && again.notCompleted === 0, "the clock moves a conversation once");
+  await setDay(stageYesterday);
+  const dayAfter = await sweepStageClock();
+  assert(dayAfter.notCompleted >= 1 && sameTags(await contactTags(), [STAGE_D.notCompleted, STAGE_W.balanceDue, "vip"]), `after its day an unfinished job is Not Completed, got ${JSON.stringify(await contactTags())}`);
+
+  // Completed: nobody owns the conversation any more.
+  await db.update(conversation).set({ assignedAgentId: "smoke-agent" }).where(eq(conversation.id, stageConvoId));
+  await applyTag({ ...stageTarget, tag: STAGE_D.completed });
+  const doneConvo = (await db.select().from(conversation).where(eq(conversation.id, stageConvoId)))[0];
+  assert(doneConvo.assignedAgentId === null, "a completed delivery is unassigned");
+  assert(sameTags(await contactTags(), [STAGE_D.completed, STAGE_W.balanceDue, "vip"]), "Completed replaces Not Completed");
+
+  // A reply clears No Response, and only that.
+  await applyTag({ ...stageTarget, tag: STAGE_W.noResponse });
+  await handleInboundMessage(stageContactId, { text: "sorry, I was away" });
+  assert(sameTags(await contactTags(), [STAGE_D.completed, STAGE_W.balanceDue, "vip"]), `a reply clears No Response only, got ${JSON.stringify(await contactTags())}`);
 
   console.log("SMOKE PASS:");
   console.log(`  automation:     ${autoRow.id} (${autoRow.name})`);

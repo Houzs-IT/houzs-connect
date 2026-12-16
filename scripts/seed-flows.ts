@@ -23,6 +23,8 @@
 // in that flow's published state — the after-sales line where it is live, the
 // default number as a draft in a fresh environment. Insert only, like the rest:
 // a re-seed never moves an existing flow to another number.
+// A silent flow (SeedFlow.silent, flows/stageSignals.ts) sends the customer
+// nothing and is inserted PUBLISHED / enabled.
 // Unlike seed.ts this is safe to run against a live database; it only writes
 // definitions, so there is no LIVE refusal. Note the refresh: re-seeding a
 // company overwrites its seeded graphs with the code's, so pass --company to
@@ -209,7 +211,7 @@ async function main() {
         // `enabled` (The Conts) inserts PUBLISHED/enabled so the ERP can fire it
         // by name straight away. Insert only — re-seeds never touch these two.
         const onServiceLine = flow.line === "service";
-        const enabled = onServiceLine ? serviceLive : (set.enabled ?? false);
+        const enabled = flow.silent ? true : onServiceLine ? serviceLive : (set.enabled ?? false);
         const sendFrom = onServiceLine ? serviceChannel : ch;
         if (!dryRun) {
           await db.insert(automation).values({

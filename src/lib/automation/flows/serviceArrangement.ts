@@ -1,5 +1,6 @@
 import type { FlowEdge, FlowNode } from "../types";
 import type { SeedFlow } from "./types";
+import { SERVICE } from "../stages";
 import {
   DATE_FORM_KEY,
   ERP_CALLBACK_HEADERS,
@@ -103,6 +104,8 @@ export function buildServiceDateGraph(opts: {
   const id = (s: string) => `${p}${s}`;
 
   const nodes: FlowNode[] = [
+    // Before the opener (which pauses for the tap): the date is now with the customer.
+    { id: id("tag_awaiting"), type: "add_tag", x: 140, y: 320 + yo, data: { tag: SERVICE.awaiting } },
     {
       id: id("ask_date"),
       type: "send_template",
@@ -122,7 +125,7 @@ export function buildServiceDateGraph(opts: {
 
     // ── Confirm ──
     { id: id("set_confirm"), type: "set_attribute", x: 480, y: 120 + yo, data: { key: "button_status", value: "Confirm" } },
-    { id: id("tag_sched"), type: "add_tag", x: 700, y: 120 + yo, data: { tag: "service scheduling" } },
+    { id: id("tag_sched"), type: "add_tag", x: 700, y: 120 + yo, data: { tag: SERVICE.confirmed } },
     {
       id: id("cb_confirm"),
       type: "call_rest_api",
@@ -196,7 +199,7 @@ export function buildServiceDateGraph(opts: {
         ],
       },
     },
-    { id: id("tag_resched"), type: "add_tag", x: 1800, y: 620 + yo, data: { tag: "service reschedule" } },
+    { id: id("tag_resched"), type: "add_tag", x: 1800, y: 620 + yo, data: { tag: SERVICE.pendingReschedule } },
     {
       id: id("cb_amend"),
       type: "call_rest_api",
@@ -209,6 +212,7 @@ export function buildServiceDateGraph(opts: {
   ];
 
   const edges: FlowEdge[] = [
+    { from: id("tag_awaiting"), to: id("ask_date") },
     { from: id("ask_date"), to: id("set_confirm"), branch: OPENER_CONFIRM_BTN },
     { from: id("ask_date"), to: id("amend_guard"), branch: OPENER_AMEND_BTN },
 
@@ -240,7 +244,7 @@ export function buildServiceDateGraph(opts: {
     { from: id("amend_submitted"), to: id("amend_end") },
   ];
 
-  return { nodes, edges, entry: id("ask_date") };
+  return { nodes, edges, entry: id("tag_awaiting") };
 }
 
 export const serviceArrangementFlow: SeedFlow = {

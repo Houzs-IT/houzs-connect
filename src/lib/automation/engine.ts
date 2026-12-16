@@ -8,12 +8,9 @@ import {
   automationRun,
   company,
   contact as contactTable,
-  contactTag,
   conversation as conversationTable,
-  conversationTag,
   form as formTable,
   message,
-  tag as tagTable,
 } from "@/db/schema";
 import { asGraph, type FlowGraph, type FlowNode } from "./types";
 import { CUSTOMER_DATE_KEYS, DELIVERY_DATE_HISTORY_KEY } from "./delivery-history";
@@ -22,6 +19,7 @@ import { callRestApi, restPolicy, secretsForCompany, type RestBindings, type Res
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { applyParams, cleanParam, interpolate } from "./vars";
 import { PROPOSED_DATE_KEY, readPinned, withPinned, type PinnedAttrs } from "./order-pin";
+import { applyTag, removeTagsByName } from "./stage-apply";
 import { attrs } from "@/lib/format";
 import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport";
 import { approvedTemplateBody } from "@/lib/whatsapp/templates";
@@ -134,19 +132,6 @@ async function setContactAttr(contactId: string, key: string, value: string) {
     .update(contactTable)
     .set({ attributes: sql`coalesce(${contactTable.attributes}, '{}'::jsonb) || ${patch}::jsonb` })
     .where(eq(contactTable.id, contactId));
-}
-
-async function ensureTag(companyId: string, name: string) {
-  const db = getDb();
-  const [row] = await db
-    .insert(tagTable)
-    .values({ companyId, name })
-    .onConflictDoUpdate({
-      target: [tagTable.companyId, tagTable.name],
-      set: { name },
-    })
-    .returning();
-  return row;
 }
 
 interface RunCtx {
@@ -335,39 +320,23 @@ async function execNode(
 
     case "add_tag": {
       if (d.tag) {
-        const tag = await ensureTag(ctx.companyId, d.tag);
-        await db
-          .insert(contactTag)
-          .values({ contactId: ctx.contactId, tagId: tag.id })
-          .onConflictDoNothing();
-        await db
-          .insert(conversationTag)
-          .values({ conversationId: ctx.conversationId, tagId: tag.id })
-          .onConflictDoNothing();
+        // A stage tag also takes its line's other stages off, assigns the
+        // conversation and records its day (stage-apply.ts).
+        await applyTag({
+          companyId: ctx.companyId,
+          contactId: ctx.contactId,
+          conversationId: ctx.conversationId,
+          tag: d.tag,
+          attributes: varCtx.attributes,
+        });
       }
       await logStep(ctx.runId, { node: node.id, type: node.type, tag: d.tag });
       return { next: nextNodeId(ctx.graph, node.id) };
     }
 
     case "remove_tag": {
-      if (d.tag) {
-        const tag = await db.query.tag.findFirst({
-          where: and(eq(tagTable.companyId, ctx.companyId), eq(tagTable.name, d.tag)),
-        });
-        if (tag) {
-          await db
-            .delete(contactTag)
-            .where(and(eq(contactTag.contactId, ctx.contactId), eq(contactTag.tagId, tag.id)));
-          await db
-            .delete(conversationTag)
-            .where(
-              and(
-                eq(conversationTag.conversationId, ctx.conversationId),
-                eq(conversationTag.tagId, tag.id)
-              )
-            );
-        }
-      }
+      if (d.tag) await removeTagsByName(ctx.companyId, ctx.contactId, [d.tag]);
+      await logStep(ctx.runId, { node: node.id, type: node.type, tag: d.tag });
       return { next: nextNodeId(ctx.graph, node.id) };
     }
 

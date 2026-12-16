@@ -1,6 +1,6 @@
 import type { FlowGraph } from "../types";
 import type { SeedFlow } from "./types";
-import { buildDeliveryGraph, DATE_FORM_KEY, SHARED_FORMS } from "./shared";
+import { buildDeliveryGraph, DATE_FORM_KEY, DELIVERY_ENTRY, SHARED_FORMS } from "./shared";
 import { buildServiceDateGraph } from "./serviceArrangement";
 import { serviceLineName } from "../service-line";
 
@@ -95,7 +95,7 @@ export const postponeServiceFlow: SeedFlow = {
       yOffset: 1000,
     });
     // Reuse the delivery graph untouched, minus its trigger: the job router now
-    // feeds its entry (ask_date) on the default (SO) branch.
+    // feeds its entry (DELIVERY_ENTRY) on the default (SO) branch.
     const deliveryNodes = delivery.nodes.filter((n) => n.type !== "trigger");
     const deliveryEdges = delivery.edges.filter((e) => e.from !== "trigger");
     return {
@@ -120,7 +120,7 @@ export const postponeServiceFlow: SeedFlow = {
       edges: [
         { from: "trigger", to: "job_router" },
         { from: "job_router", to: service.entry, branch: "service" },
-        { from: "job_router", to: "ask_date", branch: "default" },
+        { from: "job_router", to: DELIVERY_ENTRY, branch: "default" },
         ...deliveryEdges,
         ...service.edges,
       ],

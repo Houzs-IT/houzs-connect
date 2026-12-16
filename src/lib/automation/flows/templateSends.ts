@@ -1,6 +1,7 @@
 import type { SeedFlow } from "./types";
 import { buildTemplateSendGraph } from "./shared";
 import { serviceLineName } from "../service-line";
+import { DELIVERY, SERVICE, WATCH } from "../stages";
 
 /**
  * The "send one approved template" WS-A flows (decision B): reminders, driver
@@ -93,6 +94,7 @@ export const reminder3Flow = templateFlow({
   name: "Reminder 3",
   description: "Final delivery-scheduling reminder (manual): hc_order_reminder_3, full_name + order ref.",
   event: "reminder_3",
+  tag: WATCH.noResponse,
   templateName: "hc_order_reminder_3",
   params: ["{full_name}", "{ref_1}"],
   message: REMINDER_3_MSG,
@@ -132,6 +134,7 @@ export const reminder3ServiceFlow = templateFlow({
   description:
     "Final reminder (manual), job-type-aware: Service Case leg → hc_service_reminder_3; normal order keeps hc_order_reminder_3.",
   event: "reminder_3",
+  tag: WATCH.noResponse,
   templateName: "hc_order_reminder_3",
   params: ["{full_name}", "{ref_1}"],
   message: REMINDER_3_MSG,
@@ -169,6 +172,7 @@ export const driverInfoFlow = templateFlow({
   templateName: "hc_order_driver_info",
   params: DRIVER_INFO_PARAMS,
   message: DRIVER_INFO_MSG,
+  tag: DELIVERY.driverInfoSent,
 });
 
 export const deliveryCompletedFlow = templateFlow({
@@ -176,6 +180,7 @@ export const deliveryCompletedFlow = templateFlow({
   name: "Delivery Completed",
   description: "Delivered-confirmation thank-you (delivery_completed_thanks): full_name + order ref.",
   event: "delivery_completed",
+  tag: DELIVERY.completed,
   templateName: "delivery_completed_thanks",
   params: ["{full_name}", "{ref_1}"],
   message: `Hi {full_name}, This is a confirmation that your order {ref_1} was successfully delivered today. Thank you for your understanding and for purchasing our products. We sincerely appreciate your support.`,
@@ -199,6 +204,7 @@ export const overdueOrderFlow = templateFlow({
   description:
     "Production-delay heads-up for a late order (one-way): overdue_order_status_update, full_name + order ref + amend reason; {{4}} fixed 'in next 2 weeks'. No buttons.",
   event: "overdue_order",
+  tag: WATCH.overdueOrder,
   templateName: "overdue_order_status_update",
   params: ["{full_name}", "{ref_1}", "{amend_date_reason}", "in next 2 weeks"],
   message: `Hi {full_name}, this is the Customer Service Team from Houzs Century.
@@ -229,7 +235,7 @@ export const serviceCaseReceivedFlow = templateFlow({
   event: "service_case_received",
   templateName: "hc_service_case_received",
   params: ["{full_name}", "{ref_1}", "{assr_no}"],
-  tag: "service",
+  tag: SERVICE.caseOpen,
   message: `Hi {full_name} 👋 This is Houzs Century.
 
 We have received your service request for order *{ref_1}*.
@@ -254,6 +260,7 @@ export const serviceDriverInfoFlow = templateFlow({
   templateName: "hc_order_driver_info",
   params: DRIVER_INFO_PARAMS,
   message: DRIVER_INFO_MSG,
+  tag: SERVICE.driverInfoSent,
   line: "service",
 });
 
@@ -284,6 +291,7 @@ export const serviceReminder3Flow = templateFlow({
   name: serviceLineName(reminder3ServiceFlow.name),
   description: "Final Service Case leg reminder, sent from the after-sales line: hc_service_reminder_3, full_name + job + order ref.",
   event: "reminder_3",
+  tag: WATCH.noResponse,
   templateName: "hc_service_reminder_3",
   params: SERVICE_REMINDER_PARAMS,
   message: SERVICE_REMINDER_3_MSG,

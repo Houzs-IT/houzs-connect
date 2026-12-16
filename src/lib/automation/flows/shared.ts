@@ -1,3 +1,4 @@
+import { DELIVERY, WATCH } from "../stages";
 import type { FlowEdge, FlowGraph, FlowNode } from "../types";
 import type { SeedForm } from "./types";
 
@@ -293,6 +294,10 @@ export function buildTemplateSendGraph(opts: {
   return { nodes, edges };
 }
 
+/** The delivery graph's first node after its trigger; a graph that embeds this
+ *  one without the trigger (postpone.ts) routes here. */
+export const DELIVERY_ENTRY = "tag_awaiting";
+
 /**
  * The shared delivery-date graph: a Confirm / Amend fork, the confirm tail
  * (thanks -> balance? -> Property Details form -> disposal fee / ack) and the
@@ -376,23 +381,26 @@ export function buildDeliveryGraph(opts: {
     : [];
   const openerWiring: FlowEdge[] = multi.length
     ? [
-        { from: "trigger", to: "count_router" },
+        { from: "trigger", to: DELIVERY_ENTRY },
+        { from: DELIVERY_ENTRY, to: "count_router" },
         { from: "count_router", to: "ask_date", branch: "one" },
         ...multi.filter((k) => k !== "4").map((k) => ({ from: "count_router", to: `ask_date_${k}`, branch: `n${k}` })),
         { from: "count_router", to: openers?.["4"] ? "ask_date_4" : "ask_date", branch: "default" },
         ...openerNodes.flatMap((n) => openerEdges(n.id)),
       ]
-    : [{ from: "trigger", to: "ask_date" }, ...openerEdges("ask_date")];
+    : [{ from: "trigger", to: DELIVERY_ENTRY }, { from: DELIVERY_ENTRY, to: "ask_date" }, ...openerEdges("ask_date")];
   return {
     nodes: [
       { id: "trigger", type: "trigger", data: {}, x: 40, y: 320 },
+      // Before the opener (which pauses for the tap): the date is now with the customer.
+      { id: DELIVERY_ENTRY, type: "add_tag", x: 90, y: 320, data: { tag: DELIVERY.awaiting } },
       ...countRouter,
       ...openerNodes,
 
       // ── Confirm branch ──
       { id: "set_confirm", type: "set_attribute", x: 480, y: 120, data: { key: "button_status", value: "Confirm" } },
       { id: "set_done", type: "set_attribute", x: 700, y: 120, data: { key: "delivery_message_status_1", value: "Done Scheduling" } },
-      { id: "tag_sched", type: "add_tag", x: 920, y: 120, data: { tag: "scheduling" } },
+      { id: "tag_sched", type: "add_tag", x: 920, y: 120, data: { tag: DELIVERY.confirmed } },
       {
         id: "cb_confirm",
         type: "call_rest_api",
@@ -422,7 +430,7 @@ export function buildDeliveryGraph(opts: {
         data: { rules: [{ branch: "has_balance", field: "amount", op: "set" }] },
       },
       { id: "bal_msg", type: "send_text", x: 1800, y: 40, data: { message: BALANCE } },
-      { id: "tag_balance", type: "add_tag", x: 2020, y: 40, data: { tag: "balance collection" } },
+      { id: "tag_balance", type: "add_tag", x: 2020, y: 40, data: { tag: WATCH.balanceDue } },
       {
         id: "send_property",
         type: "send_form",
@@ -592,7 +600,7 @@ export function buildDeliveryGraph(opts: {
         },
       },
       { id: "set_pending", type: "set_attribute", x: 2020, y: 620, data: { key: "delivery_message_status_1", value: "Pending Reschedule" } },
-      { id: "tag_resched", type: "add_tag", x: 2240, y: 620, data: { tag: "pending reschedule" } },
+      { id: "tag_resched", type: "add_tag", x: 2240, y: 620, data: { tag: DELIVERY.pendingReschedule } },
       {
         id: "cb_amend",
         type: "call_rest_api",

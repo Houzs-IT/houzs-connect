@@ -212,6 +212,10 @@ jobs:
       - name: Multi-number routing smoke test (pure, no DB)
         run: node scripts/smoke-channel-routing.mjs
 
+      # Stage tags: one stage per line, who gets the conversation, the clock's moves.
+      - name: Stage tag smoke test (pure, no DB)
+        run: node scripts/smoke-stages.mjs
+
       # A Service Case leg's driver card, reminders and postpone run the flow's
       # service-line copy (after-sales number); a normal delivery never does.
       - name: Service-line copy smoke test (pure, no DB)

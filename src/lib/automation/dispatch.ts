@@ -25,6 +25,8 @@ import {
   parseDeliveryDateHistory,
   proposedDateText,
 } from "./delivery-history";
+import { removeTagsByName } from "./stage-apply";
+import { CLEARED_BY_REPLY } from "./stages";
 import { getOrCreateConversation } from "@/lib/whatsapp/transport";
 import { runOcr } from "@/lib/ocr";
 
@@ -542,6 +544,8 @@ export async function handleInboundMessage(
     else delete merged.last_button;
     if (input.text) merged.last_message = input.text.toLowerCase().trim();
     await db.update(contactTable).set({ attributes: merged }).where(eq(contactTable.id, contactId));
+    // The customer answered: "No Response" is no longer true. Best-effort.
+    await removeTagsByName(c.companyId, contactId, CLEARED_BY_REPLY).catch(() => {});
   }
   const resumed = await handleCustomerReply(contactId, input);
   if (resumed > 0) return { resumed, started: 0 };

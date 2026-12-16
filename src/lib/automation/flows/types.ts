@@ -35,5 +35,11 @@ export interface SeedFlow {
    * from, in that flow's published state, instead of the default number as a draft.
    */
   line?: "service";
+  /**
+   * The flow sends the customer nothing (flows/stageSignals.ts). The seed inserts
+   * it PUBLISHED / enabled: there is no message to review, and a draft would
+   * swallow the ERP signal it exists to receive.
+   */
+  silent?: true;
   build(formIds: Record<string, string>): FlowGraph;
 }
