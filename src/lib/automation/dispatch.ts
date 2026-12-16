@@ -18,6 +18,7 @@ import { ensureAutomationRunColumns } from "@/db/ensure-automation-run";
 import { removeRepliedEnrollments } from "@/lib/drip";
 import { startRun, resumeRun, supersedeRuns, answerStaleTap } from "./engine";
 import { PROPOSED_DATE_KEY, pinOrderAttrs } from "./order-pin";
+import { serviceLineCandidate } from "./service-line";
 import {
   DELIVERY_DATE_HISTORY_KEY,
   applyErpDateEffects,
@@ -160,16 +161,22 @@ export async function handleErpWebhook(payload: ErpWebhookPayload) {
   // field, but the live Apps Script sometimes flattens it as `attributes.status`.
   const callbackKey = payload.automation ?? payload.attributes?.status;
 
-  // (1) WEBHOOK automations — matched by name (unchanged legacy behaviour).
-  const webhookConds = [
-    eq(automationTable.companyId, company.id),
-    eq(automationTable.enabled, true),
-    eq(automationTable.triggerType, "WEBHOOK"),
-  ];
-  if (payload.automation) webhookConds.push(eq(automationTable.name, payload.automation));
-  const webhookAutomations = await db.query.automation.findMany({
-    where: and(...webhookConds),
-  });
+  // (1) WEBHOOK automations — matched by name. A Service Case leg runs the
+  // flow's service-line copy when the company has one enabled, so it sends from
+  // the after-sales number; otherwise the named flow, as before (service-line.ts).
+  const enabledWebhooks = (name: string | undefined) =>
+    db.query.automation.findMany({
+      where: and(
+        eq(automationTable.companyId, company.id),
+        eq(automationTable.enabled, true),
+        eq(automationTable.triggerType, "WEBHOOK"),
+        ...(name ? [eq(automationTable.name, name)] : [])
+      ),
+    });
+  const serviceName = serviceLineCandidate(payload.automation, payload.attributes);
+  const serviceCopies = serviceName ? await enabledWebhooks(serviceName) : [];
+  const webhookAutomations =
+    serviceCopies.length > 0 ? serviceCopies : await enabledWebhooks(payload.automation);
 
   // (2) ACTION_CALLBACK automations — matched by the trigger's configured
   // callbackId (Seampify's "Action Callback Id Matches: <id>"). JSON-key match is
