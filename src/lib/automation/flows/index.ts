@@ -9,6 +9,7 @@ import { balanceReminderFlow } from "./balance";
 import { repliedCheckFlow } from "./repliedCheck";
 import { serviceArrangementFlow } from "./serviceArrangement";
 import { EASTMY_FLOWS } from "./eastMalaysia";
+import { balancePaidFlow, serviceCaseClosedFlow, serviceLegCompletedFlow } from "./stageSignals";
 import {
   reminder1ServiceFlow,
   reminder2ServiceFlow,
@@ -61,6 +62,9 @@ export const REBUILD_FLOWS: SeedFlow[] = [
   serviceReminder2Flow,
   serviceReminder3Flow,
   servicePostponeFlow,
+  serviceLegCompletedFlow,
+  serviceCaseClosedFlow,
+  balancePaidFlow,
   ...EASTMY_FLOWS,
 ];
 

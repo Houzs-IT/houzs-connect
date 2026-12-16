@@ -1,3 +1,4 @@
+import { WATCH } from "../stages";
 import type { SeedFlow, SeedForm } from "./types";
 import { buildTemplateSendGraph, ERP_CALLBACK_HEADERS } from "./shared";
 
@@ -126,7 +127,7 @@ export const eastMyPrepFlow: SeedFlow = {
       // apply to every EM order the moment it is sent. `assignToName` is resolved
       // to this company's member id at seed time (scripts/seed-flows.ts); an
       // unmatched name leaves the run unassigned (fail-safe) rather than erroring.
-      { id: "tag_emorder", type: "add_tag", x: 120, y: 120, data: { tag: "EM Order" } },
+      { id: "tag_emorder", type: "add_tag", x: 120, y: 120, data: { tag: WATCH.emOrder } },
       { id: "assign_sya", type: "assign", x: 180, y: 120, data: { assignToName: "Syasya" } },
       {
         id: "ask",
@@ -178,7 +179,7 @@ export const eastMyPrepFlow: SeedFlow = {
         data: { rules: [{ branch: "has_balance", field: "amount", op: "set" }] },
       },
       { id: "bal_msg", type: "send_text", x: 1560, y: 80, data: { message: EASTMY_BALANCE } },
-      { id: "tag_balance", type: "add_tag", x: 1780, y: 80, data: { tag: "balance collection" } },
+      { id: "tag_balance", type: "add_tag", x: 1780, y: 80, data: { tag: WATCH.balanceDue } },
 
       // Report the collected details back to the ERP. A field the customer did
       // not give interpolates to its literal "{key}" — the ERP treats that as
@@ -199,7 +200,7 @@ export const eastMyPrepFlow: SeedFlow = {
       { id: "done", type: "end", x: 2440, y: 160, data: {} },
 
       // ── Question branch ──
-      { id: "tag_agent", type: "add_tag", x: 460, y: 420, data: { tag: "needs agent" } },
+      { id: "tag_agent", type: "add_tag", x: 460, y: 420, data: { tag: WATCH.needsAgent } },
       { id: "handoff", type: "send_text", x: 680, y: 420, data: { message: HANDOFF } },
       { id: "q_end", type: "end", x: 900, y: 420, data: {} },
     ],

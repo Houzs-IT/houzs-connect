@@ -78,7 +78,8 @@ for (const n of [1, 2, 3]) {
 
 // Only flows marked for the service line are copies, and only Houzs has them:
 // 2990 and The Conts run no after-sales flows.
-const marked = REBUILD_FLOWS.filter((f) => f.line === "service").map((f) => f.name).sort();
+// (The silent ERP signals also run on the service line; they are not copies.)
+const marked = REBUILD_FLOWS.filter((f) => f.line === "service" && !f.silent).map((f) => f.name).sort();
 assert(
   JSON.stringify(marked) === JSON.stringify(SHARED_LEG_FLOWS.map(serviceLineName).sort()),
   `service-line copies are exactly the shared leg flows, got ${marked.join(", ")}`
