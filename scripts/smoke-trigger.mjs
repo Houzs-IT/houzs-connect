@@ -23,6 +23,9 @@
 //      the NEW message confirms the new date (named in the reply and on the run
 //      log, even after the contact's date field has moved on); the same tap on
 //      the OLD message confirms nothing and is marked as a tap on a replaced one.
+//   7. A Service Case leg (service_job on the send) runs the flow's service-line
+//      copy, on the copy's own number; a normal send, and a leg while the copy is
+//      switched off, keep running the named flow on its number.
 //
 // Usage (needs a Postgres it can create the `connect` schema in — CI uses a plain
 // service container, so pass sslmode=disable there):
@@ -111,6 +114,8 @@ async function main() {
   const CALLBACK_ID_C = "SMOKE-C";
   const CALLBACK_ID_D = "SMOKE-D";
   const PHONE = "60111111111";
+  const SHARED_FLOW = "Smoke Card";
+  const SERVICE_PHONE = "60111111222";
 
   // (1) Teardown any prior smoke data for a deterministic starting point. The
   //     schema has no FK constraints, so plain deletes in dependency order suffice.
@@ -146,7 +151,7 @@ async function main() {
     await db.delete(channel).where(eq(channel.companyId, prior.id));
     await db.delete(company).where(eq(company.id, prior.id));
   }
-  await db.delete(webhookEvent).where(inArray(webhookEvent.eventType, [CALLBACK_ID, CALLBACK_ID_B, CALLBACK_ID_C, CALLBACK_ID_D]));
+  await db.delete(webhookEvent).where(inArray(webhookEvent.eventType, [CALLBACK_ID, CALLBACK_ID_B, CALLBACK_ID_C, CALLBACK_ID_D, SHARED_FLOW]));
 
   // (2) Create the throwaway company + channel + the ACTION_CALLBACK automation.
   const [companyRow] = await db
@@ -697,6 +702,65 @@ async function main() {
   const staleLine = events.find((e) => e.kind === "stale_tap");
   assert(confirmedLine && confirmedLine.button === "Confirm Date" && confirmedLine.date === NEW_DATE, `thread line for the confirmation: ${JSON.stringify(confirmedLine)}`);
   assert(staleLine && staleLine.button === "Confirm Date" && staleLine.date === OLD_DATE, `thread line for the stale tap: ${JSON.stringify(staleLine)}`);
+
+  // (7) Service-line copy. Two numbers, one flow on each under the names the
+  //     dispatcher pairs ("Smoke Card" / "Service Smoke Card").
+  const [serviceChannelRow] = await db
+    .insert(channel)
+    .values({ companyId: companyRow.id, displayName: "Smoke after-sales", phone: "60100000001", mode: "DEMO", isDefault: false })
+    .returning();
+  const cardGraph = (text) => ({
+    nodes: [
+      { id: "trigger", type: "trigger", x: 40, y: 200, data: {} },
+      { id: "card", type: "send_text", x: 260, y: 200, data: { message: text } },
+      { id: "end", type: "end", x: 480, y: 200, data: {} },
+    ],
+    edges: [
+      { from: "trigger", to: "card" },
+      { from: "card", to: "end" },
+    ],
+  });
+  const cardFlow = (name, channelId, text) => ({
+    companyId: companyRow.id,
+    channelId,
+    name,
+    description: "smoke-trigger service-line test",
+    triggerType: "WEBHOOK",
+    triggerConfig: { source: "erp", event: "smoke_card" },
+    status: "PUBLISHED",
+    enabled: true,
+    graph: cardGraph(text),
+  });
+  const [sharedCard] = await db.insert(automation).values(cardFlow(SHARED_FLOW, channelRow.id, "card from the delivery line")).returning();
+  const [serviceCard] = await db
+    .insert(automation)
+    .values(cardFlow(`Service ${SHARED_FLOW}`, serviceChannelRow.id, "card from the after-sales line"))
+    .returning();
+  const channelOf = async (conversationIdToRead) =>
+    (await db.select().from(conversation).where(eq(conversation.id, conversationIdToRead)))[0].channelId;
+  const sendCard = (attributes) =>
+    handleErpWebhook({ companySlug: SLUG, phone: SERVICE_PHONE, name: "Smoke Service", automation: SHARED_FLOW, attributes });
+
+  const legSend = await sendCard({ service_job: "inspection visit" });
+  assert(
+    legSend.triggered.length === 1 && legSend.triggered[0] === serviceCard.name,
+    `a Service Case leg must run the service-line copy only, got ${JSON.stringify(legSend.triggered)}`
+  );
+  assert((await channelOf(legSend.conversationId)) === serviceChannelRow.id, "a Service Case leg is sent from the copy's number");
+
+  const orderSend = await sendCard({ service_job: "" });
+  assert(
+    orderSend.triggered.length === 1 && orderSend.triggered[0] === sharedCard.name,
+    `a normal send must keep the named flow, got ${JSON.stringify(orderSend.triggered)}`
+  );
+  assert((await channelOf(orderSend.conversationId)) === channelRow.id, "a normal send keeps the named flow's number");
+
+  await db.update(automation).set({ enabled: false }).where(eq(automation.id, serviceCard.id));
+  const fallbackSend = await sendCard({ service_job: "inspection visit" });
+  assert(
+    fallbackSend.triggered.length === 1 && fallbackSend.triggered[0] === sharedCard.name,
+    `with the copy switched off a leg must still send through the named flow, got ${JSON.stringify(fallbackSend.triggered)}`
+  );
 
   console.log("SMOKE PASS:");
   console.log(`  automation:     ${autoRow.id} (${autoRow.name})`);

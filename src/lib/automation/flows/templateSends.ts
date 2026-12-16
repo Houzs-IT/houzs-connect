@@ -1,5 +1,6 @@
 import type { SeedFlow } from "./types";
 import { buildTemplateSendGraph } from "./shared";
+import { serviceLineName } from "../service-line";
 
 /**
  * The "send one approved template" WS-A flows (decision B): reminders, driver
@@ -29,6 +30,8 @@ function templateFlow(opts: {
   /** When set, the send is job-type-aware (Service Case leg → service template);
    *  see buildTemplateSendGraph. Houzs-only; never given to 2990. */
   service?: { templateName: string; params: string[]; message: string };
+  /** "service" = a service-line copy; see SeedFlow.line. */
+  line?: "service";
 }): SeedFlow {
   return {
     key: opts.key,
@@ -37,6 +40,7 @@ function templateFlow(opts: {
     triggerType: "WEBHOOK",
     triggerConfig: { source: "erp", event: opts.event },
     forms: [],
+    line: opts.line,
     build: () =>
       buildTemplateSendGraph({
         templateName: opts.templateName,
@@ -134,23 +138,16 @@ export const reminder3ServiceFlow = templateFlow({
   service: { templateName: "hc_service_reminder_3", params: SERVICE_REMINDER_PARAMS, message: SERVICE_REMINDER_3_MSG },
 });
 
-export const driverInfoFlow = templateFlow({
-  key: "driver_info",
-  name: "Driver Info",
-  description:
-    "Driver + delivery details the day before (hc_order_driver_info): date, time, driver name/contact/IC, lorry plate.",
-  event: "driver_info",
-  templateName: "hc_order_driver_info",
-  params: [
-    "{full_name}",
-    "{client_delivery_date}",
-    "{delivery_time}",
-    "{drivers_name}",
-    "{drivers_contact}",
-    "{drivers_ic}",
-    "{car_plate}",
-  ],
-  message: `Hi {full_name} 👋 This is a friendly reminder from {company_signature}. Below is your delivery and driver information:
+const DRIVER_INFO_PARAMS = [
+  "{full_name}",
+  "{client_delivery_date}",
+  "{delivery_time}",
+  "{drivers_name}",
+  "{drivers_contact}",
+  "{drivers_ic}",
+  "{car_plate}",
+];
+const DRIVER_INFO_MSG = `Hi {full_name} 👋 This is a friendly reminder from {company_signature}. Below is your delivery and driver information:
 🗓 Delivery Date: *{client_delivery_date}*
 Time: *{delivery_time}*
 🚛 Driver: *{drivers_name}*
@@ -161,7 +158,17 @@ Lorry Plate: *{car_plate}*
 1. Please ensure someone is available to receive the delivery during the time slot.
 2. Prepare access in advance if needed (guardhouse pass / building entry).
 3. If your residence requires a visitor QR code, please generate it and send it to our driver.
-Thank you!`,
+Thank you!`;
+
+export const driverInfoFlow = templateFlow({
+  key: "driver_info",
+  name: "Driver Info",
+  description:
+    "Driver + delivery details the day before (hc_order_driver_info): date, time, driver name/contact/IC, lorry plate.",
+  event: "driver_info",
+  templateName: "hc_order_driver_info",
+  params: DRIVER_INFO_PARAMS,
+  message: DRIVER_INFO_MSG,
 });
 
 export const deliveryCompletedFlow = templateFlow({
@@ -231,4 +238,54 @@ Your service case number is *{assr_no}* — please keep this for any follow-up.
 Our after-sales team is now arranging it and will contact you with the next update.
 
 Thank you for your patience. 🙏`,
+});
+
+// Service-line copies (automation/service-line.ts). A Service Case leg's driver
+// card and reminders go out from the after-sales number, like the rest of that
+// case's conversation, instead of the delivery number the shared flows above are
+// bound to. Same approved templates, so nothing new needs Meta approval; the ERP
+// keeps firing the plain name and the dispatcher picks the copy. Houzs-only.
+export const serviceDriverInfoFlow = templateFlow({
+  key: "service_driver_info",
+  name: serviceLineName(driverInfoFlow.name),
+  description:
+    "Service Case leg driver + visit details, sent from the after-sales line (hc_order_driver_info): date, time, driver name/contact/IC, lorry plate.",
+  event: "driver_info",
+  templateName: "hc_order_driver_info",
+  params: DRIVER_INFO_PARAMS,
+  message: DRIVER_INFO_MSG,
+  line: "service",
+});
+
+export const serviceReminder1Flow = templateFlow({
+  key: "service_reminder_1",
+  name: serviceLineName(reminder1ServiceFlow.name),
+  description: "First Service Case leg reminder, sent from the after-sales line: hc_service_reminder_1, full_name + job + order ref.",
+  event: "reminder_1",
+  templateName: "hc_service_reminder_1",
+  params: SERVICE_REMINDER_PARAMS,
+  message: SERVICE_REMINDER_1_MSG,
+  line: "service",
+});
+
+export const serviceReminder2Flow = templateFlow({
+  key: "service_reminder_2",
+  name: serviceLineName(reminder2ServiceFlow.name),
+  description: "Second Service Case leg reminder, sent from the after-sales line: hc_service_reminder_2, full_name + job + order ref.",
+  event: "reminder_2",
+  templateName: "hc_service_reminder_2",
+  params: SERVICE_REMINDER_PARAMS,
+  message: SERVICE_REMINDER_2_MSG,
+  line: "service",
+});
+
+export const serviceReminder3Flow = templateFlow({
+  key: "service_reminder_3",
+  name: serviceLineName(reminder3ServiceFlow.name),
+  description: "Final Service Case leg reminder, sent from the after-sales line: hc_service_reminder_3, full_name + job + order ref.",
+  event: "reminder_3",
+  templateName: "hc_service_reminder_3",
+  params: SERVICE_REMINDER_PARAMS,
+  message: SERVICE_REMINDER_3_MSG,
+  line: "service",
 });

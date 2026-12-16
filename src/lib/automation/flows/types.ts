@@ -29,5 +29,11 @@ export interface SeedFlow {
   triggerType: string;
   triggerConfig: Record<string, unknown> | null;
   forms: SeedForm[];
+  /**
+   * "service" marks a service-line copy of a shared flow (automation/service-line.ts).
+   * The seed inserts it on the number the company's Service Arrangement flow sends
+   * from, in that flow's published state, instead of the default number as a draft.
+   */
+  line?: "service";
   build(formIds: Record<string, string>): FlowGraph;
 }

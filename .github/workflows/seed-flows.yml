@@ -17,6 +17,11 @@ on:
         description: "Company slug to seed (e.g. 2990). Empty = every company set."
         required: false
         default: ""
+      new_only:
+        description: "Insert missing flows only; leave every existing flow untouched."
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: seed-flows
@@ -45,7 +50,8 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
       - name: Seed WS-A flows (DRAFT, idempotent)
-        run: pnpm db:seed:flows ${COMPANY:+--company "$COMPANY"}
+        run: pnpm db:seed:flows ${COMPANY:+--company "$COMPANY"} ${NEW_ONLY:+--new-only}
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           COMPANY: ${{ inputs.company }}
+          NEW_ONLY: ${{ inputs.new_only && '1' || '' }}
