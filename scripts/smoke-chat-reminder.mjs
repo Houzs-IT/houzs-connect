@@ -44,6 +44,11 @@ assert(at(remindAtFor("tomorrow", evening)) === "2026-12-16T01:00:00.000Z", "tom
 const pastMidnightKl = new Date("2026-12-15T17:00:00Z"); // 01:00 on 16 Dec in Kuala Lumpur
 assert(at(remindAtFor("tomorrow", pastMidnightKl)) === "2026-12-17T01:00:00.000Z", "tomorrow is the KL date, not the UTC one");
 assert(remindAtFor("next-year", evening) === null, "an unknown choice is refused");
+// A date the customer asked for ("call me on the 22nd at 2pm"): a picked KL date and time.
+assert(at(remindAtFor("2026-12-22T14:00", evening)) === "2026-12-22T06:00:00.000Z", "a picked date and time is Kuala Lumpur time");
+assert(remindAtFor("2026-12-15T17:59", evening) === null, "a picked time in the past is refused");
+assert(remindAtFor("2028-01-01T09:00", evening) === null, "a picked time more than a year away is refused");
+assert(remindAtFor("2026-13-40T09:00", evening) === null, "a date that does not exist is refused");
 
 // ── Against the database ──
 const url = process.env.DATABASE_URL;

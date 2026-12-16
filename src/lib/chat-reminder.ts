@@ -10,8 +10,18 @@ import { ensureSettingsExtras } from "@/db/ensure-settings-extras";
   (src/lib/notifications.ts).
 */
 
-/** When a choice from the chat header fires; null for anything else. Tomorrow is 09:00 in Kuala Lumpur (UTC+8, no DST). */
+/**
+ * When a choice from the chat header fires; null for anything else. Tomorrow is 09:00 in Kuala Lumpur (UTC+8, no DST).
+ * A picked "YYYY-MM-DDTHH:MM" (the date a customer asked to be called back) is Kuala Lumpur time, within the next year.
+ */
 export function remindAtFor(choice: string, now: Date): Date | null {
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(choice)) {
+    const at = new Date(`${choice}:00+08:00`);
+    if (Number.isNaN(at.getTime())) return null;
+    const kl = new Date(at.getTime() + 8 * 3_600_000).toISOString().slice(0, 16);
+    if (kl !== choice || at <= now || at.getTime() - now.getTime() > 366 * 86_400_000) return null;
+    return at;
+  }
   if (choice === "1h") return new Date(now.getTime() + 3_600_000);
   if (choice === "3d") return new Date(now.getTime() + 3 * 86_400_000);
   if (choice !== "tomorrow") return null;

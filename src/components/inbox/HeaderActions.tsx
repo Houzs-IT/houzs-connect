@@ -137,7 +137,7 @@ export function RemindButton({ conversationId, remindAt }: { conversationId: str
         {when ? s.remindSet.replace("{time}", when) : s.remindMe}
       </button>
       {open && (
-        <div role="menu" className="absolute right-0 z-30 mt-1 flex w-48 flex-col rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] p-1 shadow-[var(--shadow-popover)]">
+        <div role="menu" className="absolute right-0 z-30 mt-1 flex w-56 flex-col rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] p-1 shadow-[var(--shadow-popover)]">
           {choices.map(([choice, label]) => (
             <form key={choice} action={setChatReminder} onSubmit={() => setOpen(false)}>
               <input type="hidden" name="conversationId" value={conversationId} />
@@ -151,6 +151,21 @@ export function RemindButton({ conversationId, remindAt }: { conversationId: str
               </button>
             </form>
           ))}
+          <form action={setChatReminder} onSubmit={() => setOpen(false)} className="mt-1 flex flex-col gap-1 border-t border-[var(--color-border)] px-1.5 pt-2 pb-1">
+            <input type="hidden" name="conversationId" value={conversationId} />
+            <label className="text-[12px] text-[var(--color-muted)]">
+              {s.remindPick}
+              <input
+                type="datetime-local"
+                name="choice"
+                required
+                className={`${selectCls} mt-1`}
+              />
+            </label>
+            <button type="submit" className={secondaryBtn}>
+              {s.remindPickSet}
+            </button>
+          </form>
         </div>
       )}
     </div>
