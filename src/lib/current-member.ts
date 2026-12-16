@@ -1,12 +1,12 @@
 import { cache } from "react";
 import { cookies } from "next/headers";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
 import { SESSION_COOKIE, sessionIssuedAt, verifySession } from "@/lib/erp-auth";
 import { sessionStillValidFor } from "@/lib/member-login";
-import { isAdminRole } from "@/lib/permissions";
+import { isAdminRole, mayViewAs } from "@/lib/permissions";
 import { isAccessRemoved } from "@/lib/team-access";
 import { actAs, memberActor } from "@/lib/audit-trail";
 import { actingMember, type ActingMember } from "@/lib/acting-member";
@@ -57,16 +57,22 @@ export const getSignedInMember = cache(async () => {
 
 type Member = NonNullable<Awaited<ReturnType<typeof getSignedInMember>>>;
 
-/** Who `real` is viewing as, or null. Never on production, never for a non-admin. */
+/**
+ * Who `real` is viewing as, or null. Never on production, never for a non-admin,
+ * and only an active member of real's company who is not above real's rank and
+ * whose access was not removed: the cookie is re-checked on every request.
+ */
 async function viewAsTarget(real: Member): Promise<Member | null> {
   if (getCloudflareContext().env.CONNECT_STAGING !== "1" || !isAdminRole(real.role)) return null;
   const id = (await cookies()).get(VIEW_AS_COOKIE)?.value;
   if (!id || id === real.id) return null;
-  const m = await getDb().query.member.findFirst({
-    where: eq(member.id, id),
+  const db = getDb();
+  const m = await db.query.member.findFirst({
+    where: and(eq(member.id, id), eq(member.companyId, real.companyId)),
     with: { department: true },
   });
-  return m && m.active ? m : null;
+  if (!m || !m.active || !mayViewAs(real.role, m.role)) return null;
+  return (await isAccessRemoved(db, m.email)) ? null : m;
 }
 
 /**

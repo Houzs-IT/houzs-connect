@@ -15,7 +15,7 @@ import { loginOrder, noCompanyFor, rowsForSystem, type LoginSystem } from "@/lib
 import { memberLogins } from "@/lib/member-login";
 import { MCP_RETURN_COOKIE } from "@/lib/mcp/core";
 import { actAs, recordAuditEvent } from "@/lib/audit-trail";
-import { getCurrentMember } from "@/lib/current-member";
+import { getSignedInMember, VIEW_AS_COOKIE } from "@/lib/current-member";
 import { houzsCodeStep, houzsPasswordStep, isLockedOut, recentFailedSignIns, TOO_MANY_ATTEMPTS, WRONG_CODE_REASON, type HouzsStep } from "@/lib/houzs-login";
 import {
   roleFromErp,
@@ -261,9 +261,10 @@ export async function login(
 }
 
 export async function logout() {
-  const me = await getCurrentMember();
+  const me = await getSignedInMember();
   if (me) await recordAuditEvent(getDb(), { table: "auth", recordId: me.id, action: "sign_out" });
   const jar = await cookies();
   jar.delete(SESSION_COOKIE);
+  jar.delete(VIEW_AS_COOKIE);
   redirect("/login");
 }

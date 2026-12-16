@@ -13,6 +13,7 @@ import { handoffIssuedAt, SESSION_COOKIE, signSession, verifyHandoff } from "@/l
 import { sessionStillValidFor } from "@/lib/member-login";
 import { isAccessRemoved } from "@/lib/team-access";
 import { memberActor, recordAuditEvent } from "@/lib/audit-trail";
+import { VIEW_AS_COOKIE } from "@/lib/current-member";
 
 export async function GET(req: NextRequest) {
   // From the address the browser asked for: under `next dev`, req.url carries
@@ -47,6 +48,8 @@ export async function GET(req: NextRequest) {
     path: "/",
     maxAge: 7 * 24 * 3600,
   });
+  // Staging "view as" does not carry over a company switch.
+  res.cookies.delete(VIEW_AS_COOKIE);
   // The pass rides in the address; keep it out of any page the browser might share.
   res.headers.set("referrer-policy", "no-referrer");
   return res;

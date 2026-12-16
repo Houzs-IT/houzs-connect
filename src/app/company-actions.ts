@@ -7,7 +7,7 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { recordAuditEvent } from "@/lib/audit-trail";
 import { company, member } from "@/db/schema";
-import { getCurrentMember } from "@/lib/current-member";
+import { getSignedInMember, VIEW_AS_COOKIE } from "@/lib/current-member";
 import { companyChoices, isSuperAdmin } from "@/lib/companies";
 import { createConnectCompany } from "@/lib/whatsapp/number-assignment";
 import { SESSION_COOKIE, SESSION_COOKIE_OPTIONS, signHandoff, signSession } from "@/lib/erp-auth";
@@ -20,6 +20,8 @@ import { memberLogins } from "@/lib/member-login";
 async function setSessionCookie(memberId: string, secret: string) {
   const jar = await cookies();
   jar.set(SESSION_COOKIE, await signSession(memberId, secret), SESSION_COOKIE_OPTIONS);
+  // Staging "view as" names a member of the company being left.
+  jar.delete(VIEW_AS_COOKIE);
 }
 
 /**
@@ -41,7 +43,8 @@ export async function switchCompany(formData: FormData): Promise<{ go: string } 
   const targetId = String(formData.get("companyId") ?? "");
   const section = String(formData.get("next") ?? "");
   const next = SECTIONS.has(section) ? `/${section}` : "/inbox";
-  const me = await getCurrentMember();
+  // The real signer, never the member viewed as on staging: the new session is minted from this row.
+  const me = await getSignedInMember();
   if (!me) redirect("/login");
 
   const db = getDb();
@@ -106,7 +109,8 @@ export async function switchCompany(formData: FormData): Promise<{ go: string } 
  * success it signs the session into the new company and the client navigates.
  */
 export async function createCompany(rawName: string): Promise<{ ok: true } | { ok: false; error: string }> {
-  const me = await getCurrentMember();
+  // The real signer, never the member viewed as on staging: the new session is minted from this row.
+  const me = await getSignedInMember();
   if (!me) return { ok: false, error: "Please sign in again." };
   if (!isSuperAdmin(me.role)) {
     return { ok: false, error: "Only a Super Admin can create a company." };

@@ -59,6 +59,11 @@ export function isAdminRole(role: string | null | undefined): boolean {
   return role === "SUPER_ADMIN" || role === "OWNER" || role === "ADMIN";
 }
 
+/** Staging "view as": only a Super Admin may view as a Super Admin (OWNER ranks as ADMIN). */
+export function mayViewAs(signer: string, target: string): boolean {
+  return signer === "SUPER_ADMIN" || target !== "SUPER_ADMIN";
+}
+
 const columnOf = (role: string): MatrixRole => (role === "OWNER" ? "ADMIN" : (role as MatrixRole));
 
 export type Matrix = Record<MatrixRole, Record<Capability, boolean>>;

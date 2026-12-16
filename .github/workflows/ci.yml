@@ -187,6 +187,10 @@ jobs:
       - name: Server-action guard smoke test (pure, no DB)
         run: node scripts/smoke-action-guards.mjs
 
+      # Staging "view as": same company, rank, and session-minting actions use the real signer.
+      - name: View-as smoke test (pure, no DB)
+        run: node scripts/smoke-view-as.mjs
+
       - name: Org-sync planner smoke test (pure, no DB)
         run: node scripts/smoke-org-sync.mjs
 
