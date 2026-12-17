@@ -14,7 +14,7 @@ function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERT FAILED: ${msg}`);
 }
 
-const { buildAgentRequest, generateAgentReply, AGENT_MODEL } = await import("../src/lib/ai.ts");
+const { buildAgentRequest, generateAgentReply, AGENT_MODEL, personNeeded } = await import("../src/lib/ai.ts");
 
 // --- the request ---------------------------------------------------------
 const req = buildAgentRequest({
@@ -75,6 +75,7 @@ assert(noKey === "Thanks Ali, noted. A team member will get back to you.", `no k
 assert(!/\d{4} \d{4}/.test(noKey), "no bank account number in any reply");
 const noName = await generateAgentReply({ contactName: null, history: [IN("hi")] });
 assert(noName === "Thanks, noted. A team member will get back to you.", `no name: hand-off line without a name (got "${noName}")`);
+assert(personNeeded("I want a refund for this") && personNeeded("我要退款") && !personNeeded("when is my sofa coming?"), "a refund, complaint or ask for a person goes to a person; a plain question does not");
 
 // --- through a loopback Claude ------------------------------------------------
 function serve(handler) {
@@ -123,6 +124,10 @@ try {
     const r = await generateAgentReply(ctx);
     assert(r === "Thanks Ali, noted. A team member will get back to you.", `${m}: hand-off line (got "${r}")`);
   }
+  seen = null;
+  const refund = await generateAgentReply({ contactName: "Ali", history: [IN("I want a refund")] });
+  assert(refund === "Thanks Ali, noted. A team member will get back to you.", `refund: hand-off line (got "${refund}")`);
+  assert(seen === null, "refund: Claude is not called at all");
 } finally {
   await claude.close();
 }
