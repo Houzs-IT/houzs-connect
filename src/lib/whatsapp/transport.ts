@@ -61,6 +61,11 @@ export interface TemplateSend {
 interface OutboundOptions {
   isBot?: boolean;
   sentByMemberId?: string;
+  /**
+   * Zero the conversation's unread count in the same write that stamps
+   * lastMessageAt. For a person's own reply: answering is what clears the badge.
+   */
+  clearUnread?: boolean;
   buttons?: FlowButton[];
   type?: "TEXT" | "INTERACTIVE" | "TEMPLATE";
   /**
@@ -110,19 +115,27 @@ interface OutboundOptions {
  *
  * Returns the reason when the send must not happen, `null` when it may.
  */
-async function blockedReason(
-  db: DB,
-  conversationId: string
-): Promise<string | null> {
-  const convo = await db.query.conversation.findFirst({
+function loadSendTarget(db: DB, conversationId: string) {
+  return db.query.conversation.findFirst({
     where: eq(conversation.id, conversationId),
     with: { contact: true },
   });
+}
+
+/** Why a send to this conversation is refused, or null. */
+function refusalFor(convo: Awaited<ReturnType<typeof loadSendTarget>>): string | null {
   if (!convo) return "This conversation no longer exists.";
   if (convo.contact.blocked) {
     return `${convo.contact.name ?? convo.contact.phone} is blocked — unblock them on the Contacts page to message them.`;
   }
   return null;
+}
+
+async function blockedReason(
+  db: DB,
+  conversationId: string
+): Promise<string | null> {
+  return refusalFor(await loadSendTarget(db, conversationId));
 }
 
 export async function sendOutbound(
@@ -133,8 +146,10 @@ export async function sendOutbound(
   const db = getDb();
   // Before the row is written, not after: a blocked contact should leave no
   // trace of a message that was never meant to exist.
-  const blocked = await blockedReason(db, conversationId);
-  if (blocked) return null;
+  // The same read gives the number and channel the send below needs, so the
+  // conversation is loaded once per send, not once to check and again to send.
+  const convo = await loadSendTarget(db, conversationId);
+  if (!convo || refusalFor(convo)) return null;
   const interactive = !!(opts.buttons && opts.buttons.length > 0);
   const flowSend = !!opts.flow;
   const replyTo = !interactive && !flowSend && !opts.template ? opts.replyTo : undefined;
@@ -161,25 +176,21 @@ export async function sendOutbound(
     .returning();
   await db
     .update(conversation)
-    .set({ lastMessageAt: new Date() })
+    .set(opts.clearUnread ? { lastMessageAt: new Date(), unreadCount: 0 } : { lastMessageAt: new Date() })
     .where(eq(conversation.id, conversationId));
 
   // LIVE: actually send via the Meta Cloud API and stamp the returned message id.
   if (isLive()) {
-    const convo = await db.query.conversation.findFirst({
-      where: eq(conversation.id, conversationId),
-      with: { contact: true },
-    });
     // The number this conversation lives on. A reply goes out from the number the
     // customer wrote to — never the default sender of another company.
-    const from = convo ? await senderForChannel(db, convo.channelId) : null;
-    if (convo && !from) {
+    const from = await senderForChannel(db, convo.channelId);
+    if (!from) {
       await db
         .update(message)
         .set({ status: "FAILED", interactivePayload: { kind: "send_error", reason: UNASSIGNED_SENDER } })
         .where(eq(message.id, msg.id));
     }
-    if (convo && from) {
+    if (from) {
       // Meta's refusal text lands here instead of only in console.error. Losing
       // it is what made a whole day of undelivered messages undiagnosable: the
       // row said FAILED and nothing said why.
