@@ -81,15 +81,12 @@ const SEARCH_LIMIT = 50;
 
 /**
  * The one relational shape the rail renders, so the paged list, "Load more" and
- * search all return identical rows. `where` carries the scope (company +
- * visibility + freshness) and, for search, the match predicate.
+ * search all return identical rows. Loaded by id: which conversations, and in
+ * what order, is convoPage's job.
  */
-function convoQuery(db: DB, where: SQL | undefined, opts: { limit: number; offset?: number }) {
+function convoRows(db: DB, ids: string[]) {
   return db.query.conversation.findMany({
-    where,
-    orderBy: [desc(conversation.lastMessageAt), desc(conversation.createdAt)],
-    limit: opts.limit,
-    offset: opts.offset,
+    where: and(inArray(conversation.id, ids), bypassReadCache()),
     with: {
       contact: true,
       // Which number (and so which company) the customer wrote to — the rail's
@@ -103,7 +100,38 @@ function convoQuery(db: DB, where: SQL | undefined, opts: { limit: number; offse
     },
   });
 }
-type ConvoRow = Awaited<ReturnType<typeof convoQuery>>[number];
+
+/**
+ * One page of conversations, newest first, in two reads: first only the ids of
+ * the page, then convoRows for those ids.
+ *
+ * As a single query Postgres built the contact, tags, watchers and latest
+ * message of EVERY conversation in scope and only then sorted and cut to the
+ * page (about 7,800 conversations for a 200-row page, on every rail refresh).
+ * `where` carries the scope (company + visibility + freshness) and, for search,
+ * the match predicate. One id over `limit` is read to answer "is there more"
+ * without a COUNT.
+ */
+async function convoPage(
+  db: DB,
+  where: SQL | undefined,
+  opts: { limit: number; offset?: number }
+): Promise<{ page: ConvoRow[]; hasMore: boolean }> {
+  const found = await db.query.conversation.findMany({
+    where,
+    columns: { id: true },
+    orderBy: [desc(conversation.lastMessageAt), desc(conversation.createdAt)],
+    limit: opts.limit + 1,
+    offset: opts.offset,
+  });
+  const hasMore = found.length > opts.limit;
+  const ids = found.slice(0, opts.limit).map((c) => c.id);
+  if (!ids.length) return { page: [], hasMore: false };
+  // The first read decides the order; the second returns rows in any order.
+  const byId = new Map((await convoRows(db, ids)).map((c) => [c.id, c]));
+  return { page: ids.flatMap((id) => byId.get(id) ?? []), hasMore };
+}
+type ConvoRow = Awaited<ReturnType<typeof convoRows>>[number];
 
 /** Where the rail's rows come from, for labelling them. */
 interface RailContext {
@@ -216,18 +244,14 @@ export async function fetchConversations(
 
   const off = Math.min(Math.max(0, Math.floor(Number(offset) || 0)), MAX_OFFSET);
 
-  // The watcher links are read by convoQuery; on a deploy that lands before the
+  // The watcher links are read by convoRows; on a deploy that lands before the
   // migration the table may not exist yet (see ensure-conversation-member.ts).
   await ensureConversationMemberTable(db).catch(() => {});
 
-  // One row over the page size answers "is there anything older" without a
-  // second COUNT. Fresh (db/fresh.ts): the rail refreshes every few seconds, so
-  // a cached page would sit a minute behind.
+  // Fresh (db/fresh.ts): the rail refreshes every few seconds, so a cached page
+  // would sit a minute behind.
   const scope = await conversationScope(db);
-  const rows = await convoQuery(db, and(scope.where, bypassReadCache()), { limit: PAGE_SIZE + 1, offset: off });
-
-  const hasMore = rows.length > PAGE_SIZE;
-  const page = hasMore ? rows.slice(0, PAGE_SIZE) : rows;
+  const { page, hasMore } = await convoPage(db, and(scope.where, bypassReadCache()), { limit: PAGE_SIZE, offset: off });
   return { items: await toListItems(db, page, scope.ctx), hasMore };
 }
 
@@ -270,9 +294,7 @@ export async function searchConversations(
   );
 
   const scope = await conversationScope(db);
-  const rows = await convoQuery(db, and(scope.where, match, bypassReadCache()), { limit: SEARCH_LIMIT + 1 });
-  const truncated = rows.length > SEARCH_LIMIT;
-  const page = truncated ? rows.slice(0, SEARCH_LIMIT) : rows;
+  const { page, hasMore: truncated } = await convoPage(db, and(scope.where, match, bypassReadCache()), { limit: SEARCH_LIMIT });
   return { items: await toListItems(db, page, scope.ctx), truncated };
 }
 
