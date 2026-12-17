@@ -254,6 +254,7 @@ const NOT_AUDIENCE = {
   notification_pref: "staff notifications",
   role_override: "staff role rights",
   role_permission: "staff role rights",
+  schema_applied: "which ensure* DDL this deploy has already run (db/ensure-once.ts); decides only whether IF NOT EXISTS statements run again",
   webhook_event: "the inbound webhook log",
 };
 assert(AUDIENCE_TABLES.length >= 10, "the audience / content table list is not empty");
