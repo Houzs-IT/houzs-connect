@@ -57,6 +57,11 @@ jobs:
       - name: Smoke script guards (no DB, no network)
         run: node scripts/smoke-script-guards.mjs
 
+      # Audit 2026-12-17: a chat picture sits in a fixed frame, so the thread does
+      # not jump while it loads.
+      - name: Chat image frame smoke test (pure, no DB)
+        run: node scripts/smoke-chat-image-frame.mjs
+
       # 2026-12-17: an ensure* step another isolate recorded is asked again of
       # Postgres before its DDL runs, and the org sync's DDL runs once per build.
       - name: Ensure-once smoke test (pure, no DB)
