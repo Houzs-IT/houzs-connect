@@ -1,0 +1,25 @@
+-- A trigram index on message.body, for the inbox search.
+--
+-- searchConversations (src/app/(app)/inbox/actions.ts) matches the term against
+-- the contact and against every message body with ILIKE '%term%'. Nothing could
+-- serve that, so each search read all message bodies. Measured on production
+-- 2026-12-17 (read-only, 160,038 messages, 13 MB of body text): the search
+-- statement averaged 386 ms (max 814 ms), and the scan of message bodies alone
+-- took about 310 ms of that. The contact side (name, phone, order references)
+-- is about 50 ms and is not touched here.
+--
+-- gin_trgm_ops serves ILIKE '%term%' for a term of three characters or more; a
+-- one- or two-character term still scans.
+--
+-- pg_trgm is already installed on production (schema public). The CREATE
+-- EXTENSION is for a fresh database.
+--
+-- Production does not run db:migrate (see 0033). Until the index is created
+-- there by hand, with CREATE INDEX CONCURRENTLY, production is unchanged; this
+-- file is for staging and for a fresh database.
+--
+-- REVERSAL: no code depends on the index.
+--   DROP INDEX IF EXISTS "connect"."message_body_trgm_idx";
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "message_body_trgm_idx" ON "connect"."message" USING gin ("body" gin_trgm_ops);

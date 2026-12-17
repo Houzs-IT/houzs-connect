@@ -339,6 +339,9 @@ export const message = connect.table(
     // The inbox list reads each conversation's latest message; this makes that
     // one index entry instead of every message of the conversation, sorted.
     conversationCreatedIdx: index("message_conversation_created_idx").on(t.conversationId, t.createdAt.desc()),
+    // The inbox search matches message text with ILIKE '%term%'; without this
+    // every search reads every message body (0036).
+    bodyTrgmIdx: index("message_body_trgm_idx").using("gin", t.body.op("gin_trgm_ops")),
     // Every delivery-status webhook, the duplicate check on each inbound message
     // and a button tap (which message was tapped) look a message up by this id.
     waMessageIdx: index("message_wa_message_id_idx").on(t.waMessageId),
