@@ -7,6 +7,7 @@ import { MarkRead } from "@/components/inbox/MarkRead";
 import { EscToClose } from "@/components/inbox/EscToClose";
 import { Thread, type ThreadItem } from "@/components/inbox/Thread";
 import { Composer } from "@/components/inbox/Composer";
+import { PendingSendsProvider } from "@/components/inbox/PendingSends";
 import { AiDrafts, type AiDraftView } from "@/components/inbox/AiDrafts";
 import { editable as draftEditable, listDrafts, mayApprove } from "@/lib/ai-drafts";
 import { ContactPanel, type FirstReply } from "@/components/inbox/ContactPanel";
@@ -446,6 +447,8 @@ export default async function ConversationPage({
             {orderRef && <span className="ml-auto shrink-0 font-semibold text-[var(--color-brand)]">{orderRef}</span>}
           </div>
         )}
+        {/* The thread shows what the composer is sending before the server answers. */}
+        <PendingSendsProvider>
         <Thread items={items} conversationId={convo.id} contactName={name} />
         {/* The DEMO simulators are for driving a flow with no real WhatsApp
             attached. On LIVE they were still rendered — a thread showing
@@ -468,6 +471,7 @@ export default async function ConversationPage({
           templateVars={templateVars}
           canReply={canReply}
         />
+        </PendingSendsProvider>
       </div>
 
       {/* Right: contact + order attributes (can be put away) */}

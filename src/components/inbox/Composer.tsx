@@ -18,6 +18,8 @@ import { useShell } from "@/components/shell/ShellProvider";
 import { EmojiPicker } from "@/components/inbox/EmojiPicker";
 import { fmt } from "@/lib/i18n/dict";
 import { REPLY_EVENT, type ReplyTarget } from "@/components/inbox/ReplyButton";
+import { useAddPendingSend } from "@/components/inbox/PendingSends";
+import { unstable_rethrow } from "next/navigation";
 import {
   ATTACHMENT_ACCEPT,
   checkAttachment,
@@ -241,6 +243,12 @@ export function Composer({
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
   const replying = replyTarget?.conversationId === conversationId ? replyTarget : null;
   const formRef = useRef<HTMLFormElement>(null);
+  // Sends handed from the form's submit to its action: the submit empties the
+  // box at once, so the action cannot read the text from the form any more.
+  const outbox = useRef<{ kind: "reply" | "note"; body: string; reply: ReplyTarget | null }[]>([]);
+  const addPending = useAddPendingSend();
+  /** A reply or note the server refused; shown above the box, apart from the panels' own `error`. */
+  const [sendError, setSendError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1111,13 +1119,47 @@ export function Composer({
         </div>
       )}
 
+      {sendError && <Problem>{sendError}</Problem>}
+
       <form
         ref={formRef}
-        action={async (fd) => {
-          await sendMessage(fd);
+        // The submit is the urgent part: the box empties and is ready for the
+        // next message while this one is still on its way.
+        onSubmit={(e) => {
+          const body = draft.trim();
+          if (!body) {
+            e.preventDefault();
+            return;
+          }
+          outbox.current.push({ kind, body, reply: note ? null : replying });
           setDraft("");
           setReplyTarget(null);
-          formRef.current?.reset();
+          setSendError(null);
+        }}
+        action={async () => {
+          const sent = outbox.current.shift();
+          if (!sent) return;
+          // In the thread before the server answers (PendingSends.tsx).
+          addPending({
+            key: crypto.randomUUID(),
+            kind: sent.kind,
+            body: sent.body,
+            quote: sent.reply ? { name: sent.reply.name, text: sent.reply.text } : null,
+          });
+          const fd = new FormData();
+          fd.set("conversationId", conversationId);
+          fd.set("kind", sent.kind);
+          fd.set("body", sent.body);
+          if (sent.reply) fd.set("replyTo", sent.reply.waMessageId);
+          try {
+            await sendMessage(fd);
+          } catch (e) {
+            unstable_rethrow(e); // a redirect (signed out) is Next's to handle
+            // Nothing was sent: the text goes back, ahead of anything typed since.
+            setDraft((now) => (now.trim() ? `${sent.body}\n${now}` : sent.body));
+            if (sent.reply) setReplyTarget((now) => now ?? sent.reply);
+            setSendError(s.sendFailed);
+          }
         }}
         // Phone: "+", a pill input and a round send on one line; the tools
         // open under it from "+". Desktop: the full card.
