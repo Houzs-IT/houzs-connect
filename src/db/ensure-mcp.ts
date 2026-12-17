@@ -7,6 +7,7 @@
 
 import { sql } from "drizzle-orm";
 import type { DB } from "./client";
+import { applyOnce } from "./ensure-once";
 
 export const MCP_DDL: string[] = [
   "CREATE TABLE IF NOT EXISTS \"connect\".\"mcp_access\" (\n  \"email\" text PRIMARY KEY NOT NULL,\n  \"approved_by_member_id\" text,\n  \"approved_at\" timestamp with time zone DEFAULT now() NOT NULL\n)",
@@ -53,7 +54,7 @@ async function run(db: DB): Promise<void> {
 
 export async function ensureMcpTables(db: DB): Promise<void> {
   if (!ensured) {
-    ensured = run(db).catch((e) => {
+    ensured = applyOnce(db, "mcp", run).catch((e) => {
       ensured = null; // never cache a failure
       throw e;
     });

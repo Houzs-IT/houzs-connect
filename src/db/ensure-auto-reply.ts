@@ -8,6 +8,7 @@
 
 import { sql } from "drizzle-orm";
 import type { DB } from "./client";
+import { applyOnce } from "./ensure-once";
 
 /** Memoised per isolate: CREATE … IF NOT EXISTS still takes locks. */
 let ensured: Promise<void> | null = null;
@@ -37,7 +38,7 @@ async function run(db: DB): Promise<void> {
 
 export async function ensureAutoReplyTable(db: DB): Promise<void> {
   if (!ensured) {
-    ensured = run(db).catch((e) => {
+    ensured = applyOnce(db, "auto-reply", run).catch((e) => {
       ensured = null;
       throw e;
     });

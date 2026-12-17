@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
+import { applyOnce } from "@/db/ensure-once";
 
 /*
   Online status: connect.member.last_seen_at (migration 0010).
@@ -27,11 +28,11 @@ let ensured: Promise<void> | null = null;
 /** Memoised per isolate — ALTER TABLE takes a lock even as a no-op. */
 function ensureColumn(db: DB): Promise<void> {
   if (!ensured) {
-    ensured = db
-      .execute(sql`ALTER TABLE "connect"."member" ADD COLUMN IF NOT EXISTS "last_seen_at" timestamp with time zone`)
+    ensured = applyOnce(db, "presence", async (db) => {
+      await db.execute(sql`ALTER TABLE "connect"."member" ADD COLUMN IF NOT EXISTS "last_seen_at" timestamp with time zone`);
       // The page a tab was last on, so "who's online" can say where (and link there).
-      .then(() => db.execute(sql`ALTER TABLE "connect"."member" ADD COLUMN IF NOT EXISTS "last_path" text`))
-      .then(() => undefined)
+      await db.execute(sql`ALTER TABLE "connect"."member" ADD COLUMN IF NOT EXISTS "last_path" text`);
+    })
       .catch((e) => {
         ensured = null; // never cache a failure
         throw e;

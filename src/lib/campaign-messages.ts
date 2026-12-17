@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
+import { applyOnce } from "@/db/ensure-once";
 
 /*
   Which campaign sent a message: connect.message.campaign_id (migration 0011).
@@ -20,12 +21,12 @@ let ensured: Promise<void> | null = null;
 
 export function ensureCampaignColumn(db: DB): Promise<void> {
   if (!ensured) {
-    ensured = (async () => {
+    ensured = applyOnce(db, "campaign-messages", async (db) => {
       await db.execute(sql`ALTER TABLE "connect"."message" ADD COLUMN IF NOT EXISTS "campaign_id" text`);
       await db.execute(
         sql`CREATE INDEX IF NOT EXISTS "message_campaign_idx" ON "connect"."message" ("campaign_id")`
       );
-    })().catch((e) => {
+    }).catch((e) => {
       ensured = null; // never cache a failure
       throw e;
     });

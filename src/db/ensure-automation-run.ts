@@ -9,6 +9,7 @@
 
 import { sql } from "drizzle-orm";
 import type { DB } from "./client";
+import { applyOnce } from "./ensure-once";
 
 /** Memoised per isolate — ALTER TABLE takes an ACCESS EXCLUSIVE lock even as a
  *  no-op, so running it per sweep would serialise behind the table. */
@@ -25,7 +26,7 @@ async function run(db: DB): Promise<void> {
 
 export async function ensureAutomationRunColumns(db: DB): Promise<void> {
   if (!ensured) {
-    ensured = run(db).catch((e) => {
+    ensured = applyOnce(db, "automation-run", run).catch((e) => {
       ensured = null; // never cache a rejection
       throw e;
     });

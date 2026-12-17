@@ -13,6 +13,7 @@
 
 import { sql } from "drizzle-orm";
 import type { DB } from "./client";
+import { applyOnce } from "./ensure-once";
 
 /**
  * Memoised per isolate. ALTER TABLE takes an ACCESS EXCLUSIVE lock even when it
@@ -44,7 +45,7 @@ async function run(db: DB): Promise<void> {
 
 export async function ensureContactColumns(db: DB): Promise<void> {
   if (!ensured) {
-    ensured = run(db).catch((e) => {
+    ensured = applyOnce(db, "contact", run).catch((e) => {
       // Never cache a rejection, or one transient failure leaves this isolate
       // permanently broken.
       ensured = null;
