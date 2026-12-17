@@ -74,13 +74,18 @@ export async function authorizeInboxWrite(
   conversationId: string,
   write: InboxWrite
 ): Promise<{ ok: true; convo: AuthorizedConversation } | { ok: false; error: string }> {
-  const convo = await authorizeConversationFor(db, me, conversationId);
+  // One wave, not three in a row: none of these reads needs another's answer.
+  const [convo, seeAll, reply, assign, allMembers] = await Promise.all([
+    authorizeConversationFor(db, me, conversationId),
+    can(me, "seeAll"),
+    can(me, "reply"),
+    can(me, "assign"),
+    db.query.member.findMany({
+      where: eq(member.companyId, me.companyId),
+      columns: { id: true, managerId: true },
+    }),
+  ]);
   if (!convo) return { ok: false, error: "Conversation not found in this company." };
-  const [seeAll, reply, assign] = await Promise.all([can(me, "seeAll"), can(me, "reply"), can(me, "assign")]);
-  const allMembers = await db.query.member.findMany({
-    where: eq(member.companyId, me.companyId),
-    columns: { id: true, managerId: true },
-  });
   const vis = getVisibility(me, allMembers, seeAll);
   const visible = conversationVisible(vis, convo) || (await isChatMember(db, convo.id, me.id));
   const refusal = inboxWriteRefusal(write, visible, { reply, assign });
@@ -94,8 +99,9 @@ export async function authorizeInboxWrite(
  * this same thread.
  */
 export async function sendReplyCore(db: DB, conversationId: string, memberId: string, body: string, replyTo?: string) {
-  const msg = await sendOutbound(conversationId, body, { isBot: false, sentByMemberId: memberId, replyTo });
-  await db.update(conversation).set({ unreadCount: 0 }).where(eq(conversation.id, conversationId));
+  const msg = await sendOutbound(conversationId, body, { isBot: false, sentByMemberId: memberId, replyTo, clearUnread: true });
+  // A refused send (blocked contact) wrote nothing, so the badge is cleared here as it always was.
+  if (!msg) await db.update(conversation).set({ unreadCount: 0 }).where(eq(conversation.id, conversationId));
   return msg;
 }
 
