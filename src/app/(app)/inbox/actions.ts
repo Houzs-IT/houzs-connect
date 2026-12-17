@@ -564,17 +564,20 @@ export async function setAutomationRunPaused(formData: FormData) {
 }
 
 /** "Remind me" in the chat header: choice is 1h / tomorrow / 3d, a picked KL "YYYY-MM-DDTHH:MM", or "clear". The reminder is the signed-in member's own. */
-export async function setChatReminder(formData: FormData) {
+export type ChatReminderState = { failed: boolean; saved: number };
+
+export async function setChatReminder(_prev: ChatReminderState, formData: FormData): Promise<ChatReminderState> {
   const conversationId = String(formData.get("conversationId") ?? "");
   const choice = String(formData.get("choice") ?? "");
   const auth = await authorizeConversation(conversationId);
-  if (!auth) return;
+  if (!auth) return { failed: true, saved: 0 };
   if (choice === "clear") {
     await clearChatReminder(auth.db, auth.me.id, conversationId);
   } else {
     const at = remindAtFor(choice, new Date());
-    if (!at) return;
+    if (!at) return { failed: true, saved: 0 };
     await setChatReminderCore(auth.db, auth.me.id, conversationId, at);
   }
   revalidatePath(`/inbox/${conversationId}`);
+  return { failed: false, saved: Date.now() };
 }

@@ -5,7 +5,7 @@
 // and finishing it are the two things an agent does to almost every thread, so
 // they sit next to the customer's name now.
 
-import { useEffect, useRef, useState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { assignConversation, setConversationStatus } from "@/app/actions";
 import { setChatReminder } from "@/app/(app)/inbox/actions";
 import { useShell } from "@/components/shell/ShellProvider";
@@ -121,6 +121,10 @@ export function RemindButton({ conversationId, remindAt }: { conversationId: str
   const { t } = useShell();
   const s = t.service;
   const { open, setOpen, ref } = usePopover();
+  const [reminder, reminderAction] = useActionState(setChatReminder, { failed: false, saved: 0 });
+  useEffect(() => {
+    if (reminder.saved) setOpen(false);
+  }, [reminder.saved, setOpen]);
   const choices: [string, string][] = [
     ["1h", s.remindIn1h],
     ["tomorrow", s.remindTomorrow],
@@ -139,7 +143,7 @@ export function RemindButton({ conversationId, remindAt }: { conversationId: str
       {open && (
         <div role="menu" className="absolute right-0 z-30 mt-1 flex w-56 flex-col rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] p-1 shadow-[var(--shadow-popover)]">
           {choices.map(([choice, label]) => (
-            <form key={choice} action={setChatReminder} onSubmit={() => setOpen(false)}>
+            <form key={choice} action={reminderAction}>
               <input type="hidden" name="conversationId" value={conversationId} />
               <input type="hidden" name="choice" value={choice} />
               <button
@@ -151,7 +155,7 @@ export function RemindButton({ conversationId, remindAt }: { conversationId: str
               </button>
             </form>
           ))}
-          <form action={setChatReminder} onSubmit={() => setOpen(false)} className="mt-1 flex flex-col gap-1 border-t border-[var(--color-border)] px-1.5 pt-2 pb-1">
+          <form action={reminderAction} className="mt-1 flex flex-col gap-1 border-t border-[var(--color-border)] px-1.5 pt-2 pb-1">
             <input type="hidden" name="conversationId" value={conversationId} />
             <label className="text-[12px] text-[var(--color-muted)]">
               {s.remindPick}
@@ -165,6 +169,9 @@ export function RemindButton({ conversationId, remindAt }: { conversationId: str
             <button type="submit" className={secondaryBtn}>
               {s.remindPickSet}
             </button>
+            {reminder.failed && (
+              <p role="alert" className="text-[12px] text-[var(--color-danger)]">{s.remindFailed}</p>
+            )}
           </form>
         </div>
       )}
