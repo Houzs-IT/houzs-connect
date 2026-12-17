@@ -336,6 +336,9 @@ export const message = connect.table(
   },
   (t) => ({
     conversationIdx: index("message_conversation_idx").on(t.conversationId),
+    // The inbox list reads each conversation's latest message; this makes that
+    // one index entry instead of every message of the conversation, sorted.
+    conversationCreatedIdx: index("message_conversation_created_idx").on(t.conversationId, t.createdAt.desc()),
     // Every delivery-status webhook, the duplicate check on each inbound message
     // and a button tap (which message was tapped) look a message up by this id.
     waMessageIdx: index("message_wa_message_id_idx").on(t.waMessageId),
@@ -885,7 +888,12 @@ export const webhookEvent = connect.table(
     processed: boolean("processed").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => ({ sourceIdx: index("webhook_event_source_idx").on(t.source) })
+  (t) => ({
+    sourceIdx: index("webhook_event_source_idx").on(t.source),
+    // "This source, in the last N days": the not-delivered notification and the
+    // webhook signature health check.
+    sourceCreatedIdx: index("webhook_event_source_created_idx").on(t.source, t.createdAt),
+  })
 );
 
 /**
