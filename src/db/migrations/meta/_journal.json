@@ -260,6 +260,13 @@
       "when": 1793800000000,
       "tag": "0036_message_body_trgm",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1793900000000,
+      "tag": "0037_schema_applied",
+      "breakpoints": true
     }
   ]
 }

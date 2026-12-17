@@ -25,6 +25,7 @@
 
 import { sql } from "drizzle-orm";
 import type { DB } from "./client";
+import { bypassReadCache } from "./fresh";
 
 const BUILD = process.env.NEXT_PUBLIC_BUILD_ID || "dev";
 
@@ -32,14 +33,33 @@ const BUILD = process.env.NEXT_PUBLIC_BUILD_ID || "dev";
 let applied: Promise<Set<string>> | null = null;
 let tableReady: Promise<unknown> | null = null;
 
-function appliedSteps(db: DB): Promise<Set<string>> {
-  // Not bypassReadCache(): rows for a build are only ever added, so a cached
-  // answer can at worst say "not applied yet", and the DDL runs as it used to.
-  applied ??= db
-    .execute(sql`select "step" from "connect"."schema_applied" where "build" = ${BUILD}`)
+function readSteps(db: DB, fresh: boolean): Promise<Set<string>> {
+  const bypass = fresh ? sql` and ${bypassReadCache()}` : sql``;
+  return db
+    .execute(sql`select "step" from "connect"."schema_applied" where "build" = ${BUILD}${bypass}`)
     .then((rows) => new Set((rows as unknown as { step: string }[]).map((r) => r.step)))
     .catch(() => new Set<string>()); // no table yet, or no access: nothing is known to be applied
+}
+
+function appliedSteps(db: DB): Promise<Set<string>> {
+  // Not bypassReadCache(): rows for a build are only ever added, so a cached
+  // answer can at worst say "not applied yet", and then applyOnce asks again.
+  applied ??= readSteps(db, false);
   return applied;
+}
+
+/**
+ * Whether this build recorded `step`, asked again of Postgres itself (past the
+ * Hyperdrive cache). The list read at isolate start goes stale: an isolate that
+ * read it before another isolate recorded a step re-ran that step's DDL the
+ * first time it needed it, minutes later (production 2026-12-17: `contact`
+ * recorded 19:15:16 MYT, its DDL run 5 more times 19:34–19:39). One small read
+ * per step an isolate has not seen recorded, instead of the DDL.
+ */
+async function recordedNow(db: DB, step: string, done: Set<string>): Promise<boolean> {
+  const fresh = await readSteps(db, true);
+  for (const s of fresh) done.add(s);
+  return done.has(step);
 }
 
 async function record(db: DB, step: string): Promise<void> {
@@ -74,7 +94,7 @@ async function record(db: DB, step: string): Promise<void> {
 export async function applyOnce(db: DB, step: string, run: (db: DB) => Promise<void>): Promise<void> {
   if (BUILD === "dev") return run(db);
   const done = await appliedSteps(db);
-  if (done.has(step)) return;
+  if (done.has(step) || (await recordedNow(db, step, done))) return;
   await run(db);
   done.add(step);
   await record(db, step).catch((e) => {

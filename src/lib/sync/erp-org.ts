@@ -23,6 +23,7 @@ import { company, department, member } from "@/db/schema";
 import { roleFromErp } from "@/lib/erp-auth";
 import { enforceTeamAccess } from "@/lib/team-access";
 import { ensureAccessTables } from "@/db/ensure-access";
+import { applyOnce } from "@/db/ensure-once";
 import type { DB } from "@/db/client";
 
 // ─────────────────────────── ERP response shapes ───────────────────────────
@@ -370,9 +371,14 @@ export async function fetchErpOrg(base: string, token: string): Promise<ErpOrg> 
 /**
  * Idempotently ensure the sync columns / indexes exist. Mirrors PR #1's
  * ensureAutomationVersionTable so a fresh deploy works even if migration 0002
- * hasn't been run. Safe to call on every sync.
+ * hasn't been run. Safe to call on every sync: its ALTER TABLEs lock company
+ * and member, so they run once per deploy (applyOnce), not on every sync.
  */
 export async function ensureErpOrgColumns(db: DB): Promise<void> {
+  await applyOnce(db, "erp-org", applyErpOrgColumns);
+}
+
+async function applyErpOrgColumns(db: DB): Promise<void> {
   await db.execute(sql`ALTER TABLE "connect"."company" ADD COLUMN IF NOT EXISTS "erp_company_id" integer`);
   await db.execute(sql`ALTER TABLE "connect"."company" ADD COLUMN IF NOT EXISTS "code" text`);
   await db.execute(sql`ALTER TABLE "connect"."company" ADD COLUMN IF NOT EXISTS "active" boolean DEFAULT true NOT NULL`);
