@@ -57,6 +57,11 @@ jobs:
       - name: Smoke script guards (no DB, no network)
         run: node scripts/smoke-script-guards.mjs
 
+      # 2026-12-17: an ensure* step another isolate recorded is asked again of
+      # Postgres before its DDL runs, and the org sync's DDL runs once per build.
+      - name: Ensure-once smoke test (pure, no DB)
+        run: node scripts/smoke-ensure-once.mjs
+
       - name: Trigger smoke test (real Postgres, real engine)
         run: node scripts/smoke-trigger.mjs
 
