@@ -8,6 +8,7 @@ import { demoTap } from "@/app/actions";
 import { ChatMedia } from "./ChatMedia";
 import { ThreadScroll } from "./ThreadScroll";
 import { ReplyButton } from "./ReplyButton";
+import { PendingSends } from "./PendingSends";
 
 /**
  * Which day a message belongs to, in Malaysian time.
@@ -398,6 +399,8 @@ export async function Thread({
           </Fragment>
         );
       })}
+      {/* What the composer is sending right now (PendingSends.tsx). */}
+      <PendingSends labels={{ sending: s.sending, note: s.noteBadge }} />
     </ThreadScroll>
   );
 }
