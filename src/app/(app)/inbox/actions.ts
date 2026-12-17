@@ -541,7 +541,7 @@ export async function setAutomationRunPaused(formData: FormData) {
   revalidatePath(`/inbox/${conversationId}`);
 }
 
-/** "Remind me" in the chat header: choice is 1h / tomorrow / 3d, or "clear". The reminder is the signed-in member's own. */
+/** "Remind me" in the chat header: choice is 1h / tomorrow / 3d, a picked KL "YYYY-MM-DDTHH:MM", or "clear". The reminder is the signed-in member's own. */
 export async function setChatReminder(formData: FormData) {
   const conversationId = String(formData.get("conversationId") ?? "");
   const choice = String(formData.get("choice") ?? "");
