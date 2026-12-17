@@ -20,6 +20,7 @@ import type { DB } from "@/db/client";
 import { auditActorOf, insertAuditEvent } from "@/lib/audit-trail";
 import { ensureAuditTrail } from "@/db/ensure-audit-trail";
 import { asLoginSystem, markerRefusal, type LoginSystem } from "@/lib/login-erp";
+import { applyOnce } from "@/db/ensure-once";
 
 const rowsOf = async <T,>(db: DB, q: ReturnType<typeof sql>) => (await db.execute(q)) as unknown as T[];
 
@@ -27,10 +28,10 @@ const rowsOf = async <T,>(db: DB, q: ReturnType<typeof sql>) => (await db.execut
 let ensured: Promise<void> | null = null;
 export function ensureMemberLoginColumns(db: DB): Promise<void> {
   if (!ensured) {
-    ensured = db
-      .execute(sql`ALTER TABLE "connect"."member" ADD COLUMN IF NOT EXISTS "login_system" text`)
-      .then(() => db.execute(sql`ALTER TABLE "connect"."member" ADD COLUMN IF NOT EXISTS "sessions_valid_after" timestamp with time zone`))
-      .then(() => undefined)
+    ensured = applyOnce(db, "member-login", async (db) => {
+      await db.execute(sql`ALTER TABLE "connect"."member" ADD COLUMN IF NOT EXISTS "login_system" text`);
+      await db.execute(sql`ALTER TABLE "connect"."member" ADD COLUMN IF NOT EXISTS "sessions_valid_after" timestamp with time zone`);
+    })
       .catch((e) => {
         ensured = null; // never cache a failure
         throw e;

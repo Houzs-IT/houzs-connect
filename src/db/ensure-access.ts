@@ -8,6 +8,7 @@
 
 import { sql } from "drizzle-orm";
 import type { DB } from "./client";
+import { applyOnce } from "./ensure-once";
 
 let ensured: Promise<void> | null = null;
 
@@ -28,7 +29,7 @@ async function run(db: DB): Promise<void> {
 
 export async function ensureAccessTables(db: DB): Promise<void> {
   if (!ensured) {
-    ensured = run(db).catch((e) => {
+    ensured = applyOnce(db, "access", run).catch((e) => {
       ensured = null; // never cache a failure
       throw e;
     });

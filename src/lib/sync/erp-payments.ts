@@ -42,6 +42,7 @@ import { getDb } from "@/db/client";
 import { rawFetch } from "@/lib/raw-fetch";
 import { downloadMedia, mediaIdOf } from "@/lib/whatsapp/download";
 import { readReceipt, receiptVisionConfigured, type ReceiptReading } from "@/lib/receipt-vision";
+import { applyOnce } from "@/db/ensure-once";
 import {
   buildPaymentBody,
   erpLockReason,
@@ -125,9 +126,9 @@ async function postToErp(cfg: ErpConfig, body: ErpPaymentBody): Promise<ErpHttpR
 let ensured: Promise<void> | null = null;
 export async function ensurePaymentErpColumns(db: DB): Promise<void> {
   if (!ensured) {
-    ensured = db
-      .execute(sql`ALTER TABLE "connect"."payment" ADD COLUMN IF NOT EXISTS "erp_sync" jsonb`)
-      .then(() => undefined)
+    ensured = applyOnce(db, "payment-erp", async (db) => {
+      await db.execute(sql`ALTER TABLE "connect"."payment" ADD COLUMN IF NOT EXISTS "erp_sync" jsonb`);
+    })
       .catch((e) => {
         ensured = null; // never cache a rejection
         throw e;
