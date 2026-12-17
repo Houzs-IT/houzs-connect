@@ -1,0 +1,28 @@
+-- Two indexes for the two heaviest reads found in the 2026-12-17 speed review,
+-- each checked on production (read-only) before it was written.
+--
+-- 1. message (conversation_id, created_at DESC).
+--    The inbox list shows each conversation's latest message. With only
+--    message_conversation_idx (conversation_id), finding it reads every message
+--    of the conversation and sorts them, for every conversation in scope, on
+--    each list read. Measured alone, that step is about 300 ms of the list
+--    query's 436 ms average (94,176 calls since 2026-06-17). With this index it
+--    is one index entry per conversation; the planner's cost for the step drops
+--    from 277,378 to 10,331. Also serves "this chat's messages, newest first".
+--
+-- 2. webhook_event (source, created_at).
+--    The "not delivered" notification (src/lib/notifications.ts) and the
+--    webhook's signature health check read "source = 'whatsapp' in the last N
+--    days". webhook_event_source_idx (source) alone returns every WhatsApp event
+--    ever kept (46,732 on 2026-12-17) to keep the few thousand in range.
+--
+-- Production does not run db:migrate (see 0033). Until these are created there
+-- by hand, with CREATE INDEX CONCURRENTLY, production is unchanged; this file
+-- is for staging and for a fresh database.
+--
+-- REVERSAL: no code depends on either index.
+--   DROP INDEX IF EXISTS "connect"."message_conversation_created_idx";
+--   DROP INDEX IF EXISTS "connect"."webhook_event_source_created_idx";
+CREATE INDEX IF NOT EXISTS "message_conversation_created_idx" ON "connect"."message" USING btree ("conversation_id", "created_at" DESC);
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "webhook_event_source_created_idx" ON "connect"."webhook_event" USING btree ("source", "created_at");
