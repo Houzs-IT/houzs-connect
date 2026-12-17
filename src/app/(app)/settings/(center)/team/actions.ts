@@ -26,6 +26,9 @@ import { getCurrentMember } from "@/lib/current-member";
 import { roleFromErp } from "@/lib/erp-auth";
 import { photoSrcs } from "@/lib/member-photo";
 import { isAdminRole } from "@/lib/permissions";
+import { removeAccessRefusal, restoreAccessRefusal } from "@/lib/team-scope";
+import { companyErp, type LoginSystem } from "@/lib/login-erp";
+import { memberLogins, setLoginSystem } from "@/lib/member-login";
 
 const GRANTABLE = ["ADMIN", "MANAGER", "AGENT", "SALES", "VIEWER", "DRIVER"] as const;
 type Grantable = (typeof GRANTABLE)[number];
@@ -42,6 +45,8 @@ async function manager() {
 export interface TeamCompany {
   id: string;
   name: string;
+  /** The ERP whose password opens this company's rows by default (lib/login-erp.ts companyErp). */
+  erp: LoginSystem;
 }
 export interface PersonAccess {
   companyId: string;
@@ -49,6 +54,8 @@ export interface PersonAccess {
   role: string;
   /** From the ERP grant (locked here) vs a manual grant (removable here). */
   fromErp: boolean;
+  /** "houzs" when a Super Admin allowed this Hookka / Conts row to open with a Houzs ERP account. */
+  loginSystem: LoginSystem | null;
 }
 export interface Person {
   key: string;
@@ -77,6 +84,8 @@ export interface RemovedPerson {
   name: string;
   removedBy: string | null;
   removedAt: string;
+  /** The viewer may restore them (lib/team-scope.ts): the button is shown only then. */
+  canRestore: boolean;
 }
 export interface TeamView {
   permitted: boolean;
@@ -93,7 +102,7 @@ export async function fetchTeam(): Promise<TeamView> {
 
   const [companies, members, departments, overrides, removedRows, divisions] = await Promise.all([
     db.query.company.findMany({
-      columns: { id: true, name: true },
+      columns: { id: true, name: true, code: true },
       // Fresh (db/fresh.ts): a grant made a moment ago must show at once — without
       // this Hyperdrive serves a stale snapshot for up to ~2 min, so a ticked box
       // reverts and looks like nothing happened.
@@ -121,18 +130,19 @@ export async function fetchTeam(): Promise<TeamView> {
     }),
     db.execute(sql`select email from connect.role_override where ${bypassReadCache()}`) as unknown as Promise<{ email: string }[]>,
     db.execute(sql`
-      select r.email, r.name, r.removed_at, b.name as removed_by
+      select r.email, r.name, r.removed_at, b.name as removed_by, b.role::text as removed_by_role
       from connect.access_removed r
       left join connect.member b on b.id = r.removed_by_member_id
       where ${bypassReadCache()}
       order by r.removed_at desc
-    `) as unknown as Promise<{ email: string; name: string | null; removed_at: string; removed_by: string | null }[]>,
+    `) as unknown as Promise<{ email: string; name: string | null; removed_at: string; removed_by: string | null; removed_by_role: string | null }[]>,
     // Raw: division is not in db/schema.ts (migration 0022).
     db.execute(sql`select id, division from connect.member where division is not null and ${bypassReadCache()}`) as unknown as Promise<
       { id: string; division: string }[]
     >,
   ]);
   const divisionOf = new Map(divisions.map((d) => [d.id, d.division]));
+  const marks = await memberLogins(db, members.filter((m) => m.active).map((m) => m.id));
   const setHere = new Set(overrides.map((o) => o.email));
 
   const deptName = new Map(departments.map((d) => [d.id, d.name]));
@@ -190,6 +200,7 @@ export async function fetchTeam(): Promise<TeamView> {
         memberId: m.id,
         role: m.role,
         fromErp: m.erpUserId != null,
+        loginSystem: marks.get(m.id)?.loginSystem ?? null,
       };
     }
   }
@@ -210,8 +221,32 @@ export async function fetchTeam(): Promise<TeamView> {
     name: r.name || r.email,
     removedBy: r.removed_by,
     removedAt: new Date(r.removed_at).toISOString(),
+    canRestore: !restoreAccessRefusal(me, members.filter((m) => m.email.toLowerCase() === r.email), r.removed_by_role ?? null),
   }));
-  return { permitted: true, companies, people, removed };
+  return {
+    permitted: true,
+    companies: companies.map((c) => ({ id: c.id, name: c.name, erp: companyErp({ code: c.code, name: c.name }) })),
+    people,
+    removed,
+  };
+}
+
+/**
+ * Allow (or stop) one person's Hookka / Conts row opening with their Houzs ERP
+ * account (owner decision 2026-12-16). Super Admin only (lib/login-erp.ts
+ * markerRefusal); audited, and it ends that row's sessions
+ * (lib/member-login.ts setLoginSystem). Deliberately not in the AI Connector's
+ * write catalogue.
+ */
+export async function setHouzsLogin(formData: FormData): Promise<void> {
+  const me = await getCurrentMember();
+  if (!me || me.role !== "SUPER_ADMIN") return;
+  const memberId = String(formData.get("memberId") ?? "");
+  const on = String(formData.get("on") ?? "") === "1";
+  if (!memberId) return;
+  // The row's CURRENT state comes with the form: allowed -> clear, else allow.
+  await setLoginSystem(getDb(), me, memberId, on ? null : "houzs");
+  revalidatePath("/settings/team");
 }
 
 // Both mutations take a FormData and run from a plain <form action={...}>. That
@@ -333,19 +368,21 @@ export async function removeAccess(email: string): Promise<{ ok: boolean; error?
   if (target === me.email.toLowerCase()) return { ok: false, error: "You cannot remove your own access." };
   const db = getDb();
   await ensureAccessTables(db);
-  const rs = await db.query.member.findMany({ where: and(eq(member.email, target), bypassReadCache()) });
+  // Every row of the person, whatever the case the sync stored the email in (review of #277).
+  const rs = await db.query.member.findMany({ where: and(sql`lower(${member.email}) = ${target}`, bypassReadCache()) });
   const live = rs.filter((r) => r.active);
   if (!live.length) return { ok: false, error: "Not found." };
-  if (rs.some((r) => r.role === "SUPER_ADMIN") && me.role !== "SUPER_ADMIN") {
-    return { ok: false, error: "Only a Super Admin can remove a Super Admin." };
-  }
+  // Removal is global (every company, at sign-in): an owner / admin only for
+  // someone wholly in their own company, never a Super Admin (lib/team-scope.ts, CN-03).
+  const refused = removeAccessRefusal(me, rs);
+  if (refused) return { ok: false, error: refused };
   await db.execute(sql`
     insert into connect.access_removed (email, name, member_ids, removed_by_member_id)
     values (${target}, ${live[0].name}, ${JSON.stringify(live.map((r) => r.id))}::jsonb, ${me.id})
     on conflict (email) do update set name = excluded.name, member_ids = excluded.member_ids,
       removed_by_member_id = excluded.removed_by_member_id, removed_at = now()
   `);
-  await db.update(member).set({ active: false }).where(eq(member.email, target));
+  await db.update(member).set({ active: false }).where(sql`lower(${member.email}) = ${target}`);
   revalidatePath("/settings/team");
   revalidatePath("/inbox");
   return { ok: true };
@@ -362,6 +399,16 @@ export async function restoreAccess(formData: FormData): Promise<void> {
   if (!target) return;
   const db = getDb();
   await ensureAccessTables(db);
+  // Same scope as removeAccess, and a Super Admin's removal stays a Super Admin's to undo (lib/team-scope.ts, CN-03).
+  if (me.role !== "SUPER_ADMIN") {
+    const rows = await db.query.member.findMany({ columns: { companyId: true, role: true }, where: and(sql`lower(${member.email}) = ${target}`, bypassReadCache()) });
+    const by = (await db.execute(sql`
+      select m.role::text as role from connect.access_removed a
+      left join connect.member m on m.id = a.removed_by_member_id
+      where a.email = ${target}
+    `)) as unknown as { role: string | null }[];
+    if (!by[0] || restoreAccessRefusal(me, rows, by[0].role ?? null)) return;
+  }
   const r = (await db.execute(sql`
     delete from connect.access_removed where email = ${target} returning member_ids
   `)) as unknown as { member_ids: string[] }[];
@@ -369,7 +416,7 @@ export async function restoreAccess(formData: FormData): Promise<void> {
   const ids = Array.isArray(r[0].member_ids) ? r[0].member_ids : [];
   await db.execute(sql`
     update connect.member set active = true
-    where email = ${target} and (${ids.length === 0} or erp_user_id is not null or id in (select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)))
+    where lower(email) = ${target} and (${ids.length === 0} or erp_user_id is not null or id in (select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)))
   `);
   revalidatePath("/settings/team");
   revalidatePath("/inbox");

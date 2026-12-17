@@ -1,7 +1,7 @@
 import type { SeedFlow } from "./types";
 import { newDeliveryFlow } from "./newDelivery";
 import { newAmendFlow } from "./newAmend";
-import { postponeServiceFlow } from "./postpone";
+import { postponeServiceFlow, servicePostponeFlow } from "./postpone";
 import { postageFlow } from "./postage";
 import { deliveryLockFlow } from "./deliveryLock";
 import { optInOutFlow } from "./optInOut";
@@ -9,6 +9,7 @@ import { balanceReminderFlow } from "./balance";
 import { repliedCheckFlow } from "./repliedCheck";
 import { serviceArrangementFlow } from "./serviceArrangement";
 import { EASTMY_FLOWS } from "./eastMalaysia";
+import { balancePaidFlow, serviceCaseClosedFlow, serviceLegCompletedFlow } from "./stageSignals";
 import {
   reminder1ServiceFlow,
   reminder2ServiceFlow,
@@ -17,12 +18,17 @@ import {
   deliveryCompletedFlow,
   serviceCaseReceivedFlow,
   overdueOrderFlow,
+  serviceDriverInfoFlow,
+  serviceReminder1Flow,
+  serviceReminder2Flow,
+  serviceReminder3Flow,
 } from "./templateSends";
 
 import { FLOW_SET_2990, FLOW_SET_THECONTS, type CompanyFlowSet } from "./companies";
 
 export type { SeedFlow, SeedForm } from "./types";
 export { validateGraph } from "./validate";
+export { serviceArrangementFlow } from "./serviceArrangement";
 export { graphForCompany, templateGaps, type CompanyFlowSet } from "./companies";
 
 /**
@@ -49,6 +55,16 @@ export const REBUILD_FLOWS: SeedFlow[] = [
   serviceCaseReceivedFlow,
   overdueOrderFlow,
   serviceArrangementFlow,
+  // Service-line copies: after serviceArrangementFlow, whose number and published
+  // state a new copy takes on (scripts/seed-flows.ts).
+  serviceDriverInfoFlow,
+  serviceReminder1Flow,
+  serviceReminder2Flow,
+  serviceReminder3Flow,
+  servicePostponeFlow,
+  serviceLegCompletedFlow,
+  serviceCaseClosedFlow,
+  balancePaidFlow,
   ...EASTMY_FLOWS,
 ];
 

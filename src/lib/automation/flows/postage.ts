@@ -1,3 +1,4 @@
+import { WATCH } from "../stages";
 import type { SeedFlow } from "./types";
 import { ERP_CALLBACK_HEADERS } from "./shared";
 
@@ -59,7 +60,7 @@ export const postageFlow: SeedFlow = {
         },
       },
       { id: "set_confirmed", type: "set_attribute", x: 460, y: 120, data: { key: "postage_status", value: "Confirmed" } },
-      { id: "tag_confirmed", type: "add_tag", x: 680, y: 120, data: { tag: "postage confirmed" } },
+      { id: "tag_confirmed", type: "add_tag", x: 680, y: 120, data: { tag: WATCH.postageConfirmed } },
       {
         id: "cb_confirmed",
         type: "call_rest_api",

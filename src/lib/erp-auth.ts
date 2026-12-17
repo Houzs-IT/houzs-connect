@@ -84,6 +84,12 @@ export async function verifySession(token: string, secret: string): Promise<stri
   return memberId;
 }
 
+/** When a session token (already verified) was signed: its expiry less the TTL. Null when unreadable. */
+export function sessionIssuedAt(token: string): number | null {
+  const exp = Number(token.split(".")[1]);
+  return Number.isFinite(exp) ? exp - SESSION_TTL_MS : null;
+}
+
 type ConnectRole = "OWNER" | "ADMIN" | "MANAGER" | "AGENT" | "SALES" | "DRIVER" | "VIEWER";
 
 /** ERP role name (lower case) → Connect role. Exact names only: a substring match made
@@ -150,6 +156,12 @@ const HANDOFF_TTL_MS = 60 * 1000;
 export async function signHandoff(memberId: string, secret: string): Promise<string> {
   const payload = `h.${memberId}.${Date.now() + HANDOFF_TTL_MS}`;
   return `${payload}.${await hmac(secret, payload)}`;
+}
+
+/** When a handoff pass (already verified) was signed. Null when unreadable. */
+export function handoffIssuedAt(token: string): number | null {
+  const exp = Number(token.split(".")[2]);
+  return Number.isFinite(exp) ? exp - HANDOFF_TTL_MS : null;
 }
 
 export async function verifyHandoff(token: string, secret: string): Promise<string | null> {

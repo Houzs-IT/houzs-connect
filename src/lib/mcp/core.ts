@@ -14,7 +14,7 @@ export const REFRESH_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
 export const CODE_TTL_MS = 10 * 60 * 1000; // 10 min
 // 2026-11-25: 60k → 30k. A reply the AI has to read is the slow part of an answer;
 // lists trim whole rows to fit (fitReply) instead of being cut mid-JSON.
-export const MAX_RESULT_CHARS = 30_000;
+export const MAX_RESULT_CHARS = 100_000;
 export const MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 /** The pending "Allow?" request carried across the sign-in page (login/actions.ts). */
 export const MCP_RETURN_COOKIE = "hc_mcp_return";
@@ -76,28 +76,88 @@ export function validCodeChallenge(v: string): boolean {
 
 // ── OAuth helpers ─────────────────────────────────────────────────────────
 
-/** A redirect URI a client may register: https anywhere, http only for loopback; no fragment, no credentials. */
-export function validRedirectUri(u: string): boolean {
-  if (typeof u !== "string" || u.length > 500) return false;
+/**
+ * The AI apps' own sign-in return hosts (security review 12). Checked against
+ * what the clients send: Claude (web, desktop, mobile) returns to
+ * https://claude.ai/api/mcp/auth_callback and, on the newer domain,
+ * https://claude.com/api/mcp/auth_callback; ChatGPT returns to
+ * https://chatgpt.com/connector_platform_oauth_redirect.
+ */
+export const REDIRECT_HOSTS = ["claude.ai", "claude.com", "chatgpt.com"] as const;
+
+/**
+ * Owner decision (RFC 8252, native apps): a program on the person's own computer
+ * (Claude Code) receives the code on a loopback address. Exactly http on
+ * "localhost" or "127.0.0.1", any port and path; no other name, no [::1], no
+ * other 127.x address. Such a code can only reach the computer the person is
+ * signing in on.
+ */
+export function isLoopbackRedirect(u: string): boolean {
   try {
+    // The host as written, not as URL() normalises it ("127.1" or "LOCALHOST" would pass otherwise).
+    if (!/^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?(\/|\?|$)/.test(u)) return false;
     const url = new URL(u);
-    if (url.hash || url.username || url.password) return false;
-    if (url.protocol === "https:") return true;
-    if (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return true;
-    return false;
+    return url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1") && !url.username && !url.password && !url.hash && !u.includes("#");
   } catch {
     return false;
   }
 }
 
-/** A friendly app name for the admin page, from the registered client name. */
-export function appLabel(clientName: string | null | undefined): string {
+/** A redirect URI a client may register: https on one of REDIRECT_HOSTS (default port), or a loopback one; no fragment, no credentials. */
+export function validRedirectUri(u: string): boolean {
+  if (typeof u !== "string" || u.length > 500) return false;
+  if (u.includes("#")) return false;
+  try {
+    const url = new URL(u);
+    if (url.hash || url.username || url.password) return false;
+    if (isLoopbackRedirect(u)) return true;
+    if (url.port) return false;
+    return url.protocol === "https:" && (REDIRECT_HOSTS as readonly string[]).includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** How the consent screen names a client whose return addresses are all loopback ones. */
+export const LOOPBACK_APP = "Local app on your computer (e.g. Claude Code), unverified";
+
+/**
+ * A name for the admin page and the consent screen, from the registered client
+ * name. client_name is whatever the registering app typed, so it is never a
+ * trusted name on its own: it reads as Claude or ChatGPT only when the client's
+ * redirect addresses are that app's own (knownApp); otherwise it is shown as an
+ * unverified name.
+ */
+export function appLabel(clientName: string | null | undefined, redirectUris?: string[]): string {
+  // No redirect address at all: one of Connect's own internal clients (Leak check, Morning brief).
+  if (redirectUris?.length) {
+    if (redirectUris.every(isLoopbackRedirect)) return LOOPBACK_APP;
+    return knownApp(redirectUris) ?? `"${(clientName || "AI app").slice(0, 80)}" (unverified name)`;
+  }
   const n = (clientName ?? "").toLowerCase();
   if (n.includes("leak check")) return "Leak check";
   if (n.includes("claude")) return "Claude";
   if (n.includes("chatgpt") || n.includes("openai")) return "ChatGPT";
   if (n.includes("gemini") || n.includes("google")) return "Gemini";
   return clientName || "AI app";
+}
+
+/** "Claude" / "ChatGPT" when every redirect address is that app's own host; else null (unknown app). */
+export function knownApp(redirectUris: string[]): "Claude" | "ChatGPT" | null {
+  const hosts = new Set<string>();
+  for (const u of redirectUris) {
+    try {
+      const url = new URL(u);
+      if (url.protocol !== "https:") return null;
+      hosts.add(url.hostname);
+    } catch {
+      return null;
+    }
+  }
+  if (!hosts.size) return null;
+  if ([...hosts].every((h) => h === "claude.ai" || h === "claude.com")) return "Claude";
+  if ([...hosts].every((h) => h === "chatgpt.com")) return "ChatGPT";
+  return null;
 }
 
 /**
@@ -140,16 +200,19 @@ export function authorizationServerMetadata(origin: string) {
 // ── what the connector may read ───────────────────────────────────────────
 
 /**
- * Never readable through the connector, whatever the person's role: staff-only
- * private chat (Internal), settings (API keys, numbers, roles), sign-in, IT
- * support tickets, the raw APIs and the connector itself.
+ * Never readable through the connector, whatever the person's role: API keys
+ * and webhooks (Settings → Developers), sign-in security, the connector's own
+ * page, sign-in, IT support tickets and the raw APIs. Internal chat and the
+ * other Settings pages are read through their own catalogue reads, each with
+ * its page's gate (owner 2026-12-16: the connector covers what staff can do).
  */
 export const MCP_BLOCKED_PREFIXES = [
-  "/internal",
-  "/settings",
+  "/settings/developers",
+  "/settings/security",
+  "/settings/ai-connector",
+  "/login",
   "/developers",
   "/security",
-  "/login",
   "/session",
   "/api",
   "/mcp",
@@ -163,18 +226,39 @@ export const MCP_BLOCKED_PREFIXES = [
 
 export type PathDecision = { ok: true; path: string } | { ok: false; reason: string };
 
+/** True when a path is under a prefix the connector never reads (case-insensitive). */
+export function isBlockedPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return MCP_BLOCKED_PREFIXES.some((b) => lower === b || lower.startsWith(b + "/"));
+}
+
+// Refused anywhere in a path: "..", "//", "%", "\\", ";" (matrix params), whitespace and control characters.
+const BAD_PATH = /\.\.|\/\/|%|\\|;|[\s\u0000-\u001f\u007f]/;
+// A "." or ".." segment ("/./", "/../", or one at the end): new URL() drops or folds it, so a
+// path checked as "/./internal" would name "/internal" anywhere it is turned into a URL.
+const DOT_SEGMENT = /(^|\/)\.{1,2}(\/|$)/;
+
+/** True when the path is exactly what new URL() would make of it: no dot segment, nothing reshaped. */
+export function isExactPath(p: string): boolean {
+  if (BAD_PATH.test(p) || DOT_SEGMENT.test(p)) return false;
+  try {
+    return new URL(p, "http://x").pathname === p;
+  } catch {
+    return false;
+  }
+}
+
 /** Normalise and gate one connector path (query string dropped). */
 export function classifyPath(raw: unknown): PathDecision {
   if (typeof raw !== "string") return { ok: false, reason: "path must be a string, e.g. /conversations" };
   const p = raw.trim().split("?")[0].split("#")[0];
   if (!p.startsWith("/")) return { ok: false, reason: "Paths start with / — use list_modules / list_endpoints to find one." };
-  if (p.length > 200 || /\.\.|\/\/|%|\\|[\s\u0000-\u001f]/.test(p)) return { ok: false, reason: "Invalid path." };
+  if (p.length > 200 || !isExactPath(p)) return { ok: false, reason: "Invalid path." };
   const clean = p.replace(/\/+$/, "") || "/";
-  const lower = clean.toLowerCase();
-  if (MCP_BLOCKED_PREFIXES.some((b) => lower === b || lower.startsWith(b + "/"))) {
+  if (isBlockedPath(clean)) {
     return {
       ok: false,
-      reason: "That part of Houzs Connect is not available through the AI connector (internal staff chat, settings, sign-in and keys are never shared).",
+      reason: "That part of Houzs Connect is not available through the AI connector (API keys, sign-in security and the connector's own settings are never shared).",
     };
   }
   return { ok: true, path: clean };

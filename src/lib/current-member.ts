@@ -4,8 +4,11 @@ import { eq } from "drizzle-orm";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
-import { SESSION_COOKIE, verifySession } from "@/lib/erp-auth";
+import { SESSION_COOKIE, sessionIssuedAt, verifySession } from "@/lib/erp-auth";
+import { sessionStillValidFor } from "@/lib/member-login";
 import { isAccessRemoved } from "@/lib/team-access";
+import { actAs, memberActor } from "@/lib/audit-trail";
+import { actingMember, type ActingMember } from "@/lib/acting-member";
 
 /**
  * The signed-in member, resolved from the session cookie (set at ERP login).
@@ -17,7 +20,7 @@ import { isAccessRemoved } from "@/lib/team-access";
  * section; without memoisation that is one signature verification and one
  * `member` round-trip each time, on the critical path.
  */
-export const getCurrentMember = cache(async () => {
+const sessionMember = cache(async () => {
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE)?.value;
   if (!token) return null;
@@ -36,9 +39,44 @@ export const getCurrentMember = cache(async () => {
   });
   // Company access taken away on the Team page ends a session standing in it.
   if (!m || !m.active) return null;
+  // A sign-in rule changed for this row since the session was signed (its
+  // login_system marker, lib/member-login.ts): signed out.
+  // Fails closed: a cut-off that cannot be read ends the session.
+  if (!(await sessionStillValidFor(db, m.id, sessionIssuedAt(token)))) return null;
   // Access removed on the Team page: signed out everywhere, not just at the next sign-in.
   if (await isAccessRemoved(db, m.email)) return null;
+  // Audit trail: every write of this request is stamped with this person.
+  await actAs(db, memberActor(m));
   return m;
 });
+
+/**
+ * A confirmed AI Connector action (lib/acting-member.ts): the member who
+ * confirmed it, with the same checks a cookie gets (active, access not
+ * removed). Never memoised: it is read once per confirmed action.
+ */
+async function actingAs(a: ActingMember) {
+  const db = getDb();
+  const m = await db.query.member.findFirst({
+    where: eq(member.id, a.memberId),
+    with: { department: true },
+  });
+  if (!m || !m.active) return null;
+  if (await isAccessRemoved(db, m.email)) return null;
+  // Audit trail: the person, through the connector.
+  await actAs(db, memberActor(m, a.via));
+  return m;
+}
+
+/**
+ * The signed-in member. Inside a confirmed AI Connector action it is the person
+ * who confirmed it (checked before the cookie, and outside the per-request
+ * memo, so a cookie-less answer can never stand in for them or the reverse).
+ */
+export async function getCurrentMember() {
+  const acting = actingMember();
+  if (acting) return actingAs(acting);
+  return sessionMember();
+}
 
 export type CurrentMember = NonNullable<Awaited<ReturnType<typeof getCurrentMember>>>;

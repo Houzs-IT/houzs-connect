@@ -2,6 +2,7 @@ import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getSql, resolveDatabaseUrl } from "./pg";
 import * as schema from "./schema";
+import { auditingSql, registerHolder, type ActorHolder } from "./audit-actor";
 
 export type DB = PostgresJsDatabase<typeof schema>;
 
@@ -35,12 +36,20 @@ export function getDb(): DB {
   // No key to scope to (a Worker path without a request context): a fresh
   // client, never a shared one — sharing across requests is the one thing a
   // postgres.js socket must not do here.
-  if (!key) return drizzle(getSql(resolveDatabaseUrl(env)), { schema });
+  if (!key) return open(resolveDatabaseUrl(env));
   let db = clients.get(key);
   if (!db) {
-    db = drizzle(getSql(resolveDatabaseUrl(env)), { schema });
+    db = open(resolveDatabaseUrl(env));
     clients.set(key, db);
   }
+  return db;
+}
+
+/** One client whose writes carry the request's person to the audit trail (db/audit-actor.ts). */
+function open(url: string): DB {
+  const holder: ActorHolder = { actor: null };
+  const db = drizzle(auditingSql(getSql(url), holder), { schema });
+  registerHolder(db, holder);
   return db;
 }
 

@@ -18,6 +18,7 @@ import {
   overdueOrderFlow,
 } from "./templateSends";
 import { THECONTS_FLOWS } from "./theconts";
+import { balancePaidFlow } from "./stageSignals";
 
 /**
  * Which company runs which seeded flows, and with which Meta templates.
@@ -101,6 +102,7 @@ const DELIVERY_FLOWS_2990: SeedFlow[] = [
   driverInfoFlow,
   deliveryCompletedFlow,
   overdueOrderFlow,
+  balancePaidFlow,
 ];
 
 export const FLOW_SET_2990: CompanyFlowSet = {

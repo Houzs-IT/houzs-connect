@@ -5,7 +5,7 @@
 // the text instead of behind a "+" menu. "Send buttons / Flows" is not offered:
 // Connect has no Flow builder, so there is nothing to send.
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { sendMessage, sendTemplateMessage, listQuickReplies, listSendableTemplates } from "@/app/actions";
 import {
   listInboxContacts,
@@ -100,6 +100,57 @@ function readVoiceSupport(): VoiceSupport {
   return cachedVoiceSupport;
 }
 const serverVoiceSupport = () => VOICE_SUPPORT_UNKNOWN;
+
+/**
+ * The height the operator dragged the desktop reply box to. It is a preference
+ * for this browser, not for one conversation: kept in localStorage so every
+ * conversation (and a reload) opens with the same box. null = default height.
+ * Read through useSyncExternalStore for the same reason as voice support: the
+ * server cannot know it, and the first client render must match the server's.
+ */
+const BOX_HEIGHT_KEY = "connect.composer.boxHeight";
+let boxHeightCache: number | null | undefined;
+const boxHeightListeners = new Set<() => void>();
+function readBoxHeight(): number | null {
+  if (boxHeightCache === undefined) {
+    let n = NaN;
+    try {
+      n = Number(window.localStorage.getItem(BOX_HEIGHT_KEY));
+    } catch {
+      // Storage blocked (private mode, policy): fall back to the default.
+    }
+    boxHeightCache = Number.isFinite(n) && n >= 64 ? n : null;
+  }
+  return boxHeightCache;
+}
+/** `persist` is false while dragging — one write on release, not one per pixel. */
+function writeBoxHeight(h: number | null, persist: boolean) {
+  boxHeightCache = h;
+  if (persist) {
+    try {
+      if (h == null) window.localStorage.removeItem(BOX_HEIGHT_KEY);
+      else window.localStorage.setItem(BOX_HEIGHT_KEY, String(h));
+    } catch {
+      // Not saved: the height still holds until the page reloads.
+    }
+  }
+  boxHeightListeners.forEach((l) => l());
+}
+function subscribeBoxHeight(l: () => void) {
+  // Another tab resized its box: pick the new height up here too.
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== BOX_HEIGHT_KEY) return;
+    boxHeightCache = undefined;
+    l();
+  };
+  boxHeightListeners.add(l);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    boxHeightListeners.delete(l);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+const serverBoxHeight = () => null;
 /** Nothing to subscribe to — the answer cannot change while the page is open. */
 const subscribeVoiceSupport = () => () => {};
 
@@ -174,8 +225,9 @@ export function Composer({
   const [params, setParams] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
   // Desktop: px height the operator dragged the reply box to, or null for the
-  // default. Mobile keeps its fixed pill — the drag handle is desktop-only.
-  const [boxHeight, setBoxHeight] = useState<number | null>(null);
+  // default — remembered across conversations (see readBoxHeight). Mobile keeps
+  // its fixed pill — the drag handle is desktop-only.
+  const boxHeight = useSyncExternalStore(subscribeBoxHeight, readBoxHeight, serverBoxHeight);
   // Attachment + contact-card state. `busy` covers both — only one panel is
   // ever open, and both hold the operator until Meta answers.
   const [file, setFile] = useState<File | null>(null);
@@ -197,6 +249,21 @@ export function Composer({
   // on a transparent, borderless textarea where it was invisible; a visible
   // handle drives the height instead.
   const resizeRef = useRef<{ startY: number; startH: number } | null>(null);
+  // The box grows with what is typed. Its height is the tallest of: the default
+  // (the CSS minimum / two rows), the height the operator dragged it to, and
+  // what the text needs — so the dragged height is a floor, never a cap. The CSS
+  // max-height still wins (then the text scrolls). Owned here rather than by a
+  // style prop: measuring means clearing the height first, before paint.
+  useLayoutEffect(() => {
+    const el = textRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const natural = el.offsetHeight;
+    const need = el.scrollHeight + (el.offsetHeight - el.clientHeight);
+    const floor = !isPhone && boxHeight != null ? boxHeight : 0;
+    const h = Math.max(natural, need, floor);
+    el.style.height = h > natural ? `${h}px` : "";
+  }, [draft, boxHeight, isPhone]);
   function onResizeDown(e: React.PointerEvent<HTMLDivElement>) {
     const el = textRef.current;
     if (!el) return;
@@ -209,9 +276,11 @@ export function Composer({
     if (!d) return;
     // Same bounds as the CSS: 64px floor, half the viewport ceiling.
     const max = Math.round(window.innerHeight * 0.5);
-    setBoxHeight(Math.min(max, Math.max(64, d.startH + e.clientY - d.startY)));
+    writeBoxHeight(Math.min(max, Math.max(64, d.startH + e.clientY - d.startY)), false);
   }
   function onResizeUp(e: React.PointerEvent<HTMLDivElement>) {
+    // Release: save the height so every conversation opens with it.
+    if (resizeRef.current) writeBoxHeight(readBoxHeight(), true);
     resizeRef.current = null;
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -1125,7 +1194,6 @@ export function Composer({
           }}
           disabled={!windowOpen && !note}
           placeholder={note ? s.noteMsg : windowOpen ? (isPhone ? s.msgShort : s.typeMsg) : s.closedMsg}
-          style={!isPhone && boxHeight != null ? { height: boxHeight } : undefined}
           className="max-h-40 min-h-[44px] min-w-0 flex-1 resize-none rounded-[22px] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-4 py-[11px] text-[14px] text-[var(--color-ink)] outline-none placeholder:text-[var(--color-faint)] disabled:cursor-not-allowed md:min-h-[64px] md:max-h-[50vh] md:flex-none md:rounded-none md:border-0 md:bg-transparent md:px-3 md:pb-1 md:pt-2 md:text-[13.5px]"
           onKeyDown={(e) => {
             if (e.key === "Escape" && replying) {
@@ -1151,7 +1219,7 @@ export function Composer({
             onPointerDown={onResizeDown}
             onPointerMove={onResizeMove}
             onPointerUp={onResizeUp}
-            onDoubleClick={() => setBoxHeight(null)}
+            onDoubleClick={() => writeBoxHeight(null, true)}
             className="group hidden cursor-ns-resize touch-none select-none items-center justify-center py-1 md:flex"
           >
             <span className="h-[3px] w-10 rounded-full bg-[var(--color-border-strong)] transition-colors group-hover:bg-[var(--color-muted)]" />

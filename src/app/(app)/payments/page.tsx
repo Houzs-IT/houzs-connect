@@ -6,6 +6,7 @@ import { PageChrome } from "@/components/PageChrome";
 import { SecondaryMenu } from "@/components/shell/SecondaryMenu";
 import { IconSearch } from "@/components/icons";
 import { getCurrentMember } from "@/lib/current-member";
+import { mayExport } from "@/lib/export-gate";
 import { displayName, initials, tint } from "@/lib/format";
 import { getDict } from "@/lib/i18n/server";
 import { shortWhen } from "@/app/(app)/contacts/queries";
@@ -37,6 +38,7 @@ const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) 
 export default async function PaymentsPage({ searchParams }: { searchParams: Promise<SP> }) {
   const me = await getCurrentMember();
   if (!me) return null;
+  const canExport = await mayExport(me, "payments");
   const db = getDb();
   const t = await getDict();
   const L = t.pay;
@@ -186,7 +188,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
         crumbs={[{ check: L.toCheck, confirmed: L.confirmed, rejected: L.rejected, all: L.all }[st] ?? L.toCheck]}
         actions={
           <>
-          <a
+          {canExport && <a
             href="/payments/export"
             className="hidden h-[34px] items-center md:flex gap-1.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
           >
@@ -194,7 +196,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
               <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />
             </svg>
             {L.export}
-          </a>
+          </a>}
           <RecordPayment />
           </>
         }

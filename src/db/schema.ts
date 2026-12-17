@@ -334,7 +334,12 @@ export const message = connect.table(
     // of this definition on purpose — see src/lib/campaign-messages.ts.
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => ({ conversationIdx: index("message_conversation_idx").on(t.conversationId) })
+  (t) => ({
+    conversationIdx: index("message_conversation_idx").on(t.conversationId),
+    // Every delivery-status webhook, the duplicate check on each inbound message
+    // and a button tap (which message was tapped) look a message up by this id.
+    waMessageIdx: index("message_wa_message_id_idx").on(t.waMessageId),
+  })
 );
 
 /**
@@ -1124,3 +1129,21 @@ export const formRelations = relations(form, ({ one, many }) => ({
 export const formResponseRelations = relations(formResponse, ({ one }) => ({
   form: one(form, { fields: [formResponse.formId], references: [form.id] }),
 }));
+
+/**
+ * "Remind me" on a chat (migration 0034): one open reminder per member per
+ * conversation (partial unique index chat_reminder_open_key, cleared_at null);
+ * due ones are followUp notifications (src/lib/notifications.ts).
+ */
+export const chatReminder = connect.table("chat_reminder", {
+  id: id(),
+  conversationId: text("conversation_id")
+    .notNull()
+    .references(() => conversation.id, { onDelete: "cascade" }),
+  memberId: text("member_id")
+    .notNull()
+    .references(() => member.id, { onDelete: "cascade" }),
+  remindAt: timestamp("remind_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  clearedAt: timestamp("cleared_at", { withTimezone: true }),
+});

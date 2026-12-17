@@ -11,6 +11,7 @@
 
 import { sql } from "drizzle-orm";
 import type { DB } from "./client";
+import { applyOnce } from "./ensure-once";
 
 /**
  * Memoised per isolate. CREATE TABLE IF NOT EXISTS still takes locks even when
@@ -45,7 +46,7 @@ async function run(db: DB): Promise<void> {
 
 export async function ensureTemplateBindingTable(db: DB): Promise<void> {
   if (!ensured) {
-    ensured = run(db).catch((e) => {
+    ensured = applyOnce(db, "template-binding", run).catch((e) => {
       // Never cache a rejection, or one transient failure leaves this isolate
       // permanently broken.
       ensured = null;

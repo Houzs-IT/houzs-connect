@@ -14,6 +14,7 @@ import {
   tag,
 } from "@/db/schema";
 import { logActivity } from "@/lib/activity";
+import { applyTag } from "@/lib/automation/stage-apply";
 import { recordInbound, sendOutbound } from "@/lib/whatsapp/transport";
 import {
   addConversationNoteCore,
@@ -220,24 +221,16 @@ export async function toggleConversationTag(formData: FormData) {
     const already = await db.query.contactTag.findFirst({
       where: and(eq(contactTag.contactId, convo.contactId), eq(contactTag.tagId, tagId)),
     });
-    await db
-      .insert(conversationTag)
-      .values({ conversationId, tagId })
-      .onConflictDoNothing();
-    await db
-      .insert(contactTag)
-      .values({ contactId: convo.contactId, tagId })
-      .onConflictDoNothing();
+    const [tagRow, contactRow] = await Promise.all([
+      db.query.tag.findFirst({ where: eq(tag.id, tagId) }),
+      db.query.contact.findFirst({ where: eq(contact.id, convo.contactId) }),
+    ]);
+    if (!tagRow || !contactRow || tagRow.companyId !== contactRow.companyId) return;
+    // Same rules as a flow: a stage tag takes its line's other stages off and
+    // assigns the conversation (lib/automation/stage-apply.ts).
+    await applyTag({ companyId: contactRow.companyId, contactId: contactRow.id, conversationId, tag: tagRow.name });
 
-    if (!already) {
-      const [tagRow, contactRow] = await Promise.all([
-        db.query.tag.findFirst({ where: eq(tag.id, tagId) }),
-        db.query.contact.findFirst({ where: eq(contact.id, convo.contactId) }),
-      ]);
-      if (tagRow && contactRow) {
-        await handleTagAdded(contactRow.companyId, contactRow.id, tagRow.name);
-      }
-    }
+    if (!already) await handleTagAdded(contactRow.companyId, contactRow.id, tagRow.name);
   }
   const tagName = (await db.query.tag.findFirst({ where: eq(tag.id, tagId), columns: { name: true } }))?.name ?? null;
   await logActivity(db, {

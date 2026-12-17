@@ -97,12 +97,12 @@ export async function getClient(db: DB, clientId: string): Promise<McpClient | n
   return { clientId: s(r, "client_id"), clientName: s(r, "client_name") || "AI app", redirectUris: uris };
 }
 
-export async function registerClient(db: DB, name: string, redirectUris: string[]): Promise<McpClient> {
+export async function registerClient(db: DB, name: string, redirectUris: string[], ipHash: string | null = null): Promise<McpClient> {
   const clientId = `mcpc_${randomToken(18)}`;
   const clientName = (name || "AI app").slice(0, 80);
   await db.execute(sql`
-    insert into connect.mcp_oauth_clients (client_id, client_name, redirect_uris)
-    values (${clientId}, ${clientName}, ${JSON.stringify(redirectUris)}::jsonb)
+    insert into connect.mcp_oauth_clients (client_id, client_name, redirect_uris, registered_ip)
+    values (${clientId}, ${clientName}, ${JSON.stringify(redirectUris)}::jsonb, ${ipHash})
   `);
   return { clientId, clientName, redirectUris };
 }

@@ -1,6 +1,6 @@
 "use client";
 
-// Keeps the inbox current without a reload.
+// Keeps a page current without a reload.
 //
 // Every page here is a server component, so a new customer message only
 // appeared after a manual refresh — the thread felt dead, and an agent had no
@@ -8,21 +8,69 @@
 // this polls: router.refresh() re-runs the server render and React reconciles,
 // which keeps scroll position and does not flash.
 //
+// With `pulse` (the inbox), a poll first asks that URL whether anything changed
+// and re-renders only when the answer differs from the last one, or when
+// `quietSeconds` have passed without a re-render. If the question cannot be
+// answered (offline, signed out, an error) it re-renders, as it always did.
+// Without `pulse` every poll re-renders.
+//
 // It backs off when the tab is hidden, because a background tab polling the
 // database every few seconds is pure cost for nobody's benefit.
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 
-export function LiveRefresh({ seconds = 5 }: { seconds?: number }) {
+export function LiveRefresh({
+  seconds = 5,
+  pulse,
+  quietSeconds = 60,
+}: {
+  seconds?: number;
+  /** URL answering `{ v: string }`, a value that differs when the page may show something new. */
+  pulse?: string;
+  /** With `pulse`: re-render at least this often even when nothing looks changed. */
+  quietSeconds?: number;
+}) {
   const router = useRouter();
 
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | null = null;
+    let seen: string | null = null;
+    let refreshedAt = Date.now();
+    let asking = false;
+    let stopped = false;
+
+    const refresh = () => {
+      refreshedAt = Date.now();
+      router.refresh();
+    };
+
+    const tick = async () => {
+      if (!pulse) return refresh();
+      if (asking) return;
+      asking = true;
+      try {
+        const res = await fetch(pulse, { cache: "no-store", credentials: "same-origin" });
+        const v = res.ok ? ((await res.json()) as { v?: unknown }).v : null;
+        if (stopped) return;
+        // `seen` is the value read BEFORE this re-render starts, so a change that
+        // lands while it runs still differs on the next poll.
+        const changed = typeof v !== "string" || v !== seen;
+        seen = typeof v === "string" ? v : null;
+        if (changed || Date.now() - refreshedAt >= quietSeconds * 1000) refresh();
+      } catch {
+        if (!stopped) {
+          seen = null;
+          refresh();
+        }
+      } finally {
+        asking = false;
+      }
+    };
 
     const start = () => {
       if (timer) return;
-      timer = setInterval(() => router.refresh(), seconds * 1000);
+      timer = setInterval(() => void tick(), seconds * 1000);
     };
     const stop = () => {
       if (!timer) return;
@@ -33,7 +81,8 @@ export function LiveRefresh({ seconds = 5 }: { seconds?: number }) {
     const onVisibility = () => {
       if (document.hidden) stop();
       else {
-        router.refresh(); // catch up immediately on return
+        seen = null; // whatever happened while hidden, start from a fresh render
+        refresh(); // catch up immediately on return
         start();
       }
     };
@@ -41,10 +90,11 @@ export function LiveRefresh({ seconds = 5 }: { seconds?: number }) {
     if (!document.hidden) start();
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      stopped = true;
       stop();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [router, seconds]);
+  }, [router, seconds, pulse, quietSeconds]);
 
   return null;
 }

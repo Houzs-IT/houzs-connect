@@ -32,43 +32,52 @@
 
 import { and, eq, sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
-import { member } from "@/db/schema";
+import { contact, member, message, payment } from "@/db/schema";
+import { describeMessageMedia, describeReceipt, loadMessageMedia, loadReceipt, type LoadedFile, type R2Like } from "@/lib/chat-files";
 import { bypassReadCache } from "@/db/fresh";
 import { ensureAccessTables } from "@/db/ensure-access";
 import { resolveModules, type Module } from "@/lib/module-access";
 import { can } from "@/lib/permissions";
-import { CORS_HEADERS, classifyPath, fitReply, isMcpAdminRole, MAX_RESULT_CHARS, MCP_PROTOCOL_VERSIONS, MCP_BLOCKED_PREFIXES, redactSecrets } from "./core";
-import { conversationDoc, contactDoc, parseFetchId, PROMPTS, promptText, recordUrl } from "./quick";
-import { ENDPOINTS, ReadError, companyName, findEndpoint, moduleCatalog, searchRecords, type McpMember, type ReadCtx } from "./reads";
-import { checkAccessToken, countRecentCalls, logCalls, mcpDb, type McpCallRow } from "./store";
+import { ALL_PAGES_MAX_ROWS, joinedReply, pageShape, readAllPages } from "./all-pages";
+import { CORS_HEADERS, appLabel, classifyPath, fitReply, isBlockedPath, isExactPath, isMcpAdminRole, MAX_RESULT_CHARS, MCP_PROTOCOL_VERSIONS, MCP_BLOCKED_PREFIXES, redactSecrets } from "./core";
+import { createDraft, queueAction } from "@/lib/ai-drafts";
+import { conversationDoc, contactDoc, markQuoted, parseFetchId, PROMPTS, promptText, QUOTED_KEY, recordUrl } from "./quick";
+import { loadSettingsFile } from "./settings-files";
+import { ENDPOINTS, ReadError, companyName, documentCandidates, endpointOpenTo, findEndpoint, moduleCatalog, searchRecords, type McpMember, type ReadCtx } from "./reads";
+import { runGetDocument, runGetFile, type FetchedFile, type FileRef, type GetDocumentDeps, type GetDocumentReply, type ImageItem, type ResourceItem } from "./get-document";
+import { checkAccessToken, countRecentCalls, getClient, logCalls, mcpDb, type McpCallRow } from "./store";
 import {
   buildDailyBrief,
   DAILY_BRIEF_PROMPT,
   DAILY_BRIEF_TEXT,
   EXPORT_LISTS,
-  EXPORT_ROW_CAP,
-  EXPORT_TTL_MS,
   exportFileName,
   exportRows,
   MOOD_SCAN_REFUSAL,
   moodScanAllowed,
   myToday,
   pickColumns,
+  unknownFields,
   RATE_LIMITS,
   rateLimitMessage,
   type BriefPart,
 } from "./round3";
-import { storeExport } from "./export-store";
+import { BAD_PART, base64, filePart, PART_SCHEMA, partArg } from "./file-parts";
 import { addConversationLinks, buildDataGaps, CHAT_SUMMARY_MESSAGES, chatContentRefusal, PERIOD_SCHEMA, summariseCustomerChat } from "./round4";
-import { buildXlsx } from "./xlsx";
-import { ACTION_TTL_MS, ACTIONS_PER_DAY, pgActionStore, readSwitches, WRITE_KINDS, WRITE_LABELS, type Switches, type WriteKind } from "./actions";
-import { cancelWrite, confirmWrite, KIND_MODULES, proposeWrite, type WriteDeps } from "./write-actions";
+import { buildXlsx, XLSX_TYPE } from "./xlsx";
+import { ACTION_TTL_MS, CONFIRMATION_ID, DAILY_LIMITS, pgActionStore, readSwitches, switchRefusal, type Switches } from "./actions";
+import { confirmChange, listWriteActions, proposeChange, type CatalogDeps } from "./catalog-actions";
+import { catalogEntry, entryModules, WRITE_CATALOG, type WriteEntry } from "./write-catalog";
+import { planWrapper, WRAPPER_ACTION } from "./write-actions";
 import { connectExec } from "./write-exec";
+import { recordAuditEvent } from "@/lib/audit-trail";
 import { HOWTO_INSTRUCTIONS, HOWTO_PROMPT_TOOL, HOWTO_PROMPTS, HOWTO_TOOLS, howtoPromptText, isHowtoTool, runHowtoTool } from "./howto";
 import { capsFor, type Viewer } from "./howto-types";
 import { runScreenTool, SCREEN_TOOLS } from "./howto-screen";
-import { hasShot, resolveShot, SHOW_ME_TOOL, showMeText, signShotLink, type ShotHit } from "./howto-shots";
+import { hasShot, resolveShot, SHOW_ME_TOOL, showMeText, type ShotHit } from "./howto-shots";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { AUDIT_TRAIL_TOOL, runAuditTrail } from "./audit-trail";
+import { actAs, memberActor, readTrail } from "@/lib/audit-trail";
 import { AnswerCache, CACHED_TOOLS, parseAnswer, PROMPT_TOOL, QUICK_OUTPUT_SCHEMA, ROLE_PROMPTS, rolePromptText, STRUCTURED_TOOLS, withLinks } from "./round4c";
 
 export const SERVER_INFO = { name: "houzs-connect", title: "Houzs Connect", version: "1.0.0" };
@@ -76,7 +85,14 @@ export const SERVER_INFO = { name: "houzs-connect", title: "Houzs Connect", vers
 /** One request's caller. `memo` is per request (made fresh by mcpIdentity) — see ReadCtx. */
 export type Identity = { tokenId: string; clientId: string; me: McpMember; modules: Module[]; memo: Map<string, Promise<unknown>> };
 type RpcReq = { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
-export type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean; structuredContent?: Record<string, unknown> };
+/** MCP content: text, plus an image (show_me, get_file) or an embedded resource (get_file, export_excel) — the bytes ride outside the text cap. */
+export type ContentItem = { type: "text"; text: string } | ImageItem | ResourceItem;
+export type ToolResult = { content: ContentItem[]; isError?: boolean; structuredContent?: Record<string, unknown> };
+/** A result's first text item ("" when it has none). */
+export const firstText = (r: ToolResult): string => {
+  const c = r.content[0];
+  return c?.type === "text" ? c.text : "";
+};
 const text = (t: string, isError = false): ToolResult => ({ content: [{ type: "text", text: t }], ...(isError ? { isError: true } : {}) });
 
 const INSTRUCTIONS = `You are connected to Houzs Connect — the company's WhatsApp customer-service and follow-up platform (Service inbox, customers/contacts, payment slips, campaigns, automations, dashboard, message logs) — as the signed-in staff member.
@@ -94,14 +110,17 @@ ANSWER FAST — use a quick answer first; it is one call and already summarised:
 - One customer's recent conversation by name / phone / order number (supervisors and admins only): customer_chat_summary {query}.
 - Data to clean up (contacts with no name / phone, chats with no one assigned): data_gaps.
 - period = today | week (Monday to now) | month | last_month | quarter | year | custom (from / to); each is compared with the period before (last week up to the same weekday, and so on).
-- A list as an Excel file: export_excel {list, filters?, fields?} returns a download link valid 15 minutes.
+- A list as an Excel file: export_excel {list, filters?, fields?} returns the .xlsx file itself in the reply.
 - A customer, phone or order number: search {query}, then fetch {id} for the conversation or contact.
-Only when no quick answer fits: connect_get with a path from list_endpoints (e.g. /conversations?status=OPEN, /payments?status=PENDING, /logs/messages?days=1). Pass q / status / days / limit to keep replies small.
+- When a person asks for a record by its number or name ("send me SO-1234", "the chat with 0123456789", "Wong's payment slip"): call get_document {number}. It returns the record and a LIST of its files (photos, voice notes, videos, documents, payment slips) with fileIds; call get_file {id} for the file the person wants (a picture comes back as an image, anything else as the file itself).
+- Who changed a record, when, and what it was before and after (assignment, replies, status, payments confirmed, contact edits): audit_trail {number, from?, to?} with the same number or name get_document takes.
+- FILES: every tool that gives a file returns the file itself in the reply, never a download link. A file over 10 MB comes in parts: call the same tool again with part=2..N as the reply's next says (a PDF in parts of whole pages, anything else in byte parts to join in order). Over 100 MB a file is not sent; say its name and size.
+Only when no quick answer fits: connect_get with a path from list_endpoints (e.g. /conversations?status=OPEN, /messages?from=YYYY-MM-DD&to=YYYY-MM-DD for the actual chat messages, /conversations/{id}?before=<oldest at> for older messages of one chat, /payments?status=PENDING). Pass q / status / days / limit to keep replies small; all_pages: true reads a whole list in one call.
 A field missing from a reply means it is empty. Times are UTC ISO unless a reply says Malaysia time.
 If a call says "Not available to your role", tell the person they do not have access to that part of Houzs Connect.
-Message templates live in Settings, which the connector never reads.
+Settings pages (/settings, /settings/templates, /settings/library, /settings/files, …), Internal chat (/internal/channels, /internal/search) and the person's own pages (/settings/profile, /settings/notifications, /ai-actions) are read like any other path, each with its page's own gate; API keys, sign-in security and the AI Connector page are never read.
 Each person may make ${RATE_LIMITS.perMinute} tool calls a minute and ${RATE_LIMITS.perDay} a day; over that a call says so — wait instead of retrying at once.
-ACTIONS (only the ones the admin switched on are listed): propose_chat_reply (a WhatsApp reply — it SENDS TO THE CUSTOMER), propose_conversation_assign (assign / reassign / resolve a chat), propose_contact_note (a line in a contact's Remarks, or a staff-only note on a chat). They do NOTHING yet — they return a summary and a confirmationId. Show the person that summary word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; if they say no or want changes, call cancel_action (and propose again). Never confirm on your own, never confirm something the person has not seen. A confirmation is single use and expires after ${ACTION_TTL_MS / 60_000} minutes; each person may confirm ${ACTIONS_PER_DAY} actions a day. Connect's own rules still apply: a typed reply only inside the 24-hour window (otherwise a template is sent from the inbox), only chats this person can see. Nothing else can be changed: no campaigns, broadcasts, deletes or contact imports.
+ACTIONS (only while the admin switched them on; list_write_actions shows what this person can do): named tools for the common ones — propose_chat_reply and propose_send_template (messages to the customer: confirming only DRAFTS them; they are sent after the chat's agent or a supervisor approves them inside Houzs Connect), propose_conversation_assign, propose_unassign_conversation, propose_close_conversation, propose_reopen_conversation, propose_tag_conversation, propose_contact_note, propose_update_contact, propose_block_contact, propose_confirm_payment / propose_reject_payment / propose_record_payment (high risk), propose_resend_message — and propose_change {action_id, target, changes} for any other action in list_write_actions. They do NOTHING yet — they return a summary (before → after) and a confirmationId. Show the person that summary word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; if they say no or want changes, call cancel_action (and propose again). Never confirm on your own, never confirm something the person has not seen. A message to a customer (a reply, a template, a contact card, a resend, a drip enrolment) is never sent by confirm_action: it becomes a draft that the chat's agent or a supervisor approves, edits or rejects in Houzs Connect; tell the person exactly what confirm_action answers (who must approve). Nothing is ever deleted, removed, trashed or archived through the AI Connector (owner rule). A HIGH-RISK action (cancels, money, people and access, campaigns, broadcasts, automations going live, templates) is never run from the chat: confirm_action stores it, and only the person's own click on Approve inside Houzs Connect (AI actions page, within 24 hours) runs it — there is no code or phrase to pass on. A confirmation is single use and expires after ${ACTION_TTL_MS / 60_000} minutes; each person may confirm ${DAILY_LIMITS.normal} actions and ${DAILY_LIMITS.high} high-risk actions in 24 hours. The action runs as the person, through Houzs Connect's own code, so its own permission, company and state checks still apply (a typed reply only inside the 24-hour window, only chats this person can see).
 ${HOWTO_INSTRUCTIONS}`;
 
 const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
@@ -109,11 +128,17 @@ const NO_ARGS = { type: "object", properties: {}, additionalProperties: false };
 /**
  * Tools tied to one module are only listed to a person who has it (`module`);
  * a composite tool needs at least one of `anyModule` (round 4c P1). Write
- * actions (`writeKind`) and confirm / cancel (`actionTool`) are listed only
+ * tools (`wrapper`: the catalog action a named tool proposes) and confirm / cancel (`actionTool`) are listed only
  * while the admin's switches allow them. These keys are stripped from tools/list.
  */
-export type ToolDef = { name: string; module?: Module; anyModule?: Module[]; supervisorOnly?: boolean; writeKind?: WriteKind; actionTool?: boolean } & Record<string, unknown>;
-const WRITE_ANN = (openWorld: boolean) => ({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: openWorld });
+export type ToolDef = { name: string; module?: Module; anyModule?: Module[]; supervisorOnly?: boolean; wrapper?: string; actionTool?: boolean } & Record<string, unknown>;
+/** A write tool's annotations: destructive for the high tier (and confirm_action), open-world when it reaches outside the company. */
+const WRITE_ANN = (openWorld: boolean, destructive = false) => ({ readOnlyHint: false, destructiveHint: destructive, idempotentHint: false, openWorldHint: openWorld });
+/** A named tool's annotations follow the catalog entry it proposes. */
+const WRAP_ANN = (actionId: string) => {
+  const e = catalogEntry(actionId);
+  return WRITE_ANN(!!e?.openWorld, e?.tier === "high");
+};
 const NEXT_STEP = "Nothing is done yet: it returns a summary and a confirmationId. Show the summary to the person word for word and ask them to confirm. Only call confirm_action after they explicitly say yes.";
 const CONVO_ARGS = {
   conversationId: { type: "string", description: "The conversation id (from waiting_now, search, customer_chat_summary or another answer)" },
@@ -257,13 +282,14 @@ export const TOOLS: ToolDef[] = [
     name: "export_excel",
     anyModule: ["inbox", "contacts", "payments", "logs", "campaigns"],
     title: "Export a list to Excel",
-    description: `Build an .xlsx of a list as this person sees it and return a download link valid 15 minutes, the row count and whether it was cut at ${EXPORT_ROW_CAP} rows. Lists: conversations (q, status, unread, assigned=me), contacts (q, segment, tag), payments (q, status), logs (q, status, direction, days), campaigns. Customer message text is never exported. "fields" picks columns (keys or headers).`,
+    description: `Build an .xlsx of a list as this person sees it and return the file itself (no link; over 10 MB in parts, part=1..N), the row count and whether it was cut at ${ALL_PAGES_MAX_ROWS} rows. Lists: conversations (q, status, unread, assigned=me), contacts (q, segment, tag), payments (q, status), logs (q, status, direction, days), campaigns. Customer message text is never exported. "fields" picks columns (keys or headers).`,
     inputSchema: {
       type: "object",
       properties: {
         list: { type: "string", enum: Object.keys(EXPORT_LISTS) },
         filters: { type: "object", description: 'Filters for that list, e.g. {"status":"PENDING"}', additionalProperties: { type: ["string", "number", "boolean"] } },
         fields: { type: "array", items: { type: "string" }, description: 'Columns to keep, e.g. ["customer","amount","status"]' },
+        part: PART_SCHEMA,
       },
       required: ["list"],
       additionalProperties: false,
@@ -287,6 +313,32 @@ export const TOOLS: ToolDef[] = [
     inputSchema: { type: "object", properties: { id: { type: "string", description: "An id from search" } }, required: ["id"], additionalProperties: false },
     annotations: RO,
   },
+  {
+    name: "get_document",
+    anyModule: ["inbox", "contacts", "payments"],
+    title: "Get a record by its number or name, with its files",
+    description:
+      'One record this person can see, by EXACT customer name, phone, order number, payment reference, or an id from search ("conversation:…", "contact:…", "payment:…"). Returns {type, number, page, data, files:[{fileId, name, mimeType, sizeKB}], notes}. Files are only listed: open one with get_file. Several or no exact matches come back as choices.',
+    inputSchema: {
+      type: "object",
+      properties: {
+        number: { type: "string", description: "Customer name, phone, order number, payment reference, or an id from search" },
+        attachments: { type: "boolean", description: "List the record's files (default true)" },
+      },
+      required: ["number"],
+      additionalProperties: false,
+    },
+    annotations: RO,
+  },
+  {
+    name: "get_file",
+    anyModule: ["inbox", "contacts", "payments"],
+    title: "Get one file of a record",
+    description: "One file get_document listed, by its fileId, as the file itself (never a link). A picture comes back as an image; a PDF, document, voice note or video as an embedded file with its real type. Over 10 MB it comes in parts (part=1..N; a PDF by pages, anything else as byte parts to join); over 100 MB it is refused. The record is re-checked first: only a file on a record this person can open.",
+    inputSchema: { type: "object", properties: { id: { type: "string", description: "A fileId from get_document" }, part: PART_SCHEMA }, required: ["id"], additionalProperties: false },
+    annotations: RO,
+  },
+  { ...AUDIT_TRAIL_TOOL } as ToolDef,
   // Round 5: process help — no Connect data, every person (canDo follows their own access).
   ...HOWTO_TOOLS.map((t) => ({ ...t }) as ToolDef),
   ...SCREEN_TOOLS.map((t) => ({ ...t }) as ToolDef),
@@ -303,37 +355,81 @@ export const TOOLS: ToolDef[] = [
   {
     name: "connect_get",
     title: "Read from Houzs Connect",
-    description: "Read one endpoint (from list_endpoints) as the signed-in person and return its JSON. Prefer a quick answer or search first. Long lists are trimmed to fit; narrow them with query parameters.",
+    description: `Read one endpoint (from list_endpoints) as the signed-in person and return its JSON. Prefer a quick answer or search first. Long lists are trimmed to whole rows to fit; narrow them with query parameters. For a paged list set all_pages to read every page in one call (up to ${ALL_PAGES_MAX_ROWS} rows, one lookup).`,
     inputSchema: {
       type: "object",
       properties: {
         path: { type: "string", description: "Endpoint path with real ids in place of :id, e.g. /conversations or /contacts/abc123" },
         query: { type: "object", description: 'Query parameters, e.g. {"q":"wong","limit":10}', additionalProperties: { type: ["string", "number", "boolean"] } },
+        all_pages: { type: "boolean", description: `Read the list page after page (query offset 0, then the next rows...) and join the rows, up to ${ALL_PAGES_MAX_ROWS} rows. Set limit to its largest. The reply starts with allPages: rowsRead, pagesRead and why reading stopped.` },
       },
       required: ["path"],
       additionalProperties: false,
     },
     annotations: RO,
   },
-  // ── round 4b write actions (owner 2026-11-26), each behind its own admin switch ──
+  // ── write actions (round 4b; the whole catalog since 2026-12-13): behind the admin's switches ──
+  {
+    name: "list_write_actions",
+    actionTool: true,
+    title: "List the actions this person can propose",
+    description: "The Houzs Connect actions this person may propose now (the admin's switches, their modules and role), with what each takes, its tier (high-risk ones run only after the person approves them inside Houzs Connect) and whether it sends outside the company. Use an action_id with propose_change.",
+    inputSchema: { type: "object", properties: { module: { type: "string", description: "Only this module (e.g. inbox, contacts, campaigns, payments, settings)" } }, additionalProperties: false },
+    annotations: RO,
+  },
+  {
+    name: "propose_change",
+    actionTool: true,
+    title: "Propose any Houzs Connect action (needs a yes)",
+    description: `Propose ONE action from list_write_actions: action_id, the target record (its id) and the changes. It checks the switches, the person's access and the record as they see it, and returns before → after per field, the tier and a confirmationId. ${"Nothing is done yet: it returns a summary and a confirmationId. Show the summary to the person word for word and ask them to confirm. Only call confirm_action after they explicitly say yes."}`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        action_id: { type: "string", description: "An action_id from list_write_actions" },
+        target: { type: "string", description: "The record's id (the action's target key), if not given inside changes" },
+        changes: { type: "object", description: "The action's fields, as list_write_actions shows them" },
+      },
+      required: ["action_id"],
+      additionalProperties: false,
+    },
+    annotations: WRITE_ANN(false),
+  },
   {
     name: "propose_chat_reply",
-    writeKind: "chat_reply",
+    wrapper: WRAPPER_ACTION.propose_chat_reply,
     title: "Propose a reply to a customer (SENDS TO THE CUSTOMER after a yes)",
-    description: `Draft a WhatsApp reply in a customer conversation this person can see. On confirm it is SENT TO THE CUSTOMER from Houzs Connect, as this person — the inbox's own send. Only inside the 24-hour reply window (outside it WhatsApp refuses typed text; a template is sent from the inbox instead). If a colleague replies first, it is not sent. ${NEXT_STEP}`,
+    description: `Draft a WhatsApp reply in a customer conversation this person can see. Confirming does NOT send it: it waits as an AI draft on the chat until the chat's agent or a supervisor approves (or edits, or rejects) it inside Houzs Connect; only then is it sent, through the inbox's own send. Only inside the 24-hour reply window (outside it WhatsApp refuses typed text; use propose_send_template). If anyone replies first, it is not sent. ${NEXT_STEP}`,
     inputSchema: {
       type: "object",
       properties: { ...CONVO_ARGS, text: { type: "string", description: `The reply, plain text, at most 4096 characters` } },
       required: ["text"],
       additionalProperties: false,
     },
-    annotations: WRITE_ANN(true),
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_chat_reply),
+  },
+  {
+    name: "propose_send_template",
+    wrapper: WRAPPER_ACTION.propose_send_template,
+    title: "Propose sending an approved template (SENDS TO THE CUSTOMER after a yes)",
+    description: `Draft an approved WhatsApp template for a conversation this person can see (works outside the 24-hour window). Confirming does NOT send it: the chat's agent or a supervisor approves it inside Houzs Connect first. ${NEXT_STEP}`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...CONVO_ARGS,
+        template: { type: "string", description: "The approved template's name" },
+        language: { type: "string", description: "Its language code, default en" },
+        params: { type: "array", items: { type: "string" }, description: "The template's {{1}}, {{2}} … values in order" },
+      },
+      required: ["template"],
+      additionalProperties: false,
+    },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_send_template),
   },
   {
     name: "propose_conversation_assign",
-    writeKind: "conversation_assign",
-    title: "Propose assigning or resolving a conversation (needs a yes)",
-    description: `Assign or reassign a conversation this person can see (to a person of the company, "me" or "nobody", and/or a department), and/or change its status (open, pending, resolved) — the inbox's Assign and Resolve buttons. Nothing is sent to the customer. ${NEXT_STEP}`,
+    wrapper: WRAPPER_ACTION.propose_conversation_assign,
+    title: "Propose assigning a conversation, or changing its status (needs a yes)",
+    description: `Assign or reassign a conversation this person can see (to a person of the company, "me" or "nobody", and/or a department) — the inbox's Assign button — OR change its status (open, pending, resolved). One change per proposal. Nothing is sent to the customer. ${NEXT_STEP}`,
     inputSchema: {
       type: "object",
       properties: {
@@ -344,12 +440,44 @@ export const TOOLS: ToolDef[] = [
       },
       additionalProperties: false,
     },
-    annotations: WRITE_ANN(false),
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_conversation_assign),
+  },
+  {
+    name: "propose_unassign_conversation",
+    wrapper: WRAPPER_ACTION.propose_unassign_conversation,
+    title: "Propose putting a conversation back in the queue (needs a yes)",
+    description: `Unassign a conversation this person can see (the inbox's Unassign). ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { ...CONVO_ARGS }, additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_unassign_conversation),
+  },
+  {
+    name: "propose_close_conversation",
+    wrapper: WRAPPER_ACTION.propose_close_conversation,
+    title: "Propose resolving (closing) a conversation (needs a yes)",
+    description: `Resolve a conversation this person can see (the inbox's Resolve). ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { ...CONVO_ARGS }, additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_close_conversation),
+  },
+  {
+    name: "propose_reopen_conversation",
+    wrapper: WRAPPER_ACTION.propose_reopen_conversation,
+    title: "Propose reopening a conversation (needs a yes)",
+    description: `Reopen a resolved conversation this person can see. ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { ...CONVO_ARGS }, additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_reopen_conversation),
+  },
+  {
+    name: "propose_tag_conversation",
+    wrapper: WRAPPER_ACTION.propose_tag_conversation,
+    title: "Propose adding a tag on a conversation (needs a yes)",
+    description: `Add one of the company's tags on a conversation this person can see. Taking a tag off is never done through the AI Connector (owner rule: no delete or remove). ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { ...CONVO_ARGS, tag: { type: "string", description: "The tag's name" } }, required: ["tag"], additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_tag_conversation),
   },
   {
     name: "propose_contact_note",
-    writeKind: "contact_note",
-    title: "Propose a note on a contact (needs a yes)",
+    wrapper: WRAPPER_ACTION.propose_contact_note,
+    title: "Propose a note on a contact or a chat (needs a yes)",
     description: `Add a dated line to a contact's Remarks (as="remarks", the default) or a staff-only internal note on a chat (as="internal_note"). Never sent to the customer. Give a conversationId (a chat this person can see), or for Remarks a contact (name, phone or id) from the Contacts page. ${NEXT_STEP}`,
     inputSchema: {
       type: "object",
@@ -362,15 +490,83 @@ export const TOOLS: ToolDef[] = [
       required: ["note"],
       additionalProperties: false,
     },
-    annotations: WRITE_ANN(false),
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_contact_note),
+  },
+  {
+    name: "propose_update_contact",
+    wrapper: WRAPPER_ACTION.propose_update_contact,
+    title: "Propose changing a contact's name or email (needs a yes)",
+    description: `Change a contact's name and/or email (the Contacts page's edit). ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { contact: { type: "string", description: "The contact's name, phone or id" }, name: { type: "string" }, email: { type: "string" } }, required: ["contact"], additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_update_contact),
+  },
+  {
+    name: "propose_block_contact",
+    wrapper: WRAPPER_ACTION.propose_block_contact,
+    title: "Propose blocking or unblocking a contact (needs a yes)",
+    description: `Block a contact (blocked=true, the default) or unblock them (blocked=false). ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { contact: { type: "string", description: "The contact's name, phone or id" }, blocked: { type: "boolean" } }, required: ["contact"], additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_block_contact),
+  },
+  {
+    name: "propose_confirm_payment",
+    wrapper: WRAPPER_ACTION.propose_confirm_payment,
+    title: "Propose confirming a payment (HIGH RISK: updates the ERP Sales Order; approved in Houzs Connect)",
+    description: `Mark a payment VERIFIED — Payments' own Confirm, which records it on the ERP Sales Order. High risk: after confirm_action it waits for the person's own Approve inside Houzs Connect. ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { payment: { type: "string", description: "The payment's id, reference, order number or customer" } }, required: ["payment"], additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_confirm_payment),
+  },
+  {
+    name: "propose_reject_payment",
+    wrapper: WRAPPER_ACTION.propose_reject_payment,
+    title: "Propose rejecting a payment (HIGH RISK; approved in Houzs Connect)",
+    description: `Mark a payment REJECTED (Payments' own Reject). ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { payment: { type: "string", description: "The payment's id, reference, order number or customer" } }, required: ["payment"], additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_reject_payment),
+  },
+  {
+    name: "propose_record_payment",
+    wrapper: WRAPPER_ACTION.propose_record_payment,
+    title: "Propose recording a payment (HIGH RISK; approved in Houzs Connect)",
+    description: `Record a payment a customer made (Payments' Record payment). ${NEXT_STEP}`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        contact: { type: "string", description: "The customer: name, phone or id" },
+        amount: { type: "string" },
+        method: { type: "string" },
+        reference: { type: "string" },
+        order: { type: "string", description: "The Sales Order number" },
+        confirmed: { type: "boolean", description: "Record it as already confirmed" },
+      },
+      required: ["contact", "amount"],
+      additionalProperties: false,
+    },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_record_payment),
+  },
+  {
+    name: "propose_resend_message",
+    wrapper: WRAPPER_ACTION.propose_resend_message,
+    title: "Propose resending a failed message (SENDS TO THE CUSTOMER after a yes)",
+    description: `Resend one failed outbound message (System Logs' Resend). Confirming does NOT resend it: the chat's agent or a supervisor approves it inside Houzs Connect first. ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { messageId: { type: "string" } }, required: ["messageId"], additionalProperties: false },
+    annotations: WRAP_ANN(WRAPPER_ACTION.propose_resend_message),
   },
   {
     name: "confirm_action",
     actionTool: true,
     title: "Confirm a proposed action (only after the person said yes)",
-    description: "Carry out ONE proposed action (propose_chat_reply / propose_conversation_assign / propose_contact_note) after the person explicitly said yes to its summary. Single use; expires 10 minutes after the proposal.",
-    inputSchema: { type: "object", properties: { confirmationId: { type: "string", description: "The confirmationId from the propose_… tool" } }, required: ["confirmationId"], additionalProperties: false },
-    annotations: WRITE_ANN(true),
+    description:
+      "Carry out ONE proposed action after the person explicitly said yes to its summary. A message to a customer is not sent here: it becomes a draft that the chat's agent or a supervisor approves in Houzs Connect (the answer says who). A high-risk action is not run here either: it waits for the person's own click on Approve inside Houzs Connect (AI actions page). Single use; expires 10 minutes after the proposal.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        confirmationId: { type: "string", description: "The confirmationId from propose_change (or a propose_… tool)" },
+      },
+      required: ["confirmationId"],
+      additionalProperties: false,
+    },
+    annotations: WRITE_ANN(true, true),
   },
   {
     name: "cancel_action",
@@ -387,19 +583,51 @@ const answerCache = new AnswerCache<ToolResult>();
 /** For scripts: forget every cached answer. */
 export const clearAnswerCache = () => answerCache.clear();
 
+/** Is this catalog entry switched on, and in one of the person's modules? (The role rules are the action's own.) */
+const entryOpen = (e: WriteEntry, modules: Module[], sw: Switches) => !switchRefusal(sw, e) && (entryModules(e).length === 0 || entryModules(e).some((m) => modules.includes(m)));
+
 /** Round 4c P1: may this person use this tool now? The same answer tools/list gives. */
 export function toolAllowed(t: ToolDef, modules: Module[], role: string | null | undefined, sw: Switches | null): boolean {
   if (t.module && !modules.includes(t.module)) return false;
   if (t.anyModule && !t.anyModule.some((m) => modules.includes(m))) return false;
   if (t.supervisorOnly && !moodScanAllowed(role)) return false;
-  if (t.writeKind) return !!sw && sw.main && sw[t.writeKind] && KIND_MODULES[t.writeKind].some((m) => modules.includes(m));
-  if (t.actionTool) return !!sw && sw.main && WRITE_KINDS.some((k) => sw[k] && KIND_MODULES[k].some((m) => modules.includes(m)));
+  if (t.wrapper) {
+    const e = catalogEntry(t.wrapper);
+    return !!sw && !!e && entryOpen(e, modules, sw);
+  }
+  if (t.actionTool) return !!sw && sw.main && WRITE_CATALOG.some((e) => entryOpen(e, modules, sw));
   return true;
 }
 
 /** Round 4c P3 + P5: a quick answer also as structuredContent, with its Connect page link; the text carries the same JSON. */
+/**
+ * Every JSON answer carries the quoted-data notice as its first field (and in
+ * structuredContent), security review 13. Plain-text answers (how-to guides,
+ * refusals) are Connect's own words and pass through; files are not text.
+ */
+/**
+ * ChatGPT reads search / fetch in an exact shape ({results} / {id, title, text,
+ * url, metadata}): no extra top-level field. fetch's text starts with the
+ * quoted-data prefix instead (quick.ts conversationDoc / contactDoc) and its
+ * metadata carries the notice; search returns only ids and short titles.
+ */
+const FIXED_SHAPE_TOOLS = new Set(["search", "fetch"]);
+
+function quoted(r: ToolResult): ToolResult {
+  const content = r.content.map((c) => {
+    if (c.type !== "text") return c;
+    const i = c.text.indexOf("{");
+    if (i < 0) return c;
+    const v = parseAnswer(c.text);
+    if (!v || QUOTED_KEY in v) return c;
+    return { ...c, text: c.text.slice(0, i) + JSON.stringify(markQuoted(v)) };
+  });
+  const sc = r.structuredContent && typeof r.structuredContent === "object" && !Array.isArray(r.structuredContent) ? markQuoted(r.structuredContent as Record<string, unknown>) : r.structuredContent;
+  return { ...r, content, ...(sc !== undefined ? { structuredContent: sc } : {}) } as ToolResult;
+}
+
 function structured(name: string, r: ToolResult, origin: string): ToolResult {
-  const raw = r.content[0]?.text ?? "";
+  const raw = firstText(r);
   const v = parseAnswer(raw);
   if (!v) return { ...r, structuredContent: { text: raw, truncated: true } };
   const value = withLinks(name, v, origin);
@@ -409,20 +637,88 @@ function structured(name: string, r: ToolResult, origin: string): ToolResult {
   return { ...r, content: [{ type: "text", text: head + body }], structuredContent: value };
 }
 
-function writeDeps(db: DB, id: Identity): WriteDeps {
+/** A catalogue read as the person, in the shape the write code takes. */
+const readAs = (db: DB, id: Identity) => async (path: string, query?: Record<string, unknown>) => {
+  const r = await readEndpoint(db, id, path, query ?? {});
+  return { status: r.status, body: r.body, message: firstText(r.result) };
+};
+
+/**
+ * The write path's I/O (catalog-actions.ts): the store, reads as the person,
+ * the role matrix, ONE call of the app's own action as the person
+ * (write-registry.ts, loaded only when a person confirms), and the audit row.
+ */
+/** The AI app a token belongs to, as the approval screens show it (never the bare typed client_name). */
+async function viaApp(db: DB, id: Identity): Promise<string> {
+  if (!id.clientId) return "Houzs Connect";
+  const cl = await getClient(db, id.clientId).catch(() => null);
+  return appLabel(cl?.clientName, cl?.redirectUris ?? []);
+}
+
+/**
+ * The person signed in to the app, as the write path's identity: the in-app
+ * Approve of a high-risk AI action runs the same runApproved as the person who
+ * clicks (their session, their modules), never with a connector token.
+ */
+export function sessionIdentity(me: McpMember, modules: Module[]): Identity {
+  return { tokenId: "in-app", clientId: "", me, modules, memo: new Map() };
+}
+
+export function catalogDeps(db: DB, id: Identity): CatalogDeps {
   return {
     store: pgActionStore(db),
     tokenId: id.tokenId,
-    me: { id: id.me.id, email: id.me.email, name: id.me.name },
+    me: { id: id.me.id, email: id.me.email, name: id.me.name, role: String(id.me.role), companyId: id.me.companyId },
     modules: id.modules,
-    read: async (path, query) => {
-      const r = await readEndpoint(db, id, path, query ?? {});
-      return { status: r.status, body: r.body, message: r.result.content[0]?.text ?? "" };
+    read: readAs(db, id),
+    can: (cap) => can(id.me, cap),
+    run: async (e, changes, confirmationId) => (await import("./write-registry")).runBinding(e.id, changes, { memberId: id.me.id, confirmationId }),
+    draft: async (e, changes, confirmationId) => {
+      const r = await createDraft(db, { actionId: e.id, tier: e.tier, changes, confirmationId, viaApp: await viaApp(db, id), drafter: { id: id.me.id, name: id.me.name, email: id.me.email, companyId: id.me.companyId } });
+      return "error" in r ? r : { id: r.id, approver: r.approver, changes: r.changes };
     },
-    exec: connectExec(db, id.me),
-    caps: async () => {
-      const [reply, assign] = await Promise.all([can(id.me, "reply"), can(id.me, "assign")]);
-      return { reply, assign };
+    queue: async (e, changes, confirmationId, summary, before, beforeFp) =>
+      queueAction(db, {
+        actionId: e.id,
+        tier: e.tier,
+        target: e.target ? String(changes[e.target] ?? "") || null : null,
+        changes,
+        summary,
+        before,
+        beforeFp,
+        confirmationId,
+        viaApp: await viaApp(db, id),
+        proposer: { id: id.me.id, name: id.me.name, email: id.me.email, companyId: id.me.companyId },
+      }),
+    clock: async () => {
+      const r = (await db.execute(sql`select clock_timestamp() as now`)) as unknown as { now: Date | string }[];
+      const v = r[0]?.now;
+      return v instanceof Date ? v.toISOString() : String(v);
+    },
+    writesSince: async (sinceIso) => {
+      try {
+        const r = (await db.execute(sql`
+          select count(*)::int as n from connect.audit_trail
+          where actor_member_id = ${id.me.id} and via = 'ai_connector' and at >= ${sinceIso}::timestamptz and table_name <> 'mcp_action'
+        `)) as unknown as { n: number }[];
+        return Number(r[0]?.n ?? 0);
+      } catch {
+        return null;
+      }
+    },
+    audit: async (a) => {
+      // The action's own row changes are already in the trail (the trigger, via ai_connector);
+      // this row ties them to the proposal: who, before, after, confirmationId, action_id.
+      await recordAuditEvent(db, {
+        table: "mcp_action",
+        recordId: a.confirmationId,
+        action: a.entry.id,
+        companyId: id.me.companyId,
+        before: a.before ?? null,
+        after: a.after ?? null,
+        // The changes as stored for approval (a template send: the approved body, not the AI's text).
+        detail: { via: "ai_connector", confirmationId: a.confirmationId, action_id: a.entry.id, tier: a.entry.tier, module: a.entry.module, status: a.status, outcome: a.outcome.slice(0, 300), changes: a.changes },
+      });
     },
   };
 }
@@ -430,8 +726,9 @@ function writeDeps(db: DB, id: Identity): WriteDeps {
 /** Which actions are on, in words (whoami / list_modules). */
 function actionsInWords(sw: Switches): string {
   if (!sw.main) return "switched off";
-  const on = WRITE_KINDS.filter((k) => sw[k]).map((k) => WRITE_LABELS[k].title);
-  return on.length ? `${on.join("; ")} — each only after the person confirms` : "switched on, but no action is turned on";
+  const on = Object.entries(sw.modules).filter(([, v]) => v).map(([m]) => m);
+  if (!on.length) return "switched on, but no module's actions are turned on";
+  return `${on.join(", ")}${sw.high ? " (including high-risk actions)" : ""} — each only after the person confirms; list_write_actions shows them`;
 }
 
 /**
@@ -450,6 +747,7 @@ export async function mcpIdentity(db: DB, token: string): Promise<Identity | nul
   // Connector admins always may; everyone else needs an approval (store.hasMcpAccess's rule).
   if (!isMcpAdminRole(me.role) && !t.approved) return null;
   const modules = resolveModules(me.role, t.moduleChoices);
+  await actAs(db, memberActor(me, "ai_connector"));
   return { tokenId: t.tokenId, clientId: t.clientId, me, modules, memo: new Map() };
 }
 
@@ -469,10 +767,14 @@ export async function readEndpoint(db: DB, id: Identity, rawPath: unknown, query
   const qs = new URLSearchParams(Object.entries(q).map(([k, v]) => [k, String(v)])).toString();
   const target = d.path + (qs ? `?${qs}` : "");
   const found = findEndpoint(d.path);
+  // The blocklist again, on the route that will answer (its catalogue pattern), not only the path typed.
+  if (found && (isBlockedPath(found.ep.path) || !isExactPath(d.path))) {
+    return { result: text("That part of Houzs Connect is not available through the AI connector.", true), status: 400, note: "blocked path", target, body: null, removed: [] };
+  }
   if (!found) {
     return { result: text("Unknown path — call list_endpoints to see what can be read.", true), status: 404, note: "unknown path", target, body: null, removed: [] };
   }
-  if (!id.modules.includes(found.ep.module)) {
+  if (!endpointOpenTo(found.ep, id.modules)) {
     return {
       result: text(`Not available to your role: "${found.ep.module}" is not turned on for this account in Houzs Connect.`, true),
       status: 403,
@@ -482,9 +784,20 @@ export async function readEndpoint(db: DB, id: Identity, rawPath: unknown, query
       removed: [],
     };
   }
+  // The data's capability too, as on the web (review of #277): Payments needs "payments", like its CSV.
+  if (found.ep.cap && !(await can(id.me, found.ep.cap))) {
+    return {
+      result: text(`Not available to your role: it needs the "${found.ep.cap}" permission (Settings → Roles & permissions).`, true),
+      status: 403,
+      note: "no permission",
+      target,
+      body: null,
+      removed: [],
+    };
+  }
   let body: unknown;
   try {
-    const ctx: ReadCtx = { db, me: id.me, modules: id.modules, memo: id.memo };
+    const ctx: ReadCtx = { db, me: id.me, modules: id.modules, memo: id.memo, bucket: filesBucket() };
     body = await found.ep.run(ctx, found.params, q);
   } catch (e) {
     if (e instanceof ReadError) return { result: text(e.message, true), status: e.status, note: e.message.slice(0, 120), target, body: null, removed: [] };
@@ -494,6 +807,32 @@ export async function readEndpoint(db: DB, id: Identity, rawPath: unknown, query
   const { value, removed } = redactSecrets(body);
   const notes = removed.size ? [`Credential fields removed: ${[...removed].join(", ")}.`] : [];
   return { result: text(fitReply(value, notes).text), status: 200, note: "", target, body: value, removed: [...removed] };
+}
+
+/**
+ * connect_get with all_pages: the same readEndpoint (module gate, the person's
+ * conversation scope, redaction) page after page by offset, the offset moving
+ * by the rows actually read, joined and fitted to whole rows.
+ */
+export async function readAllPagesEndpoint(db: DB, id: Identity, rawPath: unknown, query: unknown): Promise<ReadOutcome> {
+  const base = query && typeof query === "object" && !Array.isArray(query) ? (query as Record<string, unknown>) : {};
+  let offset = Math.max(0, Math.floor(Number(base.offset ?? 0)) || 0);
+  let target = String(rawPath ?? "").slice(0, 200);
+  const removed = new Set<string>();
+  const pages = await readAllPages(async (page) => {
+    const r = await readEndpoint(db, id, rawPath, { limit: 200, ...base, offset });
+    if (page === 1) target = r.target;
+    if (r.result.isError) return { ok: false, status: r.status, message: r.result.content[0]?.type === "text" ? r.result.content[0].text : "Read failed.", note: r.note };
+    for (const k of r.removed) removed.add(k);
+    offset += pageShape(r.body)?.rows.length ?? 0;
+    return { ok: true, value: r.body };
+  }, 1);
+  if (!pages.ok) return { result: text(pages.message, true), status: pages.status, note: pages.note, target, body: null, removed: [] };
+  const joined = joinedReply(pages) as Record<string, unknown> & { allPages: Record<string, unknown> };
+  joined.allPages = { ...joined.allPages, nextPage: null, nextOffset: /cap|failed|not a list/.test(pages.stoppedBecause) ? offset : null };
+  if ("hasMore" in joined) delete joined.hasMore;
+  const notes = removed.size ? [`Credential fields removed: ${[...removed].join(", ")}.`] : [];
+  return { result: text(fitReply(joined, notes).text), status: 200, note: `all_pages: ${pages.pagesRead} pages, ${pages.rows.length} rows`, target: `${target} [all_pages]`, body: joined, removed: [...removed] };
 }
 
 /** A quick answer is a catalogue endpoint with its own tool name: same gate, redaction and log. */
@@ -550,10 +889,31 @@ async function customerChatSummary(db: DB, id: Identity, args: Record<string, un
   let matches: Record<string, unknown>[] = [];
   if (!pick) {
     if (!query) return { result: text("Give a customer name, phone or order number (query), or a conversationId.", true), status: 400, note: "no query", target, body: null, removed: [] };
-    const s = await readEndpoint(db, id, "/conversations", { q: query, limit: 6 });
+    const s = await readEndpoint(db, id, "/conversations", { q: query, limit: 25 });
     if (s.result.isError) return { ...s, target };
     matches = ((s.body as Record<string, unknown>)?.conversations as Record<string, unknown>[] | undefined) ?? [];
     if (!matches.length) return { ...s, target, result: asJson({ found: false, message: `No conversation you can see in Service matches "${query}".` }), note: "no match" };
+    // Live test 12 (owner 2026-12-14): several matches → every one listed with what tells them
+    // apart, and the person picks; never the newest one silently.
+    if (matches.length > 1) {
+      return {
+        ...s,
+        target,
+        note: "several",
+        result: asJson({
+          found: "several",
+          message: `${matches.length >= 25 ? "25 or more" : matches.length} conversations match "${query}". None was opened: ask the person which one, then call customer_chat_summary with its conversationId.`,
+          matches: matches.map((m) => ({
+            conversationId: String(m.id),
+            customer: m.customer ?? null,
+            status: m.status ?? null,
+            assignedTo: m.assignedTo ?? null,
+            department: m.department ?? null,
+            lastMessageAt: (m.lastMessage as Record<string, unknown> | undefined)?.at ?? m.lastMessageAt ?? null,
+          })),
+        }),
+      };
+    }
     pick = String(matches[0].id);
   }
   const msgs = typeof args.messages === "number" ? Math.min(100, Math.max(1, Math.floor(args.messages))) : CHAT_SUMMARY_MESSAGES;
@@ -578,7 +938,7 @@ async function dataGaps(db: DB, id: Identity, origin: string): Promise<unknown> 
 /** One read of a composite answer as a brief part: refused / failed reads become one plain line. */
 function briefPart(r: ReadOutcome, what: string): BriefPart {
   if (!r.result.isError) return { ok: true, value: r.body };
-  return { ok: false, message: r.status === 403 ? `You do not have access to ${what} in Houzs Connect.` : r.result.content[0].text.slice(0, 200) };
+  return { ok: false, message: r.status === 403 ? `You do not have access to ${what} in Houzs Connect.` : firstText(r.result).slice(0, 200) };
 }
 
 async function dailyBrief(db: DB, id: Identity, origin: string): Promise<unknown> {
@@ -596,55 +956,59 @@ async function dailyBrief(db: DB, id: Identity, origin: string): Promise<unknown
   );
 }
 
-/** export_excel: page through one catalogue list as the person, up to EXPORT_ROW_CAP rows, into an .xlsx behind a 15-minute link. */
-async function exportExcel(db: DB, id: Identity, args: Record<string, unknown>, origin: string, defer?: (p: Promise<unknown>) => void): Promise<ReadOutcome> {
+/** export_excel: page through one catalogue list as the person, through the one all_pages rule (readAllPages, ALL_PAGES_MAX_ROWS), into an .xlsx returned in the reply itself. */
+async function exportExcel(db: DB, id: Identity, args: Record<string, unknown>): Promise<ReadOutcome> {
   const listName = String(args.list ?? "");
   const cfg = EXPORT_LISTS[listName];
   const target0 = `export:${listName.slice(0, 40)}`;
   if (!cfg) return { result: text(`Unknown list. Lists you can export: ${Object.keys(EXPORT_LISTS).join(", ")}.`, true), status: 400, note: "unknown list", target: target0, body: null, removed: [] };
+  const part = partArg(args.part);
+  if (part === null) return { result: text(BAD_PART, true), status: 400, note: "bad part", target: target0, body: null, removed: [] };
   const given = args.filters && typeof args.filters === "object" && !Array.isArray(args.filters) ? (args.filters as Record<string, unknown>) : {};
   const filters: Record<string, unknown> = {};
   for (const k of cfg.filters) if (given[k] !== undefined && given[k] !== null && typeof given[k] !== "object") filters[k] = given[k];
+  // Live test 13 (owner 2026-12-14): a filter or field the list does not have is said, never dropped silently.
+  const filtersIgnored = Object.keys(given).filter((k) => !cfg.filters.includes(k) || given[k] === null || typeof given[k] === "object");
+  const fieldsNotFound = unknownFields(cfg.columns, args.fields);
   const target = `${target0}${Object.keys(filters).length ? `?${new URLSearchParams(Object.entries(filters).map(([k, v]) => [k, String(v)])).toString()}` : ""}`.slice(0, 480);
-  const rows: Record<string, unknown>[] = [];
   const removed = new Set<string>();
-  let truncated = false;
-  for (let offset = 0; ; offset += cfg.page) {
+  let offset = 0;
+  const pages = await readAllPages(async () => {
     const r = await readEndpoint(db, id, cfg.path, { ...filters, limit: cfg.page, offset });
-    if (r.result.isError) {
-      if (offset === 0) return { ...r, target };
-      truncated = true;
-      break;
-    }
+    if (r.result.isError) return { ok: false, status: r.status, message: firstText(r.result), note: r.note };
     for (const k of r.removed) removed.add(k);
-    const got = ((r.body as Record<string, unknown>)?.[cfg.rowsKey] as Record<string, unknown>[] | undefined) ?? [];
-    for (const row of got) {
-      if (rows.length >= EXPORT_ROW_CAP) {
-        truncated = true;
-        break;
-      }
-      rows.push(row);
-    }
-    if (truncated || got.length < cfg.page) break;
-  }
+    const got = ((r.body as Record<string, unknown>)?.[cfg.rowsKey] as unknown[] | undefined) ?? [];
+    offset += got.length;
+    return { ok: true, value: { [cfg.rowsKey]: got } };
+  }, 1);
+  if (!pages.ok) return { result: text(pages.message, true), status: pages.status, note: pages.note, target, body: null, removed: [] };
+  const rows = pages.rows as Record<string, unknown>[];
+  const truncated = /cap|failed/.test(pages.stoppedBecause);
   const columns = pickColumns(cfg.columns, args.fields);
   const fileName = exportFileName(listName, myToday());
   const bytes = await buildXlsx(cfg.title, columns, exportRows(rows, columns));
-  const link = await storeExport(bytes, fileName, { memberId: id.me.id, email: id.me.email }, origin, defer);
+  const again = { list: listName, ...(Object.keys(filters).length ? { filters } : {}), ...(Array.isArray(args.fields) ? { fields: args.fields } : {}) };
+  const fp = await filePart({ bytes, fileName, mimeType: XLSX_TYPE, uriKind: "export", uriId: listName, part, callFor: (n) => `export_excel ${JSON.stringify({ ...again, part: n })}` });
+  if (!fp.ok) return { result: text(fp.message, true), status: fp.status, note: fp.status === 413 ? "too big" : "bad part", target, body: null, removed: [...removed] };
+  const meta = {
+    ...fp.meta,
+    rows: rows.length,
+    truncated,
+    ...(truncated ? { note: `Stopped early (${pages.stoppedBecause}) — narrow the filters for the rest.` } : {}),
+    columns: columns.map((c) => c.header),
+    ...(fieldsNotFound.length
+      ? {
+          fieldsNotFound,
+          fieldsNote: `${fieldsNotFound.length === (Array.isArray(args.fields) ? args.fields.length : 0) ? "None of the requested fields exist, so every column is included." : "These requested fields do not exist in this list and are not in the file."} Fields this list has: ${cfg.columns.map((c) => c.key).join(", ")}.`,
+        }
+      : {}),
+    ...(filtersIgnored.length ? { filtersIgnored, filtersNote: `Not applied (this list does not filter by them, or the value was not a plain value). Filters this list takes: ${cfg.filters.join(", ") || "none"}.` } : {}),
+    ...(removed.size ? { credentialFieldsRemoved: [...removed] } : {}),
+  };
   return {
-    result: asJson({
-      download: link.url,
-      fileName,
-      rows: rows.length,
-      truncated,
-      ...(truncated ? { note: `Cut at ${EXPORT_ROW_CAP} rows — narrow the filters for the rest.` } : {}),
-      linkExpiresAt: link.expiresAt,
-      linkValidMinutes: EXPORT_TTL_MS / 60_000,
-      columns: columns.map((c) => c.header),
-      ...(removed.size ? { credentialFieldsRemoved: [...removed] } : {}),
-    }),
+    result: { content: [{ type: "text", text: JSON.stringify(meta) }, fp.item] },
     status: 200,
-    note: `${rows.length} rows${truncated ? ", truncated" : ""}, ${bytes.length} bytes`,
+    note: `${rows.length} rows${truncated ? ", truncated" : ""}, ${fp.note}`,
     target,
     body: null,
     removed: [...removed],
@@ -652,6 +1016,96 @@ async function exportExcel(db: DB, id: Identity, args: Record<string, unknown>, 
 }
 
 const asJson = (v: unknown) => text(JSON.stringify(v));
+
+/** The R2 FILES bucket (chat media copies), or null outside a Worker. */
+function filesBucket(): R2Like | null {
+  try {
+    return ((getCloudflareContext().env as unknown as { FILES?: R2Like }).FILES ?? null) as R2Like | null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * get_file's bytes: called by get-document.ts ONLY for a ref on the list it has
+ * just re-read as the person. Loads through lib/chat-files.ts — the loader the
+ * inbox media and payment receipt routes use. A file known to be over `max` is
+ * not read into memory.
+ */
+async function fetchRecordFile(db: DB, id: Identity, ref: FileRef, max: number): Promise<FetchedFile> {
+  const settingsFile = await loadSettingsFile(db, id.me.companyId, ref, max);
+  if (settingsFile) return settingsFile;
+  let loaded: LoadedFile;
+  if (ref.owner.kind === "conversation" && ref.key.startsWith("msg/")) {
+    const row = await db.query.message.findFirst({
+      where: and(eq(message.id, ref.key.slice(4)), eq(message.conversationId, ref.owner.id)),
+      columns: { interactivePayload: true, mediaUrl: true },
+    });
+    if (!row) return { ok: false, status: 404, error: "No file" };
+    loaded = await loadMessageMedia(row, filesBucket());
+  } else if (ref.owner.kind === "payment" && ref.key === "receipt") {
+    const r = await db
+      .select({ url: payment.receiptMediaUrl })
+      .from(payment)
+      .innerJoin(contact, eq(contact.id, payment.contactId))
+      .where(and(eq(payment.id, ref.owner.id), eq(contact.companyId, id.me.companyId)))
+      .limit(1);
+    if (!r[0]) return { ok: false, status: 404, error: "No image" };
+    loaded = await loadReceipt(r[0].url);
+  } else {
+    return { ok: false, status: 404, error: "No file" };
+  }
+  if (!loaded.ok) return loaded;
+  if (loaded.size !== null && loaded.size > max) {
+    if (loaded.body instanceof ReadableStream) await loaded.body.cancel().catch(() => {});
+    return { ok: true, mimeType: loaded.mimeType, size: loaded.size, body: null };
+  }
+  const bytes = new Uint8Array(loaded.body instanceof ArrayBuffer ? loaded.body : await new Response(loaded.body).arrayBuffer());
+  return { ok: true, mimeType: loaded.mimeType, size: bytes.byteLength, body: bytes };
+}
+
+/** get_document / get_file bound to the person: every read through readEndpoint (module gate, inbox visibility, redaction). */
+function documentDeps(db: DB, id: Identity, origin: string): GetDocumentDeps {
+  return {
+    origin,
+    modules: id.modules,
+    async read(path, query) {
+      const r = await readEndpoint(db, id, path, query ?? {});
+      if (r.result.isError) {
+        const first = r.result.content[0];
+        return { ok: false, status: r.status, message: first?.type === "text" ? first.text : "Read failed.", note: r.note };
+      }
+      return { ok: true, status: r.status, value: r.body };
+    },
+    candidates: (term) => documentCandidates({ db, me: id.me, modules: id.modules, memo: id.memo }, term),
+    fetchFile: (ref, max) => fetchRecordFile(db, id, ref, max),
+    describeFile: (ref) => describeRecordFile(db, id, ref),
+  };
+}
+
+/** A listed file's type and size without its bytes (get-document.ts fillFileFacts); same lookups as fetchRecordFile. */
+async function describeRecordFile(db: DB, id: Identity, ref: FileRef): Promise<{ mimeType: string | null; size: number | null }> {
+  if (ref.owner.kind === "member") return { mimeType: "image/jpeg", size: null };
+  if (ref.owner.kind === "conversation" && ref.key.startsWith("msg/")) {
+    const row = await db.query.message.findFirst({
+      where: and(eq(message.id, ref.key.slice(4)), eq(message.conversationId, ref.owner.id)),
+      columns: { interactivePayload: true, mediaUrl: true },
+    });
+    return row ? describeMessageMedia(row, filesBucket()) : { mimeType: null, size: null };
+  }
+  if (ref.owner.kind === "payment" && ref.key === "receipt") {
+    const r = await db
+      .select({ url: payment.receiptMediaUrl })
+      .from(payment)
+      .innerJoin(contact, eq(contact.id, payment.contactId))
+      .where(and(eq(payment.id, ref.owner.id), eq(contact.companyId, id.me.companyId)))
+      .limit(1);
+    return r[0] ? describeReceipt(r[0].url) : { mimeType: null, size: null };
+  }
+  return { mimeType: null, size: null };
+}
+
+const docResult = (o: GetDocumentReply): ToolResult => ({ content: [{ type: "text", text: o.text }, ...o.attached], ...(o.isError ? { isError: true } : {}) });
 
 /** ChatGPT's fetch: one conversation or contact as {id, title, text, url, metadata}. */
 async function fetchRecord(db: DB, id: Identity, rawId: unknown, origin: string): Promise<ReadOutcome> {
@@ -692,16 +1146,13 @@ async function shotImage(origin: string, file: string): Promise<string | null> {
     const assets = (getCloudflareContext().env as unknown as { ASSETS?: { fetch: (r: Request) => Promise<Response> } }).ASSETS;
     const res = assets ? await assets.fetch(new Request(url)) : await fetch(url);
     if (!res.ok) return null;
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    let bin = "";
-    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    return btoa(bin);
+    return base64(new Uint8Array(await res.arrayBuffer()));
   } catch {
     return null;
   }
 }
 
-/** Round 5b: show_me — the WebP (image content, never SVG), the box, a 15-minute annotated link, the live link. */
+/** Round 5b: show_me — the WebP itself (image content, never SVG, never a link to it), the box, the live link. */
 async function showMe(id: Identity, viewer: Viewer, args: Record<string, unknown>, origin: string): Promise<{ result: ToolResult; status: number; target: string; note: string }> {
   const hit: ShotHit | null = resolveShot(args, viewer);
   if (!hit) {
@@ -712,25 +1163,18 @@ async function showMe(id: Identity, viewer: Viewer, args: Record<string, unknown
       note: "no shot",
     };
   }
-  let secret = "";
-  try {
-    secret = (getCloudflareContext().env as unknown as { SESSION_SECRET?: string }).SESSION_SECRET ?? "";
-  } catch {
-    /* scripts: no Worker env */
-  }
-  const link = secret ? await signShotLink(origin, hit, secret) : null;
   const data = await shotImage(origin, hit.shot.file);
-  const meta = { type: "text" as const, text: JSON.stringify(showMeText(hit, origin, link)) };
+  const meta = { type: "text" as const, text: JSON.stringify(showMeText(hit, origin)) };
   return {
     // The image block rides in content as MCP allows; nothing downstream reads it (show_me is never cached or structured).
-    result: { content: data ? [meta, { type: "image", data, mimeType: "image/webp" } as unknown as typeof meta] : [meta] },
+    result: { content: data ? [meta, { type: "image", data, mimeType: "image/webp" }] : [meta] },
     status: 200,
     target: `show_me ${hit.page} ${hit.label}`.slice(0, 200),
     note: data ? "" : "image not loaded",
   };
 }
 
-async function callTool(db: DB, id: Identity, name: string, args: Record<string, unknown>, origin: string, logs: McpCallRow[], defer?: (p: Promise<unknown>) => void): Promise<ToolResult> {
+async function callTool(db: DB, id: Identity, name: string, args: Record<string, unknown>, origin: string, logs: McpCallRow[]): Promise<ToolResult> {
   const t0 = Date.now();
   let status = 200;
   let note = "";
@@ -762,33 +1206,51 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
       status = 403;
       note = "no permission";
       target = name;
-    } else if (def?.writeKind) {
-      // Round 4b: propose only — nothing is written to Connect here.
-      const o = await proposeWrite(writeDeps(db, id), def.writeKind, args);
+    } else if (def?.wrapper || name === "propose_change") {
+      // Propose only: nothing is written to Connect here. A named tool turns the request into
+      // ONE catalog action (write-actions.ts), then the same propose_change runs.
+      const deps = catalogDeps(db, id);
+      let o: Awaited<ReturnType<typeof proposeChange>>;
+      if (def?.wrapper) {
+        const plan = await planWrapper({ me: id.me, modules: id.modules, read: readAs(db, id), exec: connectExec(db, id.me) }, name, args);
+        o = plan.ok ? await proposeChange(deps, plan.actionId, undefined, plan.changes, plan.labels, plan.warnings) : { ok: false, text: plan.error, status: plan.status, target: name };
+      } else {
+        o = await proposeChange(deps, args.action_id, args.target, args.changes);
+      }
       status = o.status;
       target = o.target;
-      note = o.ok ? "proposed" : o.text.slice(0, 120);
+      note = o.ok ? `proposed (${o.tier})` : o.text.slice(0, 120);
       result = o.ok
         ? asJson({
             confirmationId: o.confirmationId,
             summary: o.summary,
-            warnings: o.warnings ?? [],
+            tier: o.tier,
+            ...(o.structured ?? {}),
             expiresInMinutes: ACTION_TTL_MS / 60_000,
-            next: "Nothing has been done yet. Show this summary to the person word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; otherwise call cancel_action.",
+            next:
+              o.tier === "high"
+                ? "Nothing has been done yet. Show this summary to the person word for word. If they say yes, call confirm_action once: it does NOT run a high-risk action; it waits for the person's own click on Approve inside Houzs Connect (AI actions page). Otherwise call cancel_action."
+                : "Nothing has been done yet. Show this summary to the person word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; otherwise call cancel_action.",
           })
         : text(o.text, true);
+    } else if (name === "list_write_actions") {
+      const o = await listWriteActions(catalogDeps(db, id), args.module);
+      status = o.status;
+      target = o.target;
+      result = text(o.text, !o.ok);
     } else if (name === "confirm_action") {
-      const o = await confirmWrite(writeDeps(db, id), args.confirmationId);
+      const o = await confirmChange(catalogDeps(db, id), args.confirmationId);
       status = o.status;
       target = o.target;
-      note = o.ok ? "confirmed" : o.text.slice(0, 120);
-      result = text(o.text, !o.ok);
-      if (o.ok) answerCache.clearMember(id.me.id); // the person's summaries are stale now
+      note = o.ok ? (o.status === 202 ? "awaiting in-app approval" : "confirmed") : o.text.slice(0, 120);
+      result = o.structured ? { content: [{ type: "text", text: JSON.stringify({ message: o.text, ...o.structured }) }], structuredContent: { message: o.text, ...o.structured }, ...(o.ok ? {} : { isError: true }) } : text(o.text, !o.ok);
+      if (o.ok && o.status === 200) answerCache.clearMember(id.me.id); // the person's summaries are stale now
     } else if (name === "cancel_action") {
-      const o = await cancelWrite({ store: pgActionStore(db), tokenId: id.tokenId, me: id.me }, args.confirmationId);
-      status = o.status;
-      target = o.target;
-      result = text(o.text, !o.ok);
+      const cid = String(args.confirmationId ?? "").trim();
+      const ok = CONFIRMATION_ID.test(cid) && (await pgActionStore(db).cancel(cid, id.tokenId, id.me.id));
+      status = ok ? 200 : 404;
+      target = `cancel:${cid.slice(0, 40)}`;
+      result = text(ok ? "Cancelled. Nothing was sent or changed." : "That confirmation is unknown, already used, cancelled or not yours.", !ok);
     } else if (isHowtoTool(name)) {
       // Round 5: pure help — no Connect data; a question no guide answers is logged (note "no-guide").
       const o = runHowtoTool({ viewer: await howtoViewer(db, id), origin, hasShot }, name, args);
@@ -826,7 +1288,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
       target = `daily_brief:${myToday()}`;
       result = asJson(await dailyBrief(db, id, origin));
     } else if (name === "export_excel") {
-      const r = await exportExcel(db, id, args, origin, defer);
+      const r = await exportExcel(db, id, args);
       result = r.result;
       status = r.status;
       note = r.note;
@@ -861,13 +1323,19 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
     } else if (name === "list_endpoints") {
       const mod = typeof args.module === "string" ? args.module.trim() : "";
       target = mod;
-      const eps = ENDPOINTS.filter((e) => id.modules.includes(e.module) && (!mod || e.module === mod)).map((e) => ({
+      const eps = ENDPOINTS.filter((e) => endpointOpenTo(e, id.modules) && (!mod || e.module === mod)).map((e) => ({
         path: e.path,
         module: e.module,
         description: e.description,
         query: e.params ?? {},
       }));
       result = text(JSON.stringify({ endpoints: eps }));
+    } else if (name === "connect_get" && args.all_pages === true) {
+      const r = await readAllPagesEndpoint(db, id, args.path, args.query);
+      result = r.result;
+      status = r.status;
+      note = r.note;
+      target = r.target;
     } else if (name === "connect_get" || QUICK_PATHS[name]) {
       const q = QUICK_PATHS[name] ? QUICK_PATHS[name](args) : { path: args.path, query: args.query };
       const r0 = await readEndpoint(db, id, q.path, q.query);
@@ -886,6 +1354,20 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
       } else {
         result = asJson({ results: await searchRecords({ db, me: id.me, modules: id.modules, memo: id.memo }, query, origin) });
       }
+    } else if (name === "get_document" || name === "get_file") {
+      const deps = documentDeps(db, id, origin);
+      const o = name === "get_document" ? await runGetDocument(deps, args.number, args.attachments !== false) : await runGetFile(deps, args.id, args.part);
+      result = docResult(o);
+      status = o.status;
+      note = o.note;
+      target = o.target;
+    } else if (name === "audit_trail") {
+      const deps = { ...documentDeps(db, id, origin), trail: (scope: Parameters<typeof readTrail>[1]["scope"], from: Date | null, to: Date | null, limit: number) => readTrail(db, { scope, companyId: id.me.companyId, from, to, limit }) };
+      const o = await runAuditTrail(deps, args);
+      result = text(o.text, o.isError);
+      status = o.status;
+      note = o.note;
+      target = o.target;
     } else if (name === "fetch") {
       const r = await fetchRecord(db, id, args.id, origin);
       result = r.result;
@@ -897,8 +1379,10 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
       status = 400;
     }
     if (STRUCTURED_TOOLS.has(name) && !result.isError && !result.structuredContent) result = structured(name, result, origin);
+    if (!result.isError && !FIXED_SHAPE_TOOLS.has(name)) result = quoted(result);
     if (cacheKey && !cached && !result.isError && status === 200) answerCache.set(cacheKey, id.me.id, result);
   } catch (e) {
+    // Details stay in the server log; the AI gets generic text only (security review 13).
     console.error("[mcp] tool failed:", name, e);
     result = text("The tool failed. Try again.", true);
     status = 500;
@@ -927,7 +1411,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
 export function toolsFor(modules: Module[], role?: string | null, sw: Switches | null = null) {
   return TOOLS.filter((t) => toolAllowed(t, modules, role, sw)).map((t) => {
     const out: Record<string, unknown> = { ...t };
-    for (const k of ["module", "anyModule", "supervisorOnly", "writeKind", "actionTool"]) delete out[k];
+    for (const k of ["module", "anyModule", "supervisorOnly", "wrapper", "actionTool"]) delete out[k];
     if (STRUCTURED_TOOLS.has(t.name)) out.outputSchema = QUICK_OUTPUT_SCHEMA;
     return out;
   });
@@ -946,7 +1430,7 @@ function promptsFor(modules: Module[], role: string | null | undefined) {
  * caller writes them (handleMcpPost: one insert, after the answer). Without
  * `logs` (a direct caller), they are written before returning.
  */
-export async function handleRpc(db: DB, id: Identity, m: RpcReq, origin = "", logs?: McpCallRow[], defer?: (p: Promise<unknown>) => void): Promise<unknown> {
+export async function handleRpc(db: DB, id: Identity, m: RpcReq, origin = "", logs?: McpCallRow[]): Promise<unknown> {
   const reply = (result: unknown) => ({ jsonrpc: "2.0", id: m.id ?? null, result });
   if (!m || typeof m !== "object") return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } };
   switch (m.method) {
@@ -961,7 +1445,7 @@ export async function handleRpc(db: DB, id: Identity, m: RpcReq, origin = "", lo
       return reply({ tools: toolsFor(id.modules, id.me.role, await readSwitches(db)) });
     case "tools/call": {
       const own = logs ?? [];
-      const r = await callTool(db, id, String(m.params?.name ?? ""), (m.params?.arguments as Record<string, unknown> | undefined) ?? {}, origin, own, defer);
+      const r = await callTool(db, id, String(m.params?.name ?? ""), (m.params?.arguments as Record<string, unknown> | undefined) ?? {}, origin, own);
       if (!logs) await logCalls(db, own);
       return reply(r);
     }
@@ -1019,7 +1503,7 @@ export async function handleMcpPost(db: DB, req: Request, origin: string, defer?
   const out: unknown[] = [];
   const logs: McpCallRow[] = [];
   for (const m of msgs) {
-    const r = await handleRpc(db, id, m, origin, logs, defer);
+    const r = await handleRpc(db, id, m, origin, logs);
     if (r) out.push(r);
   }
   if (logs.length) {

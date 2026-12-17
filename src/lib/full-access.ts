@@ -12,6 +12,7 @@ import { getDb } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
 import { ensureAccessTables } from "@/db/ensure-access";
 import { getCurrentMember } from "@/lib/current-member";
+import { actingMember } from "@/lib/acting-member";
 import { homeFor, resolveModules, type Module } from "@/lib/module-access";
 import { isAdminRole } from "@/lib/permissions";
 
@@ -30,12 +31,22 @@ export async function moduleChoices(companyId: string, email: string): Promise<{
   }
 }
 
-/** The modules the signed-in person may open here. Once per request. */
-export const myModules = cache(async (): Promise<Module[]> => {
+async function modulesOfCurrent(): Promise<Module[]> {
   const me = await getCurrentMember();
   if (!me) return [];
   return resolveModules(me.role, await moduleChoices(me.companyId, me.email));
-});
+}
+
+const sessionModules = cache(modulesOfCurrent);
+
+/**
+ * The modules the signed-in person may open here. Once per request; inside a
+ * confirmed AI Connector action (lib/acting-member.ts) worked out fresh for
+ * that person, never from the request's memo.
+ */
+export async function myModules(): Promise<Module[]> {
+  return actingMember() ? modulesOfCurrent() : sessionModules();
+}
 
 /** Settings → Roles, Team and Access: owners, admins and Super Admins only, and only with the company's settings. */
 export async function requireAdmin() {

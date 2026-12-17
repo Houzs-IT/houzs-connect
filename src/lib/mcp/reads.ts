@@ -22,6 +22,7 @@ import { and, asc, count, desc, eq, ilike, inArray, or, sql, type SQL } from "dr
 import type { DB } from "@/db/client";
 import {
   automation,
+  automationVersion,
   campaign,
   channel,
   company,
@@ -29,6 +30,7 @@ import {
   conversation,
   department,
   dripCampaign,
+  dripStep,
   member,
   message,
   note,
@@ -36,8 +38,12 @@ import {
   tag,
 } from "@/db/schema";
 import { attrs, displayName, mediaCaption } from "@/lib/format";
+import { describeMessageMedia, mediaPayloadOf, payloadFileName, type R2Like } from "@/lib/chat-files";
+import { mediaIdOf } from "@/lib/whatsapp/download";
+import { mediaFileName } from "@/lib/whatsapp/media-limits";
 import { inboxScopes, unifiedConversationWhere } from "@/lib/inbox-group";
 import type { Module } from "@/lib/module-access";
+import { can, type Capability } from "@/lib/permissions";
 import type { CurrentMember } from "@/lib/current-member";
 import { contactDetail, contactsWhere, type Segment } from "@/app/(app)/contacts/queries";
 import { agentsReport, conversationStatus, messagesByAgent, messageVolume, replyStats, teamLoad } from "@/app/(app)/dashboard/queries";
@@ -47,6 +53,10 @@ import { SLA_MINUTES } from "@/lib/sla";
 import { ensureConversationMemberTable } from "@/db/ensure-conversation-member";
 import { ensureDripTables } from "@/db/ensure-drip";
 import { intParam, matchPattern, strParam } from "./core";
+import { ReadError } from "./read-error";
+import { INTERNAL_ENDPOINTS } from "./reads-internal";
+import { SETTINGS_ENDPOINTS } from "./reads-settings";
+import { DESCRIBE_MAX, typeFromName, type DocCandidate } from "./get-document";
 import { searchResult, summariseInbox, summariseService, type InboxGroupRow, type SearchResult } from "./quick";
 import {
   buildMoodScan,
@@ -85,18 +95,30 @@ export type McpMember = CurrentMember;
  * several reads of the same request need — the person's conversation scope —
  * are worked out once. Never shared between requests or people.
  */
-export type ReadCtx = { db: DB; me: McpMember; modules: Module[]; memo?: Map<string, Promise<unknown>> };
+export type ReadCtx = {
+  db: DB;
+  me: McpMember;
+  modules: Module[];
+  memo?: Map<string, Promise<unknown>>;
+  /** Our R2 copy of chat media (the Worker's FILES binding), for a file list's type and size; null outside a Worker. */
+  bucket?: R2Like | null;
+};
 type Query = Record<string, unknown>;
 
-export class ReadError extends Error {
-  constructor(public status: number, message: string) {
-    super(message);
-  }
-}
+export { ReadError };
+
+/**
+ * A read's gate: a Connect module (Settings → Access), or "account" for the
+ * person's own pages every signed-in member opens (My profile, Notifications,
+ * AI actions), which have no module of their own.
+ */
+export type EndpointModule = Module | "account";
 
 export type Endpoint = {
   path: string;
-  module: Module;
+  module: EndpointModule;
+  /** A Roles-page capability the data also needs, as on the web (review of #277: Payments = "payments", like its CSV). */
+  cap?: Capability;
   description: string;
   params?: Record<string, string>;
   run: (ctx: ReadCtx, p: Record<string, string>, q: Query) => Promise<unknown>;
@@ -133,6 +155,40 @@ function conversationScopeWhere(ctx: ReadCtx): Promise<SQL | undefined> {
   return p;
 }
 
+/**
+ * The scope for anything that returns customers' chat words (message text, the
+ * last message, files, search by message text). Security review 11: the rail
+ * scope above follows the role matrix, so "See every chat" or a deep reporting
+ * line could hand raw chats of the whole company to someone who is not a
+ * supervisor. For chat words the connector keeps the stricter supervisor rule:
+ * supervisors (round3.moodScanAllowed) keep their inbox view; everyone else sees
+ * only chats assigned to them or to their department (their team) - and never
+ * more than the rail itself shows. Counts and dashboards stay on the rail scope.
+ */
+async function computeChatScope(ctx: ReadCtx): Promise<SQL | undefined> {
+  const rail = await conversationScopeWhere(ctx);
+  if (moodScanAllowed(ctx.me.role)) return rail;
+  // The same person in a grouped company has another member row there.
+  const scopes = await inboxScopes(ctx.db, ctx.me);
+  const ids = [...new Set([ctx.me.id, ...scopes.map((s) => s.memberId)])];
+  const depts = [...new Set([ctx.me.departmentId, ...scopes.map((s) => s.departmentId)].filter((d): d is string => !!d))];
+  const team = depts.length
+    ? or(inArray(conversation.assignedAgentId, ids), inArray(conversation.assignedDepartmentId, depts))
+    : inArray(conversation.assignedAgentId, ids);
+  return and(rail, team);
+}
+
+export function chatScopeWhere(ctx: ReadCtx): Promise<SQL | undefined> {
+  if (!ctx.memo) return computeChatScope(ctx);
+  let p = ctx.memo.get("chatScope") as Promise<SQL | undefined> | undefined;
+  if (!p) {
+    p = computeChatScope(ctx);
+    p.catch(() => ctx.memo?.delete("chatScope"));
+    ctx.memo.set("chatScope", p);
+  }
+  return p;
+}
+
 /** The /conversations search: customer name, order refs, phone digits, or message text. */
 function conversationMatch(term: string): SQL | undefined {
   if (!term) return undefined;
@@ -146,11 +202,43 @@ function conversationMatch(term: string): SQL | undefined {
   );
 }
 
+/** An ISO time query value as a Date, or null. */
+function isoParam(v: unknown): Date | null {
+  const s = strParam(v, 40);
+  if (!s) return null;
+  const d = new Date(s);
+  return Number.isFinite(d.getTime()) ? d : null;
+}
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The /messages window: from / to Malaysian days (to inclusive), else the last `days` (default 7). */
+export function messageWindow(q: Record<string, unknown>, now = new Date()): { from: Date; to: Date } {
+  const from = strParam(q.from, 10);
+  const to = strParam(q.to, 10);
+  if (DAY_RE.test(from) || DAY_RE.test(to)) {
+    const start = new Date(`${DAY_RE.test(from) ? from : to}T00:00:00+08:00`);
+    const end = new Date(new Date(`${DAY_RE.test(to) ? to : from}T00:00:00+08:00`).getTime() + 86_400_000);
+    if (end <= start) throw new ReadError(400, "from must not be after to.");
+    if (end.getTime() - start.getTime() > 92 * 86_400_000) throw new ReadError(400, "At most 92 days at a time: narrow from / to.");
+    return { from: start, to: end };
+  }
+  const days = intParam(q.days, 7, 1, 90);
+  const today = new Date(`${klDayKey(now)}T00:00:00+08:00`);
+  return { from: new Date(today.getTime() - (days - 1) * 86_400_000), to: new Date(today.getTime() + 86_400_000) };
+}
+
 /** Start of today and of the 7-day window ending today, Malaysian calendar days. */
 function klWindows(now = new Date()) {
   const today = new Date(`${klDayKey(now)}T00:00:00+08:00`);
   return { today, week: new Date(today.getTime() - 6 * 86_400_000) };
 }
+
+/** get_document (owner 2026-12-12): the message types that carry a file, at most this many listed per conversation. */
+export const CHAT_FILE_TYPES = ["IMAGE", "DOCUMENT", "AUDIO", "VIDEO"] as const;
+export const CHAT_FILES_MAX = 200;
+/** A message whose file can still be served: an R2 copy or a Meta media id (the inbox media route's own sources). */
+const chatFileWhere = sql`(${message.mediaUrl} like 'whatsapp-media:%' or ${message.interactivePayload} ->> 'r2Key' is not null or ${message.interactivePayload} ->> 'mediaId' is not null)`;
 
 export const ENDPOINTS: Endpoint[] = [
   // ── Quick answers (also tools: inbox_overview, service_performance) ──
@@ -335,7 +423,7 @@ export const ENDPOINTS: Endpoint[] = [
     },
     async run(ctx, _p, q) {
       const { db } = ctx;
-      const scope = await conversationScopeWhere(ctx);
+      const scope = await chatScopeWhere(ctx);
       const status = strParam(q.status).toUpperCase();
       const match = conversationMatch(strParam(q.q));
       const limit = intParam(q.limit, 20, 1, 100);
@@ -387,11 +475,12 @@ export const ENDPOINTS: Endpoint[] = [
     path: "/conversations/:id",
     module: "inbox",
     description: "One conversation: the customer, its order fields, and the latest messages and internal notes (only if this person can see it in Service).",
-    params: { limit: "messages, 1-200 (default 30, the newest)" },
+    params: { limit: "messages, 1-200 (default 30, the newest)", before: "only messages before this time (ISO, e.g. the oldest `at` you already have) - to read older messages" },
     async run(ctx, p, q) {
       const { db } = ctx;
-      const scope = await conversationScopeWhere(ctx);
+      const scope = await chatScopeWhere(ctx);
       const limit = intParam(q.limit, 30, 1, 200);
+      const before = isoParam(q.before);
       const c = await db.query.conversation.findFirst({
         where: and(eq(conversation.id, p.id), scope),
         with: {
@@ -399,10 +488,12 @@ export const ENDPOINTS: Endpoint[] = [
           assignedAgent: { columns: { name: true } },
           assignedDepartment: { columns: { name: true } },
           tagLinks: { with: { tag: { columns: { name: true } } } },
-          messages: { orderBy: (m, { desc }) => desc(m.createdAt), limit },
+          messages: { where: before ? (m, { lt }) => lt(m.createdAt, before) : undefined, orderBy: (m, { desc }) => desc(m.createdAt), limit: limit + 1 },
         },
       });
       if (!c) throw new ReadError(404, "Conversation not found, or not one this person can see in Service.");
+      const olderMessages = c.messages.length > limit;
+      c.messages = c.messages.slice(0, limit);
       const [notes, names] = await Promise.all([
         db.select({ createdAt: note.createdAt, memberId: note.memberId, body: note.body }).from(note).where(eq(note.conversationId, c.id)).orderBy(desc(note.createdAt)).limit(20),
         memberNames(db, c.contact.companyId),
@@ -432,6 +523,134 @@ export const ENDPOINTS: Endpoint[] = [
             status: m.direction === "OUT" ? m.status : undefined,
           })),
         internalNotes: notes.reverse().map((n) => ({ at: n.createdAt, by: names.get(n.memberId) ?? "—", text: clip(n.body, 1000) })),
+        olderMessages,
+      };
+    },
+  },
+  {
+    path: "/conversations/:id/files",
+    module: "inbox",
+    description: "The photos, videos, voice notes and documents sent in one conversation, newest first (only if this person can see it in Service). get_document lists them with a fileId; get_file opens one.",
+    params: { limit: `files, 1-${CHAT_FILES_MAX} (default ${CHAT_FILES_MAX})` },
+    async run(ctx, p, q) {
+      const { db } = ctx;
+      const scope = await chatScopeWhere(ctx);
+      const c = await db.query.conversation.findFirst({ where: and(eq(conversation.id, p.id), scope), columns: { id: true } });
+      if (!c) throw new ReadError(404, "Conversation not found, or not one this person can see in Service.");
+      const limit = intParam(q.limit, CHAT_FILES_MAX, 1, CHAT_FILES_MAX);
+      const rows = await db
+        .select({ id: message.id, type: message.type, direction: message.direction, isBot: message.isBot, body: message.body, mediaUrl: message.mediaUrl, payload: message.interactivePayload, createdAt: message.createdAt })
+        .from(message)
+        .where(and(eq(message.conversationId, c.id), inArray(message.type, [...CHAT_FILE_TYPES]), chatFileWhere))
+        .orderBy(desc(message.createdAt))
+        .limit(limit + 1);
+      // Live test 13 (owner 2026-12-14): no null type or size in a file list. What the row
+      // does not carry is looked up without reading the file (R2 head / Meta media info).
+      const facts = new Map<string, { mimeType: string | null; size: number | null }>();
+      const unknown = rows.slice(0, limit).filter((m) => {
+        const pl = mediaPayloadOf(m.payload);
+        return !(typeof pl.mimeType === "string" && pl.mimeType) || typeof pl.size !== "number";
+      });
+      for (let i = 0; i < Math.min(unknown.length, DESCRIBE_MAX); i += 6) {
+        await Promise.all(
+          unknown.slice(i, Math.min(i + 6, DESCRIBE_MAX)).map(async (m) => {
+            facts.set(m.id, await describeMessageMedia({ interactivePayload: m.payload, mediaUrl: m.mediaUrl }, ctx.bucket ?? null).catch(() => ({ mimeType: null, size: null })));
+          })
+        );
+      }
+      return {
+        conversationId: c.id,
+        files: rows.slice(0, limit).map((m) => {
+          const pl = mediaPayloadOf(m.payload);
+          const f = facts.get(m.id);
+          const known = (typeof pl.mimeType === "string" && pl.mimeType ? pl.mimeType : null) ?? f?.mimeType ?? null;
+          const caption = clip(mediaCaption(m.body), 200);
+          const base = payloadFileName(pl) ?? (caption.split("\n")[0].replace(/[^\w.\- ]+/g, "").slice(0, 80) || `whatsapp-${m.id}`);
+          const name = known ? mediaFileName(base, `whatsapp-${m.id}`, known) : base;
+          const sizeBytes = typeof pl.size === "number" ? pl.size : (f?.size ?? null);
+          return {
+            key: `msg/${m.id}`,
+            messageId: m.id,
+            type: m.type,
+            name,
+            mimeType: known ?? typeFromName(name),
+            sizeBytes,
+            ...(sizeBytes === null ? { sizeNote: "not known until the file is opened (get_file gives it)" } : {}),
+            at: m.createdAt,
+            from: m.direction === "IN" ? "customer" : m.isBot ? "bot" : "us",
+            caption: caption || undefined,
+          };
+        }),
+        more: rows.length > limit,
+      };
+    },
+  },
+  {
+    path: "/messages",
+    module: "inbox",
+    description: "The actual chat messages (in and out) across the conversations this person can see in Service, newest first - e.g. everything customers sent yesterday. Same visibility rule as their inbox list.",
+    params: {
+      from: "first day, YYYY-MM-DD (Malaysia time)",
+      to: "last day, YYYY-MM-DD (Malaysia time)",
+      days: "or: only the last N days (1-90); default 7 when no from / to",
+      q: "text in the message",
+      conversationId: "only this conversation",
+      direction: "IN (from the customer) | OUT (from us)",
+      limit: "1-200 (default 50)",
+      offset: "for paging",
+    },
+    async run(ctx, _p, q) {
+      const { db } = ctx;
+      const scope = await chatScopeWhere(ctx);
+      const range = messageWindow(q);
+      const dir = strParam(q.direction).toUpperCase();
+      const term = strParam(q.q);
+      const convId = strParam(q.conversationId, 64);
+      const limit = intParam(q.limit, 50, 1, 200);
+      const rows = await db
+        .select({
+          at: message.createdAt,
+          conversationId: message.conversationId,
+          direction: message.direction,
+          type: message.type,
+          body: message.body,
+          isBot: message.isBot,
+          sentBy: message.sentByMemberId,
+          status: message.status,
+          name: contact.name,
+          phone: contact.phone,
+          companyId: contact.companyId,
+        })
+        .from(message)
+        .innerJoin(conversation, eq(conversation.id, message.conversationId))
+        .innerJoin(contact, eq(contact.id, conversation.contactId))
+        .where(and(
+          scope,
+          // As ISO text: postgres.js cannot bind a Date inside a raw sql`` fragment (it answered 500).
+          sql`${message.createdAt} >= ${range.from.toISOString()}::timestamptz`,
+          sql`${message.createdAt} < ${range.to.toISOString()}::timestamptz`,
+          dir === "IN" || dir === "OUT" ? sql`${message.direction} = ${dir}` : undefined,
+          term ? ilike(message.body, like(term)) : undefined,
+          convId ? eq(message.conversationId, convId) : undefined,
+        ))
+        .orderBy(desc(message.createdAt))
+        .limit(limit + 1)
+        .offset(intParam(q.offset, 0, 0, 100_000));
+      const names = rows.length ? await memberNames(db, rows[0].companyId) : new Map<string, string>();
+      return {
+        from: range.from.toISOString(),
+        to: range.to.toISOString(),
+        messages: rows.slice(0, limit).map((m) => ({
+          at: m.at,
+          conversationId: m.conversationId,
+          customer: displayName(m.name, m.phone),
+          phone: m.phone,
+          from: m.direction === "IN" ? "customer" : m.isBot ? "bot" : (names.get(m.sentBy ?? "") ?? "us"),
+          type: m.type,
+          text: clip(mediaCaption(m.body) || (m.type === "TEXT" ? "" : `[${m.type.toLowerCase()}]`), 1000),
+          status: m.direction === "OUT" ? m.status : undefined,
+        })),
+        hasMore: rows.length > limit,
       };
     },
   },
@@ -488,9 +707,17 @@ export const ENDPOINTS: Endpoint[] = [
     path: "/contacts/:id",
     module: "contacts",
     description: "One customer: fields, tags and recent conversations.",
-    async run({ me }, p) {
+    async run(ctx, p) {
+      const { me } = ctx;
       const d = await contactDetail(me.companyId, p.id);
       if (!d) throw new ReadError(404, "Contact not found in this company.");
+      // The last message is chat words: only for chats this person may read (security review 11).
+      const ids = d.convos.map((c) => c.id);
+      const readable = new Set(
+        ids.length && ctx.modules.includes("inbox")
+          ? (await ctx.db.select({ id: conversation.id }).from(conversation).where(and(inArray(conversation.id, ids), await chatScopeWhere(ctx)))).map((r) => r.id)
+          : []
+      );
       const labels = new Map(d.fields.map((f) => [f.key, f.name]));
       const fields = attrs(d.c.attributes);
       return {
@@ -508,7 +735,7 @@ export const ENDPOINTS: Endpoint[] = [
           status: c.status,
           department: c.assignedDepartment?.name ?? null,
           lastMessageAt: c.lastMessageAt,
-          lastMessage: clip(mediaCaption(c.messages[0]?.body), 200),
+          lastMessage: readable.has(c.id) ? clip(mediaCaption(c.messages[0]?.body), 200) : null,
         })),
         createdAt: d.c.createdAt,
         updatedAt: d.c.updatedAt,
@@ -532,6 +759,7 @@ export const ENDPOINTS: Endpoint[] = [
   {
     path: "/payments",
     module: "payments",
+    cap: "payments",
     description: "Payment slips customers sent in chat, newest first, with counts by status.",
     params: { status: "PENDING | VERIFIED | REJECTED", q: "customer name, phone, order or reference number", limit: "1-100 (default 20)", offset: "for paging" },
     async run({ db, me }, _p, q) {
@@ -580,6 +808,39 @@ export const ENDPOINTS: Endpoint[] = [
           .offset(intParam(q.offset, 0, 0, 100_000)),
       ]);
       return { countsByStatus: Object.fromEntries(counts.map((c) => [c.status, c.n])), payments: rows };
+    },
+  },
+  {
+    path: "/payments/:id",
+    module: "payments",
+    cap: "payments",
+    description: "One payment slip: customer, amount, method, reference and order numbers, status, the text read off the slip, and whether the slip image is kept.",
+    async run({ db, me }, p) {
+      const r = await db
+        .select({
+          id: payment.id,
+          customer: contact.name,
+          phone: contact.phone,
+          contactId: contact.id,
+          amount: payment.amount,
+          currency: payment.currency,
+          method: payment.method,
+          referenceNo: payment.referenceNo,
+          orderRef: payment.orderRef,
+          status: payment.status,
+          createdAt: payment.createdAt,
+          conversationId: payment.conversationId,
+          receiptMediaUrl: payment.receiptMediaUrl,
+          slipText: payment.ocrRawText,
+        })
+        .from(payment)
+        .innerJoin(contact, eq(contact.id, payment.contactId))
+        .where(and(eq(payment.id, p.id), eq(contact.companyId, me.companyId)))
+        .limit(1);
+      const row = r[0];
+      if (!row) throw new ReadError(404, "Payment not found in this company.");
+      const { receiptMediaUrl, ...rest } = row;
+      return { ...rest, customer: displayName(row.customer, row.phone), slipImage: mediaIdOf(receiptMediaUrl) !== null };
     },
   },
   // ── Campaigns / automations / drips ──
@@ -652,13 +913,30 @@ export const ENDPOINTS: Endpoint[] = [
     },
   },
   {
+    path: "/automations/:id/versions/:versionId",
+    module: "automations",
+    description: "One saved earlier version of an automation: its steps (node list), as restore_automation_version would put them back.",
+    async run({ db, me }, p) {
+      const a = await db.query.automation.findFirst({ where: and(eq(automation.id, p.id), eq(automation.companyId, me.companyId)) });
+      if (!a) throw new ReadError(404, "Automation not found in this company.");
+      const v = await db.query.automationVersion.findFirst({ where: and(eq(automationVersion.id, p.versionId), eq(automationVersion.automationId, a.id)) });
+      if (!v) throw new ReadError(404, "That saved version is not one of this automation's.");
+      const g = (v.graph ?? {}) as { nodes?: { id?: string; type?: string; data?: Record<string, unknown> }[] };
+      return { id: v.id, automationId: a.id, version: v.version, label: v.label, createdAt: v.createdAt, steps: (g.nodes ?? []).map((n) => ({ id: n.id, type: n.type, data: n.data })) };
+    },
+  },
+  {
     path: "/drip-campaigns",
     module: "drip",
     description: "Drip campaigns (timed message sequences) of this company.",
     async run({ db, me }) {
       await ensureDripTables(db).catch(() => {});
       const rows = await db
-        .select({ id: dripCampaign.id, name: dripCampaign.name, status: dripCampaign.status, createdAt: dripCampaign.createdAt })
+        .select({
+          id: dripCampaign.id, name: dripCampaign.name, status: dripCampaign.status, createdAt: dripCampaign.createdAt,
+          // How many steps are on file (the AI connector's save_drip may not send fewer: the rest would be deleted).
+          stepCount: sql<number>`(select count(*)::int from ${dripStep} where ${dripStep.dripId} = ${dripCampaign.id})`,
+        })
         .from(dripCampaign)
         .where(eq(dripCampaign.companyId, me.companyId))
         .orderBy(asc(dripCampaign.name));
@@ -717,10 +995,16 @@ export const ENDPOINTS: Endpoint[] = [
     },
     async run({ me }, _p, q) {
       const dir = strParam(q.direction).toUpperCase();
+      // The log spans the whole company. Its message words go to supervisors
+      // only (security review 11); others still see who / when / status, and
+      // q matches names and phones only - a text search would leak the words.
+      const words = moodScanAllowed(me.role);
+      const term = strParam(q.q);
       const rows = await logRows(
         me.companyId,
         {
-          q: strParam(q.q),
+          q: words ? term : term.replace(/[^\p{L}\p{N}+ ]/gu, ""),
+          wordsToo: words,
           status: strParam(q.status).toUpperCase().replace(/[^A-Z]/g, ""),
           direction: dir === "IN" || dir === "OUT" ? dir : "",
           type: "",
@@ -738,9 +1022,10 @@ export const ENDPOINTS: Endpoint[] = [
           direction: r.direction,
           type: r.type,
           status: r.status,
-          text: clip(r.body, 200),
+          text: words ? clip(r.body, 200) : undefined,
           sendError: r.sendError,
         })),
+        ...(words ? {} : { note: "Message words are shown to supervisors and admins only. Open a chat assigned to you or your team with /conversations/:id." }),
       };
     },
   },
@@ -757,6 +1042,8 @@ export const ENDPOINTS: Endpoint[] = [
       return { departments: rows };
     },
   },
+  ...INTERNAL_ENDPOINTS,
+  ...SETTINGS_ENDPOINTS,
 ];
 
 // ── quick answer: inbox overview ──────────────────────────────────────────
@@ -962,7 +1249,7 @@ async function waitingOverSla(db: DB, companyId: string): Promise<{ total: numbe
  */
 async function waitingNow(ctx: ReadCtx, _p: Record<string, string>, q: Query): Promise<unknown> {
   const { db } = ctx;
-  const scope = await conversationScopeWhere(ctx);
+  const scope = await chatScopeWhere(ctx);
   const limit = intParam(q.limit, 50, 1, 100);
   // assigned=me (round 4d: an agent's own waiting chats) only narrows the person's own scope.
   const mine = q.assigned === "me" ? sql`${conversation.assignedAgentId} = ${ctx.me.id}` : undefined;
@@ -1163,7 +1450,7 @@ export async function searchRecords(ctx: ReadCtx, query: unknown, origin: string
   const { db, me } = ctx;
   const [convos, people] = await Promise.all([
     ctx.modules.includes("inbox")
-      ? conversationScopeWhere(ctx).then((scope) =>
+      ? chatScopeWhere(ctx).then((scope) =>
           db.query.conversation.findMany({
             where: and(scope, conversationMatch(term)),
             orderBy: [desc(conversation.lastMessageAt), desc(conversation.createdAt)],
@@ -1195,6 +1482,88 @@ export async function searchRecords(ctx: ReadCtx, query: unknown, origin: string
   ];
 }
 
+
+/**
+ * get_document's search, as the person: the same predicates as search /
+ * /conversations?q= (inbox rail visibility) / /contacts?q= / /payments?q=
+ * (company), each only with its module. The exact pick is pure
+ * (get-document.ts pickDocument); this only gathers what the person can see.
+ */
+/** A Date (or a date string) as ISO, or null. */
+const iso = (d: Date | string | null | undefined): string | null => (d ? (d instanceof Date ? d.toISOString() : String(d)) : null);
+
+export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<DocCandidate[]> {
+  const term = strParam(query, 100);
+  if (!term) return [];
+  const { db, me } = ctx;
+  const digits = term.replace(/\D/g, "");
+  const refs = (a: unknown) => Object.entries(attrs(a)).filter(([k]) => k.startsWith("ref")).map(([, v]) => String(v ?? ""));
+  const [convos, people, pays] = await Promise.all([
+    ctx.modules.includes("inbox")
+      ? chatScopeWhere(ctx).then((scope) =>
+          db.query.conversation.findMany({
+            where: and(scope, conversationMatch(term)),
+            orderBy: [desc(conversation.lastMessageAt), desc(conversation.createdAt)],
+            limit: 25,
+            columns: { id: true, status: true, contactId: true, lastMessageAt: true, createdAt: true },
+            with: { contact: { columns: { name: true, phone: true, attributes: true } } },
+          })
+        )
+      : Promise.resolve([]),
+    ctx.modules.includes("contacts")
+      ? db.query.contact.findMany({
+          where: contactsWhere(me.companyId, { q: term, digits: digits.length >= 3 ? digits : undefined }),
+          orderBy: desc(contact.updatedAt),
+          limit: 25,
+          columns: { id: true, name: true, phone: true, attributes: true, updatedAt: true },
+        })
+      : Promise.resolve([]),
+    ctx.modules.includes("payments") && (await can(me, "payments"))
+      ? db
+          .select({ id: payment.id, referenceNo: payment.referenceNo, orderRef: payment.orderRef, name: contact.name, phone: contact.phone, amount: payment.amount, currency: payment.currency, status: payment.status, createdAt: payment.createdAt })
+          .from(payment)
+          .innerJoin(contact, eq(contact.id, payment.contactId))
+          .where(and(eq(contact.companyId, me.companyId), or(ilike(payment.referenceNo, like(term)), ilike(payment.orderRef, like(term)))))
+          .orderBy(desc(payment.createdAt))
+          .limit(25)
+      : Promise.resolve([]),
+  ]);
+  return [
+    ...people.map((c): DocCandidate => ({
+      kind: "contact",
+      id: c.id,
+      label: `Contact: ${displayName(c.name, c.phone)}`,
+      names: [c.name ?? "", ...refs(c.attributes)],
+      phone: c.phone,
+      contactId: c.id,
+      detail: { contact: displayName(c.name, c.phone), date: iso(c.updatedAt), amount: null, status: null },
+    })),
+    ...convos.map((c): DocCandidate => ({
+      kind: "conversation",
+      id: c.id,
+      label: `Conversation: ${displayName(c.contact.name, c.contact.phone)} (${c.status.toLowerCase()})`,
+      names: [c.contact.name ?? "", ...refs(c.contact.attributes)],
+      phone: c.contact.phone,
+      contactId: c.contactId,
+      detail: { contact: displayName(c.contact.name, c.contact.phone), date: iso(c.lastMessageAt ?? c.createdAt), amount: null, status: c.status },
+    })),
+    ...pays.map((p): DocCandidate => ({
+      kind: "payment",
+      id: p.id,
+      label: `Payment: ${displayName(p.name, p.phone)} ${p.currency} ${p.amount ?? ""}${p.referenceNo ? ` ref ${p.referenceNo}` : ""}${p.orderRef ? ` order ${p.orderRef}` : ""}`,
+      names: [p.referenceNo ?? "", p.orderRef ?? ""],
+      phone: null,
+      contactId: null,
+      detail: { contact: displayName(p.name, p.phone), date: iso(p.createdAt), amount: `${p.currency} ${p.amount ?? ""}`.trim(), status: p.status, reference: p.referenceNo ?? null, order: p.orderRef ?? null },
+    })),
+  ];
+}
+
+/** The person may call this read: "account" reads need only a sign-in, the rest their module. */
+export function endpointOpenTo(ep: Pick<Endpoint, "module">, modules: readonly string[]): boolean {
+  return ep.module === "account" || modules.includes(ep.module);
+}
+
 /** Find the endpoint for a concrete (already classified) path. */
 export function findEndpoint(path: string): { ep: Endpoint; params: Record<string, string> } | null {
   for (const ep of ENDPOINTS) {
@@ -1205,9 +1574,9 @@ export function findEndpoint(path: string): { ep: Endpoint; params: Record<strin
 }
 
 /** The modules this person may read, with how many endpoints each has. */
-export function moduleCatalog(modules: Module[]): { module: Module; endpoints: number }[] {
-  const out = new Map<Module, number>();
-  for (const ep of ENDPOINTS) if (modules.includes(ep.module)) out.set(ep.module, (out.get(ep.module) ?? 0) + 1);
+export function moduleCatalog(modules: Module[]): { module: EndpointModule; endpoints: number }[] {
+  const out = new Map<EndpointModule, number>();
+  for (const ep of ENDPOINTS) if (endpointOpenTo(ep, modules)) out.set(ep.module, (out.get(ep.module) ?? 0) + 1);
   return [...out.entries()].map(([module, endpoints]) => ({ module, endpoints }));
 }
 

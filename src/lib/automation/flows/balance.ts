@@ -1,3 +1,4 @@
+import { WATCH } from "../stages";
 import type { SeedFlow } from "./types";
 
 /**
@@ -82,7 +83,7 @@ export const balanceReminderFlow: SeedFlow = {
           message: BALANCE_REMINDER_MSG,
         },
       },
-      { id: "tag_hc", type: "add_tag", x: 700, y: 60, data: { tag: "balance collection" } },
+      { id: "tag_hc", type: "add_tag", x: 700, y: 60, data: { tag: WATCH.balanceDue } },
       // 2990 — its own approved template carries 2990 Home's bank.
       {
         id: "msg_2990",
@@ -96,7 +97,7 @@ export const balanceReminderFlow: SeedFlow = {
           message: BALANCE_REMINDER_MSG,
         },
       },
-      { id: "tag_2990", type: "add_tag", x: 700, y: 260, data: { tag: "balance collection" } },
+      { id: "tag_2990", type: "add_tag", x: 700, y: 260, data: { tag: WATCH.balanceDue } },
       { id: "done", type: "end", x: 920, y: 160, data: {} },
     ],
     edges: [

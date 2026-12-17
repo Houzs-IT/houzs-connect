@@ -5,6 +5,7 @@
 //   pnpm db:seed:flows                             # every company set
 //   pnpm db:seed:flows --company 2990              # just one company (by slug)
 //   pnpm db:seed:flows --company 2990 --dry-run    # report only, write nothing
+//   pnpm db:seed:flows --new-only                  # insert missing flows, leave existing ones alone
 //
 // IDEMPOTENT and NON-destructive: it never wipes and never creates contacts or
 // sends anything. Flows and their forms are upserted by (companyId, name):
@@ -15,6 +16,15 @@
 //                       status + enabled are LEFT ALONE so re-seeding to ship new
 //                       flow content never silently unpublishes a live flow (and
 //                       never re-enables one the owner has since disabled).
+//                       With --new-only it is not touched at all, so adding a
+//                       flow does not overwrite one edited in the Connect UI.
+// A service-line copy (SeedFlow.line "service", e.g. "Service Driver Info") is
+// inserted on the number the company's Service Arrangement flow sends from, and
+// in that flow's published state — the after-sales line where it is live, the
+// default number as a draft in a fresh environment. Insert only, like the rest:
+// a re-seed never moves an existing flow to another number.
+// A silent flow (SeedFlow.silent, flows/stageSignals.ts) sends the customer
+// nothing and is inserted PUBLISHED / enabled.
 // Unlike seed.ts this is safe to run against a live database; it only writes
 // definitions, so there is no LIVE refusal. Note the refresh: re-seeding a
 // company overwrites its seeded graphs with the code's, so pass --company to
@@ -25,6 +35,7 @@ import { automation, channel, company, form, member } from "../src/db/schema";
 import {
   COMPANY_FLOW_SETS,
   graphForCompany,
+  serviceArrangementFlow,
   templateGaps,
   validateGraph,
   type SeedForm,
@@ -97,7 +108,8 @@ async function main() {
   const { db, sql } = scriptDb();
   const only = arg("company");
   const dryRun = process.argv.includes("--dry-run");
-  console.log(`Seeding rebuilt WS-A flows${only ? ` for "${only}"` : ""}${dryRun ? " (DRY RUN — nothing written)" : ""}…`);
+  const newOnly = process.argv.includes("--new-only");
+  console.log(`Seeding rebuilt WS-A flows${only ? ` for "${only}"` : ""}${newOnly ? " (new flows only)" : ""}${dryRun ? " (DRY RUN — nothing written)" : ""}…`);
 
   // Ensure form.meta_flow_id exists (migration 0009). The Drizzle migrate runner
   // can't create its tracking table in the connect schema (owned by
@@ -133,6 +145,14 @@ async function main() {
       continue;
     }
     console.log(`${co.name} → sends from ${ch.phone}`);
+    // What a new service-line copy takes on: read once, before this run inserts
+    // anything, so a fresh environment (Service Arrangement itself still a draft
+    // being inserted now) gives the default number and a draft.
+    const serviceAnchor = await db.query.automation.findFirst({
+      where: and(eq(automation.companyId, co.id), eq(automation.name, serviceArrangementFlow.name)),
+    });
+    const serviceChannel = channels.find((c) => c.id === serviceAnchor?.channelId) ?? ch;
+    const serviceLive = serviceAnchor?.enabled === true && serviceAnchor.status === "PUBLISHED";
 
     for (const flow of set.flows) {
       // 1) Upsert this flow's forms for this company, collecting their ids.
@@ -166,6 +186,10 @@ async function main() {
       const existing = await db.query.automation.findFirst({
         where: and(eq(automation.companyId, co.id), eq(automation.name, flow.name)),
       });
+      if (existing && newOnly) {
+        console.log(`- ${co.name}: left "${flow.name}" as it is (--new-only)`);
+        continue;
+      }
       if (existing) {
         if (!dryRun) {
           await db
@@ -186,11 +210,13 @@ async function main() {
         // Most sets insert DRAFT/disabled (owner publishes later); a set marked
         // `enabled` (The Conts) inserts PUBLISHED/enabled so the ERP can fire it
         // by name straight away. Insert only — re-seeds never touch these two.
-        const enabled = set.enabled ?? false;
+        const onServiceLine = flow.line === "service";
+        const enabled = flow.silent ? true : onServiceLine ? serviceLive : (set.enabled ?? false);
+        const sendFrom = onServiceLine ? serviceChannel : ch;
         if (!dryRun) {
           await db.insert(automation).values({
             companyId: co.id,
-            channelId: ch.id,
+            channelId: sendFrom.id,
             name: flow.name,
             description: flow.description,
             triggerType: flow.triggerType,
@@ -202,7 +228,7 @@ async function main() {
         }
         inserted++;
         const stateLabel = enabled ? "PUBLISHED, enabled" : "DRAFT, disabled";
-        console.log(`- ${co.name}: ${dryRun ? "would insert" : "inserted"} "${flow.name}" (${stateLabel})${templates ? ` [${templates}]` : ""}`);
+        console.log(`- ${co.name}: ${dryRun ? "would insert" : "inserted"} "${flow.name}" (${stateLabel}, from ${sendFrom.phone})${templates ? ` [${templates}]` : ""}`);
       }
     }
   }

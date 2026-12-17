@@ -1,7 +1,8 @@
 import type { FlowGraph } from "../types";
 import type { SeedFlow } from "./types";
-import { buildDeliveryGraph, SHARED_FORMS } from "./shared";
+import { buildDeliveryGraph, DATE_FORM_KEY, DELIVERY_ENTRY, SHARED_FORMS } from "./shared";
 import { buildServiceDateGraph } from "./serviceArrangement";
+import { serviceLineName } from "../service-line";
 
 /**
  * Postpone — an ERP-initiated postponement (decision B).
@@ -46,6 +47,8 @@ We need to postpone it due to *{amend_date_reason_2}*, and our team has tentativ
 
 Please tap *"Confirm Date"* if this new date works for you. If you'd prefer a different date, tap *"Amend Date"* and we'll arrange a more convenient time 👇`;
 
+const SERVICE_OPENER_PARAMS = ["{full_name}", "{service_job}", "{client_delivery_date}", "{amend_date_reason_2}", "{new_delivery_date}"];
+
 const DELIVERY_OPENER_PARAMS = ["{full_name}", "{client_delivery_date}", "{amend_date_reason_2}", "{new_delivery_date}"];
 
 export const postponeFlow: SeedFlow = {
@@ -86,13 +89,13 @@ export const postponeServiceFlow: SeedFlow = {
     const service = buildServiceDateGraph({
       opening: SERVICE_OPENING,
       openerTemplate: "hc_service_postpone",
-      openerParams: ["{full_name}", "{service_job}", "{client_delivery_date}", "{amend_date_reason_2}", "{new_delivery_date}"],
+      openerParams: SERVICE_OPENER_PARAMS,
       formIds,
       prefix: "svc_",
       yOffset: 1000,
     });
     // Reuse the delivery graph untouched, minus its trigger: the job router now
-    // feeds its entry (ask_date) on the default (SO) branch.
+    // feeds its entry (DELIVERY_ENTRY) on the default (SO) branch.
     const deliveryNodes = delivery.nodes.filter((n) => n.type !== "trigger");
     const deliveryEdges = delivery.edges.filter((e) => e.from !== "trigger");
     return {
@@ -117,10 +120,38 @@ export const postponeServiceFlow: SeedFlow = {
       edges: [
         { from: "trigger", to: "job_router" },
         { from: "job_router", to: service.entry, branch: "service" },
-        { from: "job_router", to: "ask_date", branch: "default" },
+        { from: "job_router", to: DELIVERY_ENTRY, branch: "default" },
         ...deliveryEdges,
         ...service.edges,
       ],
+    };
+  },
+};
+
+// The service-line copy (automation/service-line.ts): the service confirm/amend
+// graph on its own, bound to the after-sales number, so a Service Case leg's
+// postpone and the customer's Confirm / Amend replies stay on that number. The
+// dispatcher picks it for a Service Case leg; the job-aware flow above stays as
+// the fallback while a company has no enabled copy.
+export const servicePostponeFlow: SeedFlow = {
+  key: "service_postpone",
+  name: serviceLineName(postponeServiceFlow.name),
+  description:
+    "Service Case leg postponement, sent from the after-sales line: hc_service_postpone opener, confirm or amend, ERP callback with the leg.",
+  triggerType: "WEBHOOK",
+  triggerConfig: { source: "erp", event: "postpone" },
+  forms: SHARED_FORMS.filter((f) => f.key === DATE_FORM_KEY),
+  line: "service",
+  build: (formIds): FlowGraph => {
+    const g = buildServiceDateGraph({
+      opening: SERVICE_OPENING,
+      openerTemplate: "hc_service_postpone",
+      openerParams: SERVICE_OPENER_PARAMS,
+      formIds,
+    });
+    return {
+      nodes: [{ id: "trigger", type: "trigger", data: {}, x: 40, y: 320 }, ...g.nodes],
+      edges: [{ from: "trigger", to: g.entry }, ...g.edges],
     };
   },
 };

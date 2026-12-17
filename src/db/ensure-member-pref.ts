@@ -6,6 +6,7 @@
 
 import { sql } from "drizzle-orm";
 import type { DB } from "./client";
+import { applyOnce } from "./ensure-once";
 
 let ensured: Promise<void> | null = null;
 
@@ -21,7 +22,7 @@ async function run(db: DB): Promise<void> {
 
 export async function ensureMemberPrefTable(db: DB): Promise<void> {
   if (!ensured) {
-    ensured = run(db).catch((e) => {
+    ensured = applyOnce(db, "member-pref", run).catch((e) => {
       ensured = null;
       throw e;
     });

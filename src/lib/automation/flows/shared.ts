@@ -1,3 +1,4 @@
+import { DELIVERY, WATCH } from "../stages";
 import type { FlowEdge, FlowGraph, FlowNode } from "../types";
 import type { SeedForm } from "./types";
 
@@ -18,6 +19,33 @@ import type { SeedForm } from "./types";
 
 // Spec section 4, mandatory change 1 — "exactly one day before".
 export const CONFIRM_THANKS = `Thank you for confirming! We will contact you again exactly *one* day before your delivery to confirm the driver information and expected arrival time.`;
+
+// The same thanks naming the date the customer just confirmed: {proposed_date} is
+// the date(s) on the opener they tapped, pinned on the run when the ERP sent it
+// (order-pin.ts PROPOSED_DATE_KEY). A run with none pinned (started before this
+// existed, or a send without a date) keeps the plain CONFIRM_THANKS — a literal
+// "{proposed_date}" must never reach a customer.
+export const CONFIRM_THANKS_DATED = `Thank you for confirming your delivery on *{proposed_date}*! We will contact you again exactly *one* day before your delivery to confirm the driver information and expected arrival time.`;
+
+// Replies to a tap on an opener that a NEWER send has replaced (engine.ts
+// answerStaleTap) — sent by the engine, not a graph node, because the run the
+// tapped message belonged to is superseded and never resumes. Owner-approved
+// copy, 2026-12-14. {proposed_date} is the LATEST send's date.
+//  - *_PENDING: the latest opener is still unanswered → point the customer at it.
+//  - *_CONFIRMED: they already confirmed on the latest opener → nothing to do.
+// The SERVICE pair is the same for a Service Case leg (a visit, not a delivery).
+export const STALE_TAP_PENDING = `Thank you for your reply! Please note that this delivery date has since been updated.
+
+📅 Latest Delivery Date: *{proposed_date}*
+
+Kindly tap *"Confirm Date"* or *"Amend Date"* on our latest message above to proceed 👆`;
+export const STALE_TAP_CONFIRMED = `Thank you! Your delivery has already been confirmed for *{proposed_date}*, so no further action is needed. If you need any changes, please reply here and our team will assist you.`;
+export const STALE_TAP_PENDING_SERVICE = `Thank you for your reply! Please note that this date has since been updated.
+
+📅 Latest Date: *{proposed_date}*
+
+Kindly tap *"Confirm Date"* or *"Amend Date"* on our latest message above to proceed 👆`;
+export const STALE_TAP_CONFIRMED_SERVICE = `Thank you! Your appointment has already been confirmed for *{proposed_date}*, so no further action is needed. If you need any changes, please reply here and our team will assist you.`;
 
 export const BALANCE = `As an update, our system detected that there is a balance payment for your order(s).
 
@@ -266,6 +294,10 @@ export function buildTemplateSendGraph(opts: {
   return { nodes, edges };
 }
 
+/** The delivery graph's first node after its trigger; a graph that embeds this
+ *  one without the trigger (postpone.ts) routes here. */
+export const DELIVERY_ENTRY = "tag_awaiting";
+
 /**
  * The shared delivery-date graph: a Confirm / Amend fork, the confirm tail
  * (thanks -> balance? -> Property Details form -> disposal fee / ack) and the
@@ -349,23 +381,26 @@ export function buildDeliveryGraph(opts: {
     : [];
   const openerWiring: FlowEdge[] = multi.length
     ? [
-        { from: "trigger", to: "count_router" },
+        { from: "trigger", to: DELIVERY_ENTRY },
+        { from: DELIVERY_ENTRY, to: "count_router" },
         { from: "count_router", to: "ask_date", branch: "one" },
         ...multi.filter((k) => k !== "4").map((k) => ({ from: "count_router", to: `ask_date_${k}`, branch: `n${k}` })),
         { from: "count_router", to: openers?.["4"] ? "ask_date_4" : "ask_date", branch: "default" },
         ...openerNodes.flatMap((n) => openerEdges(n.id)),
       ]
-    : [{ from: "trigger", to: "ask_date" }, ...openerEdges("ask_date")];
+    : [{ from: "trigger", to: DELIVERY_ENTRY }, { from: DELIVERY_ENTRY, to: "ask_date" }, ...openerEdges("ask_date")];
   return {
     nodes: [
       { id: "trigger", type: "trigger", data: {}, x: 40, y: 320 },
+      // Before the opener (which pauses for the tap): the date is now with the customer.
+      { id: DELIVERY_ENTRY, type: "add_tag", x: 90, y: 320, data: { tag: DELIVERY.awaiting } },
       ...countRouter,
       ...openerNodes,
 
       // ── Confirm branch ──
       { id: "set_confirm", type: "set_attribute", x: 480, y: 120, data: { key: "button_status", value: "Confirm" } },
       { id: "set_done", type: "set_attribute", x: 700, y: 120, data: { key: "delivery_message_status_1", value: "Done Scheduling" } },
-      { id: "tag_sched", type: "add_tag", x: 920, y: 120, data: { tag: "scheduling" } },
+      { id: "tag_sched", type: "add_tag", x: 920, y: 120, data: { tag: DELIVERY.confirmed } },
       {
         id: "cb_confirm",
         type: "call_rest_api",
@@ -378,7 +413,15 @@ export function buildDeliveryGraph(opts: {
           body: `{"callback_id":"{run_id}-confirm","event":"confirm","ref":"{ref_1}","refs":"{refs_all}","phone":"{phone}","note":"source=connect"}`,
         },
       },
+      {
+        id: "thanks_router",
+        type: "criteria_router",
+        x: 1250,
+        y: 120,
+        data: { rules: [{ branch: "dated", field: "proposed_date", op: "set" }] },
+      },
       { id: "thanks_confirm", type: "send_text", x: 1360, y: 120, data: { message: CONFIRM_THANKS } },
+      { id: "thanks_confirm_dated", type: "send_text", x: 1360, y: 20, data: { message: CONFIRM_THANKS_DATED } },
       {
         id: "bal_router",
         type: "criteria_router",
@@ -387,7 +430,7 @@ export function buildDeliveryGraph(opts: {
         data: { rules: [{ branch: "has_balance", field: "amount", op: "set" }] },
       },
       { id: "bal_msg", type: "send_text", x: 1800, y: 40, data: { message: BALANCE } },
-      { id: "tag_balance", type: "add_tag", x: 2020, y: 40, data: { tag: "balance collection" } },
+      { id: "tag_balance", type: "add_tag", x: 2020, y: 40, data: { tag: WATCH.balanceDue } },
       {
         id: "send_property",
         type: "send_form",
@@ -557,7 +600,7 @@ export function buildDeliveryGraph(opts: {
         },
       },
       { id: "set_pending", type: "set_attribute", x: 2020, y: 620, data: { key: "delivery_message_status_1", value: "Pending Reschedule" } },
-      { id: "tag_resched", type: "add_tag", x: 2240, y: 620, data: { tag: "pending reschedule" } },
+      { id: "tag_resched", type: "add_tag", x: 2240, y: 620, data: { tag: DELIVERY.pendingReschedule } },
       {
         id: "cb_amend",
         type: "call_rest_api",
@@ -580,8 +623,11 @@ export function buildDeliveryGraph(opts: {
       { from: "set_confirm", to: "set_done" },
       { from: "set_done", to: "tag_sched" },
       { from: "tag_sched", to: "cb_confirm" },
-      { from: "cb_confirm", to: "thanks_confirm" },
+      { from: "cb_confirm", to: "thanks_router" },
+      { from: "thanks_router", to: "thanks_confirm_dated", branch: "dated" },
+      { from: "thanks_router", to: "thanks_confirm", branch: "default" },
       { from: "thanks_confirm", to: "bal_router" },
+      { from: "thanks_confirm_dated", to: "bal_router" },
       { from: "bal_router", to: "bal_msg", branch: "has_balance" },
       { from: "bal_router", to: "send_property", branch: "default" },
       { from: "bal_msg", to: "tag_balance" },

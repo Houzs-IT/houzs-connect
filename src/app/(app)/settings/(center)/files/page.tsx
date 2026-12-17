@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { DataTable, type DataColumn, type DataRow } from "@/components/DataTable";
+import { PreviewButton, type PreviewView } from "@/components/FilePreview";
 import { PageChrome } from "@/components/PageChrome";
 import { getCurrentMember } from "@/lib/current-member";
 import { clockTime, formatPhone } from "@/lib/format";
@@ -62,6 +63,11 @@ export default async function FilesPage({ searchParams }: { searchParams: Promis
   const files = [...messages, ...receipts].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at)).slice(0, 120);
   const label: Record<string, string> = { all: L.fAll, IMAGE: L.fPhotos, DOCUMENT: L.fDocs, AUDIO: L.fVoice, VIDEO: L.fVideo, receipts: L.fReceipts };
   const src = (f: Row) => (f.kind === "RECEIPT" ? `/payments/${f.id}/receipt` : `/settings/files/${f.id}`);
+  const save = (f: Row) => (f.kind === "RECEIPT" ? src(f) : `${src(f)}?download=1`);
+  // What the viewer can be told up front. A document or a receipt may be a PDF
+  // or a picture: left null, the viewer reads the type off the response.
+  const VIEW: Record<string, PreviewView> = { IMAGE: "image", AUDIO: "audio", VIDEO: "video" };
+  const previewLabels = { download: t.service.mediaDownload, noPreview: t.service.mediaNoPreview, close: t.service.mediaClose };
   const kindLabel = (kind: string) => label[kind === "RECEIPT" ? "receipts" : kind] ?? kind;
   const day = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kuala_Lumpur" }).replace("Sept", "Sep");
 
@@ -88,7 +94,7 @@ export default async function FilesPage({ searchParams }: { searchParams: Promis
       cells: {
         file: (
           <div className="flex min-w-0 items-center gap-3">
-            <a href={src(f)} target="_blank" rel="noopener" className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-[8px] bg-[var(--color-surface-2)]">
+            <PreviewButton src={src(f)} name={title} view={VIEW[f.kind] ?? null} downloadHref={save(f)} labels={previewLabels} className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-[8px] bg-[var(--color-surface-2)]">
               {visual ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={src(f)} alt="" loading="lazy" className="h-full w-full object-cover" />
@@ -100,10 +106,10 @@ export default async function FilesPage({ searchParams }: { searchParams: Promis
                   {icon}
                 </span>
               )}
-            </a>
-            <a href={src(f)} target="_blank" rel="noopener" className="min-w-0 max-w-[320px] truncate font-semibold text-[var(--color-ink)] hover:underline">
+            </PreviewButton>
+            <PreviewButton src={src(f)} name={title} view={VIEW[f.kind] ?? null} downloadHref={save(f)} labels={previewLabels} className="min-w-0 max-w-[320px] truncate text-left font-semibold text-[var(--color-ink)] hover:underline">
               {title}
-            </a>
+            </PreviewButton>
           </div>
         ),
         type: <span className="whitespace-nowrap text-[var(--color-muted)]">{kindLabel(f.kind)}</span>,
@@ -121,7 +127,7 @@ export default async function FilesPage({ searchParams }: { searchParams: Promis
         ),
         actions: (
           <span className="inline-flex gap-3 whitespace-nowrap text-[12px] font-semibold">
-            <a href={f.kind === "RECEIPT" ? src(f) : `${src(f)}?download=1`} className="text-[var(--color-accent)]" download>
+            <a href={save(f)} className="text-[var(--color-accent)]" download>
               {L.fDownload}
             </a>
             {f.conversation_id && (

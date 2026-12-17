@@ -26,7 +26,7 @@ export default async function NumbersPage() {
       section="settings"
       page="channels"
       actions={
-        view.permitted && view.configured ? (
+        view.permitted && view.configured && view.wabaAdmin ? (
           <a
             href="#add-number"
             className="flex h-[34px] items-center rounded-[8px] bg-[var(--color-accent)] px-3.5 text-[13px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)]"
@@ -65,6 +65,7 @@ export default async function NumbersPage() {
             managerUrl={view.managerUrl}
             assignments={view.assignments}
             companies={view.companies}
+            wabaAdmin={view.wabaAdmin}
           />
         )}
       </div>

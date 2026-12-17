@@ -2,8 +2,13 @@
 // purpose: everything exported from a "use server" module is a public POST
 // endpoint, and this takes the member as an argument.
 
+import { and, eq } from "drizzle-orm";
+import type { DB } from "@/db/client";
+import { contact, conversation } from "@/db/schema";
 import { myModules } from "@/lib/full-access";
+import { authorizeInboxWrite } from "@/lib/inbox-writes";
 import { can } from "@/lib/permissions";
+import type { ContactEditFacts } from "@/lib/contact-edit-guard";
 
 /**
  * Who may delete a contact: the Contacts module (Settings → Access, the page's
@@ -15,4 +20,28 @@ export async function mayDeleteContacts(me: { companyId: string; role: string } 
   if (!me) return false;
   if (!(await myModules()).includes("contacts")) return false;
   return can(me, "settings");
+}
+
+type Editor = Parameters<typeof authorizeInboxWrite>[1];
+
+/**
+ * The facts lib/contact-edit-guard.ts decides on (security audit 2026-12-15,
+ * CN-06), for a contact in the person's company. null = no such contact here.
+ */
+export async function contactEditFacts(db: DB, me: Editor, contactId: string): Promise<ContactEditFacts | null> {
+  const target = await db.query.contact.findFirst({ columns: { id: true }, where: and(eq(contact.id, contactId), eq(contact.companyId, me.companyId)) });
+  if (!target) return null;
+  const [mods, manageSettings] = await Promise.all([myModules(), can(me, "settings")]);
+  const contactsModule = mods.includes("contacts");
+  let visibleConversation = false;
+  if (!contactsModule) {
+    const convos = await db.query.conversation.findMany({ columns: { id: true }, where: eq(conversation.contactId, contactId), limit: 50 });
+    for (const c of convos) {
+      if ((await authorizeInboxWrite(db, me, c.id, "other")).ok) {
+        visibleConversation = true;
+        break;
+      }
+    }
+  }
+  return { contactsModule, visibleConversation, manageSettings };
 }

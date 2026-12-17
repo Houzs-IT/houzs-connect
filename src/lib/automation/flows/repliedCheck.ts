@@ -1,3 +1,4 @@
+import { WATCH } from "../stages";
 import type { SeedFlow } from "./types";
 
 /**
@@ -29,7 +30,7 @@ export const repliedCheckFlow: SeedFlow = {
       { id: "trigger", type: "trigger", data: {}, x: 40, y: 120 },
       { id: "msg", type: "send_text", x: 240, y: 120, data: { message: NUDGE } },
       { id: "queue", type: "set_status", x: 460, y: 120, data: { status: "QUEUE" } },
-      { id: "tag", type: "add_tag", x: 680, y: 120, data: { tag: "unresponsive" } },
+      { id: "tag", type: "add_tag", x: 680, y: 120, data: { tag: WATCH.noResponse } },
       { id: "done", type: "end", x: 900, y: 120, data: {} },
     ],
     edges: [

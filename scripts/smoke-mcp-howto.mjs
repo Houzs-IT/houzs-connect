@@ -274,20 +274,9 @@ for (const g of HOWTO_GUIDES.filter((x) => /campaign|broadcast/.test(x.id) && x.
   assert(SH.resolveShot({ guide_id: "chat-review" }, agent) === null, "show_me hides supervisor-only guides from agents");
   hit = SH.resolveShot({ label: "Assign" }, agent);
   assert(hit && hit.label === "Assign", "show_me by label alone");
-  const t = SH.showMeText(hit, "https://connect.example", "https://connect.example/api/mcp/shot?x");
-  assert(t.box.imageWidth > 0 && t.note.includes("test data") && t.annotatedImage, "show_me text: box, test-data note, annotated link");
-
-  // The 15-minute link: signed, expires, the box comes from the data.
-  const link = await SH.signShotLink("https://connect.example", hit, "s3cret", 1_767_225_600_000);
-  const q = new URL(link).searchParams;
-  assert((await SH.verifyShotLink(q, "s3cret", 1_767_225_600_000 + 60_000)).label === "Assign", "a fresh shot link verifies");
-  assert((await SH.verifyShotLink(q, "s3cret", 1_767_225_600_000 + 16 * 60_000)) === "expired", "a shot link expires after 15 minutes");
-  assert((await SH.verifyShotLink(q, "other", 1_767_225_600_000)) === "invalid", "a shot link with the wrong key is refused");
-  const forged = new URLSearchParams(q);
-  forged.set("l", "Resolve");
-  assert((await SH.verifyShotLink(forged, "s3cret", 1_767_225_600_000)) === "invalid", "changing the label breaks the signature");
-  const html = SH.annotatedHtml(hit, "/help-shots/x.webp");
-  assert(!/<svg|<script/i.test(html) && html.includes("<img") && html.includes("test data"), "the annotated page is an <img> + CSS box, no SVG, no script");
+  const t = SH.showMeText(hit, "https://connect.example");
+  assert(t.box.imageWidth > 0 && t.note.includes("test data") && !("annotatedImage" in t) && !JSON.stringify(t).includes("/api/mcp/"), "show_me text: box, test-data note, no picture link");
+  assert(!("signShotLink" in SH) && !("verifyShotLink" in SH) && !("annotatedHtml" in SH) && !/15-minute|link to the same picture/.test(SH.SHOW_ME_TOOL.description), "no 15-minute picture link is made any more");
   assert(SH.SHOW_ME_TOOL.annotations.readOnlyHint === true, "show_me is read-only");
   // Help data never names a real person: the demo seed only uses invented names.
   const seed = (await import("node:fs")).readFileSync(new URL("./help-shots-demo.ts", import.meta.url), "utf8");

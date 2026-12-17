@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { campaign } from "@/db/schema";
-import { getCurrentMember } from "@/lib/current-member";
+import { exportGate } from "@/lib/export-gate";
 import { campaignMessages } from "@/lib/campaign-messages";
 
 /**
@@ -9,8 +9,10 @@ import { campaignMessages } from "@/lib/campaign-messages";
  * Company-scoped: the campaign must belong to the signed-in member's company.
  */
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
-  const me = await getCurrentMember();
-  if (!me) return new Response("Unauthorized", { status: 401 });
+  // The Campaigns module and "campaigns" (lib/export-rule.ts, CN-07).
+  const gate = await exportGate("campaign");
+  if ("res" in gate) return gate.res;
+  const { me } = gate;
   const { id } = await params;
   const row = await getDb().query.campaign.findFirst({
     where: and(eq(campaign.id, id), eq(campaign.companyId, me.companyId)),

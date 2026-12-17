@@ -5,3 +5,10 @@
  * read the number too.
  */
 export const SLA_MINUTES = 30;
+
+/**
+ * The "X days" rule: a staff member is reminded once a customer has waited this
+ * many days with no reply typed by a person (bot and automation sends do not
+ * count).
+ */
+export const REMIND_AFTER_DAYS = 1;

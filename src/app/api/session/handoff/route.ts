@@ -9,8 +9,10 @@ import { eq } from "drizzle-orm";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
-import { SESSION_COOKIE, signSession, verifyHandoff } from "@/lib/erp-auth";
+import { handoffIssuedAt, SESSION_COOKIE, signSession, verifyHandoff } from "@/lib/erp-auth";
+import { sessionStillValidFor } from "@/lib/member-login";
 import { isAccessRemoved } from "@/lib/team-access";
+import { memberActor, recordAuditEvent } from "@/lib/audit-trail";
 
 export async function GET(req: NextRequest) {
   // From the address the browser asked for: under `next dev`, req.url carries
@@ -22,8 +24,18 @@ export async function GET(req: NextRequest) {
   if (!secret || !memberId) return NextResponse.redirect(login);
 
   const db = getDb();
-  const m = await db.query.member.findFirst({ columns: { id: true, email: true, active: true }, where: eq(member.id, memberId) });
+  const m = await db.query.member.findFirst({ columns: { id: true, email: true, name: true, companyId: true, active: true }, where: eq(member.id, memberId) });
   if (!m?.active || (await isAccessRemoved(db, m.email))) return NextResponse.redirect(login);
+  // A pass signed before this row's sign-in rule changed (lib/member-login.ts) is spent.
+  const pass = req.nextUrl.searchParams.get("t") ?? "";
+  if (!(await sessionStillValidFor(db, m.id, handoffIssuedAt(pass)))) return NextResponse.redirect(login);
+  await recordAuditEvent(db, {
+    table: "auth",
+    recordId: m.id,
+    action: "sign_in",
+    actor: memberActor(m),
+    detail: { how: "carried over to this company's address", ip: req.headers.get("cf-connecting-ip"), host: req.headers.get("host") },
+  });
 
   // Only a page of this app, never another site.
   const next = req.nextUrl.searchParams.get("next") ?? "";
