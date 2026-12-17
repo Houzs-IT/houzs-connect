@@ -65,8 +65,9 @@ export default async function InboxLayout({
         <ServiceMenu me={me} />
       </Suspense>
       <div className="flex min-w-0 flex-1 flex-col">
-      {/* Poll for new customer messages — no WebSockets in this app yet. */}
-      <LiveRefresh seconds={5} />
+      {/* Poll for new customer messages — no WebSockets in this app yet. Each poll
+          asks /api/inbox/pulse first and re-renders only when something changed. */}
+      <LiveRefresh seconds={5} pulse="/api/inbox/pulse" />
       <InboxTopbarSlot>
         <Topbar
           crumbs={[t.nav.inbox, t.page.allConversations]}
