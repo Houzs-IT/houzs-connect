@@ -11,6 +11,8 @@
  * Docs: https://developers.facebook.com/docs/whatsapp/cloud-api/reference/media
  */
 
+import { inlineOk } from "../internal-media";
+
 export type AttachmentKind = "IMAGE" | "DOCUMENT";
 
 /** The only image types the Cloud API media endpoint accepts. */
@@ -199,4 +201,19 @@ export function mediaFileName(fileName: string | null | undefined, fallback: str
 export function contentDisposition(type: "inline" | "attachment", name: string): string {
   const ascii = name.replace(/[^\x20-\x7E]/g, "_").replace(/["\\]/g, "_");
   return `${type}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+}
+
+/** Headers for a chat file served from our own origin. The type is the customer's
+ *  claim, so only raster images, PDFs, audio and video show inline; anything else
+ *  (HTML, SVG, XML...) downloads as bytes, and nosniff stops the browser guessing. */
+export function mediaHeaders(mimeType: string, name: string, download = false): Record<string, string> {
+  const mime = mimeType.split(";")[0].trim().toLowerCase();
+  const inline = !download && (inlineOk(mime) || /^(audio|video)\/[\w.+-]+$/.test(mime));
+  return {
+    "content-type": inline ? mimeType : "application/octet-stream",
+    "content-disposition": contentDisposition(inline ? "inline" : "attachment", name),
+    "x-content-type-options": "nosniff",
+    // Private: chat media is customer data. An hour saves a round trip while scrolling.
+    "cache-control": "private, max-age=3600",
+  };
 }

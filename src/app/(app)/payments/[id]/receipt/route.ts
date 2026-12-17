@@ -3,7 +3,7 @@ import { getDb } from "@/db/client";
 import { payment } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { loadReceipt } from "@/lib/chat-files";
-import { contentDisposition, mediaFileName } from "@/lib/whatsapp/media-limits";
+import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
 
 /**
  * The receipt image a customer sent, streamed from Meta. Signed-in members of
@@ -18,13 +18,5 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   // lib/chat-files.ts — the AI Connector's get_file serves through the same loader.
   const file = await loadReceipt(row.receiptMediaUrl);
   if (!file.ok) return new Response(file.error, { status: file.status });
-  return new Response(file.body, {
-    headers: {
-      "content-type": file.mimeType,
-      // Private: a receipt is customer data. An hour saves a Meta round trip
-      // while someone flips between receipts.
-      "cache-control": "private, max-age=3600",
-      "content-disposition": contentDisposition("inline", mediaFileName(null, `receipt-${id}`, file.mimeType)),
-    },
-  });
+  return new Response(file.body, { headers: mediaHeaders(file.mimeType, mediaFileName(null, `receipt-${id}`, file.mimeType)) });
 }

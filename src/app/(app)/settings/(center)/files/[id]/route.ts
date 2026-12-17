@@ -1,7 +1,7 @@
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
 import { downloadMedia, mediaIdOf } from "@/lib/whatsapp/download";
-import { contentDisposition, mediaFileName } from "@/lib/whatsapp/media-limits";
+import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
 
 /**
  * A photo, file or voice note from a chat, streamed from Meta for members of
@@ -22,11 +22,5 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   if (!file.ok) return new Response(file.error, { status: file.status });
   const download = new URL(req.url).searchParams.get("download") === "1";
   const caption = (row.body ?? "").trim().split("\n")[0].replace(/[^\w.\- ]+/g, "").slice(0, 80);
-  return new Response(file.bytes, {
-    headers: {
-      "content-type": file.mimeType,
-      "cache-control": "private, max-age=3600",
-      "content-disposition": contentDisposition(download ? "attachment" : "inline", mediaFileName(caption, `file-${id}`, file.mimeType)),
-    },
-  });
+  return new Response(file.bytes, { headers: mediaHeaders(file.mimeType, mediaFileName(caption, `file-${id}`, file.mimeType), download) });
 }

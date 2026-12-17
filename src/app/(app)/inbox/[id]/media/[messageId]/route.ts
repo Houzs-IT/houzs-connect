@@ -4,7 +4,7 @@ import { getDb } from "@/db/client";
 import { message } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { loadMessageMedia, mediaPayloadOf, payloadFileName } from "@/lib/chat-files";
-import { contentDisposition, mediaFileName } from "@/lib/whatsapp/media-limits";
+import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
 
 /**
  * A picture or file in a chat — sent by the customer or by us — so the thread
@@ -32,13 +32,5 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   // Our own copy first, else Meta (lib/chat-files.ts — the AI Connector's get_file serves through the same loader).
   const file = await loadMessageMedia(row, getCloudflareContext().env.FILES);
   if (!file.ok) return new Response(file.error, { status: file.status });
-  return new Response(file.body, {
-    headers: {
-      "content-type": file.mimeType,
-      // Private: chat media is customer data. An hour saves a round trip while
-      // someone scrolls the thread.
-      "cache-control": "private, max-age=3600",
-      "content-disposition": contentDisposition("inline", mediaFileName(fileName, `whatsapp-${messageId}`, file.mimeType)),
-    },
-  });
+  return new Response(file.body, { headers: mediaHeaders(file.mimeType, mediaFileName(fileName, `whatsapp-${messageId}`, file.mimeType)) });
 }
