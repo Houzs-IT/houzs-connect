@@ -244,6 +244,10 @@ jobs:
       - name: Multi-number routing smoke test (pure, no DB)
         run: node scripts/smoke-channel-routing.mjs
 
+      # Service inbox tags grouped by prefix; company suffix only when mixed.
+      - name: Tag groups smoke test (pure, no DB)
+        run: node scripts/smoke-tag-groups.mjs
+
       # Tags that follow another company: the owner lookup, and that no tag read or
       # write is scoped by the viewer's own company any more.
       - name: Tag scope smoke test (pure, no DB)
