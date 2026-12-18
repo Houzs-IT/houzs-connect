@@ -7,6 +7,8 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { ensureInternalTables } from "@/db/ensure-internal";
 import { getCurrentMember } from "@/lib/current-member";
+import { conversationLinkAllowed, dmHome, dmKey } from "@/lib/internal-dm";
+import { myModules } from "@/lib/full-access";
 import { isAdminRole } from "@/lib/permissions";
 import { MAX_ATTACHMENTS, MAX_FILE_BYTES, MAX_TOTAL_BYTES, kindFor } from "@/lib/internal-media";
 import { channelInfo, markRead, slug } from "./data";
@@ -20,6 +22,15 @@ async function ctx() {
   if (!me) return null;
   await ensureInternalTables(getDb());
   return me;
+}
+
+/** A customer conversation may be linked into a DM only when everyone in it is in that conversation's company. */
+async function linkAllowed(ch: { id: string; kind: "channel" | "dm" }, companyId: string): Promise<boolean> {
+  if (ch.kind !== "dm") return true;
+  const m = await q<{ company_id: string }>(sql`
+    select m.company_id from connect.internal_channel_member x join connect.member m on m.id = x.member_id where x.channel_id = ${ch.id}
+  `);
+  return conversationLinkAllowed(ch.kind, m.map((r) => r.company_id), companyId);
 }
 
 /**
@@ -74,6 +85,7 @@ export async function postMessage(input: {
       where cv.id = ${input.conversationId} and ct.company_id = ${me.companyId}
     `);
     if (!c[0]) return { ok: false, error: "That conversation is not in this company." };
+    if (!(await linkAllowed(ch, me.companyId))) return { ok: false, error: "A customer conversation cannot be shared with someone from another company." };
     conversationId = c[0].id;
   }
 
@@ -147,6 +159,7 @@ export async function postAttachmentMessage(
       where cv.id = ${conversationIdIn} and ct.company_id = ${me.companyId}
     `);
     if (!c[0]) return { ok: false, error: "That conversation is not in this company." };
+    if (!(await linkAllowed(ch, me.companyId))) return { ok: false, error: "A customer conversation cannot be shared with someone from another company." };
     conversationId = c[0].id;
   }
 
@@ -518,29 +531,30 @@ export async function setChannelRole(id: string, memberId: string, role: "admin"
   return { ok: true };
 }
 
-/** The DM between me and a colleague — created on first use, one per pair. */
+/** The DM between me and a colleague of any company — created on first use, one per pair. */
 export async function openDm(otherId: string): Promise<{ ok: boolean; id?: string; error?: string }> {
   const me = await ctx();
   if (!me) return { ok: false, error: "Not signed in." };
   if (otherId === me.id) return { ok: false, error: "Pick a colleague." };
-  const other = await q<{ id: string; name: string }>(sql`
-    select id, name from connect.member where id = ${otherId} and company_id = ${me.companyId} and active = true
+  const other = await q<{ id: string; name: string; company_id: string }>(sql`
+    select id, name, company_id from connect.member where id = ${otherId} and active = true
   `);
   if (!other[0]) return { ok: false, error: "Colleague not found." };
-  const key = [me.id, otherId].sort().join(":");
+  const key = dmKey(me.id, otherId);
+  const home = dmHome(me, { id: otherId, companyId: other[0].company_id });
   const found = await q<{ id: string }>(sql`
-    select id from connect.internal_channel where company_id = ${me.companyId} and dm_key = ${key}
+    select id from connect.internal_channel where company_id = ${home} and dm_key = ${key}
   `);
   if (found[0]) return { ok: true, id: found[0].id };
   const id = createId();
   const db = getDb();
   await db.execute(sql`
     insert into connect.internal_channel (id, company_id, kind, name, dm_key, created_by_member_id)
-    values (${id}, ${me.companyId}, 'dm', ${other[0].name}, ${key}, ${me.id})
+    values (${id}, ${home}, 'dm', ${other[0].name}, ${key}, ${me.id})
     on conflict (company_id, dm_key) do nothing
   `);
   const row = await q<{ id: string }>(sql`
-    select id from connect.internal_channel where company_id = ${me.companyId} and dm_key = ${key}
+    select id from connect.internal_channel where company_id = ${home} and dm_key = ${key}
   `);
   const cid = row[0]?.id ?? id;
   await db.execute(sql`
@@ -549,6 +563,42 @@ export async function openDm(otherId: string): Promise<{ ok: boolean; id?: strin
   `);
   revalidatePath("/internal", "layout");
   return { ok: true, id: cid };
+}
+
+export type DirectoryPerson = {
+  id: string;
+  name: string;
+  phone: string | null;
+  title: string | null;
+  dept: string | null;
+  company: string;
+  sameCompany: boolean;
+};
+
+/**
+ * Everyone active in every company, for starting a DM: name, phone, position,
+ * department and company (owner decision 2026-12-18). Matches any of those
+ * words; with no text it lists the first 40 by name. Only for people who have
+ * the Internal module, since a server action is reachable by any signed-in member.
+ */
+export async function searchPeople(text: string): Promise<DirectoryPerson[]> {
+  const me = await ctx();
+  if (!me) return [];
+  if (!(await myModules()).includes("internal")) return [];
+  const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
+  const match = words.map(
+    (w) => sql`and (lower(m.name) like ${"%" + w + "%"} or coalesce(m.phone, '') like ${"%" + w + "%"} or lower(coalesce(m.title, '')) like ${"%" + w + "%"} or lower(coalesce(d.name, '')) like ${"%" + w + "%"} or lower(c.name) like ${"%" + w + "%"})`
+  );
+  const r = await q<{ id: string; name: string; phone: string | null; title: string | null; dept: string | null; company: string; company_id: string }>(sql`
+    select m.id, m.name, m.phone, m.title, d.name as dept, c.name as company, m.company_id
+    from connect.member m
+    join connect.company c on c.id = m.company_id
+    left join connect.department d on d.id = m.department_id
+    where m.active = true and m.id <> ${me.id} ${sql.join(match, sql` `)}
+    order by m.name
+    limit 40
+  `);
+  return r.map((x) => ({ id: x.id, name: x.name, phone: x.phone, title: x.title, dept: x.dept, company: x.company, sameCompany: x.company_id === me.companyId }));
 }
 
 /** Customer conversations to link into a message, by name, phone or order ref. */
