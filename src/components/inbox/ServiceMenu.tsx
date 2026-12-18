@@ -7,6 +7,7 @@ import type { CurrentMember } from "@/lib/current-member";
 import { getDict } from "@/lib/i18n/server";
 import { formatPhone } from "@/lib/format";
 import { tagCompanyIds } from "@/lib/tag-scope";
+import { groupTags } from "@/lib/tag-groups";
 import { SecondaryMenu } from "@/components/shell/SecondaryMenu";
 import { getInboxScopes, scopeChannels, scopeLabel, unifiedConversationWhere } from "@/lib/inbox-group";
 
@@ -104,11 +105,19 @@ export async function ServiceMenu({ me }: { me: CurrentMember }) {
           ? [
               {
                 title: s.tags,
-                items: tags.map((tg) => ({
-                  href: `?tag=${encodeURIComponent(tg.id)}`,
-                  // Two companies can each have a "Scheduling" tag; say whose.
-                  label: multi ? `${tg.name} · ${labelOf.get(tg.companyId) ?? ""}` : tg.name,
-                  dot: tg.color,
+                items: [],
+                folderStore: "connect.serviceTagGroups",
+                // Grouped by prefix ("Delivery · Awaiting Confirm" sits under Delivery as
+                // "Awaiting Confirm"). A company suffix only appears when the visible tags
+                // really belong to different companies; a shared list has none.
+                folders: groupTags(tags, (id) => labelOf.get(id) ?? "").map((g) => ({
+                  key: g.key,
+                  title: g.title,
+                  items: g.items.map(({ tag: tg, label }) => ({
+                    href: `?tag=${encodeURIComponent(tg.id)}`,
+                    label,
+                    dot: tg.color ?? undefined,
+                  })),
                 })),
               },
             ]

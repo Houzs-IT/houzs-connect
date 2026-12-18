@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useState, useSyncExternalStore } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { IconPanelClose } from "../icons";
 import { useShell } from "./ShellProvider";
@@ -23,12 +24,134 @@ export type MenuItem = {
   sub?: string;
 };
 
+/** A collapsible sub-group inside a group (e.g. the Service inbox's tags by prefix). */
+export type MenuFolder = { key: string; title: string; items: MenuItem[] };
+
 export type MenuGroup = {
   title?: string;
   items: MenuItem[];
+  /** Collapsible sub-groups shown after `items`. Open/closed is remembered per
+   *  browser under `folderStore`; closed unless one of its items is the active filter. */
+  folders?: MenuFolder[];
+  folderStore?: string;
   /** A small control beside the heading (e.g. Contacts' "Manage" for tags). */
   action?: React.ReactNode;
 };
+
+function MenuLink({ item, path, search }: { item: MenuItem; path: string; search: string }) {
+  const on = hrefActive(item, path, search);
+  return (
+    <Link
+      href={item.href.startsWith("?") ? path + (item.href === "?" ? "" : item.href) : item.href}
+      aria-current={on ? "page" : undefined}
+      className={`flex items-center gap-2 rounded-[6px] px-2 ${item.sub ? "gap-2.5 rounded-[8px] py-2" : "py-1.5"} text-[12.5px] transition-colors ${
+        on
+          ? "bg-[var(--color-accent-soft)] font-semibold text-[var(--color-accent-ink)]"
+          : "font-medium text-[var(--color-ink)] hover:bg-[var(--color-surface-dim)]"
+      }`}
+    >
+      {item.dot && <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: item.dot }} />}
+      {item.icon && (
+        <span
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-[11px] font-bold"
+          style={{
+            background: `var(--color-pastel-${item.tone ?? "blue"})`,
+            color: `var(--color-pastel-${item.tone ?? "blue"}-ink)`,
+          }}
+        >
+          {item.icon}
+        </span>
+      )}
+      {item.sub ? (
+        <span className="min-w-0 flex-1 leading-tight">
+          <span className="block truncate text-[13px]">{item.label}</span>
+          <span className="block truncate text-[11px] font-normal text-[var(--color-faint)]">{item.sub}</span>
+        </span>
+      ) : (
+        <span className="min-w-0 flex-1 truncate" title={item.label}>{item.label}</span>
+      )}
+      {item.count != null && <span className="text-[11px] tabular-nums text-[var(--color-faint)]">{item.count}</span>}
+    </Link>
+  );
+}
+
+const FOLDER_EVENT = "connect-folders";
+const subscribeFolders = (cb: () => void) => {
+  window.addEventListener(FOLDER_EVENT, cb);
+  window.addEventListener("storage", cb);
+  return () => {
+    window.removeEventListener(FOLDER_EVENT, cb);
+    window.removeEventListener("storage", cb);
+  };
+};
+
+function Folders({ folders, store, path, search }: { folders: MenuFolder[]; store: string; path: string; search: string }) {
+  // Personal preference only, per browser. The server render (and the first
+  // client render) has nothing saved: every folder closed except the one
+  // holding the active filter.
+  const raw = useSyncExternalStore(
+    subscribeFolders,
+    () => {
+      try {
+        return localStorage.getItem(store) ?? "";
+      } catch {
+        return "";
+      }
+    },
+    () => ""
+  );
+  const saved: Record<string, boolean> = (() => {
+    try {
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  })();
+  // The folder holding the chosen tag is shown, until the person closes it
+  // while that tag is still chosen.
+  const [dismissed, setDismissed] = useState("");
+  const activeKey = folders.find((f) => f.items.some((i) => hrefActive(i, path, search)))?.key;
+  const toggle = (key: string, open: boolean) => {
+    if (open && key === activeKey) setDismissed(`${key}|${search}`);
+    const next = { ...saved, [key]: !open };
+    try {
+      localStorage.setItem(store, JSON.stringify(next));
+      window.dispatchEvent(new Event(FOLDER_EVENT));
+    } catch {
+      /* private mode: the choice just is not remembered */
+    }
+  };
+  return (
+    <>
+      {folders.map((f) => {
+        const open = saved[f.key] === true || (f.key === activeKey && dismissed !== `${f.key}|${search}`);
+        return (
+          <div key={f.key} className="flex flex-col gap-px">
+            <button
+              type="button"
+              onClick={() => toggle(f.key, open)}
+              aria-expanded={open}
+              className="flex items-center gap-1.5 rounded-[6px] px-2 py-1.5 text-left text-[12px] font-semibold text-[var(--color-muted)] transition-colors hover:bg-[var(--color-surface-dim)]"
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`}>
+                <path d="M3 1.5 7 5 3 8.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              <span className="min-w-0 flex-1 truncate">{f.title}</span>
+              <span className="text-[11px] font-normal tabular-nums text-[var(--color-faint)]">{f.items.length}</span>
+            </button>
+            {open && (
+              <div className="flex flex-col gap-px pl-3">
+                {f.items.map((item) => (
+                  <MenuLink key={item.href} item={item} path={path} search={search} />
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
 
 function hrefActive(item: MenuItem, path: string, search: string) {
   if (item.href.startsWith("?")) return search === item.href.slice(1);
@@ -94,52 +217,10 @@ export function SecondaryMenu({
                 {g.action}
               </div>
             )}
-            {g.items.map((item) => {
-              const on = hrefActive(item, path, search);
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href.startsWith("?") ? path + (item.href === "?" ? "" : item.href) : item.href}
-                  aria-current={on ? "page" : undefined}
-                  className={`flex items-center gap-2 rounded-[6px] px-2 ${item.sub ? "gap-2.5 rounded-[8px] py-2" : "py-1.5"} text-[12.5px] transition-colors ${
-                    on
-                      ? "bg-[var(--color-accent-soft)] font-semibold text-[var(--color-accent-ink)]"
-                      : "font-medium text-[var(--color-ink)] hover:bg-[var(--color-surface-dim)]"
-                  }`}
-                >
-                  {item.dot && (
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{ background: item.dot }}
-                    />
-                  )}
-                  {item.icon && (
-                    <span
-                      className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-[11px] font-bold"
-                      style={{
-                        background: `var(--color-pastel-${item.tone ?? "blue"})`,
-                        color: `var(--color-pastel-${item.tone ?? "blue"}-ink)`,
-                      }}
-                    >
-                      {item.icon}
-                    </span>
-                  )}
-                  {item.sub ? (
-                    <span className="min-w-0 flex-1 leading-tight">
-                      <span className="block truncate text-[13px]">{item.label}</span>
-                      <span className="block truncate text-[11px] font-normal text-[var(--color-faint)]">{item.sub}</span>
-                    </span>
-                  ) : (
-                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                  )}
-                  {item.count != null && (
-                    <span className="text-[11px] tabular-nums text-[var(--color-faint)]">
-                      {item.count}
-                    </span>
-                  )}
-                </Link>
-              );
-            })}
+            {g.items.map((item) => (
+              <MenuLink key={item.href} item={item} path={path} search={search} />
+            ))}
+            {g.folders && g.folderStore && <Folders folders={g.folders} store={g.folderStore} path={path} search={search} />}
           </div>
         ))}
       </nav>
