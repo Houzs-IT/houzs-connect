@@ -61,6 +61,8 @@ await sql.unsafe(`insert into connect.member (id, company_id, name, email, role,
   ('${id("a")}', '${id("co")}', 'ZZTEST Agent A', '${email("a")}', 'AGENT', '${id("d1")}'),
   ('${id("b")}', '${id("co")}', 'ZZTEST Agent B', '${email("b")}', 'AGENT', '${id("d2")}'),
   ('${id("x")}', '${id("co2")}', 'ZZTEST Other Person', '${email("x")}', 'ADMIN', null)`);
+// Roles start with Service, Internal and Contacts only; the people below are granted the rest so each page gate is tested on its own.
+await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ${["adm", "a", "b"].flatMap((w) => ["dashboard", "automations", "campaigns", "broadcast", "drip", "payments", "logs", "settings"].map((m) => `('${id("co")}', '${email(w)}', '${m}', true)`)).join(", ")}`);
 await sql.unsafe(`insert into connect.channel (id, company_id, display_name, phone) values ('${id("wa")}', '${id("co")}', 'ZZTEST Main', '+60100${Date.now() % 1000000}')`);
 await sql.unsafe(`insert into connect.contact (id, company_id, name, phone) values ('${id("c1")}', '${id("co")}', null, '60123456789'), ('${id("c2")}', '${id("co")}', 'ZZTEST Lim', '60122222222')`);
 await sql.unsafe(`insert into connect.conversation (id, channel_id, contact_id, assigned_department_id, last_message_at) values
@@ -147,7 +149,7 @@ try {
   assert(v.channels.some((c) => c.id === id("ch2") && c.access === "approval" && c.mine == null) && !v.channels.some((c) => c.id === id("chx")), "browse: this company's channels only");
 
   // ── Modules and admin-only pages ──
-  await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ('${id("co")}', '${email("b")}', 'settings', false), ('${id("co")}', '${email("b")}', 'internal', false)`);
+  await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ('${id("co")}', '${email("b")}', 'settings', false), ('${id("co")}', '${email("b")}', 'internal', false) on conflict (company_id, email, module) do update set allowed = excluded.allowed`);
   await refused("b", "/settings/library", /Not available to your role/, "Settings unticked → settings reads refused");
   await refused("b", "/internal/channels", /Not available to your role/, "Internal unticked → internal reads refused");
   v = await ok("b", "/settings/profile");
