@@ -11,6 +11,7 @@ import { runProactiveTick } from "@/lib/mcp/proactive-run";
 import { sweepErpOrg } from "@/lib/sync/erp-org-run";
 import { sweepOtherErpDirectories } from "@/lib/sync/other-erp-run";
 import { sweepPendingPaymentPushes } from "@/lib/sync/erp-payments";
+import { withEgressCaller } from "egress-tracking";
 
 /**
  * POST /api/cron — the scheduler tick.
@@ -24,6 +25,9 @@ import { sweepPendingPaymentPushes } from "@/lib/sync/erp-payments";
  * Connector's morning briefs / urgent alerts (round 4d, lib/mcp/proactive-run.ts;
  * skipped entirely while email is not configured). Each sweep is isolated so one failing does not block the others, and a
  * summary is written to System Logs (webhook_event, source "cron").
+ *
+ * Every sweep's queries are counted under its own `cron:<name>` caller in the
+ * `pooler-bytes` egress lines (egress-tracking).
  *
  * Guard: header `x-cron-key` must equal env.CRON_SECRET. Unset => 503 (fail
  * closed), so a missing secret can never leave the tick open to the internet.
@@ -46,36 +50,36 @@ export async function POST(req: NextRequest) {
   const errors: Record<string, string> = {};
 
   try {
-    summary.delays = await resumeDueDelays();
+    summary.delays = await withEgressCaller("cron:delays", () => resumeDueDelays());
   } catch (e) {
     errors.delays = e instanceof Error ? e.message : String(e);
   }
   try {
-    summary.campaigns = await sendDueScheduledCampaigns();
+    summary.campaigns = await withEgressCaller("cron:campaigns", () => sendDueScheduledCampaigns());
   } catch (e) {
     errors.campaigns = e instanceof Error ? e.message : String(e);
   }
   // Stage tags the clock moves: Out Today on the confirmed day, Not Completed after it.
   try {
-    summary.stages = await sweepStageClock();
+    summary.stages = await withEgressCaller("cron:stages", () => sweepStageClock());
   } catch (e) {
     errors.stages = e instanceof Error ? e.message : String(e);
   }
   try {
-    summary.drip = await advanceDueDripEnrollments();
+    summary.drip = await withEgressCaller("cron:drip", () => advanceDueDripEnrollments());
   } catch (e) {
     errors.drip = e instanceof Error ? e.message : String(e);
   }
   // Re-push confirmed payments the ERP has not accepted yet (a transient error,
   // or a push that fired before the ERP endpoint was merged). Same id each time.
   try {
-    summary.erpPayments = await sweepPendingPaymentPushes();
+    summary.erpPayments = await withEgressCaller("cron:erpPayments", () => sweepPendingPaymentPushes());
   } catch (e) {
     errors.erpPayments = e instanceof Error ? e.message : String(e);
   }
   // Writes its own System Logs row (source "hub"); a failure is retried an hour later.
   try {
-    summary.hubUsage = await sendWhatsAppUsageToHub();
+    summary.hubUsage = await withEgressCaller("cron:hubUsage", () => sendWhatsAppUsageToHub());
   } catch (e) {
     errors.hubUsage = e instanceof Error ? e.message : String(e);
   }
@@ -83,21 +87,23 @@ export async function POST(req: NextRequest) {
   // AI Connector round 4d: morning briefs + urgent alerts, each read AS the person.
   // Bounded per tick; does nothing while RESEND_API_KEY / BRIEF_MAIL_FROM are unset.
   try {
-    summary.proactive = await runProactiveTick(getDb(), env, originFor(req.headers.get("host"), req.url));
+    summary.proactive = await withEgressCaller("cron:proactive", () =>
+      runProactiveTick(getDb(), env, originFor(req.headers.get("host"), req.url))
+    );
   } catch (e) {
     errors.proactive = e instanceof Error ? e.message : String(e);
   }
 
   // Once a day: ERP people (new, disabled, removed) mirrored into Connect members. Writes its own System Logs row (source "erp-org").
   try {
-    summary.erpOrg = await sweepErpOrg();
+    summary.erpOrg = await withEgressCaller("cron:erpOrg", () => sweepErpOrg());
   } catch (e) {
     errors.erpOrg = e instanceof Error ? e.message : String(e);
   }
 
   // Once a day: Hookka and Conts people (their own ERPs) mirrored into Connect members. Source "erp-directory".
   try {
-    summary.erpDirectory = await sweepOtherErpDirectories();
+    summary.erpDirectory = await withEgressCaller("cron:erpDirectory", () => sweepOtherErpDirectories());
   } catch (e) {
     errors.erpDirectory = e instanceof Error ? e.message : String(e);
   }

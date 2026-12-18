@@ -25,6 +25,7 @@
     "@paralleldrive/cuid2": "^3.3.0",
     "@xyflow/react": "^12.11.2",
     "drizzle-orm": "^0.45.2",
+    "egress-tracking": "github:Houzs-IT/egress-tracking#v0.1.2",
     "geist": "^1.7.2",
     "next": "16.2.12",
     "pdf-lib": "^1.17.1",
