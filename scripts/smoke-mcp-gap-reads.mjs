@@ -149,7 +149,7 @@ try {
   assert(v.channels.some((c) => c.id === id("ch2") && c.access === "approval" && c.mine == null) && !v.channels.some((c) => c.id === id("chx")), "browse: this company's channels only");
 
   // ── Modules and admin-only pages ──
-  await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ('${id("co")}', '${email("b")}', 'settings', false), ('${id("co")}', '${email("b")}', 'internal', false)` on conflict (company_id, email, module) do update set allowed = excluded.allowed`);
+  await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ('${id("co")}', '${email("b")}', 'settings', false), ('${id("co")}', '${email("b")}', 'internal', false) on conflict (company_id, email, module) do update set allowed = excluded.allowed`);
   await refused("b", "/settings/library", /Not available to your role/, "Settings unticked → settings reads refused");
   await refused("b", "/internal/channels", /Not available to your role/, "Internal unticked → internal reads refused");
   v = await ok("b", "/settings/profile");
