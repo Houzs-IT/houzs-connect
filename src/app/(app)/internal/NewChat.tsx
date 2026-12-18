@@ -1,10 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { ActionDialog } from "@/components/ActionConfirm";
 import { useShell } from "@/components/shell/ShellProvider";
-import { createChannel, openDm } from "./actions";
+import { createChannel, openDm, searchPeople, type DirectoryPerson } from "./actions";
 import { AccessChoice } from "./ChannelMenu";
 import { Avatar } from "./parts";
 
@@ -24,6 +24,19 @@ export function NewChat({ people }: { people: Person[] }) {
   const [filter, setFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
+  const [found, setFound] = useState<DirectoryPerson[]>([]);
+
+  // The DM tab searches everyone in every company; the newest answer wins.
+  useEffect(() => {
+    if (!open || tab !== "dm") return;
+    let stale = false;
+    searchPeople(filter).then((r) => {
+      if (!stale) setFound(r);
+    });
+    return () => {
+      stale = true;
+    };
+  }, [open, tab, filter]);
 
   const go = (res: { ok: boolean; id?: string; error?: string }) => {
     if (!res.ok || !res.id) return setError(res.error ?? "Could not open it.");
@@ -132,21 +145,28 @@ export function NewChat({ people }: { people: Person[] }) {
               className="mb-2 h-[36px] w-full rounded-[8px] border border-[var(--color-border)] px-3 text-[13px] outline-none focus:border-[var(--color-accent)]"
             />
             <div className="max-h-72 overflow-y-auto">
-              {people
-                .filter((p) => p.name.toLowerCase().includes(filter.trim().toLowerCase()))
-                .map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    disabled={pending}
-                    onClick={() => start(async () => go(await openDm(p.id)))}
-                    className="flex w-full items-center gap-2.5 rounded-[8px] px-2 py-2 text-left text-[13px] hover:bg-[var(--color-surface-2)]"
-                  >
-                    <Avatar name={p.name} photo={p.photo} size={26} />
-                    <span className="flex-1 truncate text-[var(--color-ink)]">{p.name}</span>
-                    {p.online && <span className="h-2 w-2 rounded-full bg-[var(--color-success)]" title={L.online} />}
-                  </button>
-                ))}
+              {found.length === 0 && <p className="px-2 py-3 text-[12.5px] text-[var(--color-muted)]">{L.noPeople}</p>}
+              {found.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  disabled={pending}
+                  onClick={() => start(async () => go(await openDm(p.id)))}
+                  className="flex w-full items-center gap-2.5 rounded-[8px] px-2 py-2 text-left text-[13px] hover:bg-[var(--color-surface-2)]"
+                >
+                  <Avatar name={p.name} photo={null} size={30} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-semibold text-[var(--color-ink)]">{p.name}</span>
+                    <span className="block truncate text-[12px] text-[var(--color-muted)]">
+                      {[p.title, p.dept].filter(Boolean).join(" · ") || "-"}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-right">
+                    <span className={`block text-[11.5px] font-semibold ${p.sameCompany ? "text-[var(--color-muted)]" : "text-[var(--color-accent)]"}`}>{p.company}</span>
+                    <span className="block text-[11.5px] tabular-nums text-[var(--color-faint)]">{p.phone ?? ""}</span>
+                  </span>
+                </button>
+              ))}
             </div>
           </>
         ) : (

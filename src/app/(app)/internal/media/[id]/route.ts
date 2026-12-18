@@ -11,8 +11,8 @@ export const dynamic = "force-dynamic";
 /**
  * An image or file from an Internal chat message, streamed from the FILES R2
  * bucket. Two gates, both required: the attachment must belong to the caller's
- * company, AND the caller must be a member of the channel/DM it lives in —
- * being in the company is not enough. The bytes never leave our own origin, so
+ * company (a DM is between people and may cross companies), AND the caller must
+ * be a member of the channel/DM it lives in — being in the company is not enough. The bytes never leave our own origin, so
  * there is no CDN URL and no CSP exception to manage.
  *
  * Images and PDFs render inline; everything else downloads. `nosniff` plus the
@@ -29,10 +29,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     from connect.internal_attachment where id = ${id}
   `)) as unknown as { channel_id: string; company_id: string; r2_key: string; name: string; mime: string }[];
   const a = rows[0];
-  if (!a || a.company_id !== me.companyId) return new Response("Not found", { status: 404 });
+  if (!a) return new Response("Not found", { status: 404 });
 
   const ch = await channelInfo(me.companyId, a.channel_id, me.id);
   if (!ch || !ch.isMember) return new Response("Not found", { status: 404 });
+  if (ch.kind !== "dm" && a.company_id !== me.companyId) return new Response("Not found", { status: 404 });
 
   const bucket = getCloudflareContext().env.FILES;
   if (!bucket) return new Response("File storage is not set up.", { status: 500 });

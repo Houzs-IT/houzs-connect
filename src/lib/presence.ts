@@ -70,7 +70,7 @@ export async function companyPresence(companyId: string): Promise<Seen[]> {
   try {
     const rows = (await db.execute(sql`
       SELECT "id", "name", "last_seen_at" FROM "connect"."member"
-      WHERE "company_id" = ${companyId} AND "active" = true
+      WHERE "company_id" = ${companyId} AND "active" = true AND "status" = 'active'
       ORDER BY "last_seen_at" DESC NULLS LAST, "name"
     `)) as unknown as { id: string; name: string; last_seen_at: string | Date | null }[];
     const now = Date.now();
@@ -82,7 +82,7 @@ export async function companyPresence(companyId: string): Promise<Seen[]> {
     // Before migration 0010: no column yet, so nobody is known to be online.
     const rows = (await db.execute(sql`
       SELECT "id", "name" FROM "connect"."member"
-      WHERE "company_id" = ${companyId} AND "active" = true ORDER BY "name"
+      WHERE "company_id" = ${companyId} AND "active" = true AND "status" = 'active' ORDER BY "name"
     `)) as unknown as { id: string; name: string }[];
     return rows.map((r) => ({ id: r.id, name: r.name, lastSeen: null, online: false }));
   }
@@ -101,7 +101,7 @@ export async function recentPresence(companyId: string): Promise<Active[]> {
     const since = new Date(Date.now() - AWAY_WINDOW_MS).toISOString();
     const rows = (await db.execute(sql`
       SELECT "id", "name", "role"::text AS "role", "last_seen_at", "last_path" FROM "connect"."member"
-      WHERE "company_id" = ${companyId} AND "active" = true
+      WHERE "company_id" = ${companyId} AND "active" = true AND "status" = 'active'
         AND "last_seen_at" >= ${since}::timestamptz
       ORDER BY "last_seen_at" DESC
     `)) as unknown as { id: string; name: string; role: string; last_seen_at: string | Date; last_path: string | null }[];

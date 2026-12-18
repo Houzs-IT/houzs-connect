@@ -88,7 +88,7 @@ export async function noticesSince(
     const rows = await q<{ id: string; channel_id: string; parent_id: string | null; body: string; author: string | null; created_at: string }>(sql`
       select m.id, m.channel_id, m.parent_id, m.body, a.name as author, m.created_at
       from connect.internal_message m
-      join connect.internal_channel c on c.id = m.channel_id and c.company_id = ${me.companyId}
+      join connect.internal_channel c on c.id = m.channel_id and (c.company_id = ${me.companyId} or c.kind = 'dm')
       left join connect.member a on a.id = m.author_member_id
       where m.created_at > ${since.toISOString()}::timestamptz and coalesce(m.author_member_id, '') <> ${me.id}
         and exists (select 1 from connect.internal_channel_member x where x.channel_id = c.id and x.member_id = ${me.id} and x.state = 'member' and not x.muted)
