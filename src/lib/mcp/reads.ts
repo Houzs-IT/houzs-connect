@@ -86,6 +86,7 @@ import {
   walkConversations,
   type ReviewConversation,
 } from "./round4";
+import { tagCompanyId } from "@/lib/tag-scope";
 
 /** The person a connector call runs as: their member row in the company they connected from. */
 export type McpMember = CurrentMember;
@@ -330,9 +331,9 @@ export const ENDPOINTS: Endpoint[] = [
           .from(contact)
           .where(and(mine, sql`${contact.createdAt} >= ${week.toISOString()}::timestamptz`)),
         db
-          .select({ name: tag.name, contacts: sql<number>`(select count(*) from connect.contact_tag ct where ct.tag_id = ${tag.id})`.mapWith(Number) })
+          .select({ name: tag.name, contacts: sql<number>`(select count(*) from connect.contact_tag ct join connect.contact ctc on ctc.id = ct.contact_id where ct.tag_id = ${tag.id} and ctc.company_id = ${me.companyId})`.mapWith(Number) })
           .from(tag)
-          .where(eq(tag.companyId, me.companyId)),
+          .where(eq(tag.companyId, await tagCompanyId(db, me.companyId))),
       ]);
       return {
         total,
@@ -748,9 +749,9 @@ export const ENDPOINTS: Endpoint[] = [
     description: "Tags used on contacts, with how many contacts carry each.",
     async run({ db, me }) {
       const rows = await db
-        .select({ id: tag.id, name: tag.name, contacts: sql<number>`(select count(*) from connect.contact_tag ct where ct.tag_id = ${tag.id})`.mapWith(Number) })
+        .select({ id: tag.id, name: tag.name, contacts: sql<number>`(select count(*) from connect.contact_tag ct join connect.contact ctc on ctc.id = ct.contact_id where ct.tag_id = ${tag.id} and ctc.company_id = ${me.companyId})`.mapWith(Number) })
         .from(tag)
-        .where(eq(tag.companyId, me.companyId))
+        .where(eq(tag.companyId, await tagCompanyId(db, me.companyId)))
         .orderBy(asc(tag.name));
       return { tags: rows };
     },

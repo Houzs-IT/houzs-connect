@@ -868,6 +868,41 @@ async function main() {
   assert((await countRows(automationRun, automationRun.contactId, stageContactId)) === runsBefore, "a signal starts no run");
   assert(JSON.stringify((await db.select().from(contact).where(eq(contact.id, stageContactId)))[0].attributes) === attrsBefore, "a signal leaves the contact's attributes alone");
 
+  // (10) Tags that follow another company (company.tag_owner_company_id): a
+  //      follower's tags are written to, and removed from, the OWNER's list; the
+  //      follower's own company never gets a tag row. Fresh companies, because
+  //      the owner lookup is cached per db client for the whole run.
+  const OWNER_SLUG = "smoke-trigger-tag-owner";
+  const FOLLOWER_SLUG = "smoke-trigger-tag-follower";
+  for (const slug of [OWNER_SLUG, FOLLOWER_SLUG]) {
+    const old = await db.query.company.findFirst({ where: eq(company.slug, slug) });
+    if (old) {
+      await db.delete(schema.tag).where(eq(schema.tag.companyId, old.id));
+      await db.delete(company).where(eq(company.id, old.id));
+    }
+  }
+  const [ownerCo] = await db.insert(company).values({ name: "Smoke Tag Owner Co", slug: OWNER_SLUG }).returning();
+  const [followerCo] = await db.insert(company).values({ name: "Smoke Tag Follower Co", slug: FOLLOWER_SLUG, tagOwnerCompanyId: ownerCo.id }).returning();
+  const [followerContact] = await db.insert(contact).values({ companyId: followerCo.id, phone: "60111111555", name: "Smoke Follower" }).returning();
+  const [followerConvo] = await db.insert(conversation).values({ channelId: channelRow.id, contactId: followerContact.id }).returning();
+  const followerTarget = { companyId: followerCo.id, contactId: followerContact.id, conversationId: followerConvo.id };
+  const tagsOf = async (companyId) => (await db.select({ name: schema.tag.name }).from(schema.tag).where(eq(schema.tag.companyId, companyId))).map((r) => r.name).sort();
+  const heldBy = async () =>
+    (await db.select({ name: schema.tag.name }).from(schema.contactTag).innerJoin(schema.tag, eq(schema.tag.id, schema.contactTag.tagId)).where(eq(schema.contactTag.contactId, followerContact.id))).map((r) => r.name).sort();
+
+  await applyTag({ ...followerTarget, tag: STAGE_D.awaiting });
+  await applyTag({ ...followerTarget, tag: "vip" });
+  assert(JSON.stringify(await tagsOf(ownerCo.id)) === JSON.stringify([STAGE_D.awaiting, "vip"].sort()), `a follower's tags are created in the owner's list, got ${JSON.stringify(await tagsOf(ownerCo.id))}`);
+  assert((await tagsOf(followerCo.id)).length === 0, "the follower company gets no tag rows of its own");
+  assert(JSON.stringify(await heldBy()) === JSON.stringify([STAGE_D.awaiting, "vip"].sort()), "the follower's contact holds the owner's tags");
+  await applyTag({ ...followerTarget, tag: STAGE_D.confirmed });
+  assert(JSON.stringify(await heldBy()) === JSON.stringify([STAGE_D.confirmed, "vip"].sort()), `a stage tag still takes its line's other stage off across companies, got ${JSON.stringify(await heldBy())}`);
+  const { removeTagsByName: removeByName } = await import("../src/lib/automation/stage-apply.ts");
+  await removeByName(followerCo.id, followerContact.id, ["vip"]);
+  assert(JSON.stringify(await heldBy()) === JSON.stringify([STAGE_D.confirmed]), "remove_tag finds the owner's tag by name");
+  // The company that owns its tags is unaffected: the stage section above ran on it.
+  assert((await tagsOf(companyRow.id)).includes("vip"), "a company with no owner set keeps its own tags");
+
   console.log("SMOKE PASS:");
   console.log(`  automation:     ${autoRow.id} (${autoRow.name})`);
   console.log(`  contact:        ${contactId}`);

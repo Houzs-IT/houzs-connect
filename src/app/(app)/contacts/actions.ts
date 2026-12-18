@@ -35,6 +35,7 @@ import {
   type PhonePreview,
   type RowOutcome,
 } from "./csv";
+import { tagCompanyId } from "@/lib/tag-scope";
 
 /** Auth + company scope for every contact mutation. */
 async function ctx() {
@@ -521,14 +522,15 @@ export async function previewImportPhones(raws: string[]): Promise<PhonePreview[
  * recoloured. `onConflictDoNothing` returns no row on conflict, hence the
  * second read, which only runs in the race.
  */
-async function ensureTag(db: DB, companyId: string, name: string): Promise<string | null> {
+async function ensureTag(db: DB, contactCompanyId: string, name: string): Promise<string | null> {
+  const tagCo = await tagCompanyId(db, contactCompanyId); // a company that follows another's tags stamps that list's tag
   const found = await db.query.tag.findFirst({
-    where: and(eq(tag.companyId, companyId), eq(tag.name, name)),
+    where: and(eq(tag.companyId, tagCo), eq(tag.name, name)),
   });
   if (found) return found.id;
-  await db.insert(tag).values({ companyId, name }).onConflictDoNothing();
+  await db.insert(tag).values({ companyId: tagCo, name }).onConflictDoNothing();
   const again = await db.query.tag.findFirst({
-    where: and(eq(tag.companyId, companyId), eq(tag.name, name)),
+    where: and(eq(tag.companyId, tagCo), eq(tag.name, name)),
   });
   return again?.id ?? null;
 }
@@ -712,7 +714,7 @@ export async function importContactsChunk(
 export async function bulkTagContacts(ids: string[], tagId: string): Promise<{ ok: boolean }> {
   const c = await pageCtx();
   if (!c || !tagId || !Array.isArray(ids) || ids.length === 0 || ids.length > 500) return { ok: false };
-  const t = await c.db.query.tag.findFirst({ where: and(eq(tag.id, tagId), eq(tag.companyId, c.companyId)) });
+  const t = await c.db.query.tag.findFirst({ where: and(eq(tag.id, tagId), eq(tag.companyId, await tagCompanyId(c.db, c.companyId))) });
   if (!t) return { ok: false };
   const mine = await c.db
     .select({ id: contact.id })

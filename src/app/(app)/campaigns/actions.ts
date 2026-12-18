@@ -66,6 +66,7 @@ import {
   type Db,
   type Ready,
 } from "./send";
+import { tagCompanyId } from "@/lib/tag-scope";
 
 /** Auth + company scope for every mutation below. Null when not signed in. */
 async function ctx() {
@@ -583,6 +584,7 @@ export async function listBroadcastContacts(): Promise<{
 }> {
   const c = await ctx();
   if (!c) return { contacts: [], tags: [] };
+  const tagCo = await tagCompanyId(c.db, c.companyId);
   const [rows, tags, links] = await Promise.all([
     c.db.query.contact.findMany({
       where: eq(contactTable.companyId, c.companyId),
@@ -590,7 +592,7 @@ export async function listBroadcastContacts(): Promise<{
       orderBy: desc(contactTable.updatedAt),
     }),
     c.db.query.tag.findMany({
-      where: eq(tagTable.companyId, c.companyId),
+      where: eq(tagTable.companyId, tagCo),
       columns: { id: true, name: true },
     }),
     // Only links to THIS company's tags. Before the 2026-11-28 audit fix this
@@ -600,7 +602,7 @@ export async function listBroadcastContacts(): Promise<{
       .select({ contactId: contactTagTable.contactId, tagId: contactTagTable.tagId })
       .from(contactTagTable)
       .innerJoin(tagTable, eq(tagTable.id, contactTagTable.tagId))
-      .where(eq(tagTable.companyId, c.companyId)),
+      .where(eq(tagTable.companyId, tagCo)),
   ]);
   const tagName = new Map(tags.map((t) => [t.id, t.name]));
   const byContact = new Map<string, string[]>();

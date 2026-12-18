@@ -18,6 +18,7 @@ import {
   member as memberTable,
   tag as tagTable,
 } from "@/db/schema";
+import { tagCompanyId } from "@/lib/tag-scope";
 import { asGraph } from "./types";
 import { earliestDate, roleMemberName, stageDateKey, stageDateSource, stageLine, tagEffect, type StageRole } from "./stages";
 
@@ -43,10 +44,12 @@ async function roleMemberId(db: DB, companyId: string, role: StageRole): Promise
 export async function removeTagsByName(companyId: string, contactId: string, names: readonly string[]): Promise<void> {
   if (names.length === 0) return;
   const db = getDb();
+  // The tags live in the contact's tag owner's list (tag-scope.ts).
+  const tagCo = await tagCompanyId(db, companyId);
   const rows = await db
     .select({ id: tagTable.id })
     .from(tagTable)
-    .where(and(eq(tagTable.companyId, companyId), inArray(tagTable.name, [...names])));
+    .where(and(eq(tagTable.companyId, tagCo), inArray(tagTable.name, [...names])));
   const ids = rows.map((r) => r.id);
   if (ids.length === 0) return;
   await db.delete(contactTag).where(and(eq(contactTag.contactId, contactId), inArray(contactTag.tagId, ids)));
@@ -80,7 +83,7 @@ export async function applyTag(args: {
 
   const [row] = await db
     .insert(tagTable)
-    .values({ companyId, name: tag, color: effect.color ?? DEFAULT_TAG_COLOR })
+    .values({ companyId: await tagCompanyId(db, companyId), name: tag, color: effect.color ?? DEFAULT_TAG_COLOR })
     .onConflictDoUpdate({ target: [tagTable.companyId, tagTable.name], set: { name: tag } })
     .returning();
   await db.insert(contactTag).values({ contactId, tagId: row.id }).onConflictDoNothing();

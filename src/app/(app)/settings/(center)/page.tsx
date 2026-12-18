@@ -8,6 +8,7 @@ import { myModules } from "@/lib/full-access";
 import { formatPhone } from "@/lib/format";
 import { getDict } from "@/lib/i18n/server";
 import { SetCard, SettingsHead } from "./ui";
+import { tagCompanyId } from "@/lib/tag-scope";
 
 /** General settings: this company as Connect knows it, and what it holds. */
 export default async function GeneralSettingsPage() {
@@ -27,7 +28,7 @@ export default async function GeneralSettingsPage() {
     }),
     n(db.select({ n: count() }).from(member).where(eq(member.companyId, me.companyId))),
     n(db.select({ n: count() }).from(contactField).where(eq(contactField.companyId, me.companyId))),
-    n(db.select({ n: count() }).from(tag).where(eq(tag.companyId, me.companyId))),
+    n(tagCompanyId(db, me.companyId).then((tagCo) => db.select({ n: count() }).from(tag).where(eq(tag.companyId, tagCo)))),
     n(db.select({ n: count() }).from(quickReply).where(eq(quickReply.companyId, me.companyId))),
   ]);
 

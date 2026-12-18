@@ -15,6 +15,7 @@ import {
 } from "@/db/schema";
 import { attrs } from "@/lib/format";
 import type { AudienceSpec } from "./spec";
+import { tagCompanyId } from "@/lib/tag-scope";
 
 export type ContactRow = typeof contactTable.$inferSelect;
 
@@ -83,7 +84,7 @@ export async function resolveAudience(
 
   if (aud.kind === "tag" && aud.tag) {
     const tagRow = await db.query.tag.findFirst({
-      where: and(eq(tagTable.companyId, companyId), eq(tagTable.name, aud.tag)),
+      where: and(eq(tagTable.companyId, await tagCompanyId(db, companyId)), eq(tagTable.name, aud.tag)),
     });
     const links = tagRow
       ? await db.query.contactTag.findMany({ where: eq(contactTagTable.tagId, tagRow.id) })

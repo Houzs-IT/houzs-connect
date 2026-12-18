@@ -60,7 +60,8 @@ for (const fn of ["ensureContactColumns", "addContact", "setContactBlocked", "me
 const camp = read("src/app/(app)/campaigns/actions.ts");
 const picker = bodyOf(camp, "listBroadcastContacts");
 assert(!/contactTag\.findMany\(\{\s*columns/.test(picker), "the picker no longer reads every contact-tag link in the database");
-assert(/\.innerJoin\(tagTable, eq\(tagTable\.id, contactTagTable\.tagId\)\)\s*\.where\(eq\(tagTable\.companyId, c\.companyId\)\)/.test(picker), "contact-tag links are joined to this company's tags");
+assert(/\.innerJoin\(tagTable, eq\(tagTable\.id, contactTagTable\.tagId\)\)\s*\.where\(eq\(tagTable\.companyId, tagCo\)\)/.test(picker), "contact-tag links are joined to this company's tag list (its own, or the one it follows)");
+assert(/const tagCo = await tagCompanyId\(c\.db, c\.companyId\)/.test(picker), "the picker resolves the tag owner first");
 
 // ── Module guards on the pages the 2026-11-28 audit found open by URL ──
 for (const [file, mod] of [

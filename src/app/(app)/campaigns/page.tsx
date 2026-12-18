@@ -18,6 +18,7 @@ import { ResumeButton } from "./ResumeButton";
 import { DueBanner } from "./DueBanner";
 import { RangePicker } from "./RangePicker";
 import { CampIcon, StatusBadge, campStatus, whenLabel, type CampStatus } from "./ui";
+import { tagCompanyId } from "@/lib/tag-scope";
 
 // Recipient counts change whenever anyone edits a contact, and "due" is a
 // question about the clock — never serve this page from a cache.
@@ -65,6 +66,7 @@ export default async function CampaignsPage({
   if (from) filters.push(gte(campaign.createdAt, new Date(`${from}T00:00:00+08:00`)));
   if (to) filters.push(lte(campaign.createdAt, new Date(`${to}T23:59:59+08:00`)));
 
+  const tagCo = await tagCompanyId(db, me.companyId);
   const [rows, tagCounts, [reachable]] = await Promise.all([
     db
       .select({
@@ -97,9 +99,9 @@ export default async function CampaignsPage({
       .leftJoin(contactTag, eq(contactTag.tagId, tag.id))
       .leftJoin(
         contact,
-        and(eq(contact.id, contactTag.contactId), eq(contact.blocked, false), eq(contact.marketingOptIn, true))
+        and(eq(contact.id, contactTag.contactId), eq(contact.companyId, me.companyId), eq(contact.blocked, false), eq(contact.marketingOptIn, true))
       )
-      .where(eq(tag.companyId, me.companyId))
+      .where(eq(tag.companyId, tagCo))
       .groupBy(tag.id, tag.name, tag.color)
       .orderBy(asc(tag.name)),
     db

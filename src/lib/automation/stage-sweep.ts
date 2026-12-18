@@ -34,7 +34,10 @@ export async function sweepStageClock(now: Date = new Date()): Promise<{ outToda
       .select({
         conversationId: conversationTag.conversationId,
         contactId: conversationTable.contactId,
-        companyId: tagTable.companyId,
+        // The contact's company, not the tag's: a tag can belong to the company
+        // whose list this one follows, but the owner and role members to assign
+        // are this company's.
+        companyId: contactTable.companyId,
         tag: tagTable.name,
         day,
       })

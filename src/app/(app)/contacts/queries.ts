@@ -1,6 +1,7 @@
 import { and, asc, count, desc, eq, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { contact, contactField, contactTag, conversation, message, tag } from "@/db/schema";
+import { tagCompanyId } from "@/lib/tag-scope";
 
 /*
   Contacts reads, all scoped to one company. Segments are defined here once and
@@ -82,6 +83,7 @@ export function contactsWhere(companyId: string, f: ContactFilters): SQL | undef
 /** Secondary-menu counts: segments, tags, sources. */
 export async function menuCounts(companyId: string) {
   const db = getDb();
+  const tagCo = await tagCompanyId(db, companyId);
   const seg = (s: Segment) => db.$count(contact, contactsWhere(companyId, { segment: s }));
   const [all, openOrder, balanceDue, waiting, blocked, tags, sources] = await Promise.all([
     seg("all"),
@@ -90,10 +92,12 @@ export async function menuCounts(companyId: string) {
     seg("waiting"),
     seg("blocked"),
     db
-      .select({ id: tag.id, name: tag.name, color: tag.color, n: count(contactTag.contactId) })
+      .select({ id: tag.id, name: tag.name, color: tag.color, n: count(contact.id) })
       .from(tag)
       .leftJoin(contactTag, eq(contactTag.tagId, tag.id))
-      .where(eq(tag.companyId, companyId))
+      // Only this company's contacts: a shared tag is also on the other company's.
+      .leftJoin(contact, and(eq(contact.id, contactTag.contactId), eq(contact.companyId, companyId)))
+      .where(eq(tag.companyId, tagCo))
       .groupBy(tag.id, tag.name, tag.color)
       .orderBy(asc(tag.name)),
     db
@@ -204,7 +208,7 @@ export async function contactDetail(companyId: string, id: string) {
       where: eq(contactField.companyId, companyId),
       orderBy: asc(contactField.createdAt),
     }),
-    db.query.tag.findMany({ where: eq(tag.companyId, companyId), orderBy: asc(tag.name) }),
+    db.query.tag.findMany({ where: eq(tag.companyId, await tagCompanyId(db, companyId)), orderBy: asc(tag.name) }),
   ]);
   return { c, convos, fields, allTags };
 }

@@ -234,6 +234,11 @@ jobs:
       - name: Multi-number routing smoke test (pure, no DB)
         run: node scripts/smoke-channel-routing.mjs
 
+      # Tags that follow another company: the owner lookup, and that no tag read or
+      # write is scoped by the viewer's own company any more.
+      - name: Tag scope smoke test (pure, no DB)
+        run: node scripts/smoke-tag-scope.mjs
+
       # Stage tags: one stage per line, who gets the conversation, the clock's moves.
       - name: Stage tag smoke test (pure, no DB)
         run: node scripts/smoke-stages.mjs
