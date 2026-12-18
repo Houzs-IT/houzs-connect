@@ -83,8 +83,8 @@ await sql.unsafe(`insert into connect.member (id, company_id, name, email, role,
 await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ${["a", "b"].flatMap((w) => ["dashboard", "automations", "campaigns", "broadcast", "drip", "payments", "logs", "settings"].map((m) => `('${id("co")}', '${tag}-${w}@example.com', '${m}', true)`)).join(", ")}`);
 await sql.unsafe(`insert into connect.channel (id, company_id, display_name, phone) values ('${id("ch")}', '${id("co")}', 'Main', '+60100${Date.now() % 1000000}')`);
 await sql.unsafe(`insert into connect.contact (id, company_id, name, phone, attributes) values
-  ('${id("c1")}', '${id("co")}', 'Wong Ah Kow', '60111111111', '{"ref_1":"SO-${tag}","api_token":"SHOULD-NOT-LEAK"}'),
-  ('${id("c2")}', '${id("co")}', 'Lim Mei', '60122222222', '{}')`);
+  ('${id("c1")}', '${id("co")}', 'Wong Ah Kow', '60111111111', '{"ref_1":"SO-${tag}","api_token":"SHOULD-NOT-LEAK","sales_person":"Agent A"}'),
+  ('${id("c2")}', '${id("co")}', 'Lim Mei', '60122222222', '{"sales_person":"Agent A"}')`);
 await sql.unsafe(`insert into connect.conversation (id, channel_id, contact_id, assigned_department_id, last_message_at) values
   ('${id("v1")}', '${id("ch")}', '${id("c1")}', '${id("d1")}', now()),
   ('${id("v2")}', '${id("ch")}', '${id("c2")}', '${id("d2")}', now())`);
