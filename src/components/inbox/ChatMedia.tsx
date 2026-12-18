@@ -47,14 +47,23 @@ export function ChatMedia({
   if (kind === "IMAGE" && !gone) {
     return (
       <>
-        <button type="button" onClick={() => setViewer({ view: "image" })} className="block cursor-zoom-in" title={labels.open}>
+        {/* A fixed frame, the same size loading and loaded: the size is not stored
+            (WhatsApp sends none), so an unsized image pushed the thread down by up
+            to 288 px as it arrived (audit 2026-12-17). */}
+        <button
+          type="button"
+          onClick={() => setViewer({ view: "image" })}
+          className="block h-60 w-60 max-w-full cursor-zoom-in overflow-hidden rounded-[10px] bg-[var(--color-surface-dim)]"
+          title={labels.open}
+          data-chat-image-frame
+        >
           {/* eslint-disable-next-line @next/next/no-img-element -- streamed from Meta via our own route, not a static asset */}
           <img
             src={src}
             alt={fileName ?? ""}
             loading="lazy"
             onError={() => setGone(true)}
-            className="max-h-72 max-w-full rounded-[10px] object-contain"
+            className="h-full w-full object-contain"
           />
         </button>
         {overlay}
