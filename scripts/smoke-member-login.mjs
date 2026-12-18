@@ -75,6 +75,12 @@ try {
     return E.rowsForSystem(rows.map((r) => ({ ...r, loginSystem: marks.get(r.id)?.loginSystem ?? null })), system).map((r) => r.id).sort().join();
   };
 
+  // The first read creates the columns, so no request fails with 42703 on a database nobody has set a marker on.
+  await client`alter table connect.member drop column if exists login_system, drop column if exists sessions_valid_after`;
+  await ML.memberLogins(db, [id("m-houzs")]);
+  const cols = await client`select column_name from information_schema.columns where table_schema = 'connect' and table_name = 'member' and column_name in ('login_system', 'sessions_valid_after')`;
+  assert(cols.length === 2, "reading the markers creates both columns");
+
   // Unmarked: each ERP its own rows.
   assert((await loginRows("houzs")) === [id("m-2990"), id("m-houzs")].sort().join(), "a Houzs login does not reach the unmarked Hookka row");
   assert((await loginRows("hookka")) === id("m-hookka"), "a Hookka login reaches its own unmarked row");

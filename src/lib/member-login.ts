@@ -58,10 +58,12 @@ export function pgCode(e: unknown): string | undefined {
 export async function memberLogins(db: DB, ids: string[]): Promise<Map<string, MemberLogin> & { failed?: boolean }> {
   const out: Map<string, MemberLogin> & { failed?: boolean } = new Map<string, MemberLogin>();
   if (!ids.length) return out;
+  // applyOnce runs the ALTER once per deploy, not per request. Without it every
+  // request failed with 42703 until a marker was first set (production
+  // 2026-12-18: 1,856 an hour). A failed ensure changes nothing: the read below
+  // still decides, and a missing column still means nobody is marked.
+  await ensureMemberLoginColumns(db).catch(() => {});
   try {
-    // No ensure here: this runs on every request (current-member.ts), and an
-    // ALTER takes a lock. Until the Team page first sets a marker the columns
-    // may not exist, which means nobody is marked (42703 below).
     const rows = await rowsOf<{ id: string; login_system: string | null; sessions_valid_after: string | Date | null }>(
       db,
       sql`select id, login_system, sessions_valid_after from "connect"."member" where id in (${sql.join(
