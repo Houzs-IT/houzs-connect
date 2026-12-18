@@ -1,12 +1,15 @@
 // Which modules a person may open (CONNECT-0003). Pure, pinned by
 // scripts/smoke-module-access.mjs; lib/full-access.ts reads the saved choices.
 //
-// Everyone starts with every module except drivers, who start with the two
-// chats only (Service and Internal); what only admins see is the people side of
-// Settings (Roles, Team, Access) and the company switcher (lib/full-access.ts
-// requireAdmin, lib/companies.ts). A Super Admin can untick any module for any
-// person on Settings → Access, per company. Super Admins themselves always
-// have everything, so the people who set access can never lock themselves out.
+// Every role except Super Admin starts with Service, Internal and Contacts;
+// drivers start with the two chats only. Every other module (Dashboard,
+// Automations, Campaigns, Broadcast, Drip, Payments, Logs, Settings) is
+// granted per person on Settings → Access, per company (owner 2026-12-18), so
+// who runs campaigns or confirms payments is a named list, not a role. What
+// only admins see is the people side of Settings (Roles, Team, Access) and the
+// company switcher (lib/full-access.ts requireAdmin, lib/companies.ts). Super
+// Admins always have everything, so the people who set access can never lock
+// themselves out.
 
 export const MODULES = [
   "dashboard",
@@ -29,7 +32,7 @@ export const isModule = (v: unknown): v is Module => typeof v === "string" && (M
 export function roleModules(role: string | null | undefined): Module[] {
   // Drivers only talk to customers and staff about their jobs.
   if (role === "DRIVER") return ["inbox", "internal"];
-  return [...MODULES];
+  return ["inbox", "internal", "contacts"];
 }
 
 /** The role's starting point with this person's saved ticks laid over it, in MODULES order. */

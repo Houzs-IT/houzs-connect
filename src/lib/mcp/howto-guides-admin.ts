@@ -266,8 +266,8 @@ export const ADMIN_GUIDES: HowtoGuide[] = [
       { text: "Find the person and tick or untick a module. Each tick starts from the person's role; a changed row shows \"Custom\".", page: "/settings/access", highlight: null },
       { text: "\"Use role\" forgets the person's ticks and goes back to what the role gives.", page: "/settings/access", highlight: "Use role" },
     ],
-    // module-access.ts roleModules — drivers start with Service + Internal; everyone else with all modules. Super Admins always have everything.
-    checkBefore: ["Super Admins always have every module and cannot be unticked.", "Drivers start with Service and Internal only."],
+    // module-access.ts roleModules — drivers start with Service + Internal; everyone else with Service, Internal and Contacts. Super Admins always have everything.
+    checkBefore: ["Super Admins always have every module and cannot be unticked.", "Drivers start with Service and Internal only; everyone else except Super Admins starts with Service, Internal and Contacts, and the other modules are ticked per person."],
     result: ["The module disappears from (or appears in) the person's left rail, and its tools disappear from their AI Connector."],
     warnings: [],
     undo: "Tick it again, or \"Use role\".",

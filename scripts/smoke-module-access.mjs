@@ -15,24 +15,25 @@ function assert(cond, msg) {
 const { MODULES, resolveModules, homeFor } = await import("../src/lib/module-access.ts");
 
 // Starting points.
-// Everyone but drivers starts with every module; Roles, Team, Access and the switcher are held back by role elsewhere.
-for (const r of ["SUPER_ADMIN", "OWNER", "ADMIN", "MANAGER", "AGENT", "SALES", "VIEWER", null]) {
-  assert(resolveModules(r, []).length === MODULES.length, `${r} starts with every module`);
+// Super Admins have everything; every other role starts with Service, Internal and Contacts; the rest is granted per person.
+assert(resolveModules("SUPER_ADMIN", []).length === MODULES.length, "a Super Admin has every module");
+for (const r of ["OWNER", "ADMIN", "MANAGER", "AGENT", "SALES", "VIEWER", null]) {
+  assert(resolveModules(r, []).join() === "inbox,internal,contacts", `${r} starts with Service, Internal and Contacts`);
 }
 assert(resolveModules("DRIVER", []).join() === "inbox,internal", "a driver starts with the two chats only");
 assert(homeFor(resolveModules("DRIVER", [])) === "/inbox", "a driver lands on Service");
 assert(resolveModules("DRIVER", [{ module: "contacts", allowed: true }]).includes("contacts"), "a Super Admin can tick more back for a driver");
 
 // Ticks over the role.
-let m = resolveModules("AGENT", [{ module: "payments", allowed: false }, { module: "payments", allowed: true }]);
-assert(m.includes("payments") && m.includes("inbox"), "a tick gives a module back");
+let m = resolveModules("AGENT", [{ module: "payments", allowed: true }]);
+assert(m.includes("payments") && m.includes("inbox"), "a tick grants a module");
+m = resolveModules("ADMIN", [{ module: "campaigns", allowed: true }, { module: "broadcast", allowed: true }, { module: "drip", allowed: true }, { module: "payments", allowed: true }]);
+assert(m.join() === "inbox,internal,contacts,broadcast,campaigns,drip,payments".split(",").sort((a, b) => MODULES.indexOf(a) - MODULES.indexOf(b)).join(), "a granted admin gets exactly the four, in menu order");
 m = resolveModules("AGENT", [{ module: "contacts", allowed: false }]);
 assert(!m.includes("contacts") && m.includes("inbox"), "an untick takes one away");
-m = resolveModules("ADMIN", [{ module: "settings", allowed: false }, { module: "logs", allowed: false }]);
-assert(!m.includes("settings") && !m.includes("logs") && m.includes("dashboard"), "an admin can be limited");
 assert(resolveModules("SUPER_ADMIN", [{ module: "settings", allowed: false }]).length === MODULES.length, "a Super Admin always keeps everything");
-assert(resolveModules("AGENT", [{ module: "nonsense", allowed: false }]).length === MODULES.length, "an unknown module is ignored");
-assert(resolveModules("AGENT", [])[0] === "dashboard", "kept in menu order");
+assert(resolveModules("AGENT", [{ module: "nonsense", allowed: true }]).join() === "inbox,internal,contacts", "an unknown module is ignored");
+assert(resolveModules("ADMIN", [{ module: "dashboard", allowed: true }])[0] === "dashboard", "kept in menu order");
 
 // Landing.
 assert(homeFor(["dashboard", "inbox"]) === "/dashboard", "first module they have");
