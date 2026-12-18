@@ -78,7 +78,11 @@ for (const tag of Object.values(WATCH)) {
 assert(tagEffect(WATCH.balanceDue).remove.includes("balance collection"), "the balance tag replaces its old name");
 // A tag nobody defined is just a tag.
 assert(same(tagEffect("vip").remove, []) && tagEffect("vip").owner === null && tagEffect("vip").watcher === null, "an ordinary tag has no effect");
-assert(same(CLEARED_BY_REPLY, [WATCH.noResponse]), "a reply clears No Response only");
+assert(same(CLEARED_BY_REPLY, ["Service · No Response", "No Response"]), "a reply clears No Response (new and old name) only");
+for (const [name, old] of [[WATCH.emOrder, "EM Order"], [WATCH.postageConfirmed, "Postage Confirmed"], [WATCH.overdueOrder, "Overdue Order"], [WATCH.noResponse, "No Response"]]) {
+  assert(tagEffect(name).watcher === "dispatch" && tagEffect(name).remove.includes(old), `"${name}" is a watch tag and takes the old "${old}" off`);
+}
+assert(tagEffect(WATCH.emOrder).color === "#3e63dd" && tagEffect(WATCH.noResponse).color === "#f76808", "Delivery watch tags are blue, the Service one orange");
 
 // ── The day ──
 assert(earliestDate("2026/12/18") === "2026-12-18", "ERP date");
@@ -174,7 +178,7 @@ assert(!isStageSignal(undefined) && !isStageSignal("") && !isStageSignal("Delive
 assert(!co2990.flows.some((f) => f.line === "service"), "2990 has no service-line flow");
 
 // No seeded flow still sets one of the old piled-up names.
-const OLD = ["scheduling", "pending reschedule", "balance collection", "service", "service scheduling", "service reschedule", "postage confirmed", "needs agent", "unresponsive"];
+const OLD = ["scheduling", "pending reschedule", "balance collection", "service", "service scheduling", "service reschedule", "postage confirmed", "needs agent", "unresponsive", "EM Order", "Postage Confirmed", "Overdue Order", "Needs Agent", "No Response"];
 for (const set of COMPANY_FLOW_SETS) {
   for (const flow of set.flows) {
     const tags = flow.build(formIds).nodes.filter((n) => n.type === "add_tag").map((n) => n.data.tag);

@@ -48,11 +48,13 @@ export const SERVICE = {
 
 export const WATCH = {
   balanceDue: "Payment · Balance Due",
-  emOrder: "EM Order",
-  postageConfirmed: "Postage Confirmed",
-  needsAgent: "Needs Agent",
-  overdueOrder: "Overdue Order",
-  noResponse: "No Response",
+  // Renamed by the owner 2026-12-18 (Delivery tags carry the Delivery prefix, the
+  // service one the Service prefix). "Needs Agent" is gone: the question button
+  // goes straight to the hand-off text.
+  emOrder: "Delivery · EM Order",
+  postageConfirmed: "Delivery · Postage Confirmed",
+  overdueOrder: "Delivery · Overdue Order",
+  noResponse: "Service · No Response",
 } as const;
 
 /** Who a stage hands the conversation to: a role, or "none" (nobody — the job is done). */
@@ -94,13 +96,15 @@ const STAGES: Record<string, StageDef> = {
   [SERVICE.closed]: { line: "service", owner: "none", color: GREY },
 };
 
-const WATCH_TAGS: Record<string, { watcher: StageRole; color: string; replaces?: string }> = {
-  [WATCH.balanceDue]: { watcher: "dispatch", color: RED, replaces: "balance collection" },
-  [WATCH.emOrder]: { watcher: "dispatch", color: TEAL },
-  [WATCH.postageConfirmed]: { watcher: "dispatch", color: TEAL, replaces: "postage confirmed" },
-  [WATCH.needsAgent]: { watcher: "dispatch", color: RED, replaces: "needs agent" },
-  [WATCH.overdueOrder]: { watcher: "dispatch", color: RED, replaces: "overdue_order" },
-  [WATCH.noResponse]: { watcher: "dispatch", color: ORANGE, replaces: "unresponsive" },
+const WATCH_TAGS: Record<string, { watcher: StageRole; color: string; replaces?: string[] }> = {
+  [WATCH.balanceDue]: { watcher: "dispatch", color: RED, replaces: ["balance collection"] },
+  // Department colours for newly created tags: Delivery blue, Service orange.
+  // `replaces` also lists the names these had before the rename, so a
+  // conversation that still carries one cleans itself up.
+  [WATCH.emOrder]: { watcher: "dispatch", color: BLUE, replaces: ["EM Order"] },
+  [WATCH.postageConfirmed]: { watcher: "dispatch", color: BLUE, replaces: ["Postage Confirmed", "postage confirmed"] },
+  [WATCH.overdueOrder]: { watcher: "dispatch", color: BLUE, replaces: ["Overdue Order", "overdue_order"] },
+  [WATCH.noResponse]: { watcher: "dispatch", color: ORANGE, replaces: ["No Response", "unresponsive"] },
 };
 
 /** The names these stages had while tags only piled up. A stage going on takes
@@ -146,7 +150,7 @@ export function tagEffect(tag: string): TagEffect {
   }
   const watch = WATCH_TAGS[tag];
   if (watch) {
-    return { color: watch.color, remove: watch.replaces ? [watch.replaces] : [], owner: null, watcher: watch.watcher };
+    return { color: watch.color, remove: watch.replaces ? [...watch.replaces] : [], owner: null, watcher: watch.watcher };
   }
   return NO_EFFECT;
 }
@@ -246,4 +250,4 @@ export function isStageSignal(automation: string | null | undefined): boolean {
 }
 
 /** Tags a customer's own reply takes off. */
-export const CLEARED_BY_REPLY: readonly string[] = [WATCH.noResponse];
+export const CLEARED_BY_REPLY: readonly string[] = [WATCH.noResponse, "No Response"];

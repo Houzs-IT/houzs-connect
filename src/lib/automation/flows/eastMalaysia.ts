@@ -114,7 +114,7 @@ export const eastMyPrepFlow: SeedFlow = {
   key: "eastmy_prep",
   name: "East Malaysia Prep Notice",
   description:
-    "East-MY touchpoint 1: tags EM Order + assigns to Syasya at blast-out, then prep/sea-freight timeline + Noted/Question fork, collect delivery details (name/phone/address), in-window balance request, ERP callback.",
+    "East-MY touchpoint 1: tags Delivery · EM Order + assigns to Syasya at blast-out, then prep/sea-freight timeline + Noted/Question fork, collect delivery details (name/phone/address), in-window balance request, ERP callback.",
   triggerType: "WEBHOOK",
   triggerConfig: { source: "erp", event: "eastmy_prep" },
   forms: EASTMY_FORMS,
@@ -122,7 +122,7 @@ export const eastMyPrepFlow: SeedFlow = {
     nodes: [
       { id: "trigger", type: "trigger", data: {}, x: 40, y: 260 },
       // At blast-out (the order fires), BEFORE the opener: tag the conversation
-      // "EM Order" and assign it to Syasya. The opener below pauses for the tap,
+      // "Delivery · EM Order" and assign it to Syasya. The opener below pauses for the tap,
       // so anything after it waits on the customer — tag + assign sit here so they
       // apply to every EM order the moment it is sent. `assignToName` is resolved
       // to this company's member id at seed time (scripts/seed-flows.ts); an
@@ -200,7 +200,6 @@ export const eastMyPrepFlow: SeedFlow = {
       { id: "done", type: "end", x: 2440, y: 160, data: {} },
 
       // ── Question branch ──
-      { id: "tag_agent", type: "add_tag", x: 460, y: 420, data: { tag: WATCH.needsAgent } },
       { id: "handoff", type: "send_text", x: 680, y: 420, data: { message: HANDOFF } },
       { id: "q_end", type: "end", x: 900, y: 420, data: {} },
     ],
@@ -209,7 +208,7 @@ export const eastMyPrepFlow: SeedFlow = {
       { from: "tag_emorder", to: "assign_sya" },
       { from: "assign_sya", to: "ask" },
       { from: "ask", to: "set_ack", branch: NOTED_BTN },
-      { from: "ask", to: "tag_agent", branch: QUESTION_BTN },
+      { from: "ask", to: "handoff", branch: QUESTION_BTN },
 
       // Noted → details → balance? → callback → ack
       { from: "set_ack", to: "tag_eastmy" },
@@ -228,7 +227,6 @@ export const eastMyPrepFlow: SeedFlow = {
       { from: "ack", to: "done" },
 
       // Question
-      { from: "tag_agent", to: "handoff" },
       { from: "handoff", to: "q_end" },
     ],
   }),
