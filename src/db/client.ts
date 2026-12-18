@@ -3,6 +3,13 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getSql, resolveDatabaseUrl } from "./pg";
 import * as schema from "./schema";
 import { auditingSql, registerHolder, type ActorHolder } from "./audit-actor";
+import { countPoolerBytes, setEgressCallerFallback } from "egress-tracking";
+import { workAsyncStorage } from "next/dist/server/app-render/work-async-storage.external";
+
+// Name each query's caller in the `pooler-bytes` egress lines after the Next route
+// it runs under ("/api/cron", "/inbox/[id]"), read from Next's own per-request
+// store, so no handler needs a wrapper. withEgressCaller (the cron sweeps) wins.
+setEgressCallerFallback(() => workAsyncStorage.getStore()?.route);
 
 export type DB = PostgresJsDatabase<typeof schema>;
 
@@ -45,10 +52,15 @@ export function getDb(): DB {
   return db;
 }
 
-/** One client whose writes carry the request's person to the audit trail (db/audit-actor.ts). */
+/**
+ * One client whose writes carry the request's person to the audit trail
+ * (db/audit-actor.ts) and whose every query is counted as Shared Pooler egress
+ * (egress-tracking). The counter sits under the audit wrapper so the actor
+ * transactions it opens are counted too.
+ */
 function open(url: string): DB {
   const holder: ActorHolder = { actor: null };
-  const db = drizzle(auditingSql(getSql(url), holder), { schema });
+  const db = drizzle(auditingSql(countPoolerBytes(getSql(url)), holder), { schema });
   registerHolder(db, holder);
   return db;
 }

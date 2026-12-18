@@ -86,6 +86,12 @@ jobs:
       - name: Trigger smoke test (real Postgres, real engine)
         run: node scripts/smoke-trigger.mjs
 
+      # Shared Pooler egress count (egress-tracking): every query through getDb()
+      # writes one pooler-bytes line with its table and caller, audited writes and
+      # cron labels included, and results come back unchanged.
+      - name: Egress count smoke test (real Postgres)
+        run: node scripts/smoke-egress.mjs
+
       # AI Connector (MCP): PKCE, redirect rule, path gating, secret stripping,
       # and that no "use server" module is reachable from the connector.
       - name: AI Connector smoke test (pure, no DB)
