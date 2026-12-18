@@ -79,8 +79,8 @@ await sql.unsafe(`insert into connect.member (id, company_id, name, email, role,
   ('${id("own")}', '${id("co")}', 'Owner', '${tag}-owner@example.com', 'SUPER_ADMIN', null),
   ('${id("a")}', '${id("co")}', 'Agent A', '${tag}-a@example.com', 'AGENT', '${id("d1")}'),
   ('${id("b")}', '${id("co")}', 'Agent B', '${tag}-b@example.com', 'AGENT', '${id("d2")}')`);
-// Roles start with Service, Internal and Contacts only; Agent A is granted the rest so the tool list below is the full one.
-await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ${["dashboard", "automations", "campaigns", "broadcast", "drip", "payments", "logs", "settings"].map((m) => `('${id("co")}', '${tag}-a@example.com', '${m}', true)`).join(", ")}`);
+// Roles start with Service, Internal and Contacts only; both agents are granted the rest so the tool list below is the full one.
+await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ${["a", "b"].flatMap((w) => ["dashboard", "automations", "campaigns", "broadcast", "drip", "payments", "logs", "settings"].map((m) => `('${id("co")}', '${tag}-${w}@example.com', '${m}', true)`)).join(", ")}`);
 await sql.unsafe(`insert into connect.channel (id, company_id, display_name, phone) values ('${id("ch")}', '${id("co")}', 'Main', '+60100${Date.now() % 1000000}')`);
 await sql.unsafe(`insert into connect.contact (id, company_id, name, phone, attributes) values
   ('${id("c1")}', '${id("co")}', 'Wong Ah Kow', '60111111111', '{"ref_1":"SO-${tag}","api_token":"SHOULD-NOT-LEAK"}'),
