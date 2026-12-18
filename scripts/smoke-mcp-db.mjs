@@ -83,8 +83,8 @@ await sql.unsafe(`insert into connect.member (id, company_id, name, email, role,
 await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ${["a", "b"].flatMap((w) => ["dashboard", "automations", "campaigns", "broadcast", "drip", "payments", "logs", "settings"].map((m) => `('${id("co")}', '${tag}-${w}@example.com', '${m}', true)`)).join(", ")}`);
 await sql.unsafe(`insert into connect.channel (id, company_id, display_name, phone) values ('${id("ch")}', '${id("co")}', 'Main', '+60100${Date.now() % 1000000}')`);
 await sql.unsafe(`insert into connect.contact (id, company_id, name, phone, attributes) values
-  ('${id("c1")}', '${id("co")}', 'Wong Ah Kow', '60111111111', '{"ref_1":"SO-${tag}","api_token":"SHOULD-NOT-LEAK"}'),
-  ('${id("c2")}', '${id("co")}', 'Lim Mei', '60122222222', '{}')`);
+  ('${id("c1")}', '${id("co")}', 'Wong Ah Kow', '60111111111', '{"ref_1":"SO-${tag}","api_token":"SHOULD-NOT-LEAK","sales_person":"Agent A"}'),
+  ('${id("c2")}', '${id("co")}', 'Lim Mei', '60122222222', '{"sales_person":"Agent A"}')`);
 await sql.unsafe(`insert into connect.conversation (id, channel_id, contact_id, assigned_department_id, last_message_at) values
   ('${id("v1")}', '${id("ch")}', '${id("c1")}', '${id("d1")}', now()),
   ('${id("v2")}', '${id("ch")}', '${id("c2")}', '${id("d2")}', now())`);
@@ -337,7 +337,7 @@ for (const name of ["chat_review", "customer_chat_summary"]) {
 }
 t = await call(tok.access_token, "connect_get", { path: "/inbox/chat-review", query: { period: "week" } });
 assert(t.isError && t.content[0].text.startsWith("Supervisors and admins only"), "the /inbox/chat-review endpoint holds the same gate through connect_get");
-await sql.unsafe(`insert into connect.contact (id, company_id, name, phone) values ('${id("c3")}', '${id("co")}', null, '12345')`);
+await sql.unsafe(`insert into connect.contact (id, company_id, name, phone, attributes) values ('${id("c3")}', '${id("co")}', null, '12345', '{"sales_person":"Agent A"}')`);
 t = await call(tok.access_token, "data_gaps");
 const dg = J(t);
 assert(
@@ -460,7 +460,7 @@ const actions = await import("../src/lib/mcp/actions.ts");
 const { workAsyncStorage } = await import("next/dist/server/app-render/work-async-storage.external.js");
 const inRequest = (fn) => workAsyncStorage.run({ route: "/api/mcp", incrementalCache: {}, isStaticGeneration: false, forceStatic: false, pendingRevalidates: {}, pendingRevalidateWrites: [] }, fn);
 const wcall = (token, name, args = {}) => inRequest(() => call(token, name, args));
-await sql.unsafe(`insert into connect.contact (id, company_id, name, phone, attributes) values ('${id("c5")}', '${id("co")}', 'ZZTEST Chan', '60155555555', '{"remarks":"Existing remark"}'), ('${id("c6")}', '${id("co")}', 'ZZTEST Delete Me', '60166666666', '{}')`);
+await sql.unsafe(`insert into connect.contact (id, company_id, name, phone, attributes) values ('${id("c5")}', '${id("co")}', 'ZZTEST Chan', '60155555555', '{"remarks":"Existing remark","sales_person":"Agent A"}'), ('${id("c6")}', '${id("co")}', 'ZZTEST Delete Me', '60166666666', '{"sales_person":"Agent A"}')`);
 await sql.unsafe(`insert into connect.conversation (id, channel_id, contact_id, assigned_department_id, last_message_at) values ('${id("v5")}', '${id("ch")}', '${id("c5")}', '${id("d1")}', now())`);
 // Another company with a chat of its own.
 await sql.unsafe(`insert into connect.company (id, name, slug) values ('${id("co2")}', 'ZZTEST Other ${tag}', '${id("co2")}')`);
@@ -769,7 +769,7 @@ assert(t.isError && t.content[0].text.includes("delete is never offered through 
 t = await wcall(ownerTry.access_token, "propose_change", { action_id: "set_contact_blocked", target: id("c6"), changes: { blocked: true } });
 assert(t.isError && t.content[0].text.includes('"High-risk actions"'), `high switch off → refused (${t.content[0].text})`);
 await actions.setSwitch(appDb, "mcp.write.high", true, owner.id);
-await sql.unsafe(`insert into connect.contact (id, company_id, name, phone) values ('${id("c7")}', '${id("co")}', 'ZZTEST Stale', '60177700001'), ('${id("c8")}', '${id("co")}', 'ZZTEST Keep', '60177700002')`);
+await sql.unsafe(`insert into connect.contact (id, company_id, name, phone, attributes) values ('${id("c7")}', '${id("co")}', 'ZZTEST Stale', '60177700001', '{"sales_person":"Agent A"}'), ('${id("c8")}', '${id("co")}', 'ZZTEST Keep', '60177700002', '{"sales_person":"Agent A"}')`);
 // "exists" = the contact is still as it was (not blocked): the high action below blocks it.
 const exists = async (cid) => (await sql.unsafe(`select count(*)::int as n from connect.contact where id = '${cid}' and not blocked`))[0].n === 1;
 const approvalOf = async (cid) => (await sql.unsafe(`select id, status, drafted_by_member_id, via_app, preview from connect.mcp_ai_approvals where confirmation_id = '${cid}'`))[0];

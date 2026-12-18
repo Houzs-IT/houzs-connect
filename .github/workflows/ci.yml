@@ -304,6 +304,10 @@ jobs:
       - name: ERP logins smoke test (pure, no DB)
         run: node scripts/smoke-erp-logins.mjs
 
+      # Whose customers a person sees on the Contacts page.
+      - name: Contact scope smoke test (pure, no DB)
+        run: node scripts/smoke-contact-scope.mjs
+
       # Which modules each role starts with, and how Settings → Access changes them.
       - name: Module access smoke test (pure, no DB)
         run: node scripts/smoke-module-access.mjs

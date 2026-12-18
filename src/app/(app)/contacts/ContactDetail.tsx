@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { SQL } from "drizzle-orm";
 import { attrs, formatPhone, initials, tint, waIdentifier } from "@/lib/format";
 import { fmt, type Dict } from "@/lib/i18n/dict";
 import { IconClose } from "@/components/icons";
@@ -23,9 +24,12 @@ export async function ContactDetail({
   statusLabel,
   yesterday,
   canDelete = false,
+  scope,
 }: {
   companyId: string;
   id: string;
+  /** lib/contact-scope.ts: undefined = every contact. */
+  scope: SQL | undefined;
   closeHref: string;
   s: Dict["contacts"];
   statusLabel: Record<string, string>;
@@ -33,7 +37,7 @@ export async function ContactDetail({
   /** contacts/actions.ts mayDeleteContacts — the server refuses anyway. */
   canDelete?: boolean;
 }) {
-  const d = await contactDetail(companyId, id);
+  const d = await contactDetail(companyId, id, scope);
   if (!d) return null;
   const { c, convos, fields, allTags } = d;
   const a = attrs(c.attributes);

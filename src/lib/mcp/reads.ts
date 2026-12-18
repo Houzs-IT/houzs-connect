@@ -46,6 +46,7 @@ import type { Module } from "@/lib/module-access";
 import { can, type Capability } from "@/lib/permissions";
 import type { CurrentMember } from "@/lib/current-member";
 import { contactDetail, contactsWhere, type Segment } from "@/app/(app)/contacts/queries";
+import { contactScope } from "@/lib/contact-scope";
 import { agentsReport, conversationStatus, messagesByAgent, messageVolume, replyStats, teamLoad } from "@/app/(app)/dashboard/queries";
 import { klDayKey, parsePeriod, periodWindow } from "@/app/(app)/dashboard/util";
 import { failureReasons, logRows, todayStats } from "@/app/(app)/logs/data";
@@ -315,8 +316,9 @@ export const ENDPOINTS: Endpoint[] = [
     description: "QUICK ANSWER — customers (contacts) in numbers: total, with an open order, with a balance due, waiting, blocked, added today / last 7 days, and the most used tags.",
     async run({ db, me }) {
       const { today, week } = klWindows();
-      const seg = (segment?: Segment) => db.$count(contact, contactsWhere(me.companyId, segment ? { segment } : {}));
-      const mine = eq(contact.companyId, me.companyId);
+      const scope = await contactScope(db, me);
+      const seg = (segment?: Segment) => db.$count(contact, contactsWhere(me.companyId, segment ? { segment, scope } : { scope }));
+      const mine = and(eq(contact.companyId, me.companyId), scope);
       const [total, openOrder, balanceDue, waiting, blocked, added, tags] = await Promise.all([
         seg(),
         seg("open-order"),
@@ -671,6 +673,7 @@ export const ENDPOINTS: Endpoint[] = [
       const term = strParam(q.q);
       const seg = strParam(q.segment) as Segment;
       const where = contactsWhere(me.companyId, {
+        scope: await contactScope(db, me),
         q: term || undefined,
         digits: /\d{3,}/.test(term) ? term.replace(/\D/g, "") : undefined,
         segment: (["open-order", "balance-due", "waiting", "blocked"] as string[]).includes(seg) ? seg : undefined,
@@ -710,7 +713,7 @@ export const ENDPOINTS: Endpoint[] = [
     description: "One customer: fields, tags and recent conversations.",
     async run(ctx, p) {
       const { me } = ctx;
-      const d = await contactDetail(me.companyId, p.id);
+      const d = await contactDetail(me.companyId, p.id, await contactScope(ctx.db, me));
       if (!d) throw new ReadError(404, "Contact not found in this company.");
       // The last message is chat words: only for chats this person may read (security review 11).
       const ids = d.convos.map((c) => c.id);
@@ -1409,7 +1412,7 @@ async function chatReview(ctx: ReadCtx, _p: Record<string, string>, q: Query): P
 
 /** data_gaps (contacts): the Contacts page's company scope, contacts missing a name or a usable phone. */
 async function contactGaps({ db, me }: ReadCtx): Promise<unknown> {
-  const base = contactsWhere(me.companyId, {});
+  const base = contactsWhere(me.companyId, { scope: await contactScope(db, me) });
   const noName = sql`(coalesce(btrim(${contact.name}), '') = '' or ${contact.name} ~ ${"^\\+?[0-9 -]+$"})`;
   const noPhone = sql`coalesce(btrim(${contact.phone}), '') = ''`;
   const shortPhone = sql`length(regexp_replace(${contact.phone}, ${"[^0-9]"}, '', 'g')) between 1 and 8`;
@@ -1449,6 +1452,7 @@ export async function searchRecords(ctx: ReadCtx, query: unknown, origin: string
   const term = strParam(query, 100);
   if (!term) return [];
   const { db, me } = ctx;
+  const contactsScope = await contactScope(db, me);
   const [convos, people] = await Promise.all([
     ctx.modules.includes("inbox")
       ? chatScopeWhere(ctx).then((scope) =>
@@ -1463,7 +1467,7 @@ export async function searchRecords(ctx: ReadCtx, query: unknown, origin: string
       : Promise.resolve([]),
     ctx.modules.includes("contacts")
       ? db.query.contact.findMany({
-          where: contactsWhere(me.companyId, { q: term, digits: /\d{3,}/.test(term) ? term.replace(/\D/g, "") : undefined }),
+          where: contactsWhere(me.companyId, { q: term, digits: /\d{3,}/.test(term) ? term.replace(/\D/g, "") : undefined, scope: contactsScope }),
           orderBy: desc(contact.updatedAt),
           limit: 10,
           columns: { id: true, name: true, phone: true },
@@ -1497,6 +1501,7 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
   const term = strParam(query, 100);
   if (!term) return [];
   const { db, me } = ctx;
+  const contactsScope = await contactScope(db, me);
   const digits = term.replace(/\D/g, "");
   const refs = (a: unknown) => Object.entries(attrs(a)).filter(([k]) => k.startsWith("ref")).map(([, v]) => String(v ?? ""));
   const [convos, people, pays] = await Promise.all([
@@ -1513,7 +1518,7 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
       : Promise.resolve([]),
     ctx.modules.includes("contacts")
       ? db.query.contact.findMany({
-          where: contactsWhere(me.companyId, { q: term, digits: digits.length >= 3 ? digits : undefined }),
+          where: contactsWhere(me.companyId, { q: term, digits: digits.length >= 3 ? digits : undefined, scope: contactsScope }),
           orderBy: desc(contact.updatedAt),
           limit: 25,
           columns: { id: true, name: true, phone: true, attributes: true, updatedAt: true },

@@ -2,6 +2,8 @@ import { getCurrentMember } from "@/lib/current-member";
 import { getDict } from "@/lib/i18n/server";
 import { SecondaryMenu } from "@/components/shell/SecondaryMenu";
 import { can } from "@/lib/permissions";
+import { contactScope } from "@/lib/contact-scope";
+import { getDb } from "@/db/client";
 import { ManageTags } from "./ManageTags";
 import { menuCounts } from "./queries";
 
@@ -11,7 +13,8 @@ export async function ContactsMenu() {
   if (!me) return null;
   const t = await getDict();
   const s = t.contacts;
-  const [m, canManage] = await Promise.all([menuCounts(me.companyId), can(me, "settings")]);
+  const scope = await contactScope(getDb(), me);
+  const [m, canManage] = await Promise.all([menuCounts(me.companyId, scope), can(me, "settings")]);
   const fmtN = (n: number) => n.toLocaleString("en-MY");
   return (
     <SecondaryMenu

@@ -20,6 +20,8 @@ export type ContactFilters = {
   source?: string;
   sales?: string;
   state?: string;
+  /** lib/contact-scope.ts: only this person's own customers; undefined = every contact. */
+  scope?: SQL;
 };
 
 const attr = (key: string) => sql<string>`${contact.attributes} ->> ${key}`;
@@ -53,7 +55,7 @@ function segmentWhere(seg: Segment | undefined): SQL | undefined {
 }
 
 export function contactsWhere(companyId: string, f: ContactFilters): SQL | undefined {
-  const conds: (SQL | undefined)[] = [eq(contact.companyId, companyId), segmentWhere(f.segment)];
+  const conds: (SQL | undefined)[] = [eq(contact.companyId, companyId), segmentWhere(f.segment), f.scope];
   if (f.q) {
     const like = `%${f.q.replace(/[%_\\]/g, "")}%`;
     conds.push(
@@ -81,10 +83,10 @@ export function contactsWhere(companyId: string, f: ContactFilters): SQL | undef
 }
 
 /** Secondary-menu counts: segments, tags, sources. */
-export async function menuCounts(companyId: string) {
+export async function menuCounts(companyId: string, scope: SQL | undefined) {
   const db = getDb();
   const tagCo = await tagCompanyId(db, companyId);
-  const seg = (s: Segment) => db.$count(contact, contactsWhere(companyId, { segment: s }));
+  const seg = (s: Segment) => db.$count(contact, contactsWhere(companyId, { segment: s, scope }));
   const [all, openOrder, balanceDue, waiting, blocked, tags, sources] = await Promise.all([
     seg("all"),
     seg("open-order"),
@@ -96,14 +98,14 @@ export async function menuCounts(companyId: string) {
       .from(tag)
       .leftJoin(contactTag, eq(contactTag.tagId, tag.id))
       // Only this company's contacts: a shared tag is also on the other company's.
-      .leftJoin(contact, and(eq(contact.id, contactTag.contactId), eq(contact.companyId, companyId)))
+      .leftJoin(contact, and(eq(contact.id, contactTag.contactId), eq(contact.companyId, companyId), scope))
       .where(eq(tag.companyId, tagCo))
       .groupBy(tag.id, tag.name, tag.color)
       .orderBy(asc(tag.name)),
     db
       .select({ source: contact.source, n: count() })
       .from(contact)
-      .where(eq(contact.companyId, companyId))
+      .where(and(eq(contact.companyId, companyId), scope))
       .groupBy(contact.source)
       .orderBy(desc(count())),
   ]);
@@ -111,13 +113,13 @@ export async function menuCounts(companyId: string) {
 }
 
 /** Values offered by the Sales person / State filters. */
-export async function filterOptions(companyId: string) {
+export async function filterOptions(companyId: string, scope: SQL | undefined) {
   const db = getDb();
   const [sales, states] = await Promise.all([
     db
       .selectDistinct({ v: attr("sales_person") })
       .from(contact)
-      .where(and(eq(contact.companyId, companyId), sql`${attr("sales_person")} is not null`))
+      .where(and(eq(contact.companyId, companyId), scope, sql`${attr("sales_person")} is not null`))
       // Positional: the key is a bind parameter, so a repeated attr() is a
       // different expression to Postgres and DISTINCT would refuse it.
       .orderBy(sql`1`)
@@ -125,7 +127,7 @@ export async function filterOptions(companyId: string) {
     db
       .selectDistinct({ v: attr("address_state") })
       .from(contact)
-      .where(and(eq(contact.companyId, companyId), sql`${attr("address_state")} is not null`))
+      .where(and(eq(contact.companyId, companyId), scope, sql`${attr("address_state")} is not null`))
       // Positional: the key is a bind parameter, so a repeated attr() is a
       // different expression to Postgres and DISTINCT would refuse it.
       .orderBy(sql`1`)
@@ -165,12 +167,12 @@ export async function lastMessages(contactIds: string[]) {
  * to the number row). Phone is unique per company, so identical strings can't
  * collide — near-identical ones are the duplicates that slip through.
  */
-export async function duplicates(companyId: string) {
+export async function duplicates(companyId: string, scope: SQL | undefined) {
   const db = getDb();
   const rows = (await db.execute(sql`
     with t as (
       select id, name, phone, source, right(regexp_replace(phone, '\\D', '', 'g'), 9) as tail
-      from connect.contact where company_id = ${companyId}
+      from connect.contact where company_id = ${companyId} and ${scope ?? sql`true`}
     )
     select a.id as a_id, a.name as a_name, a.phone as a_phone, a.source as a_source,
            b.id as b_id, b.name as b_name, b.phone as b_phone, b.source as b_source
@@ -187,10 +189,10 @@ export async function duplicates(companyId: string) {
 }
 
 /** The detail panel: the contact, its tags, recent conversations, fields. */
-export async function contactDetail(companyId: string, id: string) {
+export async function contactDetail(companyId: string, id: string, scope: SQL | undefined) {
   const db = getDb();
   const c = await db.query.contact.findFirst({
-    where: and(eq(contact.id, id), eq(contact.companyId, companyId)),
+    where: and(eq(contact.id, id), eq(contact.companyId, companyId), scope),
     with: { tagLinks: { with: { tag: true } } },
   });
   if (!c) return null;

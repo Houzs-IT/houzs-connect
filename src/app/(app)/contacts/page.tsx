@@ -8,6 +8,7 @@ import { getContactsColsRaw, getDict } from "@/lib/i18n/server";
 import { getMemberContactCols } from "@/lib/member-prefs";
 import { ensureContactColumns, normalisePhone } from "./actions";
 import { mayDeleteContacts } from "@/lib/contact-access";
+import { contactScope } from "@/lib/contact-scope";
 import { ContactDetail } from "./ContactDetail";
 import { PhoneList } from "./PhoneList";
 import { ContactsView, type ContactRow } from "./ContactsView";
@@ -39,6 +40,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
   if (!me) return null;
   const canDelete = await mayDeleteContacts(me);
   const db = getDb();
+  const scope = await contactScope(db, me);
   const sp = await searchParams;
   const t = await getDict();
   const s = t.contacts;
@@ -65,6 +67,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
     source: one(sp.source) || undefined,
     sales: one(sp.sales) || undefined,
     state: one(sp.state) || undefined,
+    scope,
   });
   const offset = (page - 1) * PAGE_SIZE;
 
@@ -82,8 +85,8 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
     // The CSV importer's mappable fields and taggable tags.
     db.query.contactField.findMany({ where: eq(contactField.companyId, me.companyId), orderBy: asc(contactField.name) }),
     db.query.tag.findMany({ where: eq(tag.companyId, tagCo), orderBy: asc(tag.name) }),
-    filterOptions(me.companyId),
-    findDuplicates(me.companyId),
+    filterOptions(me.companyId, scope),
+    findDuplicates(me.companyId, scope),
   ]);
   const last = await lastMessages(contacts.map((c) => c.id));
 
@@ -129,11 +132,12 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
         <HeaderActions
           fields={fieldRows.map((f) => ({ key: f.key, name: f.name }))}
           tags={tagRows.map((x) => ({ id: x.id, name: x.name }))}
+          canImport={scope === undefined}
         />
       }
     >
       <div className="flex h-full min-h-0">
-        {!activeId && <PhoneList companyId={me.companyId} rows={rows} q={q} segment={segment} s={s} />}
+        {!activeId && <PhoneList companyId={me.companyId} rows={rows} q={q} segment={segment} s={s} scope={scope} />}
         <div className={`${activeId ? "flex" : "hidden md:flex"} min-w-0 flex-1`}>
         <ContactsView
           rows={rows}
@@ -161,6 +165,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
             statusLabel={t.service.statusLabel}
             yesterday={t.service.yesterday}
             canDelete={canDelete}
+            scope={scope}
           />
         )}
       </div>

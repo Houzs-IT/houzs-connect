@@ -1,10 +1,11 @@
 "use server";
 
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, type SQL } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
 import { getDb } from "@/db/client";
 import { contact } from "@/db/schema";
 import { contactsWhere } from "./contacts/queries";
+import { contactScope } from "@/lib/contact-scope";
 import { searchConversations } from "./inbox/actions";
 import { attrs, displayName, formatPhone, waIdentifier } from "@/lib/format";
 
@@ -42,7 +43,7 @@ export async function globalSearch(term: string): Promise<GlobalSearchResult> {
 
   const [convos, contacts] = await Promise.allSettled([
     searchConversations(cleaned),
-    searchContacts(db, me.companyId, cleaned),
+    searchContacts(db, me.companyId, cleaned, await contactScope(db, me)),
   ]);
 
   const degraded: string[] = [];
@@ -73,7 +74,8 @@ export async function globalSearch(term: string): Promise<GlobalSearchResult> {
 async function searchContacts(
   db: ReturnType<typeof getDb>,
   companyId: string,
-  term: string
+  term: string,
+  scope: SQL | undefined
 ): Promise<GlobalHit[]> {
   const digits = term.replace(/\D/g, "");
   const rows = await db
@@ -84,7 +86,7 @@ async function searchContacts(
       attributes: contact.attributes,
     })
     .from(contact)
-    .where(and(contactsWhere(companyId, { q: term, digits: digits || undefined }), eq(contact.blocked, false)))
+    .where(and(contactsWhere(companyId, { q: term, digits: digits || undefined, scope }), eq(contact.blocked, false)))
     .orderBy(desc(contact.updatedAt))
     .limit(PER_SOURCE);
 

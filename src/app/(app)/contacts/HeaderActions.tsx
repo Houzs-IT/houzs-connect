@@ -30,11 +30,14 @@ function SaveButton({ label, busy }: { label: string; busy: string }) {
 export function HeaderActions({
   fields,
   tags,
+  canImport,
 }: {
   /** Custom fields a CSV column can be imported into. */
   fields: ImportField[];
   /** Existing tags, offered when tagging an import. */
   tags: { id: string; name: string }[];
+  /** Only people who see every contact: a CSV can overwrite anyone's customer by phone number. */
+  canImport: boolean;
 }) {
   const { t } = useShell();
   const s = t.contacts;
@@ -47,7 +50,7 @@ export function HeaderActions({
 
   return (
     <>
-      <ImportContactsButton fields={fields} tags={tags} label={s.importCsv} />
+      {canImport && <ImportContactsButton fields={fields} tags={tags} label={s.importCsv} />}
       <button
         type="button"
         onClick={() => setAdding(true)}
