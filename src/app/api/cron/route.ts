@@ -8,6 +8,7 @@ import { sendWhatsAppUsageToHub } from "@/lib/billing-hub";
 import { advanceDueDripEnrollments } from "@/lib/drip";
 import { originFor } from "@/lib/mcp/core";
 import { runProactiveTick } from "@/lib/mcp/proactive-run";
+import { sweepErpOrg } from "@/lib/sync/erp-org-run";
 import { sweepPendingPaymentPushes } from "@/lib/sync/erp-payments";
 
 /**
@@ -84,6 +85,13 @@ export async function POST(req: NextRequest) {
     summary.proactive = await runProactiveTick(getDb(), env, originFor(req.headers.get("host"), req.url));
   } catch (e) {
     errors.proactive = e instanceof Error ? e.message : String(e);
+  }
+
+  // Once a day: ERP people (new, disabled, removed) mirrored into Connect members. Writes its own System Logs row (source "erp-org").
+  try {
+    summary.erpOrg = await sweepErpOrg();
+  } catch (e) {
+    errors.erpOrg = e instanceof Error ? e.message : String(e);
   }
 
   const hadError = Object.keys(errors).length > 0;
