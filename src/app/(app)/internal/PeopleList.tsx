@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useShell } from "@/components/shell/ShellProvider";
-import { openDm } from "./actions";
+import { openDm, searchPeople, type DirectoryPerson } from "./actions";
 import { Avatar } from "./parts";
 
 type Person = { id: string; name: string; online: boolean; photo: string | null; dept: string | null };
@@ -22,6 +22,20 @@ export function PeopleList({ people, mobile = false }: { people: Person[]; mobil
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [, start] = useTransition();
+  const [found, setFound] = useState<DirectoryPerson[]>([]);
+
+  // Typing searches everyone in every company; the newest answer wins.
+  const typed = filter.trim() !== "";
+  useEffect(() => {
+    if (!typed) return;
+    let stale = false;
+    searchPeople(filter).then((r) => {
+      if (!stale) setFound(r);
+    });
+    return () => {
+      stale = true;
+    };
+  }, [typed, filter]);
 
   const f = filter.trim().toLowerCase();
   const shown = people
@@ -74,7 +88,29 @@ export function PeopleList({ people, mobile = false }: { people: Person[]; mobil
         </div>
       )}
       {error && <p className="px-2 pb-1 text-[12px] text-[var(--color-danger)]">{error}</p>}
-      {shown.map((p) =>
+      {typed &&
+        found.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            onClick={() => open(p.id)}
+            disabled={busy !== null}
+            className={`flex w-full items-center gap-2.5 text-left hover:bg-[var(--color-surface)] disabled:opacity-60 ${mobile ? "border-b border-[var(--color-border-subtle)] px-4 py-3" : "rounded-[8px] px-2 py-1.5"}`}
+          >
+            <Avatar name={p.name} photo={null} size={mobile ? 36 : 24} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] font-semibold text-[var(--color-ink)]">{p.name}</span>
+              <span className="block truncate text-[11.5px] text-[var(--color-muted)]">{[p.title, p.dept].filter(Boolean).join(" · ") || "-"}</span>
+              <span className={`block truncate text-[11px] ${p.sameCompany ? "text-[var(--color-faint)]" : "font-semibold text-[var(--color-accent)]"}`}>
+                {p.company}
+                {p.phone ? ` · ${p.phone}` : ""}
+              </span>
+            </span>
+            {busy === p.id && <span className="text-[12px] text-[var(--color-muted)]">…</span>}
+          </button>
+        ))}
+      {typed && found.length === 0 && <p className="px-2 py-1.5 text-[12.5px] text-[var(--color-faint)]">{L.noPeople}</p>}
+      {!typed && shown.map((p) =>
         mobile ? (
           <button
             key={p.id}
@@ -113,7 +149,7 @@ export function PeopleList({ people, mobile = false }: { people: Person[]; mobil
           </button>
         )
       )}
-      {shown.length === 0 && <p className="px-2 py-1.5 text-[12.5px] text-[var(--color-faint)]">{L.noPeople}</p>}
+      {!typed && shown.length === 0 && <p className="px-2 py-1.5 text-[12.5px] text-[var(--color-faint)]">{L.noPeople}</p>}
     </div>
   );
 }
