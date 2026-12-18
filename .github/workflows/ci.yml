@@ -62,6 +62,10 @@ jobs:
       - name: Chat image frame smoke test (pure, no DB)
         run: node scripts/smoke-chat-image-frame.mjs
 
+      # Audit 2026-12-17: logos shown at 16–24 px were exported at up to 3544 px.
+      - name: Logo size smoke test (pure, no DB)
+        run: node scripts/smoke-logo-size.mjs
+
       # 2026-12-17: an ensure* step another isolate recorded is asked again of
       # Postgres before its DDL runs, and the org sync's DDL runs once per build.
       - name: Ensure-once smoke test (pure, no DB)
