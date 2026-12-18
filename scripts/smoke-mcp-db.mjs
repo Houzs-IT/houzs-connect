@@ -337,7 +337,7 @@ for (const name of ["chat_review", "customer_chat_summary"]) {
 }
 t = await call(tok.access_token, "connect_get", { path: "/inbox/chat-review", query: { period: "week" } });
 assert(t.isError && t.content[0].text.startsWith("Supervisors and admins only"), "the /inbox/chat-review endpoint holds the same gate through connect_get");
-await sql.unsafe(`insert into connect.contact (id, company_id, name, phone) values ('${id("c3")}', '${id("co")}', null, '12345')`);
+await sql.unsafe(`insert into connect.contact (id, company_id, name, phone, attributes) values ('${id("c3")}', '${id("co")}', null, '12345', '{"sales_person":"Agent A"}')`);
 t = await call(tok.access_token, "data_gaps");
 const dg = J(t);
 assert(
