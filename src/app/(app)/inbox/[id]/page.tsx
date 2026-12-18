@@ -33,6 +33,7 @@ import { SLA_MINUTES } from "@/lib/sla";
 import { getAutomationEvents, getAutomationProgress } from "@/lib/automation/progress";
 import { DELIVERY_DATE_HISTORY_KEY, parseDeliveryDateHistory } from "@/lib/automation/delivery-history";
 import { BUILT_IN_FIELDS, interpolate } from "@/lib/automation/vars";
+import { tagCompanyId } from "@/lib/tag-scope";
 
 /**
  * How much of the thread is rendered. WhatsApp threads with a customer run for
@@ -156,7 +157,7 @@ export default async function ConversationPage({
       where: eq(department.companyId, me.companyId),
       orderBy: asc(department.name),
     }),
-    db.query.tag.findMany({ where: eq(tag.companyId, convo.contact.companyId) }),
+    tagCompanyId(db, convo.contact.companyId).then((tagCo) => db.query.tag.findMany({ where: eq(tag.companyId, tagCo) })),
     // Private notes written in the composer. They were stored and never shown;
     // the thread now interleaves them with the messages.
     db.query.note.findMany({

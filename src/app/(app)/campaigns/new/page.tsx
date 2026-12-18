@@ -9,6 +9,7 @@ import type { FieldOption } from "@/app/(app)/templates/types";
 import { CampaignComposer, type CampaignDraft } from "../CampaignComposer";
 import { listCampaignTemplates } from "../actions";
 import { unpackSpec } from "../spec";
+import { tagCompanyId } from "@/lib/tag-scope";
 
 // The approved-template list is remote state that changes on Meta's side, and
 // recipient counts change whenever anyone edits a contact.
@@ -41,6 +42,7 @@ export default async function NewCampaignPage({
   const sp = await searchParams;
   const editId = (Array.isArray(sp.edit) ? sp.edit[0] : sp.edit) ?? "";
 
+  const tagCo = await tagCompanyId(db, me.companyId);
   const [channels, tagOpts, fields, templates] = await Promise.all([
     db.query.channel.findMany({
       where: eq(channel.companyId, me.companyId),
@@ -54,9 +56,9 @@ export default async function NewCampaignPage({
       .leftJoin(contactTag, eq(contactTag.tagId, tag.id))
       .leftJoin(
         contact,
-        and(eq(contact.id, contactTag.contactId), eq(contact.blocked, false), eq(contact.marketingOptIn, true))
+        and(eq(contact.id, contactTag.contactId), eq(contact.companyId, me.companyId), eq(contact.blocked, false), eq(contact.marketingOptIn, true))
       )
-      .where(eq(tag.companyId, me.companyId))
+      .where(eq(tag.companyId, tagCo))
       .groupBy(tag.id, tag.name, tag.color)
       .orderBy(asc(tag.name)),
     db.query.contactField.findMany({

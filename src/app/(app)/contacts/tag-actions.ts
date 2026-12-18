@@ -6,6 +6,7 @@ import { getDb } from "@/db/client";
 import { contact, contactTag, conversationTag, tag } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { can } from "@/lib/permissions";
+import { tagCompanyId } from "@/lib/tag-scope";
 
 type Result = { ok: boolean; error?: string };
 
@@ -31,9 +32,10 @@ export async function createTag(name: string, color: string): Promise<Result> {
   const n = name.trim().slice(0, 40);
   if (!n) return { ok: false, error: "Give the tag a name." };
   const db = getDb();
-  const dup = await db.query.tag.findFirst({ where: and(eq(tag.companyId, me.companyId), eq(tag.name, n)), columns: { id: true } });
+  const tagCo = await tagCompanyId(db, me.companyId); // the tag owner's list
+  const dup = await db.query.tag.findFirst({ where: and(eq(tag.companyId, tagCo), eq(tag.name, n)), columns: { id: true } });
   if (dup) return { ok: false, error: "A tag with that name already exists." };
-  await db.insert(tag).values({ companyId: me.companyId, name: n, color: cleanColor(color) });
+  await db.insert(tag).values({ companyId: tagCo, name: n, color: cleanColor(color) });
   refresh();
   return { ok: true };
 }
@@ -44,12 +46,13 @@ export async function updateTag(id: string, name: string, color: string): Promis
   const n = name.trim().slice(0, 40);
   if (!n) return { ok: false, error: "Give the tag a name." };
   const db = getDb();
-  const clash = await db.query.tag.findFirst({ where: and(eq(tag.companyId, me.companyId), eq(tag.name, n)), columns: { id: true } });
+  const tagCo = await tagCompanyId(db, me.companyId);
+  const clash = await db.query.tag.findFirst({ where: and(eq(tag.companyId, tagCo), eq(tag.name, n)), columns: { id: true } });
   if (clash && clash.id !== id) return { ok: false, error: "A tag with that name already exists." };
   await db
     .update(tag)
     .set({ name: n, color: cleanColor(color) })
-    .where(and(eq(tag.id, id), eq(tag.companyId, me.companyId)));
+    .where(and(eq(tag.id, id), eq(tag.companyId, tagCo)));
   refresh();
   return { ok: true };
 }
@@ -63,7 +66,7 @@ export async function deleteTagEverywhere(id: string): Promise<Result> {
   const me = await manager();
   if (!me) return { ok: false, error: "Only people who can change settings can delete tags." };
   const db = getDb();
-  const own = await db.query.tag.findFirst({ where: and(eq(tag.id, id), eq(tag.companyId, me.companyId)), columns: { id: true } });
+  const own = await db.query.tag.findFirst({ where: and(eq(tag.id, id), eq(tag.companyId, await tagCompanyId(db, me.companyId))), columns: { id: true } });
   if (!own) return { ok: false, error: "That tag is already gone." };
   await db.transaction(async (tx) => {
     await tx.delete(contactTag).where(eq(contactTag.tagId, id));
@@ -81,7 +84,7 @@ export async function setContactTag(contactId: string, tagId: string, on: boolea
   const db = getDb();
   const [c, tg] = await Promise.all([
     db.query.contact.findFirst({ where: and(eq(contact.id, contactId), eq(contact.companyId, me.companyId)), columns: { id: true } }),
-    db.query.tag.findFirst({ where: and(eq(tag.id, tagId), eq(tag.companyId, me.companyId)), columns: { id: true } }),
+    db.query.tag.findFirst({ where: and(eq(tag.id, tagId), eq(tag.companyId, await tagCompanyId(db, me.companyId))), columns: { id: true } }),
   ]);
   if (!c || !tg) return { ok: false, error: "That contact or tag is not in this company." };
   if (on) await db.insert(contactTag).values({ contactId, tagId }).onConflictDoNothing();

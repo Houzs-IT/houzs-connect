@@ -111,6 +111,10 @@ export const company = connect.table(
     erpCompanyId: integer("erp_company_id"),
     code: text("code"),
     active: boolean("active").notNull().default(true),
+    // Tags follow another company: when set, this company reads and writes THAT
+    // company's tag list instead of its own (src/lib/tag-scope.ts). Null = owns
+    // its own tags. Migration 0038.
+    tagOwnerCompanyId: text("tag_owner_company_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => ({

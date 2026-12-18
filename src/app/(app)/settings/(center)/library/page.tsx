@@ -9,6 +9,7 @@ import { getCurrentMember } from "@/lib/current-member";
 import { getDict } from "@/lib/i18n/server";
 import { addContactField, addQuickReply, addTag, deleteContactField, deleteQuickReply, deleteTag } from "../actions";
 import { SettingsHead } from "../ui";
+import { tagCompanyId } from "@/lib/tag-scope";
 
 const input =
   "h-[36px] rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] text-[var(--color-ink)] outline-none focus:border-[var(--color-accent)]";
@@ -75,7 +76,7 @@ export default async function LibraryPage() {
   const db = getDb();
   const [fields, tags, replies] = await Promise.all([
     db.query.contactField.findMany({ where: eq(contactField.companyId, me.companyId), orderBy: asc(contactField.name) }),
-    db.query.tag.findMany({ where: eq(tag.companyId, me.companyId), orderBy: asc(tag.name) }),
+    tagCompanyId(db, me.companyId).then((tagCo) => db.query.tag.findMany({ where: eq(tag.companyId, tagCo), orderBy: asc(tag.name) })),
     db.query.quickReply.findMany({ where: eq(quickReply.companyId, me.companyId), orderBy: asc(quickReply.shortcut) }),
   ]);
 

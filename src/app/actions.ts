@@ -14,6 +14,7 @@ import {
   tag,
 } from "@/db/schema";
 import { logActivity } from "@/lib/activity";
+import { tagCompanyId } from "@/lib/tag-scope";
 import { applyTag } from "@/lib/automation/stage-apply";
 import { recordInbound, sendOutbound } from "@/lib/whatsapp/transport";
 import {
@@ -225,7 +226,10 @@ export async function toggleConversationTag(formData: FormData) {
       db.query.tag.findFirst({ where: eq(tag.id, tagId) }),
       db.query.contact.findFirst({ where: eq(contact.id, convo.contactId) }),
     ]);
-    if (!tagRow || !contactRow || tagRow.companyId !== contactRow.companyId) return;
+    // The tag must belong to the contact's tag list: the contact's own company,
+    // or the company it follows for tags (tag-scope.ts). Anything else is another
+    // company's tag and is refused.
+    if (!tagRow || !contactRow || tagRow.companyId !== (await tagCompanyId(db, contactRow.companyId))) return;
     // Same rules as a flow: a stage tag takes its line's other stages off and
     // assigns the conversation (lib/automation/stage-apply.ts).
     await applyTag({ companyId: contactRow.companyId, contactId: contactRow.id, conversationId, tag: tagRow.name });

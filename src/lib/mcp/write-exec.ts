@@ -10,6 +10,7 @@ import { contact, department, member, tag } from "@/db/schema";
 import { bypassReadCache } from "@/db/fresh";
 import { authorizeConversationFor } from "@/lib/inbox-writes";
 import type { LookupPort } from "./write-actions";
+import { tagCompanyId } from "@/lib/tag-scope";
 
 export function connectExec(db: DB, me: { id: string; companyId: string }): LookupPort {
   return {
@@ -38,7 +39,7 @@ export function connectExec(db: DB, me: { id: string; companyId: string }): Look
       return db.select({ id: department.id, name: department.name }).from(department).where(eq(department.companyId, me.companyId)).orderBy(asc(department.name));
     },
     async tags() {
-      return db.select({ id: tag.id, name: tag.name }).from(tag).where(eq(tag.companyId, me.companyId)).orderBy(asc(tag.name));
+      return db.select({ id: tag.id, name: tag.name }).from(tag).where(eq(tag.companyId, await tagCompanyId(db, me.companyId))).orderBy(asc(tag.name));
     },
     async contact(id) {
       const c = await db.query.contact.findFirst({ where: and(eq(contact.id, id), eq(contact.companyId, me.companyId), bypassReadCache()) });

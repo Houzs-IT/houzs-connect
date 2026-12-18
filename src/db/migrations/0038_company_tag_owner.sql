@@ -1,0 +1,14 @@
+-- A company can use another company's tag list ("tags follow another company").
+--
+-- Null (every company today) = the company owns its own tags, as before. Set on
+-- 2990's Home to Houzs Century's id and 2990 reads and writes HC's tags. See
+-- src/lib/tag-scope.ts.
+--
+-- Production does not run db:migrate (see 0033/0037): apply this by hand BEFORE
+-- the build that reads the column is deployed (the Drizzle `company` columns
+-- are selected by every company read). Purely additive, so the old build is
+-- unaffected by it.
+--
+-- REVERSAL: (only after the setting is cleared on every company)
+--   ALTER TABLE "connect"."company" DROP COLUMN IF EXISTS "tag_owner_company_id";
+ALTER TABLE "connect"."company" ADD COLUMN IF NOT EXISTS "tag_owner_company_id" text;

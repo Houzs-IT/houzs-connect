@@ -267,6 +267,13 @@
       "when": 1793900000000,
       "tag": "0037_schema_applied",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1794000000000,
+      "tag": "0038_company_tag_owner",
+      "breakpoints": true
     }
   ]
 }

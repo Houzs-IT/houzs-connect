@@ -60,6 +60,7 @@ import { intParam, strParam } from "./core";
 import { ReadError } from "./read-error";
 import { customerLabel } from "./reads-internal";
 import type { Endpoint, ReadCtx } from "./reads";
+import { tagCompanyId } from "@/lib/tag-scope";
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const iso = (d: Date | string | null | undefined) => (d ? (d instanceof Date ? d : new Date(d)).toISOString() : null);
@@ -219,7 +220,7 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
         db.select({ name: channel.displayName, phone: channel.phone }).from(channel).where(eq(channel.companyId, me.companyId)).orderBy(desc(channel.isDefault), asc(channel.displayName)).limit(1),
         db.select({ n: count() }).from(member).where(eq(member.companyId, me.companyId)),
         db.select({ n: count() }).from(contactField).where(eq(contactField.companyId, me.companyId)),
-        db.select({ n: count() }).from(tag).where(eq(tag.companyId, me.companyId)),
+        tagCompanyId(db, me.companyId).then((tagCo) => db.select({ n: count() }).from(tag).where(eq(tag.companyId, tagCo))),
         db.select({ n: count() }).from(quickReply).where(eq(quickReply.companyId, me.companyId)),
       ]);
       return {
@@ -283,7 +284,7 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
     async run({ db, me }) {
       const [fields, tags, replies] = await Promise.all([
         db.select({ id: contactField.id, key: contactField.key, name: contactField.name, type: contactField.type, options: contactField.options }).from(contactField).where(eq(contactField.companyId, me.companyId)).orderBy(asc(contactField.name)),
-        db.select({ id: tag.id, name: tag.name, color: tag.color }).from(tag).where(eq(tag.companyId, me.companyId)).orderBy(asc(tag.name)),
+        tagCompanyId(db, me.companyId).then((tagCo) => db.select({ id: tag.id, name: tag.name, color: tag.color }).from(tag).where(eq(tag.companyId, tagCo)).orderBy(asc(tag.name))),
         db.select({ id: quickReply.id, shortcut: quickReply.shortcut, body: quickReply.body }).from(quickReply).where(eq(quickReply.companyId, me.companyId)).orderBy(asc(quickReply.shortcut)),
       ]);
       return { quickReplies: replies, tags, contactFields: fields };

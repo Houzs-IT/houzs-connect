@@ -6,6 +6,7 @@ import { ensureConversationMemberTable } from "@/db/ensure-conversation-member";
 import type { CurrentMember } from "@/lib/current-member";
 import { getDict } from "@/lib/i18n/server";
 import { formatPhone } from "@/lib/format";
+import { tagCompanyIds } from "@/lib/tag-scope";
 import { SecondaryMenu } from "@/components/shell/SecondaryMenu";
 import { getInboxScopes, scopeChannels, scopeLabel, unifiedConversationWhere } from "@/lib/inbox-group";
 
@@ -61,8 +62,11 @@ export async function ServiceMenu({ me }: { me: CurrentMember }) {
       base(eq(conversation.status, "OPEN")),
       base(eq(conversation.status, "PENDING")),
       base(eq(conversation.status, "QUEUE")),
+      // Each company's tags come from its tag owner (a shared list shows once).
       companyIds.length
-        ? db.query.tag.findMany({ where: inArray(tag.companyId, companyIds), orderBy: asc(tag.name) })
+        ? tagCompanyIds(db, companyIds).then((m) =>
+            db.query.tag.findMany({ where: inArray(tag.companyId, [...new Set(m.values())]), orderBy: asc(tag.name) })
+          )
         : Promise.resolve([]),
       scopeChannels(db, scopes),
     ]);

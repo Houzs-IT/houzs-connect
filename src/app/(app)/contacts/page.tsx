@@ -20,6 +20,7 @@ import {
   shortWhen,
   type Segment,
 } from "./queries";
+import { tagCompanyId } from "@/lib/tag-scope";
 
 /**
  * Rows per page. The CRM is fed by ERP order sync, so this list grows without
@@ -68,6 +69,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
   const offset = (page - 1) * PAGE_SIZE;
 
   await ensureContactColumns();
+  const tagCo = await tagCompanyId(db, me.companyId);
   const [total, contacts, fieldRows, tagRows, opts, dups] = await Promise.all([
     db.$count(contact, where),
     db.query.contact.findMany({
@@ -79,7 +81,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
     }),
     // The CSV importer's mappable fields and taggable tags.
     db.query.contactField.findMany({ where: eq(contactField.companyId, me.companyId), orderBy: asc(contactField.name) }),
-    db.query.tag.findMany({ where: eq(tag.companyId, me.companyId), orderBy: asc(tag.name) }),
+    db.query.tag.findMany({ where: eq(tag.companyId, tagCo), orderBy: asc(tag.name) }),
     filterOptions(me.companyId),
     findDuplicates(me.companyId),
   ]);

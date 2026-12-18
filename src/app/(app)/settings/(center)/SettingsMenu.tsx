@@ -7,6 +7,7 @@ import { myModules } from "@/lib/full-access";
 import { isAdminRole } from "@/lib/permissions";
 import { fmt } from "@/lib/i18n/dict";
 import { getDict } from "@/lib/i18n/server";
+import { tagCompanyId } from "@/lib/tag-scope";
 
 /** Settings in three groups, each item with its icon and a one-line summary. */
 export async function SettingsMenu() {
@@ -27,7 +28,7 @@ export async function SettingsMenu() {
     db.query.autoReply.findFirst({ columns: { welcomeEnabled: true }, where: eq(autoReply.companyId, me.companyId) }).catch(() => undefined),
     db.query.autoAssign.findFirst({ columns: { enabled: true }, where: eq(autoAssign.companyId, me.companyId) }).catch(() => undefined),
     n(db.select({ n: count() }).from(quickReply).where(eq(quickReply.companyId, me.companyId))),
-    n(db.select({ n: count() }).from(tag).where(eq(tag.companyId, me.companyId))),
+    n(tagCompanyId(db, me.companyId).then((tagCo) => db.select({ n: count() }).from(tag).where(eq(tag.companyId, tagCo)))),
     n(db.select({ n: count() }).from(contactField).where(eq(contactField.companyId, me.companyId))),
     // The Channels page lists every number on the WhatsApp account, whichever
     // company it is assigned to, so the count does too.
