@@ -75,6 +75,10 @@ jobs:
       - name: ERP org daily sync smoke test (pure, no DB)
         run: node scripts/smoke-erp-org-daily.mjs
 
+      # 2026-12-18: Hookka and Conts people mirrored daily from their own ERPs.
+      - name: Other ERP directory smoke test (pure, no DB)
+        run: node scripts/smoke-other-erp-directory.mjs
+
       # 2026-12-18: Internal DMs cross companies; a customer conversation never does.
       - name: Internal DM smoke test (pure, no DB)
         run: node scripts/smoke-internal-dm.mjs
