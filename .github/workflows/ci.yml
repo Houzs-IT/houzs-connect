@@ -71,6 +71,10 @@ jobs:
       - name: Ensure-once smoke test (pure, no DB)
         run: node scripts/smoke-ensure-once.mjs
 
+      # 2026-12-18: the ERP member sync runs by itself once a day and refuses a mass deactivation.
+      - name: ERP org daily sync smoke test (pure, no DB)
+        run: node scripts/smoke-erp-org-daily.mjs
+
       # 2026-12-18: Internal DMs cross companies; a customer conversation never does.
       - name: Internal DM smoke test (pure, no DB)
         run: node scripts/smoke-internal-dm.mjs
