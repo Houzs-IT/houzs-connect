@@ -79,6 +79,8 @@ await sql.unsafe(`insert into connect.member (id, company_id, name, email, role,
   ('${id("own")}', '${id("co")}', 'Owner', '${tag}-owner@example.com', 'SUPER_ADMIN', null),
   ('${id("a")}', '${id("co")}', 'Agent A', '${tag}-a@example.com', 'AGENT', '${id("d1")}'),
   ('${id("b")}', '${id("co")}', 'Agent B', '${tag}-b@example.com', 'AGENT', '${id("d2")}')`);
+// Roles start with Service, Internal and Contacts only; Agent A is granted the rest so the tool list below is the full one.
+await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ${["dashboard", "automations", "campaigns", "broadcast", "drip", "payments", "logs", "settings"].map((m) => `('${id("co")}', '${tag}-a@example.com', '${m}', true)`).join(", ")}`);
 await sql.unsafe(`insert into connect.channel (id, company_id, display_name, phone) values ('${id("ch")}', '${id("co")}', 'Main', '+60100${Date.now() % 1000000}')`);
 await sql.unsafe(`insert into connect.contact (id, company_id, name, phone, attributes) values
   ('${id("c1")}', '${id("co")}', 'Wong Ah Kow', '60111111111', '{"ref_1":"SO-${tag}","api_token":"SHOULD-NOT-LEAK"}'),
@@ -430,7 +432,7 @@ assert(t.isError && t.content[0].text.includes("Unknown path"), "unknown path");
 // Modules: an untick on Settings → Access takes the module away from the connector too.
 t = await call(tok.access_token, "connect_get", { path: "/payments" });
 assert(!t.isError && J(t).payments[0].amount === 1234.5, "payments readable while the module is on");
-await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ('${id("co")}', '${agentA.email}', 'payments', false)`);
+await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ('${id("co")}', '${agentA.email}', 'payments', false) on conflict (company_id, email, module) do update set allowed = false`);
 t = await call(tok.access_token, "connect_get", { path: "/payments" });
 assert(t.isError && t.content[0].text.startsWith("Not available to your role"), "module ticked off → refused");
 t = await call(tok.access_token, "list_endpoints");
@@ -441,7 +443,7 @@ for (const p of ["/contacts", "/tags", "/campaigns", "/automations", "/drip-camp
 }
 
 // The quick answers follow the modules too: dashboard ticked off → service_performance gone and refused.
-await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ('${id("co")}', '${agentA.email}', 'dashboard', false)`);
+await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ('${id("co")}', '${agentA.email}', 'dashboard', false) on conflict (company_id, email, module) do update set allowed = false`);
 x = await rpc(tok.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list" });
 assert(!x.body.result.tools.some((tl) => tl.name === "service_performance") && x.body.result.tools.some((tl) => tl.name === "inbox_overview"), "a module ticked off hides its quick answer");
 t = await call(tok.access_token, "service_performance");
