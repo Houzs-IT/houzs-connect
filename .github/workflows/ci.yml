@@ -71,6 +71,10 @@ jobs:
       - name: Ensure-once smoke test (pure, no DB)
         run: node scripts/smoke-ensure-once.mjs
 
+      # 2026-12-18: Internal DMs cross companies; a customer conversation never does.
+      - name: Internal DM smoke test (pure, no DB)
+        run: node scripts/smoke-internal-dm.mjs
+
       - name: Trigger smoke test (real Postgres, real engine)
         run: node scripts/smoke-trigger.mjs
 

@@ -255,6 +255,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
 
   // ── Internal chat (staff only, never leaves the company) ──
   act(INTERNAL, "postMessage", "post_internal_message", "internal", "normal", "create", "Post a message in an internal channel or DM (optionally in a thread, or about a customer conversation).", "Signed in; a member of the channel; posting allowed by the channel's settings.", { channelId: "id!", body: "text!", parentId: "id", alsoInChannel: "bool", conversationId: "id" }, { target: "channelId" }),
+  no(INTERNAL, "searchPeople", "search_people", "internal", "Find staff of every company for a new DM.", READ_ONLY),
   no(INTERNAL, "postAttachmentMessage", "post_internal_attachment", "internal", "Post files in an internal channel.", UPLOAD),
   act(INTERNAL, "createChannel", "create_channel", "internal", "normal", "create", "Create an internal channel (open or private) with its first members.", "Signed in.", { name: "str!", topic: "str", access: "enum:open|approval", memberIds: "ids" }),
   act(INTERNAL, "updateChannel", "update_channel", "internal", "normal", "update", "Rename a channel, change its topic or who may join.", "A channel admin (or an app admin); changing access needs manage rights.", { id: "id!", name: "str!", topic: "str", access: "enum:open|approval" }, { target: "id", read: CHANNEL_READ }),
