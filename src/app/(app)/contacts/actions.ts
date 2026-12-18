@@ -18,7 +18,8 @@ import {
   tag,
 } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
-import { contactEditFacts, mayDeleteContacts } from "@/lib/contact-access";
+import { contactEditFacts, contactInScope, mayDeleteContacts } from "@/lib/contact-access";
+import { contactIdsInScope, contactScope } from "@/lib/contact-scope";
 import { CONTACT_NOT_VISIBLE, contactEditRefusal, mergeRefusal } from "@/lib/contact-edit-guard";
 import { can } from "@/lib/permissions";
 import { recordAuditEvent } from "@/lib/audit-trail";
@@ -128,6 +129,13 @@ export async function addContact(
   if (!phone) return { error: "That does not look like a phone number." };
 
   await ensureContactColumns();
+  // Someone who sees only their own customers cannot overwrite a customer they cannot see,
+  // and the customer they add is theirs from the start (Sales person = their name).
+  const scoped = (await contactScope(c.db, c.me)) !== undefined;
+  if (scoped) {
+    const existing = await c.db.query.contact.findFirst({ columns: { id: true }, where: and(eq(contact.companyId, c.companyId), eq(contact.phone, phone)) });
+    if (existing && !(await contactInScope(c.db, c.me, existing.id))) return { error: "That number is already a customer you do not look after. Ask an admin." };
+  }
   await c.db
     .insert(contact)
     .values({
@@ -136,6 +144,7 @@ export async function addContact(
       name: name || null,
       email: email || null,
       source: "manual",
+      ...(scoped ? { attributes: { sales_person: c.me.name } } : {}),
     })
     // Adding a number that already exists should update the name, not fail.
     .onConflictDoUpdate({
@@ -154,6 +163,7 @@ export async function setContactBlocked(formData: FormData): Promise<void> {
   const id = String(formData.get("contactId") ?? "");
   const blocked = String(formData.get("blocked") ?? "") === "1";
   if (!id) return;
+  if (!(await contactInScope(c.db, c.me, id))) return;
   await ensureContactColumns();
   await c.db
     .update(contact)
@@ -196,6 +206,7 @@ export async function deleteContact(formData: FormData) {
   if (!c) return;
   const id = String(formData.get("id") ?? "");
   if (!id) return;
+  if (!(await contactInScope(c.db, c.me, id))) return;
 
   // Ownership is checked BEFORE anything is deleted: `id` arrives from the
   // browser, and every delete below keys off it.
@@ -282,6 +293,7 @@ export async function mergeContacts(formData: FormData) {
   const mergeId = String(formData.get("mergeId") ?? "");
   if (!keepId || !mergeId) return { ok: false, error: "Pick two contacts." };
   if (keepId === mergeId) return { ok: false, error: "That is the same contact." };
+  if (!(await contactInScope(c.db, c.me, keepId)) || !(await contactInScope(c.db, c.me, mergeId))) return { ok: false, error: "One of those contacts is not one of your customers." };
 
   const [keep, loser] = await Promise.all([
     c.db.query.contact.findFirst({
@@ -498,7 +510,7 @@ export async function setContactStarred(formData: FormData) {
  */
 export async function previewImportPhones(raws: string[]): Promise<PhonePreview[]> {
   const c = await pageCtx();
-  if (!c) return [];
+  if (!c || (await contactScope(c.db, c.me)) !== undefined) return [];
   const list = Array.isArray(raws) ? raws.slice(0, 20) : [];
   const out: PhonePreview[] = [];
   for (const raw of list) {
@@ -572,6 +584,9 @@ export async function importContactsChunk(
   const c = await pageCtx();
   if (!c) {
     return { ok: false, error: "Your session has expired. Sign in again, then re-run the import." };
+  }
+  if ((await contactScope(c.db, c.me)) !== undefined) {
+    return { ok: false, error: "Importing a list is for admins: a file can overwrite any customer by phone number." };
   }
 
   const rows = Array.isArray(input?.rows) ? input.rows.slice(0, CHUNK_ROWS) : [];
@@ -716,10 +731,8 @@ export async function bulkTagContacts(ids: string[], tagId: string): Promise<{ o
   if (!c || !tagId || !Array.isArray(ids) || ids.length === 0 || ids.length > 500) return { ok: false };
   const t = await c.db.query.tag.findFirst({ where: and(eq(tag.id, tagId), eq(tag.companyId, await tagCompanyId(c.db, c.companyId))) });
   if (!t) return { ok: false };
-  const mine = await c.db
-    .select({ id: contact.id })
-    .from(contact)
-    .where(and(eq(contact.companyId, c.companyId), inArray(contact.id, ids)));
+  const allowed = await contactIdsInScope(c.db, c.me, ids);
+  const mine = allowed.map((id) => ({ id }));
   if (mine.length) {
     await c.db
       .insert(contactTag)
@@ -735,10 +748,12 @@ export async function bulkBlockContacts(ids: string[], blocked: boolean): Promis
   const c = await pageCtx();
   if (!c || !Array.isArray(ids) || ids.length === 0 || ids.length > 500) return { ok: false };
   await ensureContactColumns();
+  const allowed = await contactIdsInScope(c.db, c.me, ids);
+  if (allowed.length === 0) return { ok: true };
   await c.db
     .update(contact)
     .set({ blocked })
-    .where(and(eq(contact.companyId, c.companyId), inArray(contact.id, ids)));
+    .where(and(eq(contact.companyId, c.companyId), inArray(contact.id, allowed)));
   revalidatePath("/contacts");
   revalidatePath("/inbox");
   return { ok: true };

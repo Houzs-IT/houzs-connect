@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { SQL } from "drizzle-orm";
 import { IconSearch } from "@/components/icons";
 import { initials, tint } from "@/lib/format";
 import type { Dict } from "@/lib/i18n/dict";
@@ -15,14 +16,17 @@ export async function PhoneList({
   q,
   segment,
   s,
+  scope,
 }: {
   companyId: string;
+  /** lib/contact-scope.ts: undefined = every contact. */
+  scope: SQL | undefined;
   rows: ContactRow[];
   q: string;
   segment: string | undefined;
   s: Dict["contacts"];
 }) {
-  const m = await menuCounts(companyId);
+  const m = await menuCounts(companyId, scope);
   const n = (v: number) => v.toLocaleString("en-MY");
   const pills: [string | undefined, string, number][] = [
     [undefined, s.all, m.all],
