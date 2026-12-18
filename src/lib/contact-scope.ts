@@ -10,7 +10,7 @@
 
 import { and, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { DB } from "@/db/client";
-import { contact, conversation, member } from "@/db/schema";
+import { contact, member } from "@/db/schema";
 import { subtreeMemberIds } from "@/lib/access";
 import { can, isAdminRole } from "@/lib/permissions";
 
@@ -29,7 +29,8 @@ export async function contactScope(db: DB, me: { id: string; role: string; compa
   const ids = subtreeMemberIds(me.id, members);
   const bySales = me.name.trim() ? sql`lower(${contact.attributes} ->> 'sales_person') = ${me.name.trim().toLowerCase()}` : undefined;
   return or(
-    sql`exists (select 1 from connect.conversation where ${and(eq(conversation.contactId, contact.id), inArray(conversation.assignedAgentId, ids))})`,
+    // Raw aliased columns: inside db.query.contact.findMany drizzle rewrites schema column references to the outer table's alias.
+    sql`exists (select 1 from connect.conversation cv where cv.contact_id = ${contact.id} and cv.assigned_agent_id in (${sql.join(ids.map((i) => sql`${i}`), sql`, `)}))`,
     bySales
   );
 }
