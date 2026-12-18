@@ -32,7 +32,7 @@ export async function peopleOrg(companyId: string): Promise<Map<string, { dept: 
         select m.id, d.name as dept, m.division
         from connect.member m
         left join connect.department d on d.id = m.department_id
-        where m.company_id = ${companyId} and m.active = true
+        where m.company_id = ${companyId} and m.active = true and m.status = 'active'
       `)
     );
   } catch {
@@ -42,7 +42,7 @@ export async function peopleOrg(companyId: string): Promise<Map<string, { dept: 
         select m.id, d.name as dept, null as division
         from connect.member m
         left join connect.department d on d.id = m.department_id
-        where m.company_id = ${companyId} and m.active = true
+        where m.company_id = ${companyId} and m.active = true and m.status = 'active'
       `)
     );
   }
@@ -228,7 +228,7 @@ export async function sidebar(companyId: string, meId: string, companyAdminFlag 
       join connect.internal_channel_member cm on cm.channel_id = c.id and cm.member_id = ${meId}
       join connect.internal_channel_member o on o.channel_id = c.id and o.member_id <> ${meId}
       join connect.member mo on mo.id = o.member_id
-      where c.kind = 'dm'
+      where c.kind = 'dm' and mo.status = 'active'
       order by mo.name
     `),
     rows<{ conversation_id: string; name: string | null; phone: string; attributes: unknown; channel_id: string; message_id: string }>(sql`
@@ -457,7 +457,7 @@ export async function channelMembers(channelId: string): Promise<ChannelMember[]
     from connect.internal_channel_member x
     join connect.member m on m.id = x.member_id
     left join connect.department d on d.id = m.department_id
-    where x.channel_id = ${channelId}
+    where x.channel_id = ${channelId} and m.status = 'active'
     order by (x.state = 'pending') desc, (x.role = 'admin') desc, m.name
   `);
   return r.map((x) => ({

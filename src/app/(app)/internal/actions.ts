@@ -40,7 +40,7 @@ async function linkAllowed(ch: { id: string; kind: "channel" | "dm" }, companyId
 async function mentionsIn(companyId: string, body: string): Promise<string[]> {
   if (!body.includes("@")) return [];
   const people = await q<{ id: string; name: string }>(sql`
-    select id, name from connect.member where company_id = ${companyId} and active = true
+    select id, name from connect.member where company_id = ${companyId} and active = true and status = 'active'
   `);
   const lower = body.toLowerCase();
   const out = new Set<string>();
@@ -304,7 +304,7 @@ export async function createChannel(
       await tx.execute(sql`
         insert into connect.internal_channel_member (channel_id, member_id, state, role)
         select ${id}, m.id, 'member', 'member' from connect.member m
-        where m.company_id = ${me.companyId} and m.active = true and m.id in ${sql`(${sql.join(others.map((o) => sql`${o}`), sql`, `)})`}
+        where m.company_id = ${me.companyId} and m.active = true and m.status = 'active' and m.id in ${sql`(${sql.join(others.map((o) => sql`${o}`), sql`, `)})`}
         on conflict (channel_id, member_id) do nothing
       `);
     }
@@ -494,7 +494,7 @@ export async function addChannelMembers(id: string, memberIds: string[]): Promis
   await getDb().execute(sql`
     insert into connect.internal_channel_member (channel_id, member_id, state, role)
     select ${id}, m.id, 'member', 'member' from connect.member m
-    where m.company_id = ${me.companyId} and m.active = true and m.id in ${sql`(${sql.join(ids.map((x) => sql`${x}`), sql`, `)})`}
+    where m.company_id = ${me.companyId} and m.active = true and m.status = 'active' and m.id in ${sql`(${sql.join(ids.map((x) => sql`${x}`), sql`, `)})`}
     on conflict (channel_id, member_id) do update set state = 'member'
   `);
   for (const x of ids) await logEvent(id, me.id, "added", x);
@@ -537,7 +537,7 @@ export async function openDm(otherId: string): Promise<{ ok: boolean; id?: strin
   if (!me) return { ok: false, error: "Not signed in." };
   if (otherId === me.id) return { ok: false, error: "Pick a colleague." };
   const other = await q<{ id: string; name: string; company_id: string }>(sql`
-    select id, name, company_id from connect.member where id = ${otherId} and active = true
+    select id, name, company_id from connect.member where id = ${otherId} and active = true and status = 'active'
   `);
   if (!other[0]) return { ok: false, error: "Colleague not found." };
   const key = dmKey(me.id, otherId);
@@ -594,7 +594,7 @@ export async function searchPeople(text: string): Promise<DirectoryPerson[]> {
     from connect.member m
     join connect.company c on c.id = m.company_id
     left join connect.department d on d.id = m.department_id
-    where m.active = true and m.id <> ${me.id} ${sql.join(match, sql` `)}
+    where m.active = true and m.status = 'active' and m.id <> ${me.id} ${sql.join(match, sql` `)}
     order by m.name
     limit 40
   `);
