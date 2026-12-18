@@ -9,6 +9,7 @@ import { advanceDueDripEnrollments } from "@/lib/drip";
 import { originFor } from "@/lib/mcp/core";
 import { runProactiveTick } from "@/lib/mcp/proactive-run";
 import { sweepErpOrg } from "@/lib/sync/erp-org-run";
+import { sweepOtherErpDirectories } from "@/lib/sync/other-erp-run";
 import { sweepPendingPaymentPushes } from "@/lib/sync/erp-payments";
 
 /**
@@ -92,6 +93,13 @@ export async function POST(req: NextRequest) {
     summary.erpOrg = await sweepErpOrg();
   } catch (e) {
     errors.erpOrg = e instanceof Error ? e.message : String(e);
+  }
+
+  // Once a day: Hookka and Conts people (their own ERPs) mirrored into Connect members. Source "erp-directory".
+  try {
+    summary.erpDirectory = await sweepOtherErpDirectories();
+  } catch (e) {
+    errors.erpDirectory = e instanceof Error ? e.message : String(e);
   }
 
   const hadError = Object.keys(errors).length > 0;
