@@ -176,6 +176,11 @@ jobs:
       - name: Chat reminder smoke test (real Postgres)
         run: node scripts/smoke-chat-reminder.mjs
 
+      # 2026-12-21: the "not delivered" alert reads connect.message only; the
+      # webhook keeps Meta's reason there, and each person sees only their own.
+      - name: Failed send smoke test (real Postgres)
+        run: node scripts/smoke-failed-send.mjs
+
       # Security audit 2026-12-15 CN-01: a Houzs ERP account with two-step on
       # needs its code in Connect too (wrong / reused / expired refused, a sealed
       # secret without the key refused), and 10 failed tries per email + address

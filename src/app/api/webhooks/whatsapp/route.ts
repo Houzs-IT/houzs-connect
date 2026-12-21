@@ -18,6 +18,7 @@ import { autoAssignConversation } from "@/lib/assignment/auto-assign";
 import { mustRefuse, signatureState, type SignatureState } from "@/lib/whatsapp/signature";
 import { MEDIA_TYPE, describeNonText } from "@/lib/whatsapp/inbound-text";
 import { storeInboundMedia } from "@/lib/whatsapp/store-inbound-media";
+import { recordFailure, type StatusError } from "@/lib/whatsapp/failed-status";
 
 /**
  * Whether signature enforcement has armed (see mustRefuse): some delivery in the
@@ -99,7 +100,7 @@ interface WaValue {
     // Set when the customer swipe-replied to a message: `id` is its wamid.
     context?: { id?: string };
   }>;
-  statuses?: Array<{ id: string; status: string }>;
+  statuses?: Array<{ id: string; status: string; errors?: StatusError[] }>;
 }
 
 export async function POST(req: NextRequest) {
@@ -213,6 +214,10 @@ export async function POST(req: NextRequest) {
             .update(messageTable)
             .set({ status: status as "SENT" | "DELIVERED" | "READ" | "FAILED" })
             .where(eq(messageTable.waMessageId, s.id));
+          // Never allowed to fail the delivery: the status above is already kept.
+          if (status === "FAILED") {
+            await recordFailure(db, s.id, s.errors?.[0]).catch((e) => console.error("FAILED_REASON_FAIL", e));
+          }
         }
       }
 
