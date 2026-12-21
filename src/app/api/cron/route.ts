@@ -11,7 +11,7 @@ import { runProactiveTick } from "@/lib/mcp/proactive-run";
 import { sweepErpOrg } from "@/lib/sync/erp-org-run";
 import { sweepOtherErpDirectories } from "@/lib/sync/other-erp-run";
 import { sweepPendingPaymentPushes } from "@/lib/sync/erp-payments";
-import { withEgressCaller } from "egress-tracking";
+import { withEgressCaller } from "@houzs-it/egress-tracking";
 
 /**
  * POST /api/cron — the scheduler tick.
@@ -27,7 +27,7 @@ import { withEgressCaller } from "egress-tracking";
  * summary is written to System Logs (webhook_event, source "cron").
  *
  * Every sweep's queries are counted under its own `cron:<name>` caller in the
- * `pooler-bytes` egress lines (egress-tracking).
+ * `pooler-bytes` egress lines (@houzs-it/egress-tracking).
  *
  * Guard: header `x-cron-key` must equal env.CRON_SECRET. Unset => 503 (fail
  * closed), so a missing secret can never leave the tick open to the internet.

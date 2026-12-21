@@ -11,6 +11,9 @@ importers:
       '@anthropic-ai/sdk':
         specifier: ^0.131.0
         version: 0.131.0(zod@3.25.76)
+      '@houzs-it/egress-tracking':
+        specifier: github:Houzs-IT/egress-tracking#v0.1.3
+        version: https://codeload.github.com/Houzs-IT/egress-tracking/tar.gz/cb6dbf6d446ecaa95e66fc692339f4818a8efda8(postgres@3.4.9)
       '@opennextjs/cloudflare':
         specifier: ^1.20.2
         version: 1.20.2(next@16.2.12(@babel/core@7.29.7(supports-color@10.2.2))(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(supports-color@10.2.2)(wrangler@4.114.0)
@@ -23,9 +26,6 @@ importers:
       drizzle-orm:
         specifier: ^0.45.2
         version: 0.45.2(postgres@3.4.9)
-      egress-tracking:
-        specifier: github:Houzs-IT/egress-tracking#v0.1.2
-        version: https://codeload.github.com/Houzs-IT/egress-tracking/tar.gz/3c6361a0e1bcec5153595514cbabcf53db7ba96e(postgres@3.4.9)
       geist:
         specifier: ^1.7.2
         version: 1.7.2(next@16.2.12(@babel/core@7.29.7(supports-color@10.2.2))(react-dom@19.2.4(react@19.2.4))(react@19.2.4))
@@ -970,6 +970,16 @@ packages:
   '@eslint/plugin-kit@0.4.1':
     resolution: {integrity: sha512-43/qtrDUokr7LJqoF2c3+RInu/t4zfrpYdoSDfYyhg52rwLV6TnOvdG4fXm7IkSB3wErkcmJS9iEhjVtOSEjjA==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
+
+  '@houzs-it/egress-tracking@https://codeload.github.com/Houzs-IT/egress-tracking/tar.gz/cb6dbf6d446ecaa95e66fc692339f4818a8efda8':
+    resolution: {gitHosted: true, integrity: sha512-DiaVnEXq1Or95HTh08YikJ17Dw/JNrOjdiZaxOqvIwl4w8Awtl7xi/lOnbEJBGcR/2cSSPxAziex8PuHs0eHXA==, tarball: https://codeload.github.com/Houzs-IT/egress-tracking/tar.gz/cb6dbf6d446ecaa95e66fc692339f4818a8efda8}
+    version: 0.1.3
+    engines: {node: '>=20.19'}
+    peerDependencies:
+      postgres: ^3.4.0
+    peerDependenciesMeta:
+      postgres:
+        optional: true
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -2456,16 +2466,6 @@ packages:
 
   ee-first@1.1.1:
     resolution: {integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==}
-
-  egress-tracking@https://codeload.github.com/Houzs-IT/egress-tracking/tar.gz/3c6361a0e1bcec5153595514cbabcf53db7ba96e:
-    resolution: {gitHosted: true, integrity: sha512-m9ChBnrBXFrwAHO4VUj8mmv+2pS9fxggme9ns2G4Xs1QDrHR8V6JDX4zVm7xf4P2Bb28HrRWPArEU4UJBOjnqQ==, tarball: https://codeload.github.com/Houzs-IT/egress-tracking/tar.gz/3c6361a0e1bcec5153595514cbabcf53db7ba96e}
-    version: 0.1.2
-    engines: {node: '>=20.19'}
-    peerDependencies:
-      postgres: ^3.4.0
-    peerDependenciesMeta:
-      postgres:
-        optional: true
 
   electron-to-chromium@1.5.396:
     resolution: {integrity: sha512-yHiw2Y3C3H9U6TMbOfoWK/BPreiOPXRfTWPBwQBoZG6/8TB6eOPnsy5oaRYuatR7Fw2SJ4kKforgufeo7fq0EQ==}
@@ -5083,6 +5083,10 @@ snapshots:
       '@eslint/core': 0.17.0
       levn: 0.4.1
 
+  '@houzs-it/egress-tracking@https://codeload.github.com/Houzs-IT/egress-tracking/tar.gz/cb6dbf6d446ecaa95e66fc692339f4818a8efda8(postgres@3.4.9)':
+    optionalDependencies:
+      postgres: 3.4.9
+
   '@humanfs/core@0.19.2':
     dependencies:
       '@humanfs/types': 0.15.0
@@ -6386,10 +6390,6 @@ snapshots:
       '@noble/hashes': 1.8.0
 
   ee-first@1.1.1: {}
-
-  egress-tracking@https://codeload.github.com/Houzs-IT/egress-tracking/tar.gz/3c6361a0e1bcec5153595514cbabcf53db7ba96e(postgres@3.4.9):
-    optionalDependencies:
-      postgres: 3.4.9
 
   electron-to-chromium@1.5.396: {}
 
