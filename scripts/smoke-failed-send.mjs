@@ -57,7 +57,7 @@ const [c1, c2, c3] = convs;
 const now = Date.now(), ago = (min) => new Date(now - min * 60_000).toISOString();
 const msg = (id, conv, status, sender, wa, at, payload) => client`
   insert into connect.message (id, conversation_id, direction, status, sent_by_member_id, wa_message_id, created_at, interactive_payload)
-  values (${id}, ${conv}, 'OUT', ${status}, ${sender}, ${wa}, ${at}, ${payload ? client.json(payload) : null})`;
+  values (${id}, ${conv}, 'OUT', ${status}, ${sender}, ${wa}, ${at}, ${payload ? JSON.stringify(payload) : null}::jsonb)`;
 await msg("smoke-fail-m1", c1, "FAILED", A, "wamid.smoke1", ago(3 * 24 * 60)); // old message, fails now
 await msg("smoke-fail-m2", c2, "FAILED", null, null, ago(5), { reason: "Refused at send" }); // B's chat
 await msg("smoke-fail-m3", c3, "FAILED", null, null, ago(4), { reason: "Unassigned chat" });
