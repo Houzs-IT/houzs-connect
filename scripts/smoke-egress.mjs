@@ -1,4 +1,4 @@
-// Real-Postgres smoke for the Shared Pooler egress count (egress-tracking, wired
+// Real-Postgres smoke for the Shared Pooler egress count (@houzs-it/egress-tracking, wired
 // in src/db/client.ts).
 //
 // Asserts through the app's own getDb() (Drizzle -> audit wrapper -> counter ->
@@ -31,7 +31,7 @@ async function main() {
 
   globalThis[Symbol.for("__cloudflare-context__")] = { env: { DATABASE_URL: url } };
 
-  const { setEgressLogger, withEgressCaller } = await import("egress-tracking");
+  const { setEgressLogger, withEgressCaller } = await import("@houzs-it/egress-tracking");
   const lines = [];
   setEgressLogger((l) => lines.push(l));
 

@@ -3,7 +3,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getSql, resolveDatabaseUrl } from "./pg";
 import * as schema from "./schema";
 import { auditingSql, registerHolder, type ActorHolder } from "./audit-actor";
-import { countPoolerBytes, setEgressCallerFallback } from "egress-tracking";
+import { countPoolerBytes, setEgressCallerFallback } from "@houzs-it/egress-tracking";
 import { workAsyncStorage } from "next/dist/server/app-render/work-async-storage.external";
 
 // Name each query's caller in the `pooler-bytes` egress lines after the Next route
@@ -55,7 +55,7 @@ export function getDb(): DB {
 /**
  * One client whose writes carry the request's person to the audit trail
  * (db/audit-actor.ts) and whose every query is counted as Shared Pooler egress
- * (egress-tracking). The counter sits under the audit wrapper so the actor
+ * (@houzs-it/egress-tracking). The counter sits under the audit wrapper so the actor
  * transactions it opens are counted too.
  */
 function open(url: string): DB {
