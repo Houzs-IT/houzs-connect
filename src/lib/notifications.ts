@@ -31,6 +31,33 @@ export async function loadPrefs(memberId: string): Promise<Prefs> {
 
 export type Notice = { kind: NotifyKind; title: string; body: string; href: string; at: string };
 
+type FailedRow = {
+  conversation_id: string;
+  name: string | null;
+  phone: string;
+  reason: string | null;
+  at: string;
+  sent_by_member_id: string | null;
+  assigned_agent_id: string | null;
+  company_id: string;
+};
+
+// Plain rows only, never a promise or a client: nothing tied to one request may
+// be reused by another on a Worker.
+let failureCache: { until: number; rows: FailedRow[] } | null = null;
+
+async function recentFailures(read: () => Promise<FailedRow[]>): Promise<FailedRow[]> {
+  if (failureCache && failureCache.until > Date.now()) return failureCache.rows;
+  const rows = await read();
+  failureCache = { until: Date.now() + 60_000, rows };
+  return rows;
+}
+
+/** For the smoke test, which changes the rows between two reads. */
+export function clearFailureCache(): void {
+  failureCache = null;
+}
+
 /**
  * Everything that happened for this person since `since`: customer messages in
  * chats assigned to them, chats of theirs crossing the SLA, @mentions in
@@ -49,7 +76,19 @@ export async function noticesSince(
     ? (Object.fromEntries(Object.keys(loaded).map((k) => [k, { browser: true, email: false }])) as Prefs)
     : loaded;
   const out: Notice[] = [];
-  const q = async <T,>(s: ReturnType<typeof sql>) => (await db.execute(s).catch(() => [])) as unknown as T[];
+  // A background read must never sit on the database: give up after 5 seconds
+  // and show nothing this time. SET LOCAL, so it ends with the transaction and
+  // never reaches another request through the pool.
+  const q = async <T,>(s: ReturnType<typeof sql>) =>
+    (await db
+      .transaction(async (tx) => {
+        await tx.execute(sql`set local statement_timeout = '5s'`);
+        return tx.execute(s);
+      })
+      .catch((e) => {
+        console.warn("NOTICE_QUERY_SKIPPED", (e as Error).message.slice(0, 200));
+        return [];
+      })) as unknown as T[];
 
   if (prefs.newMessage.browser) {
     const rows = await q<{ conversation_id: string; name: string | null; phone: string; body: string | null; created_at: string }>(sql`
@@ -119,35 +158,38 @@ export async function noticesSince(
   }
   if (prefs.failedSend.browser) {
     // Messages WhatsApp did not deliver (HC-0232), with Meta's reason, to whoever sent them.
-    // Refused at send: the row is FAILED with the reason kept on the row. Refused
-    // later (131026 wrong number etc.): Meta's "failed" status webhook, matched
-    // by wa id; the webhook's time is when it failed, so each alert fires once.
+    // Refused at send: the reason is in interactive_payload. Refused later (131026
+    // wrong number etc.): the webhook keeps it in failed_* (lib/whatsapp/failed-status.ts);
+    // failed_at is when it failed, so each alert fires once.
     // Nobody sent it (automations, the ERP's auto Delivery Completed): the chat's
     // assigned agent gets it; an unassigned chat goes to the approvers.
-    const mine = sql`(m.sent_by_member_id = ${me.id} or (m.sent_by_member_id is null and (cv.assigned_agent_id = ${me.id}${
-      opts.approver ? sql` or (cv.assigned_agent_id is null and ct.company_id = ${me.companyId})` : sql``
-    })))`;
-    const rows = await q<{ conversation_id: string; name: string | null; phone: string; reason: string | null; at: string }>(sql`
+    const failedAt = sql`coalesce(m.failed_at, m.created_at)`;
+    const select = sql`
       select m.conversation_id, ct.name, ct.phone,
-        m.interactive_payload->>'reason' as reason, m.created_at as at
+        coalesce(nullif(concat_ws(' · ', m.failed_code, m.failed_title), ''), m.interactive_payload->>'reason') as reason,
+        ${failedAt} as at, m.sent_by_member_id, cv.assigned_agent_id, ct.company_id
       from connect.message m
       join connect.conversation cv on cv.id = m.conversation_id
       join connect.contact ct on ct.id = cv.contact_id
-      where ${mine} and m.direction = 'OUT' and m.status = 'FAILED'
-        and m.wa_message_id is null and m.created_at > ${since.toISOString()}::timestamptz
-      union all
-      select m.conversation_id, ct.name, ct.phone,
-        concat_ws(' · ', s->'errors'->0->>'code', s->'errors'->0->>'title') as reason, w.created_at as at
-      from connect.webhook_event w
-      cross join lateral jsonb_path_query(w.payload, '$.entry[*].changes[*].value.statuses[*] ? (@.status == "failed")') s
-      join connect.message m on m.wa_message_id = s->>'id'
-      join connect.conversation cv on cv.id = m.conversation_id
-      join connect.contact ct on ct.id = cv.contact_id
-      where w.source = 'whatsapp' and w.created_at > ${since.toISOString()}::timestamptz
-        and ${mine}
-      order by at desc
-      limit 5
-    `);
+      where m.direction = 'OUT' and m.status = 'FAILED' and ${failedAt} > ${since.toISOString()}::timestamptz`;
+    let rows: FailedRow[];
+    if (opts.all) {
+      // The bell (the last day, every open tab): one read for everyone, kept a
+      // minute in this isolate, then narrowed to the person here.
+      rows = (await recentFailures(() => q<FailedRow>(sql`${select} order by at desc limit 500`)))
+        .filter(
+          (r) =>
+            r.sent_by_member_id === me.id ||
+            (r.sent_by_member_id === null &&
+              (r.assigned_agent_id === me.id || (opts.approver && r.assigned_agent_id === null && r.company_id === me.companyId)))
+        )
+        .slice(0, 5);
+    } else {
+      const mine = sql`(m.sent_by_member_id = ${me.id} or (m.sent_by_member_id is null and (cv.assigned_agent_id = ${me.id}${
+        opts.approver ? sql` or (cv.assigned_agent_id is null and ct.company_id = ${me.companyId})` : sql``
+      })))`;
+      rows = await q<FailedRow>(sql`${select} and ${mine} order by at desc limit 5`);
+    }
     for (const r of rows) {
       out.push({
         kind: "failedSend",

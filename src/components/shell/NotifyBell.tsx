@@ -32,7 +32,11 @@ export function NotifyBell() {
 
   useEffect(() => {
     let alive = true;
+    let last = 0;
     const load = async () => {
+      // A tab nobody is looking at does not ask; it catches up when shown.
+      if (document.visibilityState === "hidden") return;
+      last = Date.now();
       const list = await recentNotices().catch(() => []);
       if (!alive) return;
       setItems(list);
@@ -40,7 +44,12 @@ export function NotifyBell() {
     };
     void load();
     const timer = setInterval(() => void load(), 60_000);
+    const onShow = () => {
+      if (Date.now() - last >= 60_000) void load();
+    };
+    document.addEventListener("visibilitychange", onShow);
     return () => {
+      document.removeEventListener("visibilitychange", onShow);
       alive = false;
       clearInterval(timer);
     };
