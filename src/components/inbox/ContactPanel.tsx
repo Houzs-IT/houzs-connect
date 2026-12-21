@@ -2,6 +2,7 @@ import Link from "next/link";
 import { initials, tint, waIdentifier } from "@/lib/format";
 import { fmt } from "@/lib/i18n/dict";
 import { getDict } from "@/lib/i18n/server";
+import { otherStatusOrder } from "@/lib/automation/delivery-status";
 import { CopyButton } from "./CopyButton";
 import { RemarksBox } from "./RemarksBox";
 import { ProfileEditor } from "./ProfileEditor";
@@ -326,12 +327,16 @@ export async function ContactPanel({
           return sum + (Number.isFinite(n) ? n : 0);
         }, 0)
       : NaN;
+  // A status confirmed for another of this customer's orders is labelled with
+  // that order instead of sitting beside the one shown here.
+  const statusOrder = otherStatusOrder(values, orderRef);
+  const status = values.delivery_message_status_1;
   const facts: [string, string | undefined][] = [
     [s.refNo, values.ref_no_1],
     [s.deliveryDate, values.delivery_date_1],
     [s.salesPerson, values.sales_person],
     [s.brand, values.brand_1],
-    [s.deliveryStatus, values.delivery_message_status_1],
+    [s.deliveryStatus, status && statusOrder ? `${statusOrder} · ${status}` : status],
   ];
   const order = (
     <>
@@ -342,15 +347,15 @@ export async function ContactPanel({
               <div className={EYEBROW}>{s.erpOrder}</div>
               <div className="text-[15px] font-semibold tracking-[0.02em] text-[var(--color-brand)]">{orderRef}</div>
             </div>
-            {values.delivery_message_status_1 && <Badge tone="primary">{values.delivery_message_status_1}</Badge>}
+            {status && !statusOrder && <Badge tone="primary">{status}</Badge>}
           </div>
           <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 px-3 py-2.5">
             {facts
               .filter(([, v]) => v)
               .map(([k, v]) => (
-                <div key={k} className="min-w-0">
+                <div key={k} className={k === s.deliveryStatus && statusOrder ? "col-span-2 min-w-0" : "min-w-0"}>
                   <div className="text-[10.5px] text-[var(--color-faint)]">{k}</div>
-                  <div className="truncate text-[13px] font-medium text-[var(--color-ink)]">{v}</div>
+                  <div title={v} className="truncate text-[13px] font-medium text-[var(--color-ink)]">{v}</div>
                 </div>
               ))}
           </div>

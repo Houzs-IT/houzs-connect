@@ -3,6 +3,7 @@ import type { SQL } from "drizzle-orm";
 import { attrs, formatPhone, initials, tint, waIdentifier } from "@/lib/format";
 import { fmt, type Dict } from "@/lib/i18n/dict";
 import { IconClose } from "@/components/icons";
+import { otherStatusOrder } from "@/lib/automation/delivery-status";
 import { DeleteContactButton } from "./DeleteContactButton";
 import { EditContactButton } from "./EditContactButton";
 import { ContactTags } from "./ContactTags";
@@ -53,7 +54,15 @@ export async function ContactDetail({
       ref,
       sub: [a[`brand_${i}`], a[`product_${i}`]].filter(Boolean).join(" · "),
       delivery: a[`delivery_date_${i}`] ?? null,
-      status: (i === 1 ? (a.tms_status ?? a.delivery_message_status_1) : a[`delivery_message_status_${i}`]) ?? null,
+      // delivery_message_status_1 is the flows' one write; it goes on the order
+      // it was confirmed for, which need not be the first.
+      status:
+        (i === 1 ? a.tms_status : undefined) ??
+        (a.delivery_message_status_ref
+          ? otherStatusOrder(a, ref) ? null : a.delivery_message_status_1
+          : i === 1 ? a.delivery_message_status_1 : null) ??
+        a[`delivery_message_status_${i}`] ??
+        null,
     });
   }
   const filled = fields.filter((f) => a[f.key]);
