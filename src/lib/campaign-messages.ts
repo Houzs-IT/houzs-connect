@@ -173,27 +173,17 @@ export async function campaignMessages(campaignId: string, limit = 500): Promise
 export type CampaignErrorRow = { reason: string; code: string | null; count: number };
 
 /**
- * Why a campaign's FAILED messages failed, grouped. Meta reports the error on
- * the status webhook for that message id (kept in webhook_event); a message Meta
- * refused at send time has no id at all, and is grouped as such.
+ * Why a campaign's FAILED messages failed, grouped. Meta's title and code are on
+ * the message row (the webhook keeps them, lib/whatsapp/failed-status.ts); a
+ * message Meta refused at send time has no id at all, and is grouped as such.
  */
 export async function campaignErrors(campaignId: string): Promise<CampaignErrorRow[]> {
   const db = getDb();
   try {
     const rows = (await db.execute(sql`
-      select coalesce(err.title, case when m.wa_message_id is null then 'Refused by WhatsApp when sending' else 'Failed (no reason reported)' end) as reason,
-        err.code, count(*)::int as n
+      select coalesce(m.failed_title, case when m.wa_message_id is null then 'Refused by WhatsApp when sending' else 'Failed (no reason reported)' end) as reason,
+        m.failed_code as code, count(*)::int as n
       from connect.message m
-      left join lateral (
-        select s->'errors'->0->>'title' as title, s->'errors'->0->>'code' as code
-        from connect.webhook_event w,
-          jsonb_path_query(w.payload, '$.entry[*].changes[*].value.statuses[*]') s
-        where m.wa_message_id is not null
-          and w.source = 'whatsapp' and w.event_type like 'status%'
-          and w.created_at >= m.created_at and w.created_at < m.created_at + interval '3 days'
-          and s->>'id' = m.wa_message_id and s->>'status' = 'failed'
-        limit 1
-      ) err on true
       where m.campaign_id = ${campaignId} and m.status = 'FAILED'
       group by 1, 2
       order by 3 desc
