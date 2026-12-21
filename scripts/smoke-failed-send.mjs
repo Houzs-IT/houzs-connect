@@ -35,6 +35,7 @@ await migrate(db, { migrationsFolder: resolve(projectRoot, "src/db/migrations"),
 
 const { getDb } = await import("../src/db/client.ts");
 const { recordFailure } = await import("../src/lib/whatsapp/failed-status.ts");
+const { campaignErrors } = await import("../src/lib/campaign-messages.ts");
 const { noticesSince, clearFailureCache } = await import("../src/lib/notifications.ts");
 
 const CO = "smoke-fail-co", A = "smoke-fail-a", B = "smoke-fail-b";
@@ -82,6 +83,15 @@ try {
   const b = await failed(B, false, true);
   assert(b.length === 1 && b[0].body === "Refused at send", "an unsent-by-anyone failure goes to the chat's agent");
   assert((await failed(B, true, true)).length === 2, "an approver also gets the unassigned chat's");
+
+  // The campaign page's error summary reads the same columns.
+  await client`update connect.message set campaign_id = 'smoke-fail-camp' where id in ('smoke-fail-m1', 'smoke-fail-m2')`;
+  const summary = await campaignErrors("smoke-fail-camp");
+  assert(
+    summary.some((r) => r.reason === "Message undeliverable" && r.code === "131026" && r.count === 1),
+    `the campaign summary shows Meta's reason (got ${JSON.stringify(summary)})`
+  );
+  assert(summary.some((r) => r.reason === "Refused by WhatsApp when sending"), "a send refused outright is grouped as such");
 } finally {
   await cleanup();
   await client.end();

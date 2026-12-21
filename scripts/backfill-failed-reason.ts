@@ -3,9 +3,12 @@
 // time (each batch is its own short transaction). Safe to run again: a message
 // that already has failed_at is skipped. Deletes nothing.
 //   DATABASE_URL=... node node_modules/tsx/dist/cli.mjs scripts/backfill-failed-reason.ts
+// With --campaigns it fills campaign messages only, from all stored webhooks, so
+// older campaigns' error summaries have their reasons too.
 import { scriptDb } from "./_env";
 
 const BATCH = 500;
+const CAMPAIGNS = process.argv.includes("--campaigns");
 
 async function main() {
   const { sql } = scriptDb();
@@ -17,12 +20,13 @@ async function main() {
           s->'errors'->0->>'code' as code, s->'errors'->0->>'title' as title
         from connect.webhook_event w,
           jsonb_path_query(w.payload, '$.entry[*].changes[*].value.statuses[*] ? (@.status == "failed")') s
-        where w.source = 'whatsapp' and w.created_at > now() - interval '7 days'
+        where w.source = 'whatsapp' ${CAMPAIGNS ? sql`` : sql`and w.created_at > now() - interval '7 days'`}
         order by s->>'id', w.created_at
       ), batch as (
         select m.id, f.at, f.code, f.title
         from failed f join connect.message m on m.wa_message_id = f.wa_id
         where m.direction = 'OUT' and m.failed_at is null and m.status in ('QUEUED', 'SENT', 'FAILED')
+          ${CAMPAIGNS ? sql`and m.campaign_id is not null` : sql``}
         limit ${BATCH}
       )
       update connect.message m
