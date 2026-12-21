@@ -74,7 +74,7 @@ try {
   assert(first.failed_code === "131026" && first.failed_title === "Message undeliverable" && first.failed_at, "code, title and time are kept on the message");
   await recordFailure(app, "wamid.smoke1", { code: 1, title: "again" });
   const [second] = await client`select failed_code, failed_at from connect.message where id = 'smoke-fail-m1'`;
-  assert(second.failed_code === "131026" && +second.failed_at === +first.failed_at, "a redelivered status changes nothing");
+  assert(second.failed_code === "131026" && String(second.failed_at) === String(first.failed_at), "a redelivered status changes nothing");
 
   const a = await failed(A, false, false);
   assert(a.length === 1 && a[0].body === "131026 · Message undeliverable", "an old message that failed just now alerts its sender");
