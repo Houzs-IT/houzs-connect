@@ -9,6 +9,7 @@ import { ChatMedia } from "./ChatMedia";
 import { ThreadScroll } from "./ThreadScroll";
 import { ReplyButton } from "./ReplyButton";
 import { PendingSends } from "./PendingSends";
+import { Linkified } from "@/components/Linkified";
 
 /**
  * Which day a message belongs to, in Malaysian time.
@@ -239,7 +240,7 @@ export async function Thread({
                       {clockTime(m.createdAt)}
                     </span>
                   </div>
-                  <p className="whitespace-pre-wrap">{m.body}</p>
+                  <p className="whitespace-pre-wrap break-words"><Linkified text={m.body} /></p>
                 </div>
               </div>
             </Fragment>
@@ -330,7 +331,7 @@ export async function Thread({
                       </dl>
                     </div>
                   )}
-                  {text && <p className="whitespace-pre-wrap">{text}</p>}
+                  {text && <p className="whitespace-pre-wrap break-words"><Linkified text={text} /></p>}
                   {tapMark && (
                     <p className="mt-0.5 text-[11.5px] font-medium text-[var(--color-muted)]">
                       {tapMark.stale
