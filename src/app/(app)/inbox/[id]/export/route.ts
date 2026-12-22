@@ -72,6 +72,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       .select({
         messages: sql<number>`count(*)::int`,
         words: sql<number>`coalesce(sum(octet_length(coalesce(${message.body}, ''))), 0)::float8`,
+        photos: sql<number>`(count(*) filter (where ${message.type} = 'IMAGE' and (${m} ->> 'mediaId') is not null))::int`,
         media: sql<number>`coalesce(sum(case when ${isFile} and jsonb_typeof(${m}->'size') = 'number' then (${m}->>'size')::float8 end), 0)::float8`,
       })
       .from(message)
@@ -79,8 +80,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     // Each message is about 200 bytes of date, name and bubble across the .txt and .html,
     // and its words are in both.
     const chat = row.messages * 210 + row.words * 2;
+    // The PNG pictures: about 19 messages to a 1,500px page, a drawn photo as tall as 8 of
+    // them (only the first MAX_PHOTOS are drawn), and a page about 470 KB at 2x.
+    const pages = Math.max(1, Math.ceil((row.messages + Math.min(row.photos, 60) * 8) / 19));
     return Response.json(
-      { withoutMedia: Math.round(chat), withMedia: Math.round(chat + row.media) },
+      { withoutMedia: Math.round(chat), withMedia: Math.round(chat + row.media), pictures: pages * 470 * 1024 },
       { headers: { "cache-control": "private, no-store" } }
     );
   }
