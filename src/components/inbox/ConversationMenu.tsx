@@ -17,6 +17,7 @@ import {
   unassignConversation,
 } from "@/app/(app)/inbox/actions";
 import { useShell } from "@/components/shell/ShellProvider";
+import { exportChatPng } from "@/components/inbox/export-png";
 
 async function markPending(fd: FormData) {
   fd.set("status", "PENDING");
@@ -37,6 +38,7 @@ export function ConversationMenu({
   const { t } = useShell();
   const s = t.service;
   const [open, setOpen] = useState(false);
+  const [pngBusy, setPngBusy] = useState(false);
 
   const items: { label: string; run: (fd: FormData) => Promise<void> }[] = [
     { label: s.markUnread, run: markConversationUnread },
@@ -80,6 +82,46 @@ export function ConversationMenu({
                 </button>
               </form>
             ))}
+            {/* WhatsApp's own Export chat (HC-0303): a .zip with the chat as text and as
+                bubbles, each message dated to the second with its sender. Plain links:
+                the browser downloads the file; inbox/[id]/export decides who may. */}
+            <div className="border-t border-[var(--color-border)] pt-1">
+              <div className="px-3 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">
+                {s.exportChat}
+              </div>
+              {[
+                { label: s.exportNoMedia, href: `/inbox/${conversationId}/export` },
+                { label: s.exportWithMedia, href: `/inbox/${conversationId}/export?media=1` },
+              ].map((x) => (
+                <a
+                  key={x.href}
+                  href={x.href}
+                  download
+                  onClick={() => setOpen(false)}
+                  className="block w-full px-3 py-2 text-left text-[13px] text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-2)]"
+                >
+                  {x.label}
+                </a>
+              ))}
+              <button
+                type="button"
+                disabled={pngBusy}
+                onClick={async () => {
+                  setPngBusy(true);
+                  try {
+                    await exportChatPng(conversationId);
+                    setOpen(false);
+                  } catch {
+                    alert(s.exportPngFailed);
+                  } finally {
+                    setPngBusy(false);
+                  }
+                }}
+                className="block w-full px-3 py-2 text-left text-[13px] text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-2)] disabled:text-[var(--color-muted)]"
+              >
+                {pngBusy ? s.exportPngBusy : s.exportPng}
+              </button>
+            </div>
             {drips.length > 0 && (
               <div className="border-t border-[var(--color-border)] pt-1">
                 <div className="px-3 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">
