@@ -258,6 +258,8 @@ export interface OutboundMedia {
   mediaId: string;
   mimeType: string;
   fileName: string;
+  /** Bytes, kept on the row like an inbound file's, so Export chat can say about how big it is. */
+  size?: number;
   caption?: string;
   sentByMemberId?: string;
 }
@@ -306,6 +308,7 @@ export async function sendOutboundMedia(
         mediaId: m.mediaId,
         mimeType: m.mimeType,
         fileName: m.fileName,
+        ...(m.size !== undefined ? { size: m.size } : {}),
       },
     })
     .returning();

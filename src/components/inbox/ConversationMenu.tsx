@@ -18,10 +18,7 @@ import {
 } from "@/app/(app)/inbox/actions";
 import { useShell } from "@/components/shell/ShellProvider";
 import { exportChatPng } from "@/components/inbox/export-png";
-import { ActionConfirm } from "@/components/ActionConfirm";
 import { formatBytes } from "@/lib/whatsapp/media-limits";
-
-type ExportInfo = { messages: number; files: number; unknown: number; overCap: number; bytes: number };
 
 async function markPending(fd: FormData) {
   fd.set("status", "PENDING");
@@ -43,29 +40,21 @@ export function ConversationMenu({
   const s = t.service;
   const [open, setOpen] = useState(false);
   const [pngBusy, setPngBusy] = useState(false);
-  // Export chat asks first, with the zip's size, so the person can follow the download
-  // against it (the zip streams, so the browser itself is never told a total).
-  const [ask, setAsk] = useState<{ href: string; withMedia: boolean; info: ExportInfo | null | "failed" } | null>(null);
+  // About how big each export zip is, shown beside its choice so the person can follow
+  // the download against it (the zip streams, so the browser is never told a total).
+  // Asked for each time the menu opens; the choices work before it comes.
+  const [sizes, setSizes] = useState<{ withoutMedia: number; withMedia: number } | null>(null);
 
-  async function askExport(href: string, withMedia: boolean) {
-    setOpen(false);
-    setAsk({ href, withMedia, info: null });
-    const sep = href.includes("?") ? "&" : "?";
-    const info: ExportInfo | "failed" = await fetch(`${href}${sep}info=1`)
-      .then((r) => (r.ok ? r.json() : "failed"))
-      .catch(() => "failed");
-    // Only if the dialog is still this one: it may have been closed, or another opened.
-    setAsk((a) => (a && a.href === href ? { ...a, info } : a));
-  }
-
-  function startDownload(href: string) {
-    const a = document.createElement("a");
-    a.href = href;
-    a.download = "";
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setAsk(null);
+  function toggle() {
+    const next = !open;
+    setOpen(next);
+    if (next) {
+      setSizes(null);
+      fetch(`/inbox/${conversationId}/export?info=1`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then(setSizes)
+        .catch(() => {});
+    }
   }
 
   const items: { label: string; run: (fd: FormData) => Promise<void> }[] = [
@@ -82,7 +71,7 @@ export function ConversationMenu({
         aria-label={s.actions}
         title={s.actions}
         aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
+        onClick={toggle}
         className="grid h-7 w-7 place-items-center rounded-[6px] text-[var(--color-muted)] transition-colors hover:bg-[var(--color-surface-2)] hover:text-[var(--color-ink)]"
       >
         <IconDots width={15} height={15} />
@@ -111,25 +100,28 @@ export function ConversationMenu({
               </form>
             ))}
             {/* WhatsApp's own Export chat (HC-0303): a .zip with the chat as text and as
-                bubbles, each message dated to the second with its sender. A click asks
-                first with the zip's size, then the browser downloads the file;
-                inbox/[id]/export decides who may. */}
+                bubbles, each message dated to the second with its sender. Plain links:
+                the browser downloads the file; inbox/[id]/export decides who may. */}
             <div className="border-t border-[var(--color-border)] pt-1">
               <div className="px-3 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">
                 {s.exportChat}
               </div>
               {[
-                { label: s.exportNoMedia, href: `/inbox/${conversationId}/export` },
-                { label: s.exportWithMedia, href: `/inbox/${conversationId}/export?media=1` },
+                { label: s.exportNoMedia, href: `/inbox/${conversationId}/export`, size: sizes?.withoutMedia },
+                { label: s.exportWithMedia, href: `/inbox/${conversationId}/export?media=1`, size: sizes?.withMedia },
               ].map((x) => (
-                <button
+                <a
                   key={x.href}
-                  type="button"
-                  onClick={() => askExport(x.href, x.href.includes("media=1"))}
-                  className="block w-full px-3 py-2 text-left text-[13px] text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-2)]"
+                  href={x.href}
+                  download
+                  onClick={() => setOpen(false)}
+                  className="flex w-full items-baseline justify-between gap-2 px-3 py-2 text-left text-[13px] text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-2)]"
                 >
-                  {x.label}
-                </button>
+                  <span>{x.label}</span>
+                  {x.size !== undefined && (
+                    <span className="shrink-0 text-[11.5px] tabular-nums text-[var(--color-faint)]">~{formatBytes(x.size)}</span>
+                  )}
+                </a>
               ))}
               <button
                 type="button"
@@ -178,34 +170,6 @@ export function ConversationMenu({
           </div>
         </>
       )}
-      <ActionConfirm
-        open={ask !== null}
-        title={`${s.exportAskTitle} · ${ask?.withMedia ? s.exportWithMedia : s.exportNoMedia}`}
-        confirmLabel={s.exportAskGo}
-        cancelLabel={s.cancel}
-        onCancel={() => setAsk(null)}
-        onConfirm={() => ask && startDownload(ask.href)}
-      >
-        {ask?.info === null ? (
-          <p>{s.exportAskChecking}</p>
-        ) : ask?.info === "failed" ? (
-          <p>{s.exportAskFailed}</p>
-        ) : ask?.info ? (
-          <div className="space-y-2">
-            <p className="text-[20px] font-semibold text-[var(--color-ink)]">
-              {s.exportAskSize.replace("{size}", formatBytes(ask.info.bytes))}
-            </p>
-            <p>
-              {(ask.withMedia ? s.exportAskWhatMedia : s.exportAskWhat)
-                .replace("{n}", String(ask.info.messages))
-                .replace("{f}", String(ask.info.files))}
-            </p>
-            {ask.info.unknown > 0 && <p>{s.exportAskUnknown.replace("{u}", String(ask.info.unknown))}</p>}
-            {ask.info.overCap > 0 && <p>{s.exportAskOverCap.replace("{c}", String(ask.info.overCap))}</p>}
-            <p>{s.exportAskHow}</p>
-          </div>
-        ) : null}
-      </ActionConfirm>
     </div>
   );
 }

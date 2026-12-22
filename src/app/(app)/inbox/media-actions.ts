@@ -119,6 +119,7 @@ export async function sendAttachment(
     mediaId: uploaded.data.id,
     mimeType: check.mimeType,
     fileName,
+    size: file.size,
     caption,
     sentByMemberId: auth.me.id,
   });

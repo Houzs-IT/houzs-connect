@@ -54,7 +54,6 @@ export function ActionConfirm({
   title,
   confirmLabel,
   busyLabel,
-  cancelLabel = "Cancel",
   busy = false,
   danger = false,
   fit = false,
@@ -67,8 +66,6 @@ export function ActionConfirm({
   confirmLabel: string;
   /** Label while the server action runs. Defaults to `${confirmLabel}…`. */
   busyLabel?: string;
-  /** The Cancel button, in the page's language. */
-  cancelLabel?: string;
   busy?: boolean;
   /** Paint the confirm button as destructive (delete, unpublish). */
   danger?: boolean;
@@ -128,7 +125,7 @@ export function ActionConfirm({
             disabled={busy}
             className={`rounded-lg border border-[var(--color-border)] px-3 py-1.5 text-[12.5px] text-[var(--color-ink)] hover:bg-[var(--color-surface-2)] disabled:opacity-60${fit ? " max-sm:min-h-11" : ""}`}
           >
-            {cancelLabel}
+            Cancel
           </button>
           <button
             type="button"
