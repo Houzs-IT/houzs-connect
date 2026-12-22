@@ -18,6 +18,10 @@ import {
 } from "@/app/(app)/inbox/actions";
 import { useShell } from "@/components/shell/ShellProvider";
 import { exportChatPng } from "@/components/inbox/export-png";
+import { ActionConfirm } from "@/components/ActionConfirm";
+import { formatBytes } from "@/lib/whatsapp/media-limits";
+
+type ExportInfo = { messages: number; files: number; unknown: number; overCap: number; bytes: number };
 
 async function markPending(fd: FormData) {
   fd.set("status", "PENDING");
@@ -39,6 +43,30 @@ export function ConversationMenu({
   const s = t.service;
   const [open, setOpen] = useState(false);
   const [pngBusy, setPngBusy] = useState(false);
+  // Export chat asks first, with the zip's size, so the person can follow the download
+  // against it (the zip streams, so the browser itself is never told a total).
+  const [ask, setAsk] = useState<{ href: string; withMedia: boolean; info: ExportInfo | null | "failed" } | null>(null);
+
+  async function askExport(href: string, withMedia: boolean) {
+    setOpen(false);
+    setAsk({ href, withMedia, info: null });
+    const sep = href.includes("?") ? "&" : "?";
+    const info: ExportInfo | "failed" = await fetch(`${href}${sep}info=1`)
+      .then((r) => (r.ok ? r.json() : "failed"))
+      .catch(() => "failed");
+    // Only if the dialog is still this one: it may have been closed, or another opened.
+    setAsk((a) => (a && a.href === href ? { ...a, info } : a));
+  }
+
+  function startDownload(href: string) {
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = "";
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setAsk(null);
+  }
 
   const items: { label: string; run: (fd: FormData) => Promise<void> }[] = [
     { label: s.markUnread, run: markConversationUnread },
@@ -83,8 +111,9 @@ export function ConversationMenu({
               </form>
             ))}
             {/* WhatsApp's own Export chat (HC-0303): a .zip with the chat as text and as
-                bubbles, each message dated to the second with its sender. Plain links:
-                the browser downloads the file; inbox/[id]/export decides who may. */}
+                bubbles, each message dated to the second with its sender. A click asks
+                first with the zip's size, then the browser downloads the file;
+                inbox/[id]/export decides who may. */}
             <div className="border-t border-[var(--color-border)] pt-1">
               <div className="px-3 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">
                 {s.exportChat}
@@ -93,15 +122,14 @@ export function ConversationMenu({
                 { label: s.exportNoMedia, href: `/inbox/${conversationId}/export` },
                 { label: s.exportWithMedia, href: `/inbox/${conversationId}/export?media=1` },
               ].map((x) => (
-                <a
+                <button
                   key={x.href}
-                  href={x.href}
-                  download
-                  onClick={() => setOpen(false)}
+                  type="button"
+                  onClick={() => askExport(x.href, x.href.includes("media=1"))}
                   className="block w-full px-3 py-2 text-left text-[13px] text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-2)]"
                 >
                   {x.label}
-                </a>
+                </button>
               ))}
               <button
                 type="button"
@@ -150,6 +178,34 @@ export function ConversationMenu({
           </div>
         </>
       )}
+      <ActionConfirm
+        open={ask !== null}
+        title={`${s.exportAskTitle} · ${ask?.withMedia ? s.exportWithMedia : s.exportNoMedia}`}
+        confirmLabel={s.exportAskGo}
+        cancelLabel={s.cancel}
+        onCancel={() => setAsk(null)}
+        onConfirm={() => ask && startDownload(ask.href)}
+      >
+        {ask?.info === null ? (
+          <p>{s.exportAskChecking}</p>
+        ) : ask?.info === "failed" ? (
+          <p>{s.exportAskFailed}</p>
+        ) : ask?.info ? (
+          <div className="space-y-2">
+            <p className="text-[20px] font-semibold text-[var(--color-ink)]">
+              {s.exportAskSize.replace("{size}", formatBytes(ask.info.bytes))}
+            </p>
+            <p>
+              {(ask.withMedia ? s.exportAskWhatMedia : s.exportAskWhat)
+                .replace("{n}", String(ask.info.messages))
+                .replace("{f}", String(ask.info.files))}
+            </p>
+            {ask.info.unknown > 0 && <p>{s.exportAskUnknown.replace("{u}", String(ask.info.unknown))}</p>}
+            {ask.info.overCap > 0 && <p>{s.exportAskOverCap.replace("{c}", String(ask.info.overCap))}</p>}
+            <p>{s.exportAskHow}</p>
+          </div>
+        ) : null}
+      </ActionConfirm>
     </div>
   );
 }
