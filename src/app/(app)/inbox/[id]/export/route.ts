@@ -10,7 +10,7 @@ import { contentDisposition, mediaFileName } from "@/lib/whatsapp/media-limits";
 import { displayName } from "@/lib/format";
 import { logActivity } from "@/lib/activity";
 import { getLang } from "@/lib/i18n/server";
-import { buildZip, type ZipEntry } from "@/lib/zip";
+import { zipStream } from "@/lib/zip";
 import {
   EXPORT_WORDS,
   chatHtml,
@@ -22,10 +22,13 @@ import {
   type ExportMessage,
 } from "@/lib/chat-export";
 
-/** The whole zip is built in the Worker's memory (128 MB): keep the files well under it. */
-const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
-/** Each file is a subrequest (R2, or Meta for an old one). */
-const MAX_MEDIA_FILES = 150;
+/** The zip streams through (lib/zip.ts zipStream), so memory is no limit. This keeps it
+ *  well under 4 GB (no Zip64) and its CRC work inside the Worker's CPU time. */
+const MAX_MEDIA_BYTES = 1024 * 1024 * 1024;
+/** Each file is a subrequest (R2, or Meta for an old one); a Worker request may make
+ *  1,000 on the paid plan, and the page's own reads need some of them. */
+const MAX_MEDIA_FILES = 800;
+const MEDIA_WORD = { IMAGE: "photo", VIDEO: "video", AUDIO: "voice", DOCUMENT: "document" } as const;
 const MEDIA_KINDS = new Set(["IMAGE", "DOCUMENT", "AUDIO", "VIDEO"]);
 
 /**
@@ -76,12 +79,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 
   const contactName = displayName(convo.contact.name, convo.contact.phone);
   const ours = line?.companyName ?? "Houzs";
-  const bucket = withMedia ? getCloudflareContext().env.FILES : null;
-  const files: ZipEntry[] = [];
-  let mediaBytes = 0;
-  let mediaCount = 0;
-
   const messages: ExportMessage[] = [];
+  // Include media: the files are read later, while the zip streams out; each knows its message.
+  const jobs: { at: number; row: (typeof rows)[number]; kind: ExportMedia["kind"]; fileName: string | null }[] = [];
   for (const r of rows) {
     const payload = mediaPayloadOf(r.interactivePayload);
     const isMedia = MEDIA_KINDS.has(r.type) && typeof payload.mediaId === "string";
@@ -91,26 +91,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       const fileName = payloadFileName(payload);
       media = { kind, fileName, path: null, omitted: "not_included" };
       if (forPng) media = { kind, fileName, path: `/inbox/${id}/media/${r.id}` };
-      else if (withMedia) {
-        if (mediaCount >= MAX_MEDIA_FILES || mediaBytes >= MAX_MEDIA_BYTES) media.omitted = "too_large";
-        else {
-          // One at a time: a thread's files can be many, and memory is the limit here, not time.
-          const file = await loadMessageMedia(r, bucket).catch(() => null);
-          if (!file || !file.ok) media.omitted = "unavailable";
-          else {
-            const data = new Uint8Array(await new Response(file.body).arrayBuffer());
-            if (mediaBytes + data.length > MAX_MEDIA_BYTES) media.omitted = "too_large";
-            else {
-              mediaCount++;
-              mediaBytes += data.length;
-              const name = mediaFileName(fileName, { IMAGE: "photo", VIDEO: "video", AUDIO: "voice", DOCUMENT: "document" }[kind], file.mimeType);
-              const path = mediaPath(mediaCount, name, kind, null);
-              files.push({ name: path, data, modified: r.createdAt });
-              media = { kind, fileName, path };
-            }
-          }
-        }
-      }
+      else if (withMedia) jobs.push({ at: messages.length, row: r, kind, fileName });
     }
     const p = r.interactivePayload as { kind?: unknown; fields?: unknown } | null;
     const fields =
@@ -148,24 +129,52 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     // JSON, not text/html: the page is customer text, and it must never render on our origin.
     return Response.json({ html: chatHtml(contactName, messages, lang), base }, { headers: { "cache-control": "private, no-store" } });
   }
-  const enc = new TextEncoder();
-  // The BOM makes Windows Notepad read the Chinese right; WhatsApp's own file has none and phones do not mind it.
-  const zip = buildZip([
-    { name: `${base}.txt`, data: enc.encode("\uFEFF" + chatText(messages, lang)), modified: now },
-    { name: `${base}.html`, data: enc.encode(chatHtml(contactName, messages, lang)), modified: now },
-    ...files,
-  ]);
-
   await logActivity(db, {
     companyId: convo.contact.companyId,
     actorMemberId: me.id,
     entityType: "conversation",
     entityId: convo.id,
     action: "exported",
-    detail: { messages: String(messages.length), withMedia: withMedia ? "yes" : "no", files: String(mediaCount) },
+    detail: { messages: String(messages.length), withMedia: withMedia ? "yes" : "no", files: String(jobs.length) },
   });
 
-  return new Response(zip, {
+  const zip = zipStream();
+  const bucket = withMedia ? getCloudflareContext().env.FILES : null;
+  const write = async () => {
+    // One file at a time, each passed straight through to the download: nothing is held
+    // whole, so a chat's photos and videos can be any size up to the caps above.
+    let count = 0;
+    for (const job of jobs) {
+      const m = messages[job.at];
+      if (count >= MAX_MEDIA_FILES || zip.size >= MAX_MEDIA_BYTES) {
+        m.media = { kind: job.kind, fileName: job.fileName, path: null, omitted: "too_large" };
+        continue;
+      }
+      const file = await loadMessageMedia(job.row, bucket).catch(() => null);
+      if (!file || !file.ok) {
+        m.media = { kind: job.kind, fileName: job.fileName, path: null, omitted: "unavailable" };
+        continue;
+      }
+      const path = mediaPath(count + 1, mediaFileName(job.fileName, MEDIA_WORD[job.kind], file.mimeType), job.kind, null);
+      let complete = true;
+      if (file.body instanceof ArrayBuffer) await zip.add(path, new Uint8Array(file.body), job.row.createdAt);
+      else ({ complete } = await zip.addStream(path, file.body, job.row.createdAt));
+      count++;
+      // A file cut off part way stays in the zip, but the chat says it is not all there.
+      m.media = complete ? { kind: job.kind, fileName: job.fileName, path } : { kind: job.kind, fileName: job.fileName, path: null, omitted: "unavailable" };
+    }
+    // The chat goes last: only now is it known which files made it in. Order in a zip
+    // does not matter to whoever opens it.
+    const enc = new TextEncoder();
+    // The BOM makes Windows Notepad read the Chinese right; WhatsApp's own file has none and phones do not mind it.
+    await zip.add(`${base}.txt`, enc.encode("\uFEFF" + chatText(messages, lang)), now);
+    await zip.add(`${base}.html`, enc.encode(chatHtml(contactName, messages, lang)), now);
+    await zip.finish();
+  };
+  // Runs while the download is read; waitUntil keeps the Worker alive to the last byte.
+  getCloudflareContext().ctx.waitUntil(write().catch((e) => zip.abort(e)));
+
+  return new Response(zip.readable, {
     headers: {
       "content-type": "application/zip",
       "content-disposition": contentDisposition("attachment", `${base}.zip`),

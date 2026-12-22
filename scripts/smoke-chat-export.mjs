@@ -90,4 +90,29 @@ assert(new DataView(zip.buffer).getUint32(0, true) === 0x04034b50, "zip starts w
 assert(new DataView(zip.buffer).getUint32(zip.length - 22, true) === 0x06054b50, "zip ends with the end record");
 if (process.argv[2]) writeFileSync(process.argv[2], zip);
 
+// The streamed zip (Include media): files pass through chunk by chunk, sizes and CRCs
+// come after each file, and the central directory at the end has them right.
+const chunks = (...parts) => new ReadableStream({ start(c) { for (const p of parts) c.enqueue(p); c.close(); } });
+const big = new Uint8Array(300_000).map((_, i) => (i * 7) & 0xff);
+const zs = Z.zipStream();
+const collected = new Response(zs.readable).arrayBuffer();
+const whole = await zs.addStream("media/0001-video.mp4", chunks(big.subarray(0, 100_000), big.subarray(100_000)));
+const broken = await zs.addStream("media/0002-photo.jpg", new ReadableStream({
+  start(c) { c.enqueue(new Uint8Array([1, 2, 3])); },
+  pull(c) { c.error(new Error("source broke")); },
+}));
+await zs.add("WhatsApp Chat with 小明.txt", enc.encode(txt));
+await zs.finish();
+const sz = new Uint8Array(await collected);
+assert(whole.complete && whole.size === big.length, "stream: a whole file passes through");
+assert(!broken.complete && broken.size === 3, "stream: a broken source is closed at what it had, and said so");
+const sv = new DataView(sz.buffer);
+const end = sz.length - 22;
+assert(sv.getUint32(end, true) === 0x06054b50 && sv.getUint16(end + 10, true) === 3, "stream: end record lists 3 files");
+const cd = sv.getUint32(end + 16, true);
+assert(sv.getUint32(cd, true) === 0x02014b50 && sv.getUint32(cd + 16, true) === Z.crc32(big) && sv.getUint32(cd + 24, true) === big.length, "stream: directory has the streamed file's CRC and size");
+assert((sv.getUint16(cd + 8, true) & 0x0008) === 0x0008, "stream: streamed file is marked as having a descriptor");
+assert(zs.size === sz.length, "stream: size counts every byte written");
+if (process.argv[3]) writeFileSync(process.argv[3], sz);
+
 console.log(`smoke-chat-export: ${n} assertions passed`);
