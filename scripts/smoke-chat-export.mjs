@@ -78,6 +78,7 @@ const pngHtml = X.chatHtml("Syu (HZ)", [
 ]);
 assert(pngHtml.includes('<img src="/inbox/c1/media/m1"'), "PNG page: the photo comes from the media route");
 assert(pngHtml.includes(">Document</a>"), "PNG page: a file with no name says what it is, not our address");
+assert(/dt, dd \{[^}]*overflow-wrap: anywhere/.test(html), "a long link in a form answer wraps");
 assert(html.includes("19/12/2026 19:28:05"), "html: time to the second under the bubble");
 assert(html.includes('class="row out"') && html.includes('class="row in"'), "html: ours right, theirs left");
 assert((html.match(/class="day"/g) || []).length === 1, "html: one date line for one day");
@@ -127,6 +128,10 @@ for (const [what, br] of Object.entries(breaks)) {
   assert(left.length === 4 && left.every((l) => l.startsWith("19/12/2026, 19:28:05 - ")), `${what}: only the 4 real messages start a line`);
   assert(seen.filter((l) => l.startsWith(`    ${fake}`)).length === 6, `${what}: the typed lines are kept, set in`);
 }
+
+// The PNG export's SVG must be readable XML.
+assert(X.xmlSafe("a\vb\0c\x1bd\uFFFEe\uD83Df") === "abcdef", "xmlSafe: characters XML does not allow go");
+assert(X.xmlSafe("tab\tline\r\nend 😀👨‍👩‍👧 中文 \u0085é") === "tab\tline\r\nend 😀👨‍👩‍👧 中文 \u0085é", "xmlSafe: tabs, line breaks, emoji and Chinese stay");
 
 const enc = new TextEncoder();
 assert(Z.crc32(enc.encode("123456789")) === 0xcbf43926, "crc32 check value");

@@ -131,6 +131,13 @@ export function chatText(messages: ExportMessage[], lang: Lang = "en"): string {
   return out.join("\r\n") + "\r\n";
 }
 
+/** Text without the characters XML 1.0 does not allow (a vertical tab pasted from Word, half an
+ *  emoji): one of them anywhere makes the PNG export's SVG unreadable. Tabs, line breaks, emoji
+ *  and Chinese stay. */
+export function xmlSafe(s: string): string {
+  return s.replace(/[^\t\n\r\u{20}-\u{D7FF}\u{E000}-\u{FFFD}\u{10000}-\u{10FFFF}]/gu, "");
+}
+
 const esc = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -204,6 +211,7 @@ export function chatHtml(contactName: string, messages: ExportMessage[], lang: L
   .file { display: block; padding: 8px 10px; margin: 2px 0 4px; border-radius: 6px; background: rgba(0,0,0,.05); color: #111b21; text-decoration: none; word-break: break-all; }
   .file.gone { color: #667781; font-style: italic; }
   dl { margin: 4px 0; padding: 6px 8px; background: rgba(0,0,0,.04); border-radius: 6px; }
+  dt, dd { overflow-wrap: anywhere; }
   dt { font-size: 11px; color: #667781; } dd { margin: 0 0 4px; font-weight: 500; white-space: pre-wrap; }
   @media print { body { background: #fff; } .wrap { max-width: none; padding: 0; } .day span, .bubble { box-shadow: none; border: 1px solid #ddd; } }
 </style>

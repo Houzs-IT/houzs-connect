@@ -2,6 +2,7 @@
 // (lib/chat-export.ts chatHtml, from inbox/[id]/export?format=png) drawn as
 // PNG pictures in the browser, cut at message boundaries into pages about a
 // phone screenshot tall, so a salesperson can send them on WhatsApp as proof.
+// Only a message too tall for any one picture is itself cut, between its lines.
 // One page: one .png. More: a .zip of numbered pages.
 //
 // No library and no server browser: the page is laid out off-screen, each
@@ -10,13 +11,18 @@
 // fetched (the media route checks the person) and put in as small data URLs.
 
 import { buildZip } from "@/lib/zip";
-import { EXPORT_WORDS } from "@/lib/chat-export";
+import { EXPORT_WORDS, xmlSafe } from "@/lib/chat-export";
 import type { Lang } from "@/lib/i18n/dict";
 
 const WIDTH = 760;
 /** CSS pixels per page: about one tall phone screenshot of chat. */
 const PAGE_HEIGHT = 1500;
 const SCALE = 2;
+/** CSS pixels: a taller message does not fit one picture. A canvas can be 65,535 px high in
+ *  Chrome but 32,767 in Firefox, so 16,000 at 2x, with room for the date line. */
+const MAX_MESSAGE_HEIGHT = 16_000;
+/** What a cut message's piece may hold, leaving room on the page for date, sender and time. */
+const PIECE_HEIGHT = PAGE_HEIGHT - 200;
 /** Photos drawn per export; past this a photo shows as a "Photo" box. */
 const MAX_PHOTOS = 60;
 const PHOTO_MAX_PX = 900;
@@ -57,6 +63,102 @@ const imagesReady = (root: ParentNode) =>
     )
   );
 
+/** The screen top and bottom of the line that character `i` sits on. A character with no box
+ *  of its own (some line breaks) goes with the next one that has. */
+function lineAt(text: Text, i: number): DOMRect | null {
+  const r = document.createRange();
+  for (let j = i; j < text.length; j++) {
+    r.setStart(text, j);
+    r.setEnd(text, j + 1);
+    const box = r.getClientRects()[0];
+    if (box) return box;
+  }
+  return null;
+}
+
+/** The first character at or after `from` whose line ends below `limit`: where to cut so that
+ *  no line is halved. Lines only go down as the text goes on, so halving the range finds it. */
+function cutPoint(text: Text, from: number, limit: number): number {
+  let lo = from;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    const box = lineAt(text, mid);
+    if (box && box.bottom > limit) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
+}
+
+/**
+ * A message taller than a picture can be, as several: each has the bubble, the sender and the
+ * time, and the next lines of what was written, cut where the browser had already ended a line.
+ * The bubble keeps its width, so every line stays the line it was. `row` must be laid out.
+ */
+function splitMessage(row: HTMLElement): HTMLElement[] {
+  const bubble = row.querySelector<HTMLElement>(".bubble")!;
+  const who = bubble.querySelector(":scope > .who")!;
+  const time = bubble.querySelector(":scope > .time")!;
+  const width = Math.ceil(bubble.getBoundingClientRect().width);
+
+  const pieces: HTMLElement[] = [];
+  let body: HTMLElement; // the open piece's bubble
+  let form: HTMLElement | null; // its <dl>, once a form answer is in it
+  let empty: boolean;
+  let limit: number; // where the open piece ends, on the uncut message
+  const open = (top: number) => {
+    const piece = row.cloneNode(false) as HTMLElement;
+    body = bubble.cloneNode(false) as HTMLElement;
+    body.style.cssText = `width:${width}px;max-width:none`;
+    body.append(who.cloneNode(true), time.cloneNode(true));
+    piece.append(body);
+    pieces.push(piece);
+    form = null;
+    empty = true;
+    limit = top + PIECE_HEIGHT;
+  };
+  const put = (el: Node, dl: Element | null) => {
+    if (dl && !form) {
+      form = dl.cloneNode(false) as HTMLElement;
+      body.insertBefore(form, body.lastChild);
+    }
+    if (dl) form!.append(el);
+    else body.insertBefore(el, body.lastChild);
+    empty = false;
+  };
+
+  const units = [...bubble.children]
+    .filter((c) => c !== who && c !== time)
+    .flatMap((c): { el: Element; dl: Element | null }[] => (c.tagName === "DL" ? [...c.children].map((el) => ({ el, dl: c })) : [{ el: c, dl: null }]));
+  open(units[0].el.getBoundingClientRect().top);
+  for (const { el, dl } of units) {
+    const box = el.getBoundingClientRect();
+    if (box.bottom <= limit!) {
+      put(el.cloneNode(true), dl);
+      continue;
+    }
+    el.normalize(); // the HTML parser starts a new text node every 65,536 characters
+    const text = el.childNodes.length === 1 && el.firstChild instanceof Text ? el.firstChild : null;
+    if (!text) {
+      // A photo or file box: whole, on the next picture.
+      if (!empty!) open(box.top);
+      put(el.cloneNode(true), dl);
+      continue;
+    }
+    for (let from = 0; from < text.length; ) {
+      const to = cutPoint(text, from, limit!);
+      if (to > from) {
+        const part = el.cloneNode(false) as HTMLElement;
+        part.textContent = text.data.slice(from, to);
+        put(part, dl);
+      }
+      if (to < text.length) open(lineAt(text, to)!.top);
+      from = to;
+    }
+  }
+  return pieces;
+}
+
 async function drawPage(css: string, pageHtml: string, height: number): Promise<Blob> {
   const xhtml = new XMLSerializer().serializeToString(
     Object.assign(document.createElement("div"), { innerHTML: `<style>${css}</style>${pageHtml}` })
@@ -92,7 +194,8 @@ export async function exportChatPng(conversationId: string, lang: Lang = "en"): 
   if (!res.ok) throw new Error(`export ${res.status}`);
   const { html, base } = (await res.json()) as { html: string; base: string };
 
-  const parsed = new DOMParser().parseFromString(html, "text/html");
+  // Cleaned before it is laid out, so the heights measured are the heights drawn.
+  const parsed = new DOMParser().parseFromString(xmlSafe(html), "text/html");
   const css = parsed.querySelector("style")?.textContent ?? "";
   const wrap = parsed.querySelector(".wrap");
   if (!wrap) throw new Error("no chat");
@@ -122,6 +225,11 @@ export async function exportChatPng(conversationId: string, lang: Lang = "en"): 
     const live = document.importNode(wrap, true) as HTMLElement;
     shadow.appendChild(live);
     await imagesReady(live);
+
+    // Only a message no picture could hold is cut; every other bubble stays whole.
+    for (const b of [...live.children] as HTMLElement[]) {
+      if (b.classList.contains("row") && b.offsetHeight > MAX_MESSAGE_HEIGHT) b.replaceWith(...splitMessage(b));
+    }
 
     // Cut at block boundaries: date lines and bubbles are never split.
     const blocks = [...live.children] as HTMLElement[];
