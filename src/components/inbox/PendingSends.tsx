@@ -14,6 +14,7 @@
 // (the composer puts the text back in the box).
 
 import { createContext, useContext, useLayoutEffect, useOptimistic, useRef, type ReactNode } from "react";
+import { Linkified } from "@/components/Linkified";
 
 export type PendingSend = {
   key: string;
@@ -56,7 +57,7 @@ export function PendingSends({ labels }: { labels: { sending: string; note: stri
               {labels.note}
               <span className="ml-auto font-normal normal-case tracking-normal text-[var(--color-faint)]">{labels.sending}</span>
             </div>
-            <p className="whitespace-pre-wrap">{p.body}</p>
+            <p className="whitespace-pre-wrap break-words"><Linkified text={p.body} /></p>
           </div>
         </div>
       );
@@ -71,7 +72,7 @@ export function PendingSends({ labels }: { labels: { sending: string; note: stri
                 <span className="line-clamp-2 whitespace-pre-wrap text-[var(--color-muted)]">{p.quote.text}</span>
               </span>
             )}
-            <p className="whitespace-pre-wrap">{p.body}</p>
+            <p className="whitespace-pre-wrap break-words"><Linkified text={p.body} /></p>
           </div>
           <div className="mt-1 px-1 text-[10.5px] text-[var(--color-faint)]">{labels.sending}</div>
         </div>
