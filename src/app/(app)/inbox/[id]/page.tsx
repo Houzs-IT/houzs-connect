@@ -149,7 +149,10 @@ export default async function ConversationPage({
       orderBy: asc(contactField.createdAt),
     }),
     // Assignment pickers must not offer another company's staff.
+    // Only id and name are read below (memberNames, the pickers); the other
+    // columns were fetched on every re-render of this page.
     db.query.member.findMany({
+      columns: { id: true, name: true },
       where: eq(member.companyId, me.companyId),
       orderBy: asc(member.name),
     }),
