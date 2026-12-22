@@ -17,6 +17,8 @@ import {
   unassignConversation,
 } from "@/app/(app)/inbox/actions";
 import { useShell } from "@/components/shell/ShellProvider";
+import { exportChatPng } from "@/components/inbox/export-png";
+import { formatBytes } from "@/lib/whatsapp/media-limits";
 
 async function markPending(fd: FormData) {
   fd.set("status", "PENDING");
@@ -34,9 +36,25 @@ export function ConversationMenu({
   /** Live drips the agent can enrol this contact into (inbox menu). */
   drips?: { id: string; name: string }[];
 }) {
-  const { t } = useShell();
+  const { t, lang } = useShell();
   const s = t.service;
   const [open, setOpen] = useState(false);
+  const [pngBusy, setPngBusy] = useState(false);
+  // About how big each export is, shown beside its choice. Asked for each time the menu
+  // opens; the choices work before it comes.
+  const [sizes, setSizes] = useState<{ text: number; pictures: number } | null>(null);
+
+  function toggle() {
+    const next = !open;
+    setOpen(next);
+    if (next) {
+      setSizes(null);
+      fetch(`/inbox/${conversationId}/export?info=1`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then(setSizes)
+        .catch(() => {});
+    }
+  }
 
   const items: { label: string; run: (fd: FormData) => Promise<void> }[] = [
     { label: s.markUnread, run: markConversationUnread },
@@ -52,7 +70,7 @@ export function ConversationMenu({
         aria-label={s.actions}
         title={s.actions}
         aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
+        onClick={toggle}
         className="grid h-7 w-7 place-items-center rounded-[6px] text-[var(--color-muted)] transition-colors hover:bg-[var(--color-surface-2)] hover:text-[var(--color-ink)]"
       >
         <IconDots width={15} height={15} />
@@ -80,6 +98,46 @@ export function ConversationMenu({
                 </button>
               </form>
             ))}
+            {/* WhatsApp's own Export chat (HC-0303): a .zip with the chat as text and as
+                bubbles, each message dated to the second with its sender. Plain links:
+                the browser downloads the file; inbox/[id]/export decides who may. */}
+            <div className="border-t border-[var(--color-border)] pt-1">
+              <div className="px-3 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">
+                {s.exportChat}
+              </div>
+              <a
+                href={`/inbox/${conversationId}/export`}
+                download
+                onClick={() => setOpen(false)}
+                className="flex w-full items-baseline justify-between gap-2 px-3 py-2 text-left text-[13px] text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-2)]"
+              >
+                <span>{s.exportText}</span>
+                {sizes && (
+                  <span className="shrink-0 text-[11.5px] tabular-nums text-[var(--color-faint)]">~{formatBytes(sizes.text)}</span>
+                )}
+              </a>
+              <button
+                type="button"
+                disabled={pngBusy}
+                onClick={async () => {
+                  setPngBusy(true);
+                  try {
+                    await exportChatPng(conversationId, lang);
+                    setOpen(false);
+                  } catch {
+                    alert(s.exportPngFailed);
+                  } finally {
+                    setPngBusy(false);
+                  }
+                }}
+                className="flex w-full items-baseline justify-between gap-2 px-3 py-2 text-left text-[13px] text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-2)] disabled:text-[var(--color-muted)]"
+              >
+                <span>{pngBusy ? s.exportPngBusy : s.exportPng}</span>
+                {!pngBusy && sizes && (
+                  <span className="shrink-0 text-[11.5px] tabular-nums text-[var(--color-faint)]">~{formatBytes(sizes.pictures)}</span>
+                )}
+              </button>
+            </div>
             {drips.length > 0 && (
               <div className="border-t border-[var(--color-border)] pt-1">
                 <div className="px-3 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">

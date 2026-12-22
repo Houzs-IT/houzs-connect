@@ -19,7 +19,9 @@ export type ActivityAction =
   // AI Connector round 4b (detail.via = "AI Connector"): a confirmed reply, internal note or Remarks line.
   | "replied"
   | "note_added"
-  | "remarks_updated";
+  | "remarks_updated"
+  // The conversation menu's Export chat (HC-0303): detail.messages, detail.format (text | png).
+  | "exported";
 
 export type ActivityEntry = {
   companyId: string;
