@@ -429,7 +429,7 @@ export default async function ConversationPage({
             <PanelToggle />
             {/* The panel (and its menu) is hidden below xl or when put away; keep the actions. */}
             <MenuWithoutPanel>
-              <ConversationMenu conversationId={convo.id} drips={liveDrips} canAssign={canAssign} />
+              <ConversationMenu conversationId={convo.id} pending={convo.status === "PENDING"} drips={liveDrips} canAssign={canAssign} />
             </MenuWithoutPanel>
           </div>
         </div>
@@ -479,6 +479,7 @@ export default async function ConversationPage({
       <PanelGate>
       <ContactPanel
         conversationId={convo.id}
+        pending={convo.status === "PENDING"}
         contactName={name}
         phone={convo.contact.phone}
         agentId={convo.assignedAgentId}

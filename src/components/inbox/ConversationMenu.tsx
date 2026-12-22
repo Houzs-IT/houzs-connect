@@ -19,18 +19,22 @@ import {
 import { useShell } from "@/components/shell/ShellProvider";
 import { exportChatPng } from "@/components/inbox/export-png";
 import { formatBytes } from "@/lib/whatsapp/media-limits";
+import { pendingToggle } from "./pending-toggle";
 
-async function markPending(fd: FormData) {
-  fd.set("status", "PENDING");
+async function setPendingStatus(fd: FormData, status: "PENDING" | "OPEN") {
+  fd.set("status", status);
   await setConversationStatus(fd);
 }
 
 export function ConversationMenu({
   conversationId,
+  pending,
   drips = [],
   canAssign = true,
 }: {
   conversationId: string;
+  /** A Pending chat offers "Remove from pending" (back to Open) in place of "Mark as pending". */
+  pending: boolean;
   /** The Roles page's "Assign chats": without it there is no Unassign (lib/inbox-guard.ts). */
   canAssign?: boolean;
   /** Live drips the agent can enrol this contact into (inbox menu). */
@@ -58,7 +62,7 @@ export function ConversationMenu({
 
   const items: { label: string; run: (fd: FormData) => Promise<void> }[] = [
     { label: s.markUnread, run: markConversationUnread },
-    { label: s.markPending, run: markPending },
+    { label: s[pendingToggle(pending).label], run: (fd) => setPendingStatus(fd, pendingToggle(pending).status) },
     { label: s.pushQueue, run: pushConversationToQueue },
     ...(canAssign ? [{ label: s.unassign, run: unassignConversation }] : []),
   ];
