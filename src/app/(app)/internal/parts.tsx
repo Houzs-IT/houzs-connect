@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { PersonAvatar } from "@/components/PersonAvatar";
+import { Linkified } from "@/components/Linkified";
 import { initials, tint } from "@/lib/format";
 import { fmt, type Dict } from "@/lib/i18n/dict";
 import { Attachments } from "./Attachments";
@@ -43,7 +44,7 @@ export function RichBody({ body, names }: { body: string; names: string[] }) {
             {part}
           </span>
         ) : (
-          <span key={i}>{part}</span>
+          <span key={i}><Linkified text={part} /></span>
         )
       )}
     </p>
