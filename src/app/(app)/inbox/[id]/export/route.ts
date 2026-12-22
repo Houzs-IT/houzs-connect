@@ -112,6 +112,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const p = r.interactivePayload as { kind?: unknown; fields?: unknown } | null;
     const fields =
       p && p.kind === "flow_reply" && p.fields && typeof p.fields === "object" ? (p.fields as Record<string, string>) : null;
+    // A customer's tap on a date opener, by the chat page's own rule (Thread.tsx tapMark).
+    const t = r.direction === "IN" ? (r.interactivePayload as { proposedDate?: unknown; stale?: unknown } | null) : null;
     messages.push({
       at: r.createdAt,
       out: r.direction === "OUT",
@@ -127,6 +129,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       text: fields ? "" : messageText(r, isMedia),
       fields,
       media,
+      proposedDate: typeof t?.proposedDate === "string" ? t.proposedDate : null,
+      stale: t?.stale === true,
       failed: r.status === "FAILED",
     });
   }

@@ -7,7 +7,7 @@
 // Pure, pinned by scripts/smoke-chat-export.mjs.
 
 import { mediaCaption } from "@/lib/format";
-import type { Lang } from "@/lib/i18n/dict";
+import { DICTS, fmt, type Lang } from "@/lib/i18n/dict";
 
 const TZ = "Asia/Kuala_Lumpur";
 
@@ -26,6 +26,10 @@ export type ExportMessage = {
   text: string;
   fields?: Record<string, string> | null;
   media?: ExportMedia | null;
+  /** The customer tapped a button about this delivery date (engine.ts stampTapDate)… */
+  proposedDate?: string | null;
+  /** …on a message a newer one had replaced, so the tap was not counted. */
+  stale?: boolean;
   failed?: boolean;
 };
 
@@ -55,8 +59,10 @@ export function exportStamp(d: Date): string {
 
 /** "WhatsApp Chat with Syu (HZ)", safe as a file name on Windows, Mac and phones. */
 export function exportBaseName(contactName: string): string {
-  const safe = contactName.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/\s+/g, " ").trim().slice(0, 80);
-  return `WhatsApp Chat with ${safe || "customer"}`;
+  // Half an emoji (a lone surrogate) makes encodeURIComponent throw, so none may come in,
+  // and the cut to 80 counts whole characters so it cannot make one.
+  const safe = contactName.replace(/[\\/:*?"<>|\x00-\x1f]|\p{Surrogate}/gu, "_").replace(/\s+/g, " ").trim();
+  return `WhatsApp Chat with ${Array.from(safe).slice(0, 80).join("").trim() || "customer"}`;
 }
 
 /** The words of a message row: the caption of a file (not its "[image]" placeholder), else the body. */
@@ -88,24 +94,39 @@ function mediaLine(m: ExportMedia, w: ExportWords): string {
   return w.omitted(m.fileName ? `${w.media[m.kind]}: ${m.fileName}` : w.media[m.kind]);
 }
 
-function bodyLines(m: ExportMessage, w: ExportWords): string[] {
+/** What a tap on a date opener was about, in the chat page's own words (Thread.tsx tapMark). */
+function tapLine(m: ExportMessage, lang: Lang): string | null {
+  const s = DICTS[lang].service;
+  if (m.stale) return m.proposedDate ? fmt(s.tapStaleDate, { date: m.proposedDate }) : s.tapStale;
+  return m.proposedDate ? `📅 ${m.proposedDate}` : null;
+}
+
+/** Everything some program shows as a new line, not only \n. */
+const LINE_BREAK = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
+
+function bodyLines(m: ExportMessage, w: ExportWords, lang: Lang): string[] {
   const lines: string[] = [];
   if (m.media) lines.push(mediaLine(m.media, w));
-  if (m.text) lines.push(...m.text.split(/\r?\n/));
+  if (m.text) lines.push(m.text);
   if (m.fields) for (const [k, v] of Object.entries(m.fields)) lines.push(`${k}: ${v}`);
   if (!lines.length) lines.push(w.empty);
   if (m.failed) lines[lines.length - 1] += ` (${w.notDelivered})`;
-  return lines;
+  const tap = tapLine(m, lang);
+  if (tap) lines.push(tap);
+  // Split last, so a line break inside a caption, file name or form answer counts too.
+  return lines.flatMap((l) => l.split(LINE_BREAK));
 }
 
-/** The .txt: "22/12/2026, 19:28:05 - Syu (HZ): because need to have proof…", one message per line;
- *  a message with several lines continues on the lines under it, as in WhatsApp's export. */
+/** The .txt: "22/12/2026, 19:28:05 - Syu (HZ): because need to have proof…", one message per line.
+ *  A message's other lines go under it, each set in by 4 spaces: only a real message starts at the
+ *  left edge, so a customer cannot type a line that passes for one of ours. */
 export function chatText(messages: ExportMessage[], lang: Lang = "en"): string {
   const w = EXPORT_WORDS[lang];
   const out: string[] = [];
   for (const m of messages) {
-    const [first, ...rest] = bodyLines(m, w);
-    out.push(`${exportStamp(m.at)} - ${m.sender}: ${first}`, ...rest);
+    const [first, ...rest] = bodyLines(m, w, lang);
+    const sender = m.sender.split(LINE_BREAK).join(" ");
+    out.push(`${exportStamp(m.at)} - ${sender}: ${first}`, ...rest.map((l) => `    ${l}`));
   }
   return out.join("\r\n") + "\r\n";
 }
@@ -146,7 +167,9 @@ export function chatHtml(contactName: string, messages: ExportMessage[], lang: L
           .map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`)
           .join("")}</dl>`
       );
+    const tap = tapLine(m, lang);
     if (!body.length) body.push(`<div class="text muted">${esc(w.empty.slice(1, -1))}</div>`);
+    if (tap) body.push(`<div class="tap">${esc(tap)}</div>`);
     rows.push(
       `<div class="row ${m.out ? "out" : "in"}"><div class="bubble"><div class="who">${esc(m.sender)}</div>${body.join("")}` +
         `<div class="time">${m.failed ? `<span class="failed">${esc(w.notDelivered[0].toUpperCase() + w.notDelivered.slice(1))} · </span>` : ""}${p.date} ${p.time}</div></div></div>`
@@ -172,6 +195,7 @@ export function chatHtml(contactName: string, messages: ExportMessage[], lang: L
   .who { font-size: 12.5px; font-weight: 600; color: #1f7aa8; margin-bottom: 2px; }
   .out .who { color: #027e5f; }
   .text { white-space: pre-wrap; word-wrap: break-word; }
+  .tap { font-size: 11.5px; font-weight: 500; color: #667781; margin-top: 2px; }
   .muted { color: #8696a0; font-style: italic; }
   .time { text-align: right; font-size: 11px; color: #667781; margin-top: 2px; white-space: nowrap; }
   .failed { color: #c0392b; font-weight: 600; }
