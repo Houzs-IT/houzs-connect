@@ -30,7 +30,11 @@ async function photoDataUrl(src: string): Promise<string | null> {
     const c = document.createElement("canvas");
     c.width = Math.round(bmp.width * k);
     c.height = Math.round(bmp.height * k);
-    c.getContext("2d")!.drawImage(bmp, 0, 0, c.width, c.height);
+    const g = c.getContext("2d")!;
+    // JPEG has no see-through: without a white floor, a transparent PNG's clear parts turn black.
+    g.fillStyle = "#fff";
+    g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(bmp, 0, 0, c.width, c.height);
     bmp.close();
     return c.toDataURL("image/jpeg", 0.85);
   } catch {
