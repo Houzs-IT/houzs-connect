@@ -36,14 +36,6 @@ assert(X.mediaPath(12, null, "IMAGE", "jpg") === "media/0012-photo.jpg", "an unn
 assert(X.messageText({ type: "IMAGE", body: "[attachment]\nsee the crack" }, true) === "see the crack", "a photo's caption, not its placeholder");
 assert(X.messageText({ type: "TEXT", body: "  hi  " }, false) === "hi", "text trimmed");
 
-const header = {
-  contactName: "Syu (HZ)",
-  contactPhone: "+60 12-345 6789",
-  line: "+60 11-6155 6133",
-  exportedBy: "Gan CGuang",
-  exportedAt: new Date("2026-12-22T04:00:00Z"),
-  withMedia: true,
-};
 const messages = [
   { at, sender: "Syu (HZ)", out: false, text: "export chat, but like screenshot layout?" },
   { at: new Date("2026-12-19T11:28:40Z"), sender: "Syu (HZ)", out: false, text: "because need to have proof\ndate, time and who is texting" },
@@ -53,11 +45,10 @@ const messages = [
   { at: new Date("2026-12-19T11:35:00Z"), sender: "Syu (HZ)", out: false, text: "", media: { kind: "VIDEO", fileName: null, path: null, omitted: "unavailable" } },
   { at: new Date("2026-12-19T11:36:00Z"), sender: "Syu (HZ)", out: false, text: "", fields: { "Delivery date": "24/12/2026" } },
 ];
-const txt = X.chatText(header, messages);
+const txt = X.chatText(messages);
 const lines = txt.split("\r\n");
-assert(lines[0] === "# Chat with Syu (HZ) (+60 12-345 6789)", "header: who the chat is with");
-assert(txt.includes("# Exported from Houzs Connect by Gan CGuang on 22/12/2026, 12:00:00"), "header: who exported it, when");
-assert(txt.includes("# All times are Malaysia time (GMT+8)."), "header: the time zone");
+assert(lines[0] === "19/12/2026, 19:28:05 - Syu (HZ): export chat, but like screenshot layout?", "no header: the first line is the first message");
+assert(!txt.includes("#"), "no header lines");
 assert(lines.includes("19/12/2026, 19:28:05 - Syu (HZ): export chat, but like screenshot layout?"), "one line: date, time, sender, words");
 const i = lines.indexOf("19/12/2026, 19:28:40 - Syu (HZ): because need to have proof");
 assert(i > 0 && lines[i + 1] === "date, time and who is texting", "a second line continues under the first");
@@ -67,7 +58,8 @@ assert(lines.includes("19/12/2026, 19:34:00 - Syu (HZ): <Media omitted: Document
 assert(lines.includes("19/12/2026, 19:35:00 - Syu (HZ): <Video — no longer available>"), "a file Meta no longer has");
 assert(lines.includes("19/12/2026, 19:36:00 - Syu (HZ): Delivery date: 24/12/2026"), "a form's fields");
 
-const html = X.chatHtml(header, messages);
+const html = X.chatHtml("Syu (HZ)", messages);
+assert(!html.includes("<header") && !html.includes("Exported from"), "html: no header card");
 assert(html.includes("noted &lt;b&gt;") && !html.includes("noted <b>"), "html escapes what was typed");
 assert(html.includes('<img src="media/0001-photo.jpg"'), "html shows the photo from the zip");
 assert(html.includes("19/12/2026 19:28:05"), "html: time to the second under the bubble");

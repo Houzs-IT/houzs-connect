@@ -29,16 +29,6 @@ export type ExportMessage = {
   failed?: boolean;
 };
 
-export type ExportHeader = {
-  contactName: string;
-  contactPhone: string;
-  line: string | null;
-  exportedBy: string;
-  exportedAt: Date;
-  /** true: files in the zip's media folder; "inline": photos shown in place (the PNG pictures). */
-  withMedia: boolean | "inline";
-};
-
 const parts = (d: Date) => {
   const p = Object.fromEntries(
     new Intl.DateTimeFormat("en-GB", {
@@ -103,25 +93,10 @@ function bodyLines(m: ExportMessage): string[] {
   return lines;
 }
 
-function headerLines(h: ExportHeader): string[] {
-  return [
-    `Chat with ${h.contactName} (${h.contactPhone})`,
-    ...(h.line ? [`On our WhatsApp line ${h.line}`] : []),
-    `Exported from Houzs Connect by ${h.exportedBy} on ${exportStamp(h.exportedAt)}`,
-    "All times are Malaysia time (GMT+8).",
-    h.withMedia === "inline"
-      ? "Photos are shown in place; other files are not included."
-      : h.withMedia
-        ? "Photos and files are in the media folder."
-        : "Photos and files are not included in this export.",
-  ];
-}
-
 /** The .txt: "22/12/2026, 19:28:05 - Syu (HZ): because need to have proof…", one message per line;
  *  a message with several lines continues on the lines under it, as in WhatsApp's export. */
-export function chatText(h: ExportHeader, messages: ExportMessage[]): string {
-  const out = headerLines(h).map((l) => `# ${l}`);
-  out.push("");
+export function chatText(messages: ExportMessage[]): string {
+  const out: string[] = [];
   for (const m of messages) {
     const [first, ...rest] = bodyLines(m);
     out.push(`${exportStamp(m.at)} - ${m.sender}: ${first}`, ...rest);
@@ -146,7 +121,7 @@ function mediaHtml(m: ExportMedia): string {
 
 /** The .html: the same messages as chat bubbles, with a date line per day, the
  *  sender over each bubble and the time to the second under it. Prints to PDF. */
-export function chatHtml(h: ExportHeader, messages: ExportMessage[]): string {
+export function chatHtml(contactName: string, messages: ExportMessage[]): string {
   const rows: string[] = [];
   let day = "";
   for (const m of messages) {
@@ -170,22 +145,16 @@ export function chatHtml(h: ExportHeader, messages: ExportMessage[]): string {
         `<div class="time">${m.failed ? '<span class="failed">Not delivered · </span>' : ""}${p.date} ${p.time}</div></div></div>`
     );
   }
-  const head = headerLines(h)
-    .map((l) => `<div>${esc(l)}</div>`)
-    .join("");
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(exportBaseName(h.contactName))}</title>
+<title>${esc(exportBaseName(contactName))}</title>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; background: #efeae2; }
   .wrap { max-width: 760px; margin: 0 auto; padding: 16px 12px 40px; background: #efeae2; font: 14px/1.45 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Microsoft YaHei", "Noto Sans SC", sans-serif; color: #111b21; }
-  .pageno { text-align: center; font-size: 11.5px; color: #667781; margin: 0 0 8px; }
-  header { background: #fff; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; font-size: 12.5px; color: #54656f; }
-  header div:first-child { font-size: 16px; font-weight: 600; color: #111b21; margin-bottom: 2px; }
   .day { text-align: center; margin: 14px 0 8px; }
   .day span { background: #fff; color: #54656f; font-size: 12px; padding: 4px 10px; border-radius: 8px; box-shadow: 0 1px 1px rgba(0,0,0,.08); }
   .row { display: flex; margin: 3px 0; }
@@ -205,12 +174,11 @@ export function chatHtml(h: ExportHeader, messages: ExportMessage[]): string {
   .file.gone { color: #667781; font-style: italic; }
   dl { margin: 4px 0; padding: 6px 8px; background: rgba(0,0,0,.04); border-radius: 6px; }
   dt { font-size: 11px; color: #667781; } dd { margin: 0 0 4px; font-weight: 500; white-space: pre-wrap; }
-  @media print { body { background: #fff; } .wrap { max-width: none; padding: 0; } header, .day span, .bubble { box-shadow: none; border: 1px solid #ddd; } }
+  @media print { body { background: #fff; } .wrap { max-width: none; padding: 0; } .day span, .bubble { box-shadow: none; border: 1px solid #ddd; } }
 </style>
 </head>
 <body>
 <div class="wrap">
-<header>${head}</header>
 ${rows.join("\n")}
 </div>
 </body>

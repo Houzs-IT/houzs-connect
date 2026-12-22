@@ -116,7 +116,7 @@ export async function exportChatPng(conversationId: string): Promise<void> {
     shadow.appendChild(live);
     await imagesReady(live);
 
-    // Cut at block boundaries: header, date lines and bubbles are never split.
+    // Cut at block boundaries: date lines and bubbles are never split.
     const blocks = [...live.children] as HTMLElement[];
     const pages: HTMLElement[][] = [];
     let cur: HTMLElement[] = [];
@@ -135,21 +135,14 @@ export async function exportChatPng(conversationId: string): Promise<void> {
     }
     if (cur.length) pages.push(cur);
 
-    const title = live.querySelector("header div")?.textContent ?? base;
     const blobs: Blob[] = [];
     for (let i = 0; i < pages.length; i++) {
       const page = document.createElement("div");
       page.className = "wrap";
       page.style.cssText = `width:${WIDTH}px;max-width:none;margin:0;padding-bottom:16px`;
-      if (pages.length > 1) {
-        const no = document.createElement("div");
-        no.className = "pageno";
-        no.textContent = `${title} · page ${i + 1} of ${pages.length}`;
-        page.appendChild(no);
-      }
       // A page that opens mid-day repeats that day's date line, so every picture says its date.
       const first = pages[i][0];
-      if (!first.classList.contains("day") && first.tagName !== "HEADER") {
+      if (!first.classList.contains("day")) {
         const prevDay = blocks.slice(0, blocks.indexOf(first)).reverse().find((b) => b.classList.contains("day"));
         if (prevDay) page.appendChild(prevDay.cloneNode(true));
       }

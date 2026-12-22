@@ -7,7 +7,7 @@ import { myModules } from "@/lib/full-access";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
 import { loadMessageMedia, mediaPayloadOf, payloadFileName } from "@/lib/chat-files";
 import { contentDisposition, mediaFileName } from "@/lib/whatsapp/media-limits";
-import { displayName, formatPhone } from "@/lib/format";
+import { displayName } from "@/lib/format";
 import { logActivity } from "@/lib/activity";
 import { buildZip, type ZipEntry } from "@/lib/zip";
 import {
@@ -16,7 +16,6 @@ import {
   exportBaseName,
   mediaPath,
   messageText,
-  type ExportHeader,
   type ExportMedia,
   type ExportMessage,
 } from "@/lib/chat-export";
@@ -58,7 +57,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const [rows, line] = await Promise.all([
     db.query.message.findMany({ where: eq(message.conversationId, id), orderBy: [asc(message.createdAt), asc(message.id)] }),
     db
-      .select({ phone: channel.phone, companyName: company.name })
+      .select({ companyName: company.name })
       .from(channel)
       .innerJoin(company, eq(company.id, channel.companyId))
       .where(eq(channel.id, convo.channelId))
@@ -132,14 +131,6 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   }
 
   const now = new Date();
-  const header: ExportHeader = {
-    contactName,
-    contactPhone: formatPhone(convo.contact.phone),
-    line: line ? formatPhone(line.phone) : null,
-    exportedBy: me.name,
-    exportedAt: now,
-    withMedia: forPng ? "inline" : withMedia,
-  };
   const base = exportBaseName(contactName);
   if (forPng) {
     await logActivity(db, {
@@ -151,13 +142,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       detail: { messages: String(messages.length), format: "png" },
     });
     // JSON, not text/html: the page is customer text, and it must never render on our origin.
-    return Response.json({ html: chatHtml(header, messages), base }, { headers: { "cache-control": "private, no-store" } });
+    return Response.json({ html: chatHtml(contactName, messages), base }, { headers: { "cache-control": "private, no-store" } });
   }
   const enc = new TextEncoder();
   // The BOM makes Windows Notepad read the Chinese right; WhatsApp's own file has none and phones do not mind it.
   const zip = buildZip([
-    { name: `${base}.txt`, data: enc.encode("\uFEFF" + chatText(header, messages)), modified: now },
-    { name: `${base}.html`, data: enc.encode(chatHtml(header, messages)), modified: now },
+    { name: `${base}.txt`, data: enc.encode("\uFEFF" + chatText(messages)), modified: now },
+    { name: `${base}.html`, data: enc.encode(chatHtml(contactName, messages)), modified: now },
     ...files,
   ]);
 
