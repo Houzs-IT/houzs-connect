@@ -94,8 +94,11 @@ export async function ContactPanel({
   payments,
   automation,
   canAssign = true,
+  pending,
 }: {
   conversationId: string;
+  /** The chat is Pending: its menu offers "Remove from pending". */
+  pending: boolean;
   contactName: string;
   phone: string;
   agentId: string | null;
@@ -480,7 +483,7 @@ export async function ContactPanel({
           </div>
           {!id.isPhone && <div className="text-[10.5px] text-[var(--color-faint)]">{s.usernameOnly}</div>}
         </div>
-        <ConversationMenu conversationId={conversationId} canAssign={canAssign} />
+        <ConversationMenu conversationId={conversationId} pending={pending} canAssign={canAssign} />
       </div>
 
       <PanelTabs
