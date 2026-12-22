@@ -35,7 +35,7 @@ export function ConversationMenu({
   /** Live drips the agent can enrol this contact into (inbox menu). */
   drips?: { id: string; name: string }[];
 }) {
-  const { t } = useShell();
+  const { t, lang } = useShell();
   const s = t.service;
   const [open, setOpen] = useState(false);
   const [pngBusy, setPngBusy] = useState(false);
@@ -109,7 +109,7 @@ export function ConversationMenu({
                 onClick={async () => {
                   setPngBusy(true);
                   try {
-                    await exportChatPng(conversationId);
+                    await exportChatPng(conversationId, lang);
                     setOpen(false);
                   } catch {
                     alert(s.exportPngFailed);

@@ -7,6 +7,7 @@
 // Pure, pinned by scripts/smoke-chat-export.mjs.
 
 import { mediaCaption } from "@/lib/format";
+import type { Lang } from "@/lib/i18n/dict";
 
 const TZ = "Asia/Kuala_Lumpur";
 
@@ -73,32 +74,57 @@ export function messageText(row: { type: string; body: string | null }, hasMedia
   return hasMedia ? mediaCaption(row.body) : (row.body ?? "").trim();
 }
 
-const MEDIA_WORD = { IMAGE: "Photo", VIDEO: "Video", AUDIO: "Voice message", DOCUMENT: "Document" } as const;
+/** The few words the export writes itself, in the exporter's language (the
+ *  Connect EN / 中文 switch). What people wrote is never translated. */
+export const EXPORT_WORDS = {
+  en: {
+    media: { IMAGE: "Photo", VIDEO: "Video", AUDIO: "Voice message", DOCUMENT: "Document" },
+    attached: (f: string) => `<attached: ${f}>`,
+    omitted: (what: string) => `<Media omitted: ${what}>`,
+    tooLarge: (what: string) => `<${what} — not in this export, the export size limit was reached>`,
+    unavailable: (what: string) => `<${what} — no longer available>`,
+    empty: "<empty message>",
+    notDelivered: "not delivered",
+    bot: "Bot",
+  },
+  zh: {
+    media: { IMAGE: "图片", VIDEO: "视频", AUDIO: "语音", DOCUMENT: "文件" },
+    attached: (f: string) => `<附件：${f}>`,
+    omitted: (what: string) => `<未导出媒体：${what}>`,
+    tooLarge: (what: string) => `<${what} — 已达导出大小上限，未包含在此次导出中>`,
+    unavailable: (what: string) => `<${what} — 文件已失效>`,
+    empty: "<空消息>",
+    notDelivered: "未送达",
+    bot: "机器人",
+  },
+} satisfies Record<Lang, unknown>;
+export type ExportWords = (typeof EXPORT_WORDS)["en"];
 
-function mediaLine(m: ExportMedia): string {
-  if (m.path) return `<attached: ${m.path.replace(/^media\//, "")}>`;
-  const what = m.fileName ? `${MEDIA_WORD[m.kind]}: ${m.fileName}` : MEDIA_WORD[m.kind];
-  if (m.omitted === "too_large") return `<${what} — not in this export, the export size limit was reached>`;
-  if (m.omitted === "unavailable") return `<${what} — no longer available>`;
-  return `<Media omitted: ${what}>`;
+function mediaLine(m: ExportMedia, w: ExportWords): string {
+  if (m.path) return w.attached(m.path.replace(/^media\//, ""));
+  const what = m.fileName ? `${w.media[m.kind]}: ${m.fileName}` : w.media[m.kind];
+  if (m.omitted === "too_large") return w.tooLarge(what);
+  if (m.omitted === "unavailable") return w.unavailable(what);
+  return w.omitted(what);
 }
 
-function bodyLines(m: ExportMessage): string[] {
+function bodyLines(m: ExportMessage, w: ExportWords): string[] {
   const lines: string[] = [];
-  if (m.media) lines.push(mediaLine(m.media));
+  if (m.media) lines.push(mediaLine(m.media, w));
   if (m.text) lines.push(...m.text.split(/\r?\n/));
   if (m.fields) for (const [k, v] of Object.entries(m.fields)) lines.push(`${k}: ${v}`);
-  if (!lines.length) lines.push("<empty message>");
-  if (m.failed) lines[lines.length - 1] += " (not delivered)";
+  if (!lines.length) lines.push(w.empty);
+  if (m.failed) lines[lines.length - 1] += ` (${w.notDelivered})`;
   return lines;
 }
 
 /** The .txt: "22/12/2026, 19:28:05 - Syu (HZ): because need to have proof…", one message per line;
  *  a message with several lines continues on the lines under it, as in WhatsApp's export. */
-export function chatText(messages: ExportMessage[]): string {
+export function chatText(messages: ExportMessage[], lang: Lang = "en"): string {
+  const w = EXPORT_WORDS[lang];
   const out: string[] = [];
   for (const m of messages) {
-    const [first, ...rest] = bodyLines(m);
+    const [first, ...rest] = bodyLines(m, w);
     out.push(`${exportStamp(m.at)} - ${m.sender}: ${first}`, ...rest);
   }
   return out.join("\r\n") + "\r\n";
@@ -110,10 +136,10 @@ const esc = (s: string) =>
 /** The path as an href: each folder and the file name URL-encoded. */
 const href = (p: string) => p.split("/").map(encodeURIComponent).join("/");
 
-function mediaHtml(m: ExportMedia): string {
-  if (!m.path) return `<div class="file gone">${esc(mediaLine(m).slice(1, -1))}</div>`;
+function mediaHtml(m: ExportMedia, w: ExportWords): string {
+  if (!m.path) return `<div class="file gone">${esc(mediaLine(m, w).slice(1, -1))}</div>`;
   const src = href(m.path);
-  if (m.kind === "IMAGE") return `<a href="${src}"><img src="${src}" alt="${esc(m.fileName ?? "Photo")}"></a>`;
+  if (m.kind === "IMAGE") return `<a href="${src}"><img src="${src}" alt="${esc(m.fileName ?? w.media.IMAGE)}"></a>`;
   if (m.kind === "VIDEO") return `<video controls preload="metadata" src="${src}"></video>`;
   if (m.kind === "AUDIO") return `<audio controls preload="metadata" src="${src}"></audio>`;
   return `<a class="file" href="${src}">${esc(m.fileName ?? m.path.replace(/^media\//, ""))}</a>`;
@@ -121,7 +147,8 @@ function mediaHtml(m: ExportMedia): string {
 
 /** The .html: the same messages as chat bubbles, with a date line per day, the
  *  sender over each bubble and the time to the second under it. Prints to PDF. */
-export function chatHtml(contactName: string, messages: ExportMessage[]): string {
+export function chatHtml(contactName: string, messages: ExportMessage[], lang: Lang = "en"): string {
+  const w = EXPORT_WORDS[lang];
   const rows: string[] = [];
   let day = "";
   for (const m of messages) {
@@ -131,7 +158,7 @@ export function chatHtml(contactName: string, messages: ExportMessage[]): string
       rows.push(`<div class="day"><span>${p.date}</span></div>`);
     }
     const body: string[] = [];
-    if (m.media) body.push(mediaHtml(m.media));
+    if (m.media) body.push(mediaHtml(m.media, w));
     if (m.text) body.push(`<div class="text">${esc(m.text)}</div>`);
     if (m.fields && Object.keys(m.fields).length)
       body.push(
@@ -139,14 +166,14 @@ export function chatHtml(contactName: string, messages: ExportMessage[]): string
           .map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`)
           .join("")}</dl>`
       );
-    if (!body.length) body.push(`<div class="text muted">(empty message)</div>`);
+    if (!body.length) body.push(`<div class="text muted">${esc(w.empty.slice(1, -1))}</div>`);
     rows.push(
       `<div class="row ${m.out ? "out" : "in"}"><div class="bubble"><div class="who">${esc(m.sender)}</div>${body.join("")}` +
-        `<div class="time">${m.failed ? '<span class="failed">Not delivered · </span>' : ""}${p.date} ${p.time}</div></div></div>`
+        `<div class="time">${m.failed ? `<span class="failed">${esc(w.notDelivered[0].toUpperCase() + w.notDelivered.slice(1))} · </span>` : ""}${p.date} ${p.time}</div></div></div>`
     );
   }
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="${lang === "zh" ? "zh-CN" : "en"}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

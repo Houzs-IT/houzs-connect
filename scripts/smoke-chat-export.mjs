@@ -67,6 +67,18 @@ assert(html.includes('class="row out"') && html.includes('class="row in"'), "htm
 assert((html.match(/class="day"/g) || []).length === 1, "html: one date line for one day");
 assert(html.includes("Not delivered"), "html: a failed send says so");
 
+// The export's own words follow the exporter's 中文 choice; what people wrote is never translated.
+const zhTxt = X.chatText([...messages, { at, sender: "Syu (HZ)", out: false, text: "我的沙发什么时候送到？" }], "zh");
+const zl = zhTxt.split("\r\n");
+assert(zl.includes("19/12/2026, 19:32:00 - Gan CGuang: noted <b> (未送达)"), "zh: not delivered");
+assert(zl.includes("19/12/2026, 19:33:00 - Syu (HZ): <附件：0001-photo.jpg>"), "zh: attached");
+assert(zl.includes("19/12/2026, 19:34:00 - Syu (HZ): <未导出媒体：文件: do.pdf>"), "zh: media omitted");
+assert(zl.includes("19/12/2026, 19:35:00 - Syu (HZ): <视频 — 文件已失效>"), "zh: no longer available");
+assert(zl.includes("19/12/2026, 19:28:05 - Syu (HZ): 我的沙发什么时候送到？"), "zh: Chinese text kept as typed");
+const zhHtml = X.chatHtml("Syu (HZ)", messages, "zh");
+assert(zhHtml.includes('<html lang="zh-CN">') && zhHtml.includes("未送达 · ") && !zhHtml.includes("Not delivered"), "zh html: own words in Chinese");
+assert(X.chatText(messages).includes("(not delivered)"), "English stays the default");
+
 const enc = new TextEncoder();
 assert(Z.crc32(enc.encode("123456789")) === 0xcbf43926, "crc32 check value");
 const zip = Z.buildZip([

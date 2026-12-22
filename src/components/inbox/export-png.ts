@@ -10,6 +10,8 @@
 // fetched (the media route checks the person) and put in as small data URLs.
 
 import { buildZip } from "@/lib/zip";
+import { EXPORT_WORDS } from "@/lib/chat-export";
+import type { Lang } from "@/lib/i18n/dict";
 
 const WIDTH = 760;
 /** CSS pixels per page: about one tall phone screenshot of chat. */
@@ -80,7 +82,8 @@ function save(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
 }
 
-export async function exportChatPng(conversationId: string): Promise<void> {
+export async function exportChatPng(conversationId: string, lang: Lang = "en"): Promise<void> {
+  const w = EXPORT_WORDS[lang].media;
   const res = await fetch(`/inbox/${conversationId}/export?format=png`, { credentials: "same-origin" });
   if (!res.ok) throw new Error(`export ${res.status}`);
   const { html, base } = (await res.json()) as { html: string; base: string };
@@ -91,8 +94,8 @@ export async function exportChatPng(conversationId: string): Promise<void> {
   if (!wrap) throw new Error("no chat");
 
   // Video and voice cannot be drawn: say what was there. Photos go in inline.
-  wrap.querySelectorAll("video").forEach((v) => v.replaceWith(fileBox(parsed, "Video")));
-  wrap.querySelectorAll("audio").forEach((a) => a.replaceWith(fileBox(parsed, "Voice message")));
+  wrap.querySelectorAll("video").forEach((v) => v.replaceWith(fileBox(parsed, w.VIDEO)));
+  wrap.querySelectorAll("audio").forEach((a) => a.replaceWith(fileBox(parsed, w.AUDIO)));
   let photos = 0;
   for (const img of [...wrap.querySelectorAll("img")]) {
     const link = img.closest("a");
@@ -100,7 +103,7 @@ export async function exportChatPng(conversationId: string): Promise<void> {
     if (url) {
       img.setAttribute("src", url);
       link?.replaceWith(img);
-    } else (link ?? img).replaceWith(fileBox(parsed, "Photo"));
+    } else (link ?? img).replaceWith(fileBox(parsed, w.IMAGE));
   }
   // Links mean nothing in a picture; keep their text.
   wrap.querySelectorAll("a").forEach((a) => a.replaceWith(Object.assign(parsed.createElement("div"), { className: a.className, textContent: a.textContent })));

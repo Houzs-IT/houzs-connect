@@ -9,8 +9,10 @@ import { loadMessageMedia, mediaPayloadOf, payloadFileName } from "@/lib/chat-fi
 import { contentDisposition, mediaFileName } from "@/lib/whatsapp/media-limits";
 import { displayName } from "@/lib/format";
 import { logActivity } from "@/lib/activity";
+import { getLang } from "@/lib/i18n/server";
 import { buildZip, type ZipEntry } from "@/lib/zip";
 import {
+  EXPORT_WORDS,
   chatHtml,
   chatText,
   exportBaseName,
@@ -53,6 +55,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   // checks the person again; nothing is loaded here.
   const forPng = q.get("format") === "png";
   const withMedia = !forPng && q.get("media") === "1";
+  // The export's own words (Photo, Not delivered, Bot…) in the exporter's EN / 中文 choice.
+  const lang = await getLang();
 
   const [rows, line] = await Promise.all([
     db.query.message.findMany({ where: eq(message.conversationId, id), orderBy: [asc(message.createdAt), asc(message.id)] }),
@@ -118,7 +122,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
         r.direction === "IN"
           ? contactName
           : r.isBot
-            ? `${ours} (Bot)`
+            ? `${ours} (${EXPORT_WORDS[lang].bot})`
             : r.sentByMemberId
               ? (names.get(r.sentByMemberId) ?? ours)
               : ours,
@@ -142,13 +146,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       detail: { messages: String(messages.length), format: "png" },
     });
     // JSON, not text/html: the page is customer text, and it must never render on our origin.
-    return Response.json({ html: chatHtml(contactName, messages), base }, { headers: { "cache-control": "private, no-store" } });
+    return Response.json({ html: chatHtml(contactName, messages, lang), base }, { headers: { "cache-control": "private, no-store" } });
   }
   const enc = new TextEncoder();
   // The BOM makes Windows Notepad read the Chinese right; WhatsApp's own file has none and phones do not mind it.
   const zip = buildZip([
-    { name: `${base}.txt`, data: enc.encode("\uFEFF" + chatText(messages)), modified: now },
-    { name: `${base}.html`, data: enc.encode(chatHtml(contactName, messages)), modified: now },
+    { name: `${base}.txt`, data: enc.encode("\uFEFF" + chatText(messages, lang)), modified: now },
+    { name: `${base}.html`, data: enc.encode(chatHtml(contactName, messages, lang)), modified: now },
     ...files,
   ]);
 
