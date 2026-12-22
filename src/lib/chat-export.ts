@@ -3,7 +3,7 @@
 // wrote it, what they wrote — plus a .html of the same messages laid out as
 // chat bubbles, which reads like a screenshot and prints to PDF. Both are proof
 // of who said what and when, for a dispute or a claim. The route
-// (inbox/[id]/export) gathers the rows and the files; this only writes text.
+// (inbox/[id]/export) gathers the rows; this only writes text.
 // Pure, pinned by scripts/smoke-chat-export.mjs.
 
 import { mediaCaption } from "@/lib/format";
@@ -14,10 +14,9 @@ const TZ = "Asia/Kuala_Lumpur";
 export type ExportMedia = {
   kind: "IMAGE" | "DOCUMENT" | "AUDIO" | "VIDEO";
   fileName: string | null;
-  /** Where the file sits in the zip, or null when it is not in it. */
+  /** Where the PNG export fetches the file from (our media route). Null in the text
+   *  zip, which has no files and says so instead. */
   path: string | null;
-  /** Why it is not in the zip. */
-  omitted?: "not_included" | "too_large" | "unavailable";
 };
 
 export type ExportMessage = {
@@ -60,15 +59,6 @@ export function exportBaseName(contactName: string): string {
   return `WhatsApp Chat with ${safe || "customer"}`;
 }
 
-/** A file's name inside the zip's media/ folder: numbered so two "image.jpg" never collide. */
-export function mediaPath(n: number, fileName: string | null, kind: ExportMedia["kind"], ext: string | null): string {
-  const base = (fileName ?? "").replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").trim();
-  const fallback = { IMAGE: "photo", VIDEO: "video", AUDIO: "voice", DOCUMENT: "document" }[kind];
-  let name = base || fallback;
-  if (ext && !name.toLowerCase().endsWith(`.${ext}`)) name = `${name}.${ext}`;
-  return `media/${String(n).padStart(4, "0")}-${name}`;
-}
-
 /** The words of a message row: the caption of a file (not its "[image]" placeholder), else the body. */
 export function messageText(row: { type: string; body: string | null }, hasMedia: boolean): string {
   return hasMedia ? mediaCaption(row.body) : (row.body ?? "").trim();
@@ -79,20 +69,14 @@ export function messageText(row: { type: string; body: string | null }, hasMedia
 export const EXPORT_WORDS = {
   en: {
     media: { IMAGE: "Photo", VIDEO: "Video", AUDIO: "Voice message", DOCUMENT: "Document" },
-    attached: (f: string) => `<attached: ${f}>`,
     omitted: (what: string) => `<Media omitted: ${what}>`,
-    tooLarge: (what: string) => `<${what} — not in this export, the export size limit was reached>`,
-    unavailable: (what: string) => `<${what} — no longer available>`,
     empty: "<empty message>",
     notDelivered: "not delivered",
     bot: "Bot",
   },
   zh: {
     media: { IMAGE: "图片", VIDEO: "视频", AUDIO: "语音", DOCUMENT: "文件" },
-    attached: (f: string) => `<附件：${f}>`,
     omitted: (what: string) => `<未导出媒体：${what}>`,
-    tooLarge: (what: string) => `<${what} — 已达导出大小上限，未包含在此次导出中>`,
-    unavailable: (what: string) => `<${what} — 文件已失效>`,
     empty: "<空消息>",
     notDelivered: "未送达",
     bot: "机器人",
@@ -101,11 +85,7 @@ export const EXPORT_WORDS = {
 export type ExportWords = (typeof EXPORT_WORDS)["en"];
 
 function mediaLine(m: ExportMedia, w: ExportWords): string {
-  if (m.path) return w.attached(m.path.replace(/^media\//, ""));
-  const what = m.fileName ? `${w.media[m.kind]}: ${m.fileName}` : w.media[m.kind];
-  if (m.omitted === "too_large") return w.tooLarge(what);
-  if (m.omitted === "unavailable") return w.unavailable(what);
-  return w.omitted(what);
+  return w.omitted(m.fileName ? `${w.media[m.kind]}: ${m.fileName}` : w.media[m.kind]);
 }
 
 function bodyLines(m: ExportMessage, w: ExportWords): string[] {
@@ -133,7 +113,7 @@ export function chatText(messages: ExportMessage[], lang: Lang = "en"): string {
 const esc = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-/** The path as an href: each folder and the file name URL-encoded. */
+/** The path as an href: each part URL-encoded. */
 const href = (p: string) => p.split("/").map(encodeURIComponent).join("/");
 
 function mediaHtml(m: ExportMedia, w: ExportWords): string {
@@ -142,7 +122,7 @@ function mediaHtml(m: ExportMedia, w: ExportWords): string {
   if (m.kind === "IMAGE") return `<a href="${src}"><img src="${src}" alt="${esc(m.fileName ?? w.media.IMAGE)}"></a>`;
   if (m.kind === "VIDEO") return `<video controls preload="metadata" src="${src}"></video>`;
   if (m.kind === "AUDIO") return `<audio controls preload="metadata" src="${src}"></audio>`;
-  return `<a class="file" href="${src}">${esc(m.fileName ?? m.path.replace(/^media\//, ""))}</a>`;
+  return `<a class="file" href="${src}">${esc(m.fileName ?? w.media.DOCUMENT)}</a>`;
 }
 
 /** The .html: the same messages as chat bubbles, with a date line per day, the

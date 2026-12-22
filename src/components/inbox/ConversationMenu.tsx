@@ -40,10 +40,9 @@ export function ConversationMenu({
   const s = t.service;
   const [open, setOpen] = useState(false);
   const [pngBusy, setPngBusy] = useState(false);
-  // About how big each export zip is, shown beside its choice so the person can follow
-  // the download against it (the zip streams, so the browser is never told a total).
-  // Asked for each time the menu opens; the choices work before it comes.
-  const [sizes, setSizes] = useState<{ withoutMedia: number; withMedia: number; pictures: number } | null>(null);
+  // About how big each export is, shown beside its choice. Asked for each time the menu
+  // opens; the choices work before it comes.
+  const [sizes, setSizes] = useState<{ text: number; pictures: number } | null>(null);
 
   function toggle() {
     const next = !open;
@@ -106,23 +105,17 @@ export function ConversationMenu({
               <div className="px-3 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">
                 {s.exportChat}
               </div>
-              {[
-                { label: s.exportNoMedia, href: `/inbox/${conversationId}/export`, size: sizes?.withoutMedia },
-                { label: s.exportWithMedia, href: `/inbox/${conversationId}/export?media=1`, size: sizes?.withMedia },
-              ].map((x) => (
-                <a
-                  key={x.href}
-                  href={x.href}
-                  download
-                  onClick={() => setOpen(false)}
-                  className="flex w-full items-baseline justify-between gap-2 px-3 py-2 text-left text-[13px] text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-2)]"
-                >
-                  <span>{x.label}</span>
-                  {x.size !== undefined && (
-                    <span className="shrink-0 text-[11.5px] tabular-nums text-[var(--color-faint)]">~{formatBytes(x.size)}</span>
-                  )}
-                </a>
-              ))}
+              <a
+                href={`/inbox/${conversationId}/export`}
+                download
+                onClick={() => setOpen(false)}
+                className="flex w-full items-baseline justify-between gap-2 px-3 py-2 text-left text-[13px] text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-2)]"
+              >
+                <span>{s.exportText}</span>
+                {sizes && (
+                  <span className="shrink-0 text-[11.5px] tabular-nums text-[var(--color-faint)]">~{formatBytes(sizes.text)}</span>
+                )}
+              </a>
               <button
                 type="button"
                 disabled={pngBusy}

@@ -20,7 +20,7 @@ export type ActivityAction =
   | "replied"
   | "note_added"
   | "remarks_updated"
-  // The conversation menu's Export chat (HC-0303): detail.withMedia, messages, files.
+  // The conversation menu's Export chat (HC-0303): detail.messages, detail.format (text | png).
   | "exported";
 
 export type ActivityEntry = {
