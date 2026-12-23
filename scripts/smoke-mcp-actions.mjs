@@ -319,7 +319,7 @@ p = await K.proposeChange(deps, "update_tag", "t1", { name: "ZZTEST renamed" });
 assert(!p.ok && p.status === 403 && p.text.includes("Manage settings") === false && p.text.includes("settings"), `no capability → refused before a proposal (${p.text})`);
 caps = new Set(["reply", "assign", "settings", "payments", "manageSys"]);
 ({ deps, cx } = setup(ALL_ON, [...MODULES], "AGENT"));
-p = await K.proposeChange(deps, "sync_org_from_erp", undefined, {});
+p = await K.proposeChange(deps, "set_member_org", "zz@zztest.invalid", { email: "zz@zztest.invalid", department: "Delivery" });
 assert(!p.ok && p.status === 403 && p.text.includes("Not available to your role"), "a role rule (admin / super) is refused up front");
 ({ deps, cx } = setup(ALL_ON, ["contacts"]));
 p = await K.proposeChange(deps, "set_conversation_status", "v1", { status: "CLOSED" });

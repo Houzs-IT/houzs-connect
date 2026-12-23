@@ -54,16 +54,15 @@ const pay = () => import("@/app/(app)/payments/actions");
 const access = () => import("@/app/(app)/settings/(center)/access/actions");
 const roles = () => import("@/app/(app)/settings/(center)/roles/actions");
 const team = () => import("@/app/(app)/settings/(center)/team/actions");
-const teamReq = () => import("@/app/(app)/settings/(center)/team/access-actions");
-const sync = () => import("@/app/(app)/settings/(center)/sync-actions");
 const settings = () => import("@/app/(app)/settings/(center)/actions");
 const autoAssign = () => import("@/app/(app)/settings/(center)/auto-assign/actions");
 const autoReply = () => import("@/app/(app)/settings/(center)/auto-replies/actions");
-const dev = () => import("@/app/(app)/settings/(center)/developers/actions");
 const numbers = () => import("@/app/(app)/settings/(center)/numbers/actions");
 const waProfile = () => import("@/app/(app)/settings/(center)/numbers/profile-actions");
 const templates = () => import("@/app/(app)/templates/actions");
 const notify = () => import("@/app/notify-actions");
+const teamPhoto = () => import("@/app/(app)/settings/(center)/team/photo-actions");
+const myPhoto = () => import("@/app/(app)/settings/(center)/profile/actions");
 
 /** A route handler called in-process with a Request built from the changes (no files). */
 const INTERNAL_ORIGIN = "https://connect.internal";
@@ -72,6 +71,29 @@ function post(path: string, body?: FormData): Request {
 }
 
 export const BINDINGS: Record<string, Adapter> = {
+  // ── removals (owner 2026-12-23): each has a removal card and the person's own
+  // Approve inside Houzs Connect; the action itself is the app's own, unchanged.
+  remove_chat_member: async (c) => (await inbox()).removeChatMember(form({ conversationId: c.conversationId, memberId: c.memberId })),
+  set_chat_reminder: async (c) => (await inbox()).setChatReminder(form({ conversationId: c.conversationId, choice: c.choice })),
+  delete_contact: async (c) => (await contacts()).deleteContact(form({ id: c.contactId })),
+  merge_contacts: async (c) => (await contacts()).mergeContacts(form({ keepId: c.keepId, mergeId: c.mergeId })),
+  delete_tag_everywhere: async (c) => (await tags()).deleteTagEverywhere(s(c.tagId)),
+  delete_automation: async (c) => (await autos()).deleteAutomation(s(c.automationId)),
+  delete_campaign: async (c) => (await camps()).deleteCampaign(form({ id: c.campaignId })),
+  delete_drip: async (c) => (await drips()).deleteDrip(s(c.dripId)),
+  delete_form: async (c) => (await forms()).deleteForm(s(c.formId)),
+  delete_channel: async (c) => (await internal()).deleteChannel(s(c.id)),
+  cancel_join_request: async (c) => (await internal()).cancelJoinRequest(s(c.id)),
+  leave_channel: async (c) => (await internal()).leaveChannel(s(c.id)),
+  remove_channel_member: async (c) => (await internal()).removeChannelMember(s(c.id), s(c.memberId)),
+  remove_member_access: async (c) => (await team()).removeAccess(s(c.email)),
+  remove_member_photo: async (c) => (await teamPhoto()).removePhotoFor(s(c.email)),
+  remove_my_photo: async () => (await myPhoto()).removeMyPhoto(),
+  delete_quick_reply: async (c) => (await settings()).deleteQuickReply(form({ id: c.id })),
+  delete_contact_field: async (c) => (await settings()).deleteContactField(form({ id: c.id })),
+  delete_tag: async (c) => (await settings()).deleteTag(form({ id: c.id })),
+  remove_template: async (c) => (await templates()).removeTemplate(form({ name: c.name })),
+
   // Service inbox
   send_message: async (c) => (await root()).sendMessage(form({ conversationId: c.conversationId, body: c.body, kind: c.kind ?? "reply", replyTo: c.replyTo })),
   send_template_message: async (c) => (await root()).sendTemplateMessage(form({ conversationId: c.conversationId, templateName: c.templateName, language: c.language, preview: c.preview, params: c.params })),
@@ -86,7 +108,9 @@ export const BINDINGS: Record<string, Adapter> = {
     ),
   set_conversation_status: async (c) => (await root()).setConversationStatus(form({ conversationId: c.conversationId, status: c.status })),
   // Add only: "remove" is never sent (owner rule: no delete through the AI connector).
-  toggle_conversation_tag: async (c) => (await root()).toggleConversationTag(form({ conversationId: c.conversationId, tagId: c.tagId })),
+  // remove is sent as "1" ONLY when the proposal asked for a removal; otherwise
+  // the key is left out and the action takes its add branch.
+  toggle_conversation_tag: async (c) => (await root()).toggleConversationTag(form({ conversationId: c.conversationId, tagId: c.tagId, ...(c.remove === true ? { remove: "1" } : {}) })),
   set_payment_status: async (c) => (await root()).setPaymentStatus(form({ paymentId: c.paymentId, status: c.status })),
   mark_conversation_unread: async (c) => (await inbox()).markConversationUnread(form({ conversationId: c.conversationId })),
   push_conversation_to_queue: async (c) => (await inbox()).pushConversationToQueue(form({ conversationId: c.conversationId })),
@@ -176,14 +200,9 @@ export const BINDINGS: Record<string, Adapter> = {
   toggle_module_access: async (c) => (await access()).toggleModule(form({ email: c.email, module: c.module, on: b(c.on) })),
   reset_module_access: async (c) => (await access()).resetAccess(form({ email: c.email })),
   set_role_permission: async (c) => (await roles()).setPermission(s(c.role), s(c.capability), b(c.allowed)),
-  toggle_company_access: async (c) => (await team()).toggleAccess(form({ email: c.email, name: c.name, role: c.role, companyId: c.companyId, on: b(c.on) })),
   set_member_role: async (c) => (await team()).setRoleForm(form({ email: c.email, role: c.role })),
   restore_member_access: async (c) => (await team()).restoreAccess(form({ email: c.email })),
   set_member_org: async (c) => (await team()).setOrg({ email: s(c.email), department: s(c.department), division: s(c.division), reportsTo: s(c.reportsTo) }),
-  approve_access_request_manager: async (c) => (await teamReq()).approveAsManager(s(c.id)),
-  approve_access_request_final: async (c) => (await teamReq()).approveFinal(s(c.id), s(c.role), list(c.companyIds)),
-  reject_access_request: async (c) => (await teamReq()).rejectRequest(s(c.id), s(c.reason)),
-  sync_org_from_erp: async () => (await sync()).syncFromErp(),
 
   // Settings: inbox setup
   add_quick_reply: async (c) => (await settings()).addQuickReply(form({ shortcut: c.shortcut, body: c.body })),
@@ -191,7 +210,6 @@ export const BINDINGS: Record<string, Adapter> = {
   add_tag: async (c) => (await settings()).addTag(form({ name: c.name, color: c.color })),
   save_auto_assign: async (c) => (await autoAssign()).saveAutoAssign(b(c.enabled), c.departmentId ? s(c.departmentId) : null),
   save_auto_replies: async (c) => (await autoReply()).saveAutoReplies(c.settings as never),
-  revoke_api_key: async (c) => (await dev()).revokeApiKey(s(c.id)),
 
   // Settings: WhatsApp numbers and templates
   add_phone_number: async (c) => (await numbers()).addPhoneNumber({ cc: s(c.cc), phoneNumber: s(c.phoneNumber), verifiedName: s(c.verifiedName) }),

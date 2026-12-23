@@ -191,11 +191,73 @@ const NETWORK_NOT_CUSTOMER = {
   it_support_confirm_fixed: "posts to the company's own IT Support hub",
 };
 const { buildReach } = await import("./lib/customer-reach.mjs");
-const { sinksOf, writesOf, readsOfFiles, referencingFiles } = buildReach(root);
+const { sinksOf, writesOf, readsOfFiles, referencingFiles, deletesOf } = buildReach(root);
 const fileOf = (e) =>
   e.kind === "server_action"
     ? [resolve(appDir, e.path.slice("action:".length).split("#")[0]), e.path.split("#")[1]]
     : [resolve(appDir, ...e.path.replace(/^\//, "").split("/"), "route.ts"), e.method];
+// ── the removal-card ratchet (owner 2026-12-23) ─────────────────────────────
+// Whether an action REMOVES ROWS is decided by what its handler does, never by
+// whether its id happens to hold the word "delete": in the Houzs ERP review an
+// archive and a void rode along uncarded precisely because the rule keyed on
+// the word. So every offered entry is walked (drizzle db.delete(table) and raw
+// "delete from connect.x", through its helpers), and one that reaches a delete
+// must either carry a removal card or be named below with the reason it does
+// not. The reasons were each established by reading that handler.
+const DELETE_NOISE = ["schema_applied"]; // the ensure* DDL bookkeeping table, not business data
+const NO_CARD_OK = {
+  // These delete a row in order to PUT SOMETHING BACK or to replace it with the
+  // value the card already shows in full; nothing the person owns goes away.
+  restore_member_access: "deletes the access_removed row: that IS giving the access back",
+  set_member_role: "replaces the person's role override with the new role the card shows",
+  toggle_module_access: "replaces one module row for this person with the on / off the card shows",
+  reset_module_access: "clears this person's own module choices back to their role's default, which the card reads and shows",
+  set_template_owner: "replaces which company owns the template with the owner the card shows",
+  save_automation_graph: "trims the oldest saved versions of the flow it is saving; the flow itself is the change the card shows",
+  restore_automation_version: "same version trimming; the steps it puts back are read and checked first (checkRead)",
+  create_automation: "same version trimming, on a brand-new automation",
+  duplicate_automation: "same version trimming, on the copy",
+  save_drip: "replaces the drip's steps; keepCount refuses any send with fewer steps than are on file",
+  test_run_automation: "a test run on the company's own test contact may take a stage tag off that test contact, as a real run would",
+  decide_join_request: "approving deletes the request row and makes it a membership; declining (approve:false) is refused by the entry's own never rule",
+  set_contact_tag: "the removal is the point of it and it carries a removal card for on:false",
+  toggle_conversation_tag: "the removal is the point of it and it carries a removal card for remove:true",
+};
+for (const e of offered) {
+  const [f, x] = fileOf(e);
+  let d = [];
+  try {
+    d = deletesOf(f, x).filter((t) => !DELETE_NOISE.includes(t));
+  } catch {
+    continue; // not in the program (checked elsewhere)
+  }
+  if (!d.length) continue;
+  assert(e.removal || NO_CARD_OK[e.id], `${e.id} deletes rows in its handler (${d.join(", ")}): give it a removal card, or say in NO_CARD_OK why it needs none`);
+}
+// The list stays honest: every reason names an action that really does reach a delete.
+for (const [id, why] of Object.entries(NO_CARD_OK)) {
+  const e = cat.catalogEntry(id);
+  assert(e && e.tier !== "excluded", `NO_CARD_OK names an offered action: ${id}`);
+  assert(why.length > 20, `NO_CARD_OK gives a real reason for ${id}`);
+  const [f, x] = fileOf(e);
+  assert(deletesOf(f, x).filter((t) => !DELETE_NOISE.includes(t)).length > 0, `NO_CARD_OK is current: ${id} still reaches a delete`);
+}
+// And every removal card sits on an action that really takes something away,
+// so a card can never be put on an ordinary edit to make it look careful.
+// remove_member_access deletes no row at all — it writes an access_removed row
+// and ends every session of that person — which is still a removal to the
+// person it happens to, so it is named here rather than left uncarded.
+const CARD_WITHOUT_DELETE = {
+  remove_member_access: "writes an access_removed row and ends every session: the access goes, the record stays",
+  remove_template: "deletes the template AT META over the network, so no connect.* row of ours goes with it",
+};
+for (const e of offered.filter((y) => y.removal)) {
+  const [f, x] = fileOf(e);
+  const d = deletesOf(f, x).filter((t) => !DELETE_NOISE.includes(t));
+  assert(d.length > 0 || CARD_WITHOUT_DELETE[e.id], `${e.id} carries a removal card, so its handler must really take something away`);
+}
+for (const id of Object.keys(CARD_WITHOUT_DELETE)) assert(cat.catalogEntry(id)?.removal, `CARD_WITHOUT_DELETE is current: ${id} still has a card`);
+
 const reached = new Map();
 for (const e of offered) {
   const [f, x] = fileOf(e);

@@ -39,21 +39,21 @@ export async function rejectAiDraft(draftId: string): Promise<Decision> {
 
 const ACTION_ID = /^aia_[a-f0-9]{32}$/;
 
-async function decideHigh(id: string, decision: "approve" | "reject"): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+async function decideHigh(id: string, decision: "approve" | "reject", typed?: string | null): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
   const me = await getCurrentMember();
   if (!me) return { ok: false, error: "forbidden" };
   if (!ACTION_ID.test(String(id ?? ""))) return { ok: false, error: "That AI action was not found." };
   const db = getDb();
   const deps = catalogDeps(db, sessionIdentity(me, await myModules()));
-  const r = await decideAction(db, me, id, decision, (d) => runQueued(deps, d));
+  const r = await decideAction(db, me, id, decision, (d) => runQueued(deps, d), typed ?? null);
   revalidatePath("/ai-actions");
   revalidatePath("/settings/ai-connector");
   return r;
 }
 
 /** Run a high-risk action this person proposed through the AI connector. */
-export async function approveAiAction(id: string) {
-  return decideHigh(id, "approve");
+export async function approveAiAction(id: string, typed?: string | null) {
+  return decideHigh(id, "approve", typed ?? null);
 }
 
 /** Drop a high-risk action this person proposed through the AI connector; nothing runs. */

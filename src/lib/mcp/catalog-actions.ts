@@ -36,6 +36,7 @@
 
 import type { Module } from "@/lib/module-access";
 import { needsInAppApproval } from "@/lib/ai-draft-rules";
+import { isRemoval, removalLines, removalReadRefusal, typedConfirmation, stageSideLines } from "./removal";
 import { hiddenTemplateText, sameTemplate, withRealTemplates } from "./real-template";
 import type { Capability } from "@/lib/permissions";
 import { CONFIRMATION_ID, DAILY_LIMITS, dailyLimitRefusal, switchRefusal, usedToday, type ActionStore, type Switches } from "./actions";
@@ -184,8 +185,16 @@ export async function listWriteActions(deps: Pick<CatalogDeps, "me" | "can" | "m
   };
 }
 
-/** One summary line per change: field: before → after. */
+/**
+ * One summary line per change: field: before → after.
+ *
+ * A removal (an entry with a removal card) is NOT a one-liner: it lists the
+ * row's own contents (lib/mcp/removal.ts). Before 2026-12-23 every removal
+ * produced the single line `tagId "t1": exists → deleted`, which threw away
+ * the row that had just been read, so the person approved blind.
+ */
 export function diffLines(e: WriteEntry, changes: Changes, view: Obj | null, labels: Record<string, unknown> = {}): string[] {
+  if (isRemoval(e, changes)) return view ? removalLines(e, changes, view, labels) : [];
   if (e.effect === "delete") return [`${e.target ?? "record"} ${show(e.target ? changes[e.target] : "")}: exists → deleted`];
   const ALIAS: Record<string, string> = { assignedAgentId: "assignedTo", assignedDepartmentId: "department", blocked: "blocked", body: "", remarks: "remarks" };
   const lines: string[] = [];
@@ -229,6 +238,41 @@ async function readDeleteRefusal(deps: Pick<CatalogDeps, "read">, e: WriteEntry,
 export type ProposeOutcome = Outcome & { confirmationId?: string; summary?: string; tier?: string };
 
 /**
+ * What putting a stage tag on ALSO takes away, for the entries whose add
+ * direction runs lib/automation/stage-apply.ts (`stageTag`).
+ *
+ * The change the AI sends carries only a tag id, so the card must first learn
+ * which tag that is — from the connector's own label, or by reading the
+ * person's tag list. If it cannot, the proposal is refused rather than carded
+ * as a plain add: that add can delete every other stage of the line off the
+ * customer and off every chat they have.
+ */
+async function stageDisclosure(
+  deps: Pick<CatalogDeps, "read">,
+  e: WriteEntry,
+  changes: Changes,
+  labels: Record<string, string>
+): Promise<{ lines: string[] } | { refusal: string } | null> {
+  const key = e.stageTag;
+  if (!key || isRemoval(e, changes)) return null;
+  const id = s(changes[key]);
+  if (!id) return null;
+  const quoted = /"([^"]+)"/.exec(s(labels[key]));
+  let name = quoted ? quoted[1] : "";
+  if (!name) {
+    const r = await deps.read("/tags", { limit: 200 });
+    const row = r.status === 200 ? pickRow(r.body, { rowsKey: "tags", key: "id", id }) : null;
+    name = s(row?.name);
+  }
+  if (!name) {
+    return {
+      refusal: `Not done: the connector could not read which tag ${id} is, and putting a stage tag on takes that line's other stages off the customer and off every chat they have. Nothing can be shown to you, so nothing is proposed. Do it in Houzs Connect.`,
+    };
+  }
+  return { lines: stageSideLines(name) };
+}
+
+/**
  * propose_change: nothing is written to Connect; one pending row is stored.
  * `labels` (from a named wrapper) show a person's or department's name in the
  * summary instead of an id.
@@ -258,10 +302,15 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
 
   const b = await readBefore(deps, e, changes);
   if (!b.ok) return fail(b.error, b.status);
+  // A removal is never proposed without its record actually read and shown.
+  const noRecord = removalReadRefusal(e, changes, b.path, b.view);
+  if (noRecord) return fail(noRecord, 403);
   const readRefusal = await readDeleteRefusal(deps, e, changes, b.view);
   if (readRefusal) return fail(readRefusal, 403);
   // The AI's own template text is not shown next to the real one (re-review of #266).
-  const lines = diffLines(e, changes, b.view, { ...labels, ...hiddenTemplateText(e.id, changes) });
+  const stage = await stageDisclosure(deps, e, changes, labels);
+  if (stage && "refusal" in stage) return fail(stage.refusal, 403);
+  const lines = [...diffLines(e, changes, b.view, { ...labels, ...hiddenTemplateText(e.id, changes) }), ...(stage?.lines ?? [])];
   const summary =
     `${e.tier === "high" ? "HIGH-RISK — " : ""}${e.summary}\n` +
     `Action: ${e.id}${targetValue ? ` on ${e.target} ${targetValue}` : ""} (${e.module}, ${e.tier} tier${e.openWorld ? ", goes outside the company" : ""}).\n` +
@@ -273,7 +322,21 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
         ? "High risk: confirming does not run it. It then waits for YOUR click on Approve inside Houzs Connect (AI actions page).\n"
         : "") +
     "Nothing has been done yet. It runs as you, with your own access, and only after you confirm.";
-  const payload = { changes, path: b.path, before: b.view, beforeFp: b.view ? fingerprint(b.view) : null, tier: e.tier };
+  const typed = typedConfirmation(e, b.view, changes);
+  // The red "This removes…" banner on the Approve page. A stage tag going ON is
+  // not a removal of its own record, but it does take other tags away, so it
+  // carries the banner too, with its own words.
+  const removal = isRemoval(e, changes) && e.removal
+    ? { lines, what: e.removal.what, part: e.removal.part ?? null, undo: e.removal.undo }
+    : stage && "lines" in stage && stage.lines.length
+      ? {
+          lines,
+          what: "the other stages of this tag's line, off the customer AND off every chat they have (listed above)",
+          part: "The customer, this chat and the tag being put on all stay",
+          undo: "put those tags back by hand, one by one",
+        }
+      : null;
+  const payload = { changes, path: b.path, before: b.view, beforeFp: b.view ? fingerprint(b.view) : null, tier: e.tier, ...(removal ? { removal } : {}), ...(typed ? { typed } : {}) };
   const id = await deps.store.create({ tokenId: deps.tokenId, memberId: deps.me.id, email: deps.me.email, kind: e.id, payload, summary });
   return { ok: true, text: "", status: 200, target, confirmationId: id, summary, tier: e.tier, structured: { before: b.view, changes, warnings } };
 }

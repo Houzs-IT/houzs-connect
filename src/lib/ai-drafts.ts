@@ -27,6 +27,7 @@ import { and, eq, gte, sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { conversation, message } from "@/db/schema";
 import { ensureMcpTables } from "@/db/ensure-mcp";
+import { typedConfirmation } from "@/lib/mcp/removal";
 import { bypassReadCache } from "@/db/fresh";
 import { recordAuditEvent } from "@/lib/audit-trail";
 import { inboxScopes, unifiedConversationWhere } from "@/lib/inbox-group";
@@ -121,7 +122,7 @@ export { templateSource } from "@/lib/mcp/real-template";
  * (re-review of #266, S2): version 2 = real template bodies, high tier only on
  * /ai-actions. Rows from before the column existed read as 1.
  */
-export const APPROVAL_RULES = 2;
+export const APPROVAL_RULES = 3; // 3: removal cards + the typed confirmation (owner 2026-12-23)
 // Constant ids from ai-draft-rules (snake_case, no quotes), so a literal list is safe here.
 const draftedList = `(${DRAFTED_ACTIONS.map((x) => `'${x}'`).join(", ")})`;
 
@@ -465,7 +466,7 @@ export type ActionRunner = (
 ) => Promise<{ ok: boolean; text: string; status: number }>;
 
 /** Approve or reject a high-risk action, as `me`. Only its proposer may; one call claims it. */
-export async function decideAction(db: DB, me: CurrentMember, id: string, decision: "approve" | "reject", run: ActionRunner): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+export async function decideAction(db: DB, me: CurrentMember, id: string, decision: "approve" | "reject", run: ActionRunner, typed?: string | null): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
   await ensureMcpTables(db);
   await expireActions(db, me.id);
   const found = (await rows(db, sql`select * from connect.mcp_ai_approvals where id = ${id} and kind = 'action'`))[0];
@@ -481,6 +482,12 @@ export async function decideAction(db: DB, me: CurrentMember, id: string, decisi
     const blocked = await stillAllowed(db, d);
     if (blocked) return { ok: false, error: blocked };
     if (d.rulesVersion < APPROVAL_RULES) return { ok: false, error: "This AI action was made under older rules and cannot be run. Reject it and propose it again." };
+    // A removal that cannot be undone: the record's own field, typed by this
+    // person, on the server — not the page's disabled button (owner 2026-12-23).
+    const want = typedConfirmation(catalogEntry(d.actionId) ?? ({} as never), d.before, d.changes);
+    if (want && String(typed ?? "").trim() !== want.value) {
+      return { ok: false, error: `Not approved: type the ${want.field} of the record exactly as the card shows it to confirm this removal. Nothing was changed.` };
+    }
   }
   const status = decision === "reject" ? "REJECTED" : "RUNNING";
   const claimed = await rows(db, sql`
