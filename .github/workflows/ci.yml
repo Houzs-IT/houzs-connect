@@ -123,6 +123,13 @@ jobs:
       - name: AI Connector never-delete ratchet (pure, no DB)
         run: node scripts/smoke-mcp-never-delete.mjs
 
+      # The removal card (owner 2026-12-23): a removal is offered only with a card
+      # that shows the record's own fields, read as the person, and only with
+      # that person's own Approve. Also the five defect classes the pre-merge
+      # review of Houzs ERP #6778 found, each check first seen to fail here.
+      - name: AI Connector removal card smoke test (pure, no DB)
+        run: node scripts/smoke-mcp-removal.mjs
+
       # AI Connector round 4d: opt-in off by default, brief due times, bounded
       # ticks, alerts per role (agents never get supervisor alerts), the once-a-day
       # debounce, the email HTML (escaped, no phone numbers, unsubscribe link) and

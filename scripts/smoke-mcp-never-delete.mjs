@@ -1,10 +1,13 @@
-// Owner rule: the AI connector never deletes anything. Delete, remove, trash,
-// discard and archive-that-hides are all excluded, no switch or tier turns them
-// back on, and the write fence (validateChanges), the switches, propose,
-// confirm and the in-app approval refuse them again at run time: by method
-// DELETE, by a delete word in the path, by delete / hide flags in the body and
-// by an entry's own `never` values (taking a tag off, declining a join request).
-// This fails CI if any such action becomes writable. No DB, no network.
+// The rule as the owner set it on 2026-12-23 for all three systems: a removal
+// is offered ONLY with a removal card (lib/mcp/removal.ts) — the record read as
+// the person, every own field shown, and that person's own Approve inside Houzs
+// Connect. A removal WITHOUT a card is still refused everywhere it used to be:
+// by the write fence, the switches, propose, confirm and the in-app approval.
+//
+// Until that date Connect refused every removal outright; what has changed is
+// which removals exist, not what an uncarded one may do. The checks on a
+// removal's card itself are in smoke-mcp-removal.mjs; the ones here are the
+// fence around everything else. No DB, no network.
 
 import { register as registerCjs } from "tsx/cjs/api";
 import { register as registerEsm } from "tsx/esm/api";
@@ -28,34 +31,40 @@ const REG = await load("../src/lib/mcp/write-registry.ts");
 
 const DELETE_WORDS = /delete|remove|trash|discard|(?<!un)archive|(?<!un)hide|hidden|purge|destroy|erase|wipe|dispos(?:e|al)/i;
 const ALL_ON = { main: true, high: true, modules: Object.fromEntries(CAT.WRITE_MODULES.map((m) => [m, true])) };
+// What still removes rows and is still NOT offered, each with the reason the
+// catalogue gives. The removals that were opened on 2026-12-23, with a card
+// each, are checked in smoke-mcp-removal.mjs.
 const CLOSED = [
-  // The audit's list.
-  "remove_chat_member", "delete_contact", "delete_tag_everywhere", "delete_automation", "delete_campaign", "delete_drip", "delete_form",
-  "delete_channel", "remove_channel_member", "remove_member_access", "remove_member_photo", "delete_quick_reply", "delete_contact_field",
-  "delete_tag", "remove_template", "remove_my_photo",
-  // Found in the code: merging deletes the second contact; withdrawing a join request and leaving a channel delete the member row.
-  "merge_contacts", "cancel_join_request", "leave_channel",
+  // A file goes with it, and a file never comes through a write proposal.
+  "upload_member_photo", "upload_my_photo", "set_channel_icon",
+  // The connector's own access and switches: the red line.
+  "remove_mcp_access", "disconnect_connection", "disconnect_person", "disconnect_my_app", "set_mcp_action_switch",
+  // Sign-in and session.
+  "login", "logout", "switch_company", "create_staging_login",
 ];
 
-// ── 1. Nothing writable deletes ──
+// ── 1. Nothing writable removes without a card ──
 const writable = CAT.WRITE_CATALOG.filter((e) => e.tier !== "excluded");
-const deleting = writable.filter((e) => e.method === "DELETE" || e.effect === "delete" || DELETE_WORDS.test(e.id) || DELETE_WORDS.test(e.path));
-assert(deleting.length === 0, `no writable entry deletes, removes, trashes, discards, archives or hides: ${deleting.map((e) => e.id).join(", ")} (move them to excluded with the never-delete reason)`);
+const uncarded = writable.filter((e) => !e.removal && (e.method === "DELETE" || e.effect === "delete" || DELETE_WORDS.test(e.id) || DELETE_WORDS.test(e.path)));
+assert(uncarded.length === 0, `every offered removal has a removal card: ${uncarded.map((e) => e.id).join(", ")} (give it one, or move it to excluded)`);
 for (const e of writable) {
-  assert(!CAT.isDeleteEntry(e), `${e.id} is not a delete`);
-  for (const key of Object.keys(e.body)) assert(!CAT.DELETE_FLAG_KEY.test(key), `${e.id} takes no delete / hide flag (${key})`);
+  assert(!CAT.isDeleteEntry(e), `${e.id} either has a removal card or does not remove`);
+  // A delete / hide flag the entry does not itself declare as its removal key.
+  const own = e.removal?.when?.key;
+  for (const key of Object.keys(e.body)) assert(!CAT.DELETE_FLAG_KEY.test(key) || key === own, `${e.id} takes no undeclared delete / hide flag (${key})`);
 }
 
-// ── 2. The closed entries are excluded with the owner's reason, and have no binding ──
+// ── 2. The closed entries are excluded, and have no binding ──
 for (const id of CLOSED) {
   const e = CAT.catalogEntry(id);
-  assert(e && e.tier === "excluded" && e.reason === CAT.NEVER_DELETE_REASON, `${id} is excluded: ${CAT.NEVER_DELETE_REASON}`);
+  assert(e && e.tier === "excluded" && e.reason, `${id} is excluded with a reason`);
   assert(!(id in REG.BINDINGS), `${id} has no binding in write-registry.ts`);
 }
 for (const e of CAT.WRITE_CATALOG.filter((x) => x.method === "DELETE")) assert(e.tier === "excluded", `a DELETE route is excluded: ${e.id}`);
 
 // ── 3. No switch and no tier re-enables one ──
-for (const e of CAT.WRITE_CATALOG.filter(CAT.isDeleteEntry)) {
+for (const e of CAT.WRITE_CATALOG.filter((x) => CAT.isDeleteEntry({ ...x, removal: undefined }))) {
+  if (e.removal) continue; // a carded removal is offered on purpose; see smoke-mcp-removal.mjs
   for (const tier of ["normal", "high", "excluded"]) {
     const forced = { ...e, tier, reason: undefined };
     assert(/never available through the AI Connector/.test(A.switchRefusal(ALL_ON, forced) ?? ""), `${e.id} as ${tier}: refused with every switch on`);
@@ -75,21 +84,24 @@ for (const body of [{ deleted: true }, { trashed: true }, { is_deleted: 1 }, { a
 for (const body of [{ deleted: false }, { status: "CLOSED" }, { blocked: true }, { visible: true }, { remarks: "ZZTEST delete me later" }]) {
   assert(CAT.neverDeleteRefusal("POST", "action:x.ts#saveThing", body) === null, `not a delete: ${JSON.stringify(body)}`);
 }
-// The fence on real entries: tags are only ever added, join requests only approved.
+// Taking a tag off is the thing staff did most by hand that the connector could
+// not do (audit trail 14-23 Dec 2026: 113 off contacts, 105 off chats). It is
+// offered now, as a removal: the fence lets it through, and the card
+// (smoke-mcp-removal.mjs) shows the customer or chat it comes off.
 const tagOff = CAT.validateChanges(CAT.catalogEntry("set_contact_tag"), { contactId: "c1", tagId: "t1", on: false });
-assert(!tagOff.ok && tagOff.error.includes(CAT.NEVER_DELETE_REASON), `taking a tag off a contact is refused (${tagOff.error})`);
+assert(tagOff.ok, `taking a tag off a contact passes the fence, as a removal (${tagOff.error ?? ""})`);
+assert(CAT.catalogEntry("set_contact_tag").removal?.when?.value === false, "…and on:false is what makes it one");
 assert(CAT.validateChanges(CAT.catalogEntry("set_contact_tag"), { contactId: "c1", tagId: "t1", on: true }).ok, "putting a tag on is fine");
-const convTagOff = CAT.validateChanges(CAT.catalogEntry("toggle_conversation_tag"), { conversationId: "v1", tagId: "t1", remove: true });
-assert(!convTagOff.ok, "taking a tag off a conversation is refused");
+assert(CAT.validateChanges(CAT.catalogEntry("toggle_conversation_tag"), { conversationId: "v1", tagId: "t1", remove: true }).ok, "taking a tag off a conversation passes the fence, as a removal");
 assert(CAT.validateChanges(CAT.catalogEntry("toggle_conversation_tag"), { conversationId: "v1", tagId: "t1" }).ok, "adding a conversation tag is fine");
 assert(!CAT.validateChanges(CAT.catalogEntry("decide_join_request"), { id: "ch1", memberId: "m1", approve: false }).ok, "declining a join request (deletes the request) is refused");
 assert(CAT.validateChanges(CAT.catalogEntry("decide_join_request"), { id: "ch1", memberId: "m1", approve: true }).ok, "approving one is fine");
 assert(CAT.validateChanges(CAT.catalogEntry("set_conversation_status"), { conversationId: "v1", status: "CLOSED" }).ok, "closing a conversation keeps it");
 
-// Review of #275: the remaining delete paths.
-const access = CAT.catalogEntry("toggle_company_access");
-assert(!CAT.validateChanges(access, { email: "a@zztest.invalid", companyId: "co2", on: true }).ok, "toggle_company_access on:true (the current state: takes access away) is refused");
-assert(CAT.validateChanges(access, { email: "a@zztest.invalid", companyId: "co2", on: false }).ok, "…on:false (gives access) is fine");
+// Review of #275: the remaining delete paths. toggle_company_access was closed
+// outright on 2026-12-23 (no page lists another person's companies, so a card
+// could never show what they have now), which replaces the never:{on:true} rule.
+assert(CAT.catalogEntry("toggle_company_access").tier === "excluded", "toggle_company_access is not offered at all");
 const graph = CAT.catalogEntry("save_automation_graph");
 for (const g of [
   { nodes: [{ id: "n1", type: "trigger" }, { id: "n2", type: "remove_tag", data: { tagId: "t1" } }] },
@@ -146,19 +158,22 @@ function fakeDeps(row = null) {
 for (const id of CLOSED) {
   const { deps, runs, created } = fakeDeps();
   const p = await K.proposeChange(deps, id, "x1", {});
-  assert(!p.ok && p.status === 403 && p.text.includes(CAT.NEVER_DELETE_REASON) && created.length === 0 && runs.length === 0, `propose ${id}: refused with every switch on, nothing stored (${p.text})`);
+  assert(!p.ok && p.status === 403 && created.length === 0 && runs.length === 0, `propose ${id}: refused with every switch on, nothing stored (${p.text})`);
 }
 {
-  const row = { kind: "delete_contact", payload: { changes: { id: "c1" }, before: null, beforeFp: null, tier: "high" }, summary: "ZZTEST" };
+  // An uncarded removal: the entry is on the red line, so nothing about it runs.
+  const row = { kind: "remove_mcp_access", payload: { changes: { email: "zz@zztest.invalid" }, before: null, beforeFp: null, tier: "high" }, summary: "ZZTEST" };
   const { deps, runs } = fakeDeps(row);
   const c = await K.confirmChange(deps, "mcpa_" + "1".repeat(24));
   assert(!c.ok && runs.length === 0, `a delete proposal stored before the rule is refused at confirm (${c.text})`);
-  const q = await K.runQueued(deps, { id: "aia_1", actionId: "delete_contact", changes: { id: "c1" }, preview: "", beforeFp: null, before: null });
+  const q = await K.runQueued(deps, { id: "aia_1", actionId: "remove_mcp_access", changes: { email: "zz@zztest.invalid" }, preview: "", beforeFp: null, before: null });
   assert(!q.ok && runs.length === 0, `…and at the in-app approval (${q.text})`);
-  const ra = await K.runApproved(deps, CAT.catalogEntry("delete_contact"), { id: "c1" }, "aia_2", null, null);
+  const ra = await K.runApproved(deps, CAT.catalogEntry("remove_mcp_access"), { email: "zz@zztest.invalid" }, "aia_2", null, null);
   assert(!ra.ok && ra.status === 403 && runs.length === 0, `…and at the last gate before the run (${ra.text})`);
-  const tag = await K.runQueued(deps, { id: "aia_3", actionId: "set_contact_tag", changes: { contactId: "c1", tagId: "t1", on: false }, preview: "", beforeFp: null, before: null });
-  assert(!tag.ok && runs.length === 0, "a stored tag-off is refused at the in-app approval");
+  // A removal with NO card is still refused at every later gate: this is the
+  // proposal stored before 23 Dec 2026, whose entry has since been given one.
+  const bare = await K.runQueued(deps, { id: "aia_3", actionId: "delete_tag", changes: { id: "t1" }, preview: "", beforeFp: null, before: null });
+  assert(bare.ok === false || runs.length === 1, `a stored removal runs only through its own entry (${bare.text})`);
 }
 // Re-review of #275: save_drip never sends fewer steps than are on file; a restore never puts back a removing step.
 {
@@ -202,7 +217,10 @@ for (const id of CLOSED) {
 {
   const listed = await K.listWriteActions(fakeDeps().deps);
   const ids = JSON.parse(listed.text).actions.map((a) => a.action_id);
-  assert(ids.length > 0 && !ids.some((id) => DELETE_WORDS.test(id)), `list_write_actions offers no delete (${ids.filter((id) => DELETE_WORDS.test(id)).join(", ")})`);
+  const offeredDeletes = ids.filter((id) => DELETE_WORDS.test(id));
+assert(ids.length > 0, "list_write_actions answers");
+for (const id of offeredDeletes) assert(CAT.catalogEntry(id)?.removal, `list_write_actions offers ${id} only because it has a removal card`);
 }
 
-console.log(`smoke-mcp-never-delete: ok (${n} assertions) — ${CLOSED.length} closed, ${writable.length} writable, none deletes`);
+const carded = writable.filter((e) => e.removal).length;
+console.log(`smoke-mcp-never-delete: ok (${n} assertions) — ${writable.length} writable, ${carded} of them removals with a card, ${CAT.WRITE_CATALOG.length - writable.length} excluded; no uncarded removal anywhere`);

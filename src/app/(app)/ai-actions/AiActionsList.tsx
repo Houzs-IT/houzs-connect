@@ -13,6 +13,11 @@ import { primaryBtn, secondaryBtn } from "@/components/inbox/HeaderActions";
 
 export type AiActionView = {
   id: string;
+  /** Set when this action REMOVES something: what goes, whether only part, and the undo. */
+  removes: { what: string; part: string | null; undo: string } | null;
+  /** A removal that cannot be undone: the record field the person must type, and the value it must match. */
+  typedField: string | null;
+  typedValue: string | null;
   action: string;
   actionId: string;
   target: string | null;
@@ -52,10 +57,15 @@ function Item({ it }: { it: AiActionView }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [typed, setTyped] = useState("");
   const open = it.status === "PENDING";
-  const act = (fn: (id: string) => Promise<{ ok: true; message: string } | { ok: false; error: string }>) =>
+  // A removal that cannot be undone: Approve stays disabled until the person has
+  // typed the record's own field. The real check is on the server
+  // (ai-drafts.ts decideAction); this only keeps the click from being a reflex.
+  const typeOk = !it.typedField || typed.trim() === (it.typedValue ?? "");
+  const act = (fn: (id: string, typed?: string | null) => Promise<{ ok: true; message: string } | { ok: false; error: string }>) =>
     start(async () => {
-      const r = await fn(it.id);
+      const r = await fn(it.id, typed.trim());
       setMsg(r.ok ? { ok: true, text: r.message } : { ok: false, text: r.error });
       router.refresh();
     });
@@ -69,6 +79,13 @@ function Item({ it }: { it: AiActionView }) {
         <span className="ml-auto font-semibold">{LABEL[it.status] ?? it.status}</span>
       </div>
       <p className="text-[14px] font-semibold text-[var(--color-ink)]">{it.action}</p>
+      {it.removes && (
+        <div className="mt-2 rounded-[8px] border border-[var(--color-danger)] bg-[var(--color-danger-soft,var(--color-surface-2))] p-2 text-[12.5px]" data-testid="ai-action-removal">
+          <p className="font-semibold text-[var(--color-ink)]">This removes: {it.removes.what}</p>
+          <p className="text-[var(--color-ink)]">{it.removes.part ? `${it.removes.part} — only the part named above goes.` : "The record itself goes."}</p>
+          <p className="text-[var(--color-ink)]">{it.removes.undo === "none" ? "This cannot be undone." : `Undo: ${it.removes.undo}.`}</p>
+        </div>
+      )}
       <pre className="mt-2 whitespace-pre-wrap break-words rounded-[8px] bg-[var(--color-surface-2)] p-2 text-[12.5px] text-[var(--color-ink)]">{it.summary}</pre>
       {it.before && (
         <details className="mt-2 text-[12.5px]">
@@ -79,12 +96,27 @@ function Item({ it }: { it: AiActionView }) {
       {open && <p className="mt-2 text-[12px] text-[var(--color-muted)]">Expires {when(it.expiresAt)}.</p>}
       {!open && it.decidedBy && <p className="mt-2 text-[12px] text-[var(--color-muted)]">By {it.decidedBy}{it.note ? ` · ${it.note}` : ""}</p>}
       {!open && !it.decidedBy && it.note && <p className="mt-2 text-[12px] text-[var(--color-muted)]">{it.note}</p>}
+      {open && it.typedField && (
+        <label className="mt-3 block text-[12.5px] text-[var(--color-ink)]">
+          <span>
+            To approve, type the {it.typedField} of the record exactly as it is shown above.
+          </span>
+          <input
+            type="text"
+            value={typed}
+            onChange={(ev) => setTyped(ev.target.value)}
+            data-testid="ai-action-typed"
+            aria-label={`Type the ${it.typedField} of the record to confirm this removal`}
+            className="mt-1 w-full max-w-[360px] rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1.5 text-[13px] text-[var(--color-ink)]"
+          />
+        </label>
+      )}
       {open && (
         <div className="mt-3 flex gap-2">
-          <button type="button" className={primaryBtn} disabled={pending} onClick={() => act(approveAiAction)}>
+          <button type="button" className={primaryBtn} data-testid="ai-action-approve" disabled={pending || !typeOk} onClick={() => act(approveAiAction)}>
             Approve
           </button>
-          <button type="button" className={secondaryBtn} disabled={pending} onClick={() => act(rejectAiAction)}>
+          <button type="button" className={secondaryBtn} data-testid="ai-action-reject" disabled={pending} onClick={() => act(rejectAiAction)}>
             Reject
           </button>
         </div>

@@ -25,6 +25,8 @@ const SINK_FILES = [
 ];
 const SCHEMA = `${sep}src${sep}db${sep}schema.ts`;
 const RAW_WRITE = /\b(?:insert\s+into|update|delete\s+from)\s+"?connect"?\s*\.\s*"?(\w+)"?/gi;
+/** Raw SQL that REMOVES rows: used by the removal-card ratchet (owner 2026-12-23). */
+const RAW_DELETE = /\bdelete\s+from\s+"?connect"?\s*\.\s*"?(\w+)"?/gi;
 const RAW_ANY = /"?connect"?\s*\.\s*"?([a-z_][a-z0-9_]*)"?/gi;
 
 export function buildReach(root) {
@@ -95,23 +97,27 @@ export function buildReach(root) {
   function reach(fnNode, mode, stack = new Set()) {
     const m = memo[mode];
     if (m.has(fnNode)) return m.get(fnNode);
-    const out = { sinks: new Set(), writes: new Set(), reads: new Set() };
+    const out = { sinks: new Set(), writes: new Set(), reads: new Set(), deletes: new Set() };
     if (stack.has(fnNode)) return out;
     stack.add(fnNode);
     const merge = (o) => {
-      for (const k of ["sinks", "writes", "reads"]) for (const x of o[k]) out[k].add(x);
+      for (const k of ["sinks", "writes", "reads", "deletes"]) for (const x of o[k]) out[k].add(x);
     };
     const visit = (n) => {
       // Raw SQL text.
       if (ts.isNoSubstitutionTemplateLiteral(n) || ts.isTemplateHead(n) || ts.isTemplateMiddle(n) || ts.isTemplateTail(n) || ts.isStringLiteral(n)) {
         const text = n.text;
         for (const x of text.matchAll(RAW_WRITE)) out.writes.add(x[1]);
+        for (const x of text.matchAll(RAW_DELETE)) out.deletes.add(x[1]);
         for (const x of text.matchAll(RAW_ANY)) out.reads.add(x[1]);
       }
       // Drizzle: db.insert(table) / db.update(table) / db.delete(table).
       if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ["insert", "update", "delete"].includes(n.expression.name.text) && n.arguments[0]) {
         const t = tableOfNode(n.arguments[0]);
-        if (t) out.writes.add(t);
+        if (t) {
+          out.writes.add(t);
+          if (n.expression.name.text === "delete") out.deletes.add(t);
+        }
       }
       // Drizzle relational queries: db.query.<export>.findMany(…).
       if (ts.isPropertyAccessExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "query") {
@@ -190,6 +196,14 @@ export function buildReach(root) {
     sinksOf: (file, exportName) => union(exportNodes(file, exportName), "sinks", "sinks"),
     /** The connect.* tables an export can write, through everything it calls. */
     writesOf: (file, exportName) => union(exportNodes(file, exportName), "all", "writes"),
+    /**
+     * The connect.* tables this export REMOVES ROWS FROM, directly or through a
+     * helper (drizzle db.delete(table) or raw "delete from connect.x"). The
+     * removal-card ratchet asks this, not the wording of the id or the path:
+     * an action called "save" or "update" that deletes rows still needs a
+     * removal card (owner 2026-12-23).
+     */
+    deletesOf: (file, exportName) => union(exportNodes(file, exportName), "all", "deletes"),
     /** Every connect.* table the code of these files touches, through everything it calls. */
     readsOfFiles: (files) => {
       const nodes = files.map((f) => {

@@ -763,12 +763,49 @@ await actions.setSwitch(appDb, "mcp.write.high", false, owner.id);
 
 // High tier, as the Super Admin (security review round 2 A): confirm_action runs nothing and
 // hands the AI no secret; only the proposer's own click in the app (/ai-actions) runs it.
-// The example is blocking a contact (the record stays): no delete is ever offered (owner rule).
+// Until 2026-12-23 the line here was "a delete is never offered, whatever the
+// switches" — #275 (`MCP: never delete through the AI connector`, 15 Dec),
+// whose own message gives the reason as "The owner's rule: the AI connector
+// never deletes anything, in any system." The owner has since replaced that
+// rule in his own words: a removal IS offered, and the guard now states the
+// new rule instead of the old one. A removal reaches a record only when ALL
+// of these hold, and each is checked below:
+//   1. the high-risk switch is on (it alone refuses, like any high action);
+//   2. the action carries a removal card showing the record's own fields;
+//   3. it waits for the person's own Approve in Houzs Connect, and the worst
+//      of them only once that person types the record's name back;
+//   4. a red-line class is refused whatever the switches, for ever.
 t = await wcall(ownerTry.access_token, "propose_change", { action_id: "delete_contact", target: id("c6") });
-assert(t.isError && t.content[0].text.includes("delete is never offered through the AI connector"), `a delete is never offered, whatever the switches (${t.content[0].text})`);
+assert(t.isError && t.content[0].text.includes('"High-risk actions"'), `high switch off → a removal is refused like any other high action (${t.content[0].text})`);
 t = await wcall(ownerTry.access_token, "propose_change", { action_id: "set_contact_blocked", target: id("c6"), changes: { blocked: true } });
 assert(t.isError && t.content[0].text.includes('"High-risk actions"'), `high switch off → refused (${t.content[0].text})`);
+// 4. The red line: never offered, switch on or off, now or later.
+for (const red of ["login", "remove_mcp_access", "new_api_key", "send_number_verification_code"]) {
+  const r = await wcall(ownerTry.access_token, "propose_change", { action_id: red, target: id("c6") });
+  assert(r.isError && !/High-risk actions/.test(r.content[0].text), `${red} is on the red line and is refused whatever the switches (${r.content[0].text.slice(0, 160)})`);
+}
 await actions.setSwitch(appDb, "mcp.write.high", true, owner.id);
+// 2 and 3, with the switch on: the card carries the contact's own fields, says
+// it cannot be undone, asks for the name to be typed on the Approve page — and
+// nothing is removed by proposing or by confirming.
+{
+  const card = J(await wcall(ownerTry.access_token, "propose_change", { action_id: "delete_contact", target: id("c6") }));
+  assert(card.tier === "high" && /ZZTEST Delete Me/.test(card.summary), `the removal card shows the contact it would remove (${card.summary.slice(0, 300)})`);
+  assert(/\(removed\)/.test(card.summary) && /cannot be undone/i.test(card.summary), "and marks the record's own fields removed");
+  assert(/you must type name/i.test(card.summary), "and says the name must be typed on the Approve page");
+  const held = await wcall(ownerTry.access_token, "confirm_action", { confirmationId: card.confirmationId });
+  assert(!held.isError && J(held).pendingApproval === true, `confirming a removal only queues it (${held.content[0].text.slice(0, 200)})`);
+  const stillThere = (await sql.unsafe(`select count(*)::int as n from connect.contact where id = '${id("c6")}'`))[0].n;
+  assert(stillThere === 1, "nothing is removed until the person approves it in Houzs Connect");
+  // Nothing may run: every call below must be refused before the runner is reached.
+  const noRun = async () => { throw new Error("a refused approval must never run the action"); };
+  const waitingId = (await sql.unsafe(`select id from connect.mcp_ai_approvals where confirmation_id = '${card.confirmationId}'`))[0].id;
+  const wrong = await drafts.decideAction(appDb, owner, waitingId, "approve", noRun, "ZZTEST Wrong Name");
+  assert(!wrong.ok && /type the name/i.test(wrong.error), `a wrong typed name does not approve a removal (${JSON.stringify(wrong)})`);
+  const none = await drafts.decideAction(appDb, owner, waitingId, "approve", noRun);
+  assert(!none.ok && (await sql.unsafe(`select count(*)::int as n from connect.contact where id = '${id("c6")}'`))[0].n === 1, "and neither does approving with nothing typed");
+  await drafts.decideAction(appDb, owner, waitingId, "reject", noRun);
+}
 await sql.unsafe(`insert into connect.contact (id, company_id, name, phone, attributes) values ('${id("c7")}', '${id("co")}', 'ZZTEST Stale', '60177700001', '{"sales_person":"Agent A"}'), ('${id("c8")}', '${id("co")}', 'ZZTEST Keep', '60177700002', '{"sales_person":"Agent A"}')`);
 // "exists" = the contact is still as it was (not blocked): the high action below blocks it.
 const exists = async (cid) => (await sql.unsafe(`select count(*)::int as n from connect.contact where id = '${cid}' and not blocked`))[0].n === 1;
