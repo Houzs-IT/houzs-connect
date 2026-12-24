@@ -8,7 +8,7 @@ const str = (v: unknown) => (v == null ? "" : String(v));
 /** Catalog actions that send to the customer of ONE conversation: drafted, never sent by the connector. */
 // A high-tier send (drip enrolment, campaigns, a new conversation) is not here:
 // it waits for its proposer's Approve on /ai-actions (review of #266, item 5).
-export const DRAFTED_ACTIONS = ["send_message", "send_template_message", "send_contact_card", "resend_message"] as const;
+export const DRAFTED_ACTIONS = ["send_message", "send_template_message", "send_contact_card", "resend_message", "send_attachment"] as const;
 
 /** True when confirming this action must make a draft instead of sending (an internal note is not a send). */
 export function needsInAppApproval(actionId: string, changes: Record<string, unknown>): boolean {

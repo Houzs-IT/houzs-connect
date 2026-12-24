@@ -1,4 +1,4 @@
-import type { Draft } from "@/lib/ai-drafts";
+import { approvalFileView, type Draft } from "@/lib/ai-drafts";
 import { catalogEntry } from "@/lib/mcp/write-catalog";
 import { isRemoval, STAGE_REMOVAL_MARK, typedConfirmation } from "@/lib/mcp/removal";
 import type { AiActionView } from "./AiActionsList";
@@ -41,6 +41,7 @@ export function aiActionViews(items: Draft[]): AiActionView[] {
     status: d.status,
     decidedBy: d.decidedByName,
     note: d.note,
+    file: approvalFileView(d),
   });
   });
 }

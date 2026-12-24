@@ -59,6 +59,8 @@ import {
   type Changes,
   type WriteEntry,
 } from "./write-catalog";
+import { describeFile, fileRefusal, type AiFileMeta } from "./ai-file-rules";
+import { PHOTO_UPLOAD_MAX_BYTES } from "@/lib/member-photo-limits";
 
 type Obj = Record<string, unknown>;
 
@@ -93,6 +95,8 @@ export type CatalogDeps = {
    * was proposed against. Absent, a high-tier confirm is refused.
    */
   queue?: (e: WriteEntry, changes: Changes, confirmationId: string, summary: string, before: Obj | null, beforeFp: string | null) => Promise<{ id: string } | { error: string }>;
+  /** Name, type and size of a file this person gave (ai-files.ts). Absent, an action that takes a file is refused. */
+  file?: (id: unknown) => Promise<AiFileMeta | null>;
   now?: () => number;
 };
 
@@ -299,6 +303,15 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
 
   const tooBig = unshowable(changes);
   if (tooBig) return fail(`Not proposed: ${tooBig}, too large to show in full for the person to check (at most ${MAX_SHOWN_CHARS}). Do it in Houzs Connect instead.`, 413);
+
+  if (e.file) {
+    const f = deps.file ? await deps.file(changes.fileId) : null;
+    if (!f) return fail("That fileId is not a file you attached in the last 24 hours. Call attach_file first, then propose again.", 404);
+    const no = fileRefusal(e.file, f, changes, PHOTO_UPLOAD_MAX_BYTES);
+    if (no) return fail(no, 400);
+    // The card says what the file IS, never only an id.
+    labels = { ...labels, fileId: describeFile(f) };
+  }
 
   const b = await readBefore(deps, e, changes);
   if (!b.ok) return fail(b.error, b.status);
