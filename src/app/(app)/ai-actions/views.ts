@@ -18,6 +18,14 @@ export async function changedAudiences(db: DB, me: CurrentMember, items: Draft[]
 }
 
 /** The approval list's rows (/ai-actions, and section 3 of Settings → AI Connector). */
+/** The record as it was; the connector's own mark of the other records is not part of it. */
+function shownBefore(before: Draft["before"]): string | null {
+  if (before === null) return null;
+  const { refsWhenProposed: _mark, ...row } = before as Record<string, unknown>;
+  void _mark;
+  return Object.keys(row).length ? JSON.stringify(row, null, 2) : null;
+}
+
 export function aiActionViews(items: Draft[], changed: Map<string, string> = new Map()): AiActionView[] {
   return items.map((d) => {
   const e = catalogEntry(d.actionId);
@@ -49,7 +57,7 @@ export function aiActionViews(items: Draft[], changed: Map<string, string> = new
     actionId: d.actionId,
     target: d.target,
     summary: d.preview,
-    before: d.before === null ? null : JSON.stringify(d.before, null, 2),
+    before: shownBefore(d.before),
     viaApp: d.viaApp,
     createdAt: d.createdAt.toISOString(),
     expiresAt: d.expiresAt.toISOString(),

@@ -13,6 +13,7 @@
 // the contract in src/lib/whatsapp/templateBindings.ts: resolveSendBindings →
 // templateBindingGaps → resolveSendParams, per that file's own instructions.
 
+import { NO_ANSWER } from "@/lib/whatsapp/window";
 import { revalidatePath } from "next/cache";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db/client";
@@ -392,7 +393,8 @@ export async function sendTestMessage(input: {
 
   revalidatePath("/inbox");
   if (msg.status === "FAILED") {
-    const why = (msg.interactivePayload as { reason?: string } | null)?.reason;
+    const { reason: why, unknown } = (msg.interactivePayload ?? {}) as { reason?: string; unknown?: boolean };
+    if (unknown) return { ok: false, error: NO_ANSWER };
     return { ok: false, error: `The test was not sent${why ? `: ${why}` : "."}` };
   }
   return { ok: true, to: `${target.name ?? "Contact"} (${target.phone})`, message: body };

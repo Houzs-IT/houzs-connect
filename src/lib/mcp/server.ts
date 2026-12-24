@@ -30,6 +30,7 @@
 // worked out once per request; the call log is one insert per request, written
 // after the answer (waitUntil) instead of before it.
 
+import { errorForLog } from "@/lib/safe-error";
 import { and, eq, sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { contact, member, message, payment } from "@/db/schema";
@@ -42,6 +43,7 @@ import { ALL_PAGES_MAX_ROWS, joinedReply, pageShape, readAllPages } from "./all-
 import { CORS_HEADERS, appLabel, classifyPath, fitReply, isBlockedPath, isExactPath, isMcpAdminRole, MAX_RESULT_CHARS, MCP_PROTOCOL_VERSIONS, MCP_BLOCKED_PREFIXES, redactSecrets } from "./core";
 import { checkDraft, createDraft, findTwin, queueAction } from "@/lib/ai-drafts";
 import { groupCard, optOutCard } from "./group-card";
+import { checkRefs } from "./refs";
 import { conversationDoc, contactDoc, markQuoted, parseFetchId, PROMPTS, promptText, QUOTED_KEY, recordUrl } from "./quick";
 import { loadSettingsFile } from "./settings-files";
 import { ENDPOINTS, ReadError, companyName, documentCandidates, endpointOpenTo, findEndpoint, moduleCatalog, searchRecords, type McpMember, type ReadCtx } from "./reads";
@@ -738,6 +740,7 @@ export function catalogDeps(db: DB, id: Identity): CatalogDeps {
       return m && m.direction === "OUT" && m.conversation.contact.companyId === id.me.companyId ? { conversationId: m.conversationId, type: m.type, body: m.body ?? "", at: m.createdAt } : null;
     },
     twin: (e, changes) => findTwin(db, id.me, e.id, changes),
+    refs: (e, changes) => checkRefs(db, id.me, e.id, changes),
     group: async (e, changes) => (await optOutCard(db, id.me, e.id, changes)) ?? groupCard(db, id.me, e.id, changes),
     draftCheck: async (e, changes) => {
       const r = await checkDraft(db, { actionId: e.id, changes, drafter: { id: id.me.id, companyId: id.me.companyId } });
@@ -874,7 +877,7 @@ export async function readEndpoint(db: DB, id: Identity, rawPath: unknown, query
     body = await found.ep.run(ctx, found.params, q);
   } catch (e) {
     if (e instanceof ReadError) return { result: text(e.message, true), status: e.status, note: e.message.slice(0, 120), target, body: null, removed: [] };
-    console.error("[mcp] read failed:", target, e);
+    console.error("[mcp] read failed:", errorForLog(e));
     return { result: text("Houzs Connect could not read that just now. Try again, or narrow the query.", true), status: 500, note: "read failed", target, body: null, removed: [] };
   }
   const { value, removed } = redactSecrets(body);
@@ -1505,7 +1508,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
     if (cacheKey && !cached && !result.isError && status === 200) answerCache.set(cacheKey, id.me.id, result);
   } catch (e) {
     // Details stay in the server log; the AI gets generic text only (security review 13).
-    console.error("[mcp] tool failed:", name, e);
+    console.error("[mcp] tool failed:", name, errorForLog(e));
     result = text("The tool failed. Try again.", true);
     status = 500;
   }

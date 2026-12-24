@@ -11,11 +11,13 @@ import { resolveAudience, type ContactRow } from "@/app/(app)/campaigns/audience
 import { APPROVERS, noChannel, pickChannel, readyBindings, varContext } from "@/app/(app)/campaigns/review";
 import { approveWords, audienceGap, audienceLabel, packAudience, sendBlocker, unpackSpec, whenWords, type CampaignSpec } from "@/app/(app)/campaigns/spec";
 import { applyParams, resolveSendParams } from "@/lib/automation/vars";
+import { isTriggerEvent, TRIGGER_EVENT_TO_TYPE } from "@/lib/automation/types";
 import { contactIdsInScope } from "@/lib/contact-scope";
 import { tagCompanyId } from "@/lib/tag-scope";
 import { waDigits } from "@/lib/contact-edit-guard";
 import { redactSecrets } from "./core";
 import { listDiff } from "./list-diff";
+import { blockedWords } from "./refs";
 import { templateSource } from "./real-template";
 
 type Obj = Record<string, unknown>;
@@ -119,8 +121,15 @@ export async function groupCard(db: DB, me: { id: string; role: string; companyI
       if ("error" in num) return num;
       if (actionId === "send_campaign_test") {
         const to = waDigits(s(c.phone));
-        const who = to ? await db.query.contact.findFirst({ where: and(eq(contact.companyId, me.companyId), eq(contact.phone, to)), columns: { name: true } }) : null;
-        return { lines: [`Goes to: ${who ? flat(who.name) || "a contact with no name" : "a number that is not in Contacts"} (${to})`, num.line], warnings: [], counts: null };
+        const who = to ? await db.query.contact.findFirst({ where: and(eq(contact.companyId, me.companyId), eq(contact.phone, to)), columns: { name: true, blocked: true, marketingOptIn: true } }) : null;
+        // The app's own rules for a test (sendTestMessage), said before the yes.
+        if (!who) return { error: `${to || "That number"} is not in Contacts. A test goes only to a contact of this company: add them first.` };
+        const name = flat(who.name) || to;
+        if (who.blocked) return { error: blockedWords(name) };
+        if (!who.marketingOptIn) return { error: `${name} has marketing messages switched off, so a test cannot go to them.` };
+        const no = sendBlocker(c.spec as CampaignSpec);
+        if (no) return { error: no };
+        return { lines: [`Goes to: ${name} (${to})`, num.line], warnings: [], counts: null };
       }
       const gap = audienceGap((c.spec as Obj | undefined)?.audience);
       if (gap) return { error: gap };
@@ -185,6 +194,11 @@ export async function groupCard(db: DB, me: { id: string; role: string; companyI
       // The AI reads this flow without its credential-shaped fields: saved back, they would be gone.
       const hidden = [...redactSecrets(now).removed];
       if (hidden.length) return { error: `This automation holds a value the AI is not shown (${hidden.join(", ")}). Saving it from here would lose that value: change it in Houzs Connect.` };
+      if (!Array.isArray((c.graph as Obj | null)?.nodes)) return { error: "Give the whole flow: graph.nodes must be the list of steps (/automations/:id returns it)." };
+      const odd = Object.keys((c.opts as Obj | undefined) ?? {}).filter((k) => !["publish", "trigger", "label"].includes(k));
+      if (odd.length) return { error: `opts takes publish, trigger and label, not ${odd.join(", ")}.` };
+      const event = ((c.opts as Obj | undefined)?.trigger as Obj | undefined)?.event;
+      if ((c.opts as Obj | undefined)?.trigger !== undefined && !isTriggerEvent(event)) return { error: `opts.trigger.event must be one of ${Object.keys(TRIGGER_EVENT_TO_TYPE).join(", ")}.` };
       const links = (g: unknown) => (Array.isArray((g as Obj | null)?.edges) ? ((g as Obj).edges as Obj[]) : null);
       if ((links(now)?.length ?? 0) > 0 && !links(c.graph)) return { error: "Give the whole flow, graph.edges too (/automations/:id returns both): without them the links between the steps would be lost." };
       const id = (x: Obj) => s(x.id);
@@ -212,12 +226,14 @@ export async function audienceChange(db: DB, me: { id: string; role: string; com
 
 /** A MARKETING template to one customer whose marketing switch is off, in words; null for every other send. */
 export async function optOutWords(db: DB, companyId: string, actionId: string, c: Obj): Promise<string | null> {
-  if (actionId !== "send_template_message" && actionId !== "start_conversation") return null;
+  const drip = actionId === "enroll_conversation_in_drip";
+  if (!drip && actionId !== "send_template_message" && actionId !== "start_conversation") return null;
   const conv = c.conversationId ? await db.query.conversation.findFirst({ where: (t, q) => q.eq(t.id, s(c.conversationId)), columns: { contactId: true } }) : null;
   const who = conv?.contactId ?? s(c.contactId);
   if (!who) return null;
   const p = await db.query.contact.findFirst({ where: and(eq(contact.id, who), eq(contact.companyId, companyId)), columns: { marketingOptIn: true } });
   if (!p || p.marketingOptIn) return null;
+  if (drip) return "this customer has marketing messages switched off in Houzs Connect, and a drip sends them messages by itself. Check they are happy to receive it.";
   const kind = await templateSource.category?.(s(c.templateName).trim());
   return kind === "MARKETING" ? "this is a marketing message, and this customer has marketing messages switched off in Houzs Connect. Check they are happy to receive it." : null;
 }

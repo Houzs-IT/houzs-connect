@@ -50,7 +50,7 @@ for (const question of ["pelanggan", "customer", "ada masalah dengan pelanggan",
 }
 
 // ── every refusal of the connector is explained ──
-const FILES = ["catalog-actions.ts", "write-actions.ts", "actions.ts", "real-template.ts"].map((f) => `src/lib/mcp/${f}`).concat("src/lib/ai-drafts.ts");
+const FILES = ["catalog-actions.ts", "write-actions.ts", "actions.ts", "real-template.ts", "refs.ts", "group-card.ts"].map((f) => `src/lib/mcp/${f}`).concat("src/lib/ai-drafts.ts");
 const STRING = String.raw`("(?:[^"\\]|\\.)*"|` + "`(?:[^`\\\\]|\\\\.)*`)";
 // Not a person's problem to fix: a tool name that does not exist.
 const SKIP = [/^Unknown tool: /];

@@ -194,16 +194,29 @@ export function chatScopeWhere(ctx: ReadCtx): Promise<SQL | undefined> {
   return p;
 }
 
-/** The digits of an order number are not a phone number: a phone matches only what is written as one. */
+/**
+ * The digits to look for in phone numbers, "" when the term is not written as
+ * one. "Tan 1234" or an order number would match strangers by their phone.
+ */
+export const phoneDigits = (raw: string): string => {
+  // Copied numbers bring invisible direction marks and other dashes with them.
+  const term = raw.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\p{Pd}/gu, "-");
+  const d = term.replace(/\D/g, "");
+  if (d.length >= 3 && /^[\d\s+()./,;:-]+$/.test(term)) return d;
+  // A whole number inside other words ("Tan 012-345 6789", wa.me/60123456789): from a 0, 60 or +, nine digits or more.
+  const inside = term.match(/(?<![\dA-Za-z-])(?:\+|0|60)[\d\s().-]{7,}\d/)?.[0].replace(/\D/g, "") ?? "";
+  return inside.length >= 9 && inside.length <= 15 ? inside : "";
+};
+
 /** The /conversations search: customer name, order refs, phone digits, or (unless customerOnly) message text. */
 function conversationMatch(term: string, customerOnly = false): SQL | undefined {
   if (!term) return undefined;
-  const digits = term.replace(/\D/g, "");
+  const digits = phoneDigits(term);
   return or(
     sql`exists (select 1 from connect.contact c where c.id = ${conversation.contactId} and (
       c.name ilike ${like(term)}
       or exists (select 1 from jsonb_each_text(c.attributes) kv where kv.key like 'ref%' and kv.value ilike ${like(term)})
-      ${digits.length >= 3 && /^[\d\s+().-]+$/.test(term) ? sql`or c.phone like ${`%${digits}%`}` : sql``}))`,
+      ${digits ? sql`or c.phone like ${`%${digits}%`}` : sql``}))`,
     customerOnly ? undefined : sql`exists (select 1 from connect.message m where m.conversation_id = ${conversation.id} and m.body ilike ${like(term)})`
   );
 }
@@ -709,7 +722,7 @@ export const ENDPOINTS: Endpoint[] = [
       const where = contactsWhere(me.companyId, {
         scope: await contactScope(db, me),
         q: term || undefined,
-        digits: /\d{3,}/.test(term) ? term.replace(/\D/g, "") : undefined,
+        digits: phoneDigits(term) || undefined,
         segment: (["open-order", "balance-due", "waiting", "blocked"] as string[]).includes(seg) ? seg : undefined,
         tagId: strParam(q.tag) || undefined,
       });
@@ -804,7 +817,7 @@ export const ENDPOINTS: Endpoint[] = [
       const mine = eq(contact.companyId, me.companyId);
       const st = strParam(q.status).toUpperCase();
       const term = strParam(q.q);
-      const digits = term.replace(/\D/g, "");
+      const digits = phoneDigits(term);
       const filter = and(
         mine,
         ["PENDING", "VERIFIED", "REJECTED"].includes(st) ? sql`${payment.status} = ${st}` : undefined,
@@ -1574,7 +1587,7 @@ export async function searchRecords(ctx: ReadCtx, query: unknown, origin: string
       : Promise.resolve([]),
     ctx.modules.includes("contacts")
       ? db.query.contact.findMany({
-          where: contactsWhere(me.companyId, { q: term, digits: /\d{3,}/.test(term) ? term.replace(/\D/g, "") : undefined, scope: contactsScope }),
+          where: contactsWhere(me.companyId, { q: term, digits: phoneDigits(term) || undefined, scope: contactsScope }),
           orderBy: desc(contact.updatedAt),
           limit: 10,
           columns: { id: true, name: true, phone: true },
@@ -1609,7 +1622,7 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
   if (!term) return [];
   const { db, me } = ctx;
   const contactsScope = await contactScope(db, me);
-  const digits = term.replace(/\D/g, "");
+  const digits = phoneDigits(term);
   const refs = (a: unknown) => Object.entries(attrs(a)).filter(([k]) => k.startsWith("ref")).map(([, v]) => String(v ?? ""));
   const [convos, people, pays] = await Promise.all([
     ctx.modules.includes("inbox")

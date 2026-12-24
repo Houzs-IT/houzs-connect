@@ -100,10 +100,10 @@ export function toInstant(datetimeLocal: string): string {
  * included, is an error: a guessed hour would reach every customer.
  */
 export function readSchedule(raw: unknown): { ok: true; at: Date | null } | { ok: false; error: string } {
-  const t = raw instanceof Date ? raw.toISOString() : String(raw ?? "").trim();
+  const t = raw instanceof Date ? raw.toISOString() : raw && typeof raw === "object" ? "That" : String(raw ?? "").trim();
   if (!t) return { ok: true, at: null };
   const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(:\d{2})?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/i.exec(t);
-  const no = { ok: false as const, error: `"${t.slice(0, 40)}" is not a clear send time. Write the date and the time in Malaysia time, for example 2026-12-26T09:00.` };
+  const no = { ok: false as const, error: `${t === "That" ? t : `"${t.slice(0, 40)}"`} is not a clear send time. Write the date and the time in Malaysia time, for example 2026-12-26T09:00.` };
   if (!m) return no;
   const zone = (m[4] ?? MY_UTC_OFFSET).replace(/^([+-]\d{2})(\d{2})$/, "$1:$2");
   const at = new Date(`${m[1]}T${m[2]}${m[3] ?? ":00"}${zone}`);

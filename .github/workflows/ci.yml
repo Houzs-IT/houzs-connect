@@ -169,6 +169,14 @@ jobs:
       - name: AI Connector smoke test (real Postgres)
         run: node scripts/smoke-mcp-db.mjs
 
+      # Role x action x what goes wrong, generated from the write catalogue
+      # (25 Dec 2026): a chat reassigned, resolved or past its 24 hours between
+      # the card and the yes, a blocked or opted-out customer, another company's
+      # record, a double or late yes, WhatsApp refusing or not answering …
+      # An action added to those areas without a sample fails here.
+      - name: AI Connector scenario matrix (real Postgres)
+        run: node scripts/smoke-mcp-matrix.mjs
+
       # Every opened action is wired to real code, the catalogue names the same
       # export the registry calls, and each one is either driven end to end or
       # says why it cannot be (24 Dec 2026). Prints the per-module readiness

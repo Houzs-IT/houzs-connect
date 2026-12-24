@@ -691,6 +691,17 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
     assert(!d.ok && /^WhatsApp did not answer, so it is not known/.test(d.error) && /not known/.test((await draftRow(x.body.draftId)).note), `no answer is told as not known (${JSON.stringify(d)})`);
     r = await asA(() => resendMessage(id("fx")));
     assert(!r.ok && /^WhatsApp did not answer/.test(r.error), `also on a resend (${JSON.stringify(r)})`);
+    // Nor on a new conversation: staff told "not sent" would send it again (the campaign test: smoke-mcp-matrix).
+    const { startConversation } = await import("../src/app/(app)/inbox/conversation-actions.ts");
+    const startForm = new FormData();
+    for (const [k, v] of [["contactId", id("c5")], ["templateName", "zztest_silent"], ["language", "en"], ["preview", "ZZTEST silent"]]) startForm.set(k, v);
+    const said = /^WhatsApp did not answer, so it is not known/;
+    r = await asA(() => startConversation(startForm));
+    assert(!r.ok && r.unknown === true && said.test(r.error), `a new conversation with no answer is not known (${JSON.stringify(r)})`);
+    mode = "refuse";
+    r = await asA(() => startConversation(startForm));
+    assert(!r.ok && r.error === "not_sent" && !r.unknown, `a refusal is still a refusal (${JSON.stringify(r)})`);
+    mode = "drop";
     const { sendOutboundContacts } = await import("../src/lib/whatsapp/transport.ts");
     const { withSendReceipt } = await import("../src/lib/whatsapp/send-receipt.ts");
     const card = () => inRequest(() => withSendReceipt(() => sendOutboundContacts(v5, [{ name: { formatted_name: "ZZTEST Card", first_name: "ZZTEST" }, phones: [{ phone: "60110000001" }] }], { body: "ZZTEST card" })));
