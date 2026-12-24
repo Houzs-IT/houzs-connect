@@ -719,6 +719,15 @@ export function catalogDeps(db: DB, id: Identity): CatalogDeps {
       const f = await aiFileMeta(db, id.me, fileId);
       return f && withBytes ? aiFileContent(db, id.me.companyId, fileId) : f;
     },
+    // Same company only, as the app's own handlers check it.
+    contact: async (cid) => {
+      const c = await db.query.contact.findFirst({ where: and(eq(contact.id, cid), eq(contact.companyId, id.me.companyId)), columns: { name: true, phone: true } });
+      return c ? { name: c.name ?? "", phone: c.phone } : null;
+    },
+    message: async (mid) => {
+      const m = await db.query.message.findFirst({ where: eq(message.id, mid), columns: { conversationId: true, type: true, body: true, direction: true }, with: { conversation: { columns: {}, with: { contact: { columns: { companyId: true } } } } } });
+      return m && m.direction === "OUT" && m.conversation.contact.companyId === id.me.companyId ? { conversationId: m.conversationId, type: m.type, body: m.body ?? "" } : null;
+    },
     twin: (e, changes) => findTwin(db, id.me, e.id, changes),
     draft: async (e, changes, confirmationId) => {
       const r = await createDraft(db, { actionId: e.id, tier: e.tier, changes, confirmationId, viaApp: await viaApp(db, id), drafter: { id: id.me.id, name: id.me.name, email: id.me.email, companyId: id.me.companyId } });

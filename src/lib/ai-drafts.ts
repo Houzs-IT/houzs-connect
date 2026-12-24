@@ -25,7 +25,7 @@
 
 import { and, eq, sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
-import { conversation, message } from "@/db/schema";
+import { contact, conversation, message } from "@/db/schema";
 import { ensureMcpTables } from "@/db/ensure-mcp";
 import { typedConfirmation } from "@/lib/mcp/removal";
 import { bypassReadCache } from "@/db/fresh";
@@ -149,6 +149,11 @@ async function realDraft(db: DB, drafter: { id: string; companyId: string }, act
     const f = await aiFileMeta(db, drafter, c.fileId);
     if (!f) return { error: "The attached file is no longer held. Attach it again and propose again." };
     return { changes: c, preview: `File: ${describeFile(f)}${str(c.caption).trim() ? `\nCaption: ${str(c.caption).trim()}` : ""}` };
+  }
+  if (actionId === "send_contact_card") {
+    const p = await db.query.contact.findFirst({ where: and(eq(contact.id, str(c.contactId)), eq(contact.companyId, drafter.companyId)), columns: { name: true, phone: true } });
+    if (!p) return { error: "The contact on the card was not found in this company." };
+    return { changes: c, preview: `Contact card: ${p.name?.trim() || "no name"} (${p.phone})` };
   }
   const r = await withRealTemplates(actionId, c);
   if ("error" in r) return r;

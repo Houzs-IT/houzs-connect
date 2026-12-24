@@ -736,6 +736,24 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
   assert(!d.ok && d.newer.length === 50 && d.hidden === 7, `50 shown, 7 said to be hidden (${d.newer?.length}, ${d.hidden})`);
   d = await approveSeen(agentA, x.body.draftId, d.newer.at(-1).id);
   assert(d.ok, `messages with one timestamp do not block it (${JSON.stringify(d)})`);
+  // A name that is only written in a message never picks a chat to change (drill, 25 Dec).
+  await say("IN", "ZZTEST please tell Limzz I called");
+  let pk = await wcall(tok.access_token, "propose_close_conversation", { query: "Limzz" });
+  assert(pk.isError && /none was picked/.test(pk.content[0].text) && pk.content[0].text.includes(v5) && !pk.content[0].text.includes("I called"), `a name in a message is asked about, not picked (${pk.content[0].text.slice(0, 300)})`);
+  pk = J(await wcall(tok.access_token, "propose_close_conversation", { query: "ZZTEST Chan" }));
+  assert(pk.summary.startsWith("Customer: ZZTEST Chan (60155555555)\n"), `the customer's own name picks it, and the card says who (${pk.summary?.slice(0, 200)})`);
+  const { catalogDeps, sessionIdentity } = await import("../src/lib/mcp/server.ts");
+  const { aboutLines } = await import("../src/lib/mcp/catalog-actions.ts");
+  const { catalogEntry: entryOf } = await import("../src/lib/mcp/write-catalog.ts");
+  const ownerDeps = catalogDeps(appDb, sessionIdentity(owner, ["inbox", "contacts", "logs", "payments"]));
+  const about = (aid, ch) => aboutLines(ownerDeps, entryOf(aid), ch, null, null);
+  assert((await about("resend_message", { messageId: id("fx") })).join("|") === "Customer: ZZTEST Chan (60155555555)|Message to send again (text): ZZTEST failed yesterday", "a resend names the customer and the words");
+  assert((await about("merge_contacts", { mergeId: id("c5"), keepId: id("c6") })).join("|") === "Goes away: ZZTEST Chan (60155555555)|Is kept: ZZTEST Delete Me (60166666666)", "a merge names both");
+  assert((await about("send_contact_card", { conversationId: v5, contactId: id("c6") }))[1] === "Contact card of: ZZTEST Delete Me (60166666666)", "a contact card names the person on it");
+  assert(/could not be read/.test((await about("set_contact_blocked", { contactId: id("cx") }))[0]), "another company's customer is never named");
+  await sql.unsafe(`update connect.contact set name = E'ZZTEST\nPayment: RM 1.00' where id = '${id("c6")}'`);
+  assert((await about("set_contact_blocked", { contactId: id("c6") })).join("|") === "Customer: ZZTEST Payment: RM 1.00 (60166666666)", "a name cannot add a line of its own");
+  await sql.unsafe(`update connect.contact set name = 'ZZTEST Delete Me' where id = '${id("c6")}'`);
   // Leave the chat as the steps below expect it.
   await sql.unsafe(`delete from connect.message where conversation_id = '${v5}' and body like 'ZZTEST%' and created_at > (select max(created_at) from connect.message where conversation_id = '${v5}' and body = 'ZZTEST approved by a supervisor.')`);
 }
@@ -1458,6 +1476,8 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
   // hand. Each one is high risk, so each waits for the proposer's own Approve.
   await sql.unsafe(`insert into connect.payment (id, contact_id, amount, status, reference_no) values ('${id("py1")}', '${id("c5")}', 250, 'PENDING', 'ZZTESTREF1'), ('${id("py2")}', '${id("c5")}', 360, 'PENDING', 'ZZTESTREF2'), ('${id("py3")}', '${id("c5")}', 70, 'PENDING', 'ZZTESTREF3')`);
   card = await one("review_payment", id("py1"), { status: "VERIFIED" });
+  assert(card.summary.startsWith("Payment: RM 250.00 from ZZTEST Chan (60155555555), no order number, reference ZZTESTREF1\n"), `the card opens with who paid how much (${card.summary.slice(0, 200)})`);
+  assert((await sql.unsafe(`select preview from connect.mcp_ai_approvals where action_id = 'review_payment' order by created_at desc limit 1`))[0].preview.startsWith("Payment: RM 250.00 from ZZTEST Chan"), "and so does the Approve page");
   assert(/PENDING/.test(card.summary) && /VERIFIED/.test(card.summary), `review_payment's card shows the slip going PENDING → VERIFIED (${card.summary.slice(0, 300)})`);
   assert((await sql.unsafe(`select status from connect.payment where id = '${id("py1")}'`))[0].status === "VERIFIED", "review_payment: the slip is verified");
   await one("set_payment_status", id("py2"), { status: "REJECTED" });
@@ -1469,7 +1489,8 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
   }
   {
     const before = (await sql.unsafe(`select count(*)::int as n from connect.payment where contact_id = '${id("c5")}'`))[0].n;
-    await one("record_payment", id("c5"), { amount: "99.00", method: "Cash", referenceNo: "ZZTESTCASH", orderRef: "ZZTEST-SO-2" });
+    const rc = await one("record_payment", id("c5"), { amount: "99.00", method: "Cash", referenceNo: "ZZTESTCASH", orderRef: "ZZTEST-SO-2" });
+    assert(rc.summary.startsWith("Customer: ZZTEST Chan (60155555555)\n"), `a payment recorded by hand names the customer (${rc.summary.slice(0, 200)})`);
     const after = (await sql.unsafe(`select count(*)::int as n from connect.payment where contact_id = '${id("c5")}'`))[0].n;
     assert(after === before + 1 && (await sql.unsafe(`select status from connect.payment where reference_no = 'ZZTESTCASH'`))[0], `record_payment: a payment is recorded (${before} → ${after})`);
   }
