@@ -197,7 +197,12 @@ export const BINDINGS: Record<string, Adapter> = {
     (await pay()).recordPayment({ contactId: s(c.contactId), amount: s(c.amount), method: s(c.method), referenceNo: s(c.referenceNo), orderRef: s(c.orderRef), confirmed: b(c.confirmed) }),
 
   // Settings: people and permissions
-  toggle_module_access: async (c) => (await access()).toggleModule(form({ email: c.email, module: c.module, on: b(c.on) })),
+  // Settings → Access sends the module's CURRENT state and the handler flips
+  // it (access/actions.ts toggleModule: `const want = !on`). The connector's
+  // `on` is the state the person ASKED FOR — what the card says — so it is
+  // inverted here; sending it straight through did the opposite of the card
+  // (found by running it, 24 Dec, smoke-mcp-db.mjs).
+  toggle_module_access: async (c) => (await access()).toggleModule(form({ email: c.email, module: c.module, on: !b(c.on) })),
   reset_module_access: async (c) => (await access()).resetAccess(form({ email: c.email })),
   set_role_permission: async (c) => (await roles()).setPermission(s(c.role), s(c.capability), b(c.allowed)),
   set_member_role: async (c) => (await team()).setRoleForm(form({ email: c.email, role: c.role })),

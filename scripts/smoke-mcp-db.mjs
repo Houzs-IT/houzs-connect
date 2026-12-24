@@ -240,6 +240,16 @@ x = await rpc(tok.access_token, { jsonrpc: "2.0", id: 1, method: "initialize", p
 assert(x.body.result.protocolVersion === "2025-03-26" && x.body.result.serverInfo.name === "houzs-connect", "initialize negotiates the version");
 assert(x.body.result.capabilities.prompts && x.body.result.instructions.includes("inbox_overview"), "initialize advertises prompts; instructions lead with the quick answers");
 assert(x.body.result.instructions.includes("call get_document {number}"), "instructions: a record asked for by its number → get_document");
+// Peer review, 24 Dec: with every switch off the connector must not describe
+// proposing things it cannot do, and must say WHICH switch, WHERE and WHO —
+// "an admin must turn it on" is not something the owner can act on.
+{
+  const ins = x.body.result.instructions;
+  assert(/CANNOT change anything in Houzs Connect right now/.test(ins), `switched off: the instructions say so (${ins.slice(ins.indexOf("ACTIONS"), ins.indexOf("ACTIONS") + 200)})`);
+  assert(/"Allow AI actions"/.test(ins) && /Settings → AI Connector \(\/settings\/ai-connector\)/.test(ins) && /Super Admin/.test(ins), "switched off: the instructions name the switch, the page and who may turn it on");
+  assert(!/propose_chat_reply/.test(ins) && !/confirm_action after they explicitly say yes/.test(ins), "switched off: the instructions do not describe the propose → confirm flow");
+  assert(/never be changed through the AI Connector/.test(ins), "switched off: and say the switch itself is never changed through the AI");
+}
 x = await rpc(tok.access_token, { jsonrpc: "2.0", method: "notifications/initialized" });
 assert(x.status === 202, "a notification → 202");
 x = await rpc(tok.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list" });
@@ -265,6 +275,15 @@ assert(Array.isArray(x.body) && x.body[1].error.code === -32601, "batch + method
 
 let t = await call(tok.access_token, "whoami");
 assert(J(t).name === "Agent A", "whoami is the person");
+{
+  // whoami must not answer readOnly: true and leave it there.
+  const me0 = J(t);
+  assert(me0.readOnly === true && me0.actions === "switched off", `whoami says it is read-only (${JSON.stringify(me0.actions)})`);
+  const how = me0.howToTurnActionsOn;
+  assert(how && how.setting === "Allow AI actions" && how.settingKey === "actions", `…and names the switch as it is stored (${JSON.stringify(how)})`);
+  assert(/\/settings\/ai-connector/.test(how.page) && /Super Admin/.test(how.who) && /never be changed through the AI Connector/.test(how.who), "…the page it is on, and who may change it");
+  assert(how.alsoNeeded.some((x) => /High-risk actions/.test(x)) && /Approve/.test(how.whatItWouldAllow), "…what else is needed and what it would allow");
+}
 
 // Own visibility: Agent A (Delivery) sees the Delivery thread, not Service's.
 t = await call(tok.access_token, "connect_get", { path: "/conversations" });
@@ -866,6 +885,193 @@ await sql.unsafe(`update connect.contact set name = 'ZZTEST Stale renamed' where
 hd = await decideHigh(owner, ap.id, "approve");
 assert(!hd.ok && /changed since the proposal/.test(hd.error) && (await exists(id("c7"))) && (await approvalOf(pd.confirmationId)).status === "FAILED", `stale before → refused, nothing changed (${hd.error})`);
 await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id("c8")}')`);
+
+// ── Every action opened on 2026-12-23 is actually RUN (peer review, 24 Dec) ──
+// A merged PR is not a working feature. The catalogue ratchet
+// (smoke-mcp-write-catalog.mjs) proves an action is OFFERED and the removal
+// smoke proves its card reads right, but neither ever reaches the handler: a
+// binding that names a function that no longer takes those arguments would
+// pass both and fail the first time a person pressed Approve. So each action
+// opened in this round is driven here end to end on a seeded ZZTEST record —
+// proposed, confirmed, approved in Houzs Connect by the person who proposed
+// it, and then the row itself is read back.
+{
+  // The switches this section needs, put back as they were afterwards: the
+  // tests that follow rely on the ones the earlier sections left on.
+  const OPENED_MODULES = ["contacts", "settings", "inbox", "internal", "automations", "campaigns", "drip", "account"];
+  const switchesBefore = (await actions.readSwitches(appDb)).modules;
+  for (const m of OPENED_MODULES) await actions.setSwitch(appDb, `mcp.write.${m}`, true, owner.id);
+  const oemail = owner.email.toLowerCase();
+  {
+    // With the switches on the honest answer flips back: whoami stops saying
+    // how to turn them on, and the instructions describe proposing again.
+    const on = J(await call(ownerTry.access_token, "whoami"));
+    assert(on.readOnly === false && on.howToTurnActionsOn === undefined, `switched on: whoami no longer explains how to turn them on (${JSON.stringify(on.actions)})`);
+    const ins = (await rpc(ownerTry.access_token, { jsonrpc: "2.0", id: 91, method: "initialize" })).body.result.instructions;
+    assert(/propose_chat_reply/.test(ins) && !/CANNOT change anything/.test(ins), "switched on: the instructions describe the propose → confirm flow");
+  }
+  // The daily cap (10 high-risk actions in 24 hours) is proven on its own
+  // below; it must not decide how many of these may run, so between actions
+  // the ones already used are aged past the 24-hour window rather than
+  // deleted — the rows stay, exactly as a person coming back the next day
+  // would see them.
+  const clearCap = async () => {
+    await sql.unsafe(`update connect.mcp_pending_actions set used_at = now() - interval '25 hours' where used_at is not null`);
+    await sql.unsafe(`update connect.mcp_daily_cap set used = array[now() - interval '25 hours']`);
+  };
+  const one = async (actionId, target, changes, typed) => {
+    const p = await wcall(ownerTry.access_token, "propose_change", { action_id: actionId, target, changes });
+    assert(!p.isError, `${actionId}: proposed (${p.content[0].text.slice(0, 220)})`);
+    const card = J(p);
+    assert(typeof card.summary === "string" && card.summary.length > 0 && card.confirmationId, `${actionId}: the proposal returns a card`);
+    const c = await wcall(ownerTry.access_token, "confirm_action", { confirmationId: card.confirmationId });
+    assert(!c.isError, `${actionId}: confirmed (${c.content[0].text.slice(0, 220)})`);
+    if (J(c).pendingApproval === true) {
+      const aid = (await sql.unsafe(`select id from connect.mcp_ai_approvals where confirmation_id = '${card.confirmationId}'`))[0].id;
+      const r = await drafts.decideAction(appDb, owner, aid, "approve", inApp(owner, ownerIdentity.modules), typed);
+      assert(r.ok, `${actionId}: approved in Houzs Connect and run (${JSON.stringify(r)})`);
+    }
+    await clearCap();
+    return card;
+  };
+  const gone = async (table, where) => (await sql.unsafe(`select count(*)::int as n from connect.${table} where ${where}`))[0].n === 0;
+
+  // A tag, and the tag on a customer and on a chat: all three go.
+  await sql.unsafe(`insert into connect.tag (id, company_id, name) values ('${id("tgd")}', '${id("co")}', 'ZZTEST Doomed')`);
+  await sql.unsafe(`insert into connect.contact_tag (contact_id, tag_id) values ('${id("c5")}', '${id("tgd")}')`);
+  await sql.unsafe(`insert into connect.conversation_tag (conversation_id, tag_id) values ('${id("v5")}', '${id("tgd")}')`);
+  let card = await one("delete_tag", id("tgd"));
+  assert(/ZZTEST Doomed/.test(card.summary), `delete_tag's card names the tag (${card.summary.slice(0, 200)})`);
+  assert(await gone("tag", `id = '${id("tgd")}'`), "delete_tag: the tag is gone");
+  assert(await gone("contact_tag", `tag_id = '${id("tgd")}'`), "delete_tag: off the customer");
+  assert(await gone("conversation_tag", `tag_id = '${id("tgd")}'`), "delete_tag: off the chat");
+
+  // The same from Contacts (a different handler, same effect).
+  await sql.unsafe(`insert into connect.tag (id, company_id, name) values ('${id("tge")}', '${id("co")}', 'ZZTEST Everywhere')`);
+  await sql.unsafe(`insert into connect.contact_tag (contact_id, tag_id) values ('${id("c5")}', '${id("tge")}')`);
+  await one("delete_tag_everywhere", id("tge"));
+  assert((await gone("tag", `id = '${id("tge")}'`)) && (await gone("contact_tag", `tag_id = '${id("tge")}'`)), "delete_tag_everywhere: the tag and its contacts' copies are gone");
+
+  // Taking a tag off ONE chat takes it off the customer too — the card says so.
+  await sql.unsafe(`insert into connect.tag (id, company_id, name) values ('${id("tgo")}', '${id("co")}', 'ZZTEST On Chat')`);
+  await sql.unsafe(`insert into connect.contact_tag (contact_id, tag_id) values ('${id("c5")}', '${id("tgo")}')`);
+  await sql.unsafe(`insert into connect.conversation_tag (conversation_id, tag_id) values ('${id("v5")}', '${id("tgo")}')`);
+  card = await one("toggle_conversation_tag", id("v5"), { tagId: id("tgo"), remove: true });
+  assert(/ZZTEST On Chat/.test(card.summary) && /Removes:/.test(card.summary), `the card names the tag it takes off (${card.summary.slice(0, 240)})`);
+  assert((await gone("conversation_tag", `tag_id = '${id("tgo")}'`)) && (await gone("contact_tag", `tag_id = '${id("tgo")}'`)), "toggle_conversation_tag remove: off the chat AND off the customer");
+
+  // Taking a tag off a customer changes which campaigns reach them.
+  await sql.unsafe(`insert into connect.tag (id, company_id, name) values ('${id("tgc")}', '${id("co")}', 'ZZTEST On Contact')`);
+  await sql.unsafe(`insert into connect.contact_tag (contact_id, tag_id) values ('${id("c5")}', '${id("tgc")}')`);
+  await one("set_contact_tag", id("c5"), { tagId: id("tgc"), on: false });
+  assert(await gone("contact_tag", `tag_id = '${id("tgc")}'`), "set_contact_tag off: the tag is off the customer");
+  await sql.unsafe(`delete from connect.tag where id = '${id("tgc")}'`);
+
+  // Settings → Library: a quick reply and a custom contact field.
+  await sql.unsafe(`insert into connect.quick_reply (id, company_id, shortcut, body) values ('${id("qr1")}', '${id("co")}', 'zztest', 'ZZTEST canned words')`);
+  await one("delete_quick_reply", id("qr1"));
+  assert(await gone("quick_reply", `id = '${id("qr1")}'`), "delete_quick_reply: gone");
+  await sql.unsafe(`insert into connect.contact_field (id, company_id, key, name) values ('${id("cf1")}', '${id("co")}', 'zztest_field', 'ZZTEST Field')`);
+  await one("delete_contact_field", id("cf1"));
+  assert(await gone("contact_field", `id = '${id("cf1")}'`), "delete_contact_field: gone");
+
+  // An automation, a campaign, a drip and a form.
+  await sql.unsafe(`insert into connect.automation (id, company_id, channel_id, name, trigger_type) values ('${id("au1")}', '${id("co")}', '${id("ch")}', 'ZZTEST Flow', 'message_received')`);
+  await one("delete_automation", id("au1"));
+  assert(await gone("automation", `id = '${id("au1")}'`), "delete_automation: gone");
+  await sql.unsafe(`insert into connect.campaign (id, company_id, channel_id, name) values ('${id("cp1")}', '${id("co")}', '${id("ch")}', 'ZZTEST Blast')`);
+  await one("delete_campaign", id("cp1"));
+  assert(await gone("campaign", `id = '${id("cp1")}'`), "delete_campaign: gone");
+  await sql.unsafe(`insert into connect.drip_campaign (id, company_id, channel_id, name) values ('${id("dr1")}', '${id("co")}', '${id("ch")}', 'ZZTEST Drip')`);
+  await one("delete_drip", id("dr1"));
+  assert(await gone("drip_campaign", `id = '${id("dr1")}'`), "delete_drip: gone");
+  await sql.unsafe(`insert into connect.form (id, company_id, name) values ('${id("fm1")}', '${id("co")}', 'ZZTEST Form')`);
+  await one("delete_form", id("fm1"));
+  assert(await gone("form", `id = '${id("fm1")}'`), "delete_form: gone");
+
+  // My own "Remind me" on a chat: the one action of this round that is not
+  // high risk, so confirming it runs it (no Approve page).
+  await one("set_chat_reminder", id("v5"), { choice: "1h" });
+  assert(!(await gone("chat_reminder", `conversation_id = '${id("v5")}' and member_id = '${owner.id}' and cleared_at is null`)), "set_chat_reminder: the reminder is set");
+  await one("set_chat_reminder", id("v5"), { choice: "clear" });
+  assert(await gone("chat_reminder", `conversation_id = '${id("v5")}' and member_id = '${owner.id}' and cleared_at is null`), "set_chat_reminder clear: the reminder is cleared");
+
+  // A colleague off a chat's members.
+  await sql.unsafe(`insert into connect.conversation_member (id, conversation_id, member_id) values ('${id("cm1")}', '${id("v5")}', '${id("b")}')`);
+  await one("remove_chat_member", id("v5"), { memberId: id("b") });
+  assert(await gone("conversation_member", `conversation_id = '${id("v5")}' and member_id = '${id("b")}'`), "remove_chat_member: off the chat");
+
+  // Internal channels: delete one, leave another, take a colleague out of it.
+  for (const [k, nm] of [["ica", "ZZTEST Doomed Channel"], ["icb", "ZZTEST Leaving Channel"]]) {
+    await sql.unsafe(`insert into connect.internal_channel (id, company_id, name, created_by_member_id) values ('${id(k)}', '${id("co")}', '${nm}', '${owner.id}')`);
+    await sql.unsafe(`insert into connect.internal_channel_member (channel_id, member_id, role) values ('${id(k)}', '${owner.id}', 'admin'), ('${id(k)}', '${id("b")}', 'member')`);
+  }
+  await one("remove_channel_member", id("icb"), { memberId: id("b") });
+  assert(await gone("internal_channel_member", `channel_id = '${id("icb")}' and member_id = '${id("b")}'`), "remove_channel_member: out of the channel");
+  await one("leave_channel", id("icb"));
+  assert(await gone("internal_channel_member", `channel_id = '${id("icb")}' and member_id = '${owner.id}' and state = 'member'`), "leave_channel: the person's own membership is gone");
+  await one("delete_channel", id("ica"));
+  assert((await gone("internal_channel", `id = '${id("ica")}'`)) && (await gone("internal_channel_member", `channel_id = '${id("ica")}'`)), "delete_channel: the channel and its members are gone");
+  await sql.unsafe(`delete from connect.internal_channel where id = '${id("icb")}'`);
+
+  // People and access, on a member seeded for this and nobody else.
+  const zz = `${tag}-opened@example.com`;
+  await sql.unsafe(`insert into connect.member (id, company_id, name, email, role, department_id) values ('${id("mz")}', '${id("co")}', 'ZZTEST Opened', '${zz}', 'AGENT', '${id("d1")}')`);
+  await one("set_member_role", zz, { role: "MANAGER" });
+  assert((await sql.unsafe(`select role from connect.member where id = '${id("mz")}'`))[0].role === "MANAGER", "set_member_role: the role changed");
+  await one("set_member_org", zz, { department: "Service" });
+  assert((await sql.unsafe(`select d.name from connect.member m join connect.department d on d.id = m.department_id where m.id = '${id("mz")}'`))[0].name === "Service", "set_member_org: the department changed");
+  // "contacts" is one of the modules a MANAGER has by default, so asking for it
+  // to be OFF has to leave a row saying so. The card says "off"; before 24 Dec
+  // the handler was sent the value straight and turned it back ON.
+  await one("toggle_module_access", zz, { module: "contacts", on: false });
+  assert((await sql.unsafe(`select allowed from connect.module_access where company_id = '${id("co")}' and email = '${zz}' and module = 'contacts'`))[0]?.allowed === false, "toggle_module_access: the module is off for that person");
+  // …and asking for it back ON drops the exception again (the other direction).
+  await one("toggle_module_access", zz, { module: "contacts", on: true });
+  assert(await gone("module_access", `company_id = '${id("co")}' and email = '${zz}' and module = 'contacts'`), "toggle_module_access the other way: the module is back to what the role gives");
+  await one("toggle_module_access", zz, { module: "contacts", on: false });
+  await one("reset_module_access", zz);
+  assert(await gone("module_access", `company_id = '${id("co")}' and email = '${zz}'`), "reset_module_access: the per-person exceptions are dropped");
+  await sql.unsafe(`insert into connect.member_photo (email, data) values ('${zz}', 'ZZTESTPHOTO')`);
+  await one("remove_member_photo", zz);
+  assert(await gone("member_photo", `email = '${zz}'`), "remove_member_photo: the photo is off");
+  // Taking someone's access away needs their e-mail typed back on the Approve page.
+  card = await one("remove_member_access", zz, undefined, zz);
+  assert(new RegExp(zz).test(card.summary) && /you must type email/i.test(card.summary), `remove_member_access asks for the e-mail (${card.summary.slice(0, 240)})`);
+  assert(!(await gone("access_removed", `lower(email) = '${zz}'`)), "remove_member_access: access is gone");
+  await one("restore_member_access", zz);
+  assert(await gone("access_removed", `lower(email) = '${zz}'`), "restore_member_access: access is back");
+
+  // A role's capability (Settings → Roles).
+  await one("set_role_permission", "DRIVER", { capability: "reports", allowed: true });
+  assert((await sql.unsafe(`select allowed from connect.role_permission where company_id = '${id("co")}' and role = 'DRIVER' and capability = 'reports'`))[0]?.allowed === true, "set_role_permission: the capability is allowed");
+  await sql.unsafe(`delete from connect.role_permission where company_id = '${id("co")}' and role = 'DRIVER'`);
+
+  // My own photo.
+  await sql.unsafe(`insert into connect.member_photo (email, data) values ('${oemail}', 'ZZTESTPHOTO') on conflict (email) do update set data = 'ZZTESTPHOTO'`);
+  await one("remove_my_photo", undefined);
+  assert(await gone("member_photo", `email = '${oemail}'`), "remove_my_photo: the photo is off");
+
+  // Merging a duplicate customer: its chats move, then it is deleted, and the
+  // person must type its name back first.
+  await sql.unsafe(`insert into connect.contact (id, company_id, name, phone) values ('${id("cdup")}', '${id("co")}', 'ZZTEST Duplicate', '60199000111')`);
+  await sql.unsafe(`insert into connect.conversation (id, channel_id, contact_id, last_message_at) values ('${id("vdup")}', '${id("ch")}', '${id("cdup")}', now())`);
+  card = await one("merge_contacts", id("cdup"), { keepId: id("c5") }, "ZZTEST Duplicate");
+  assert(/ZZTEST Duplicate/.test(card.summary) && /you must type name/i.test(card.summary), `merge_contacts asks for the duplicate's name (${card.summary.slice(0, 240)})`);
+  assert(await gone("contact", `id = '${id("cdup")}'`), "merge_contacts: the duplicate is gone");
+  assert((await sql.unsafe(`select contact_id from connect.conversation where id = '${id("vdup")}'`))[0]?.contact_id === id("c5"), "merge_contacts: its chat moved to the customer that stays");
+  await sql.unsafe(`delete from connect.message where conversation_id = '${id("vdup")}'`);
+  await sql.unsafe(`delete from connect.conversation where id = '${id("vdup")}'`);
+  await sql.unsafe(`delete from connect.member where id = '${id("mz")}'`);
+  for (const m of OPENED_MODULES) await actions.setSwitch(appDb, `mcp.write.${m}`, switchesBefore[m] === true, owner.id);
+  await clearCap();
+}
+
+// remove_template is the one action of this round that is NOT run here: its
+// handler deletes the template at Meta over the network, which this smoke has
+// no business reaching. Its card and its typed-name gate are pinned in
+// smoke-mcp-removal.mjs; whether the Meta call itself works is UNKNOWN until
+// somebody removes a real template.
 
 // Security review 11 / round 2 C: the daily cap and the claim are ONE statement - parallel confirms cannot pass it.
 {

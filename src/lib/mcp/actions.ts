@@ -103,6 +103,50 @@ export function switchName(key: string): string {
 
 export type Switches = { main: boolean; high: boolean; modules: Partial<Record<WriteModule, boolean>> };
 
+/** Settings → AI Connector: the one page where the switches are changed. */
+export const SWITCH_PAGE = "/settings/ai-connector";
+export const SWITCH_PAGE_NAME = "Settings → AI Connector";
+/** Who may change them (switch-guard.ts: a Super Admin, on that page, never through the AI). */
+export const SWITCH_WHO = 'a Super Admin of this company, signed in to Houzs Connect on that page. A switch can never be changed through the AI Connector, by anyone.';
+
+/**
+ * While the connector cannot change anything, what exactly would have to be
+ * turned on, where, and by whom (peer review, 24 Dec): "an admin must turn it
+ * on" is not something the owner can act on. Returned by whoami and
+ * list_modules, and said in the connector's own instructions, so the connector
+ * never describes actions it cannot take. null once actions really are open.
+ */
+export function howToTurnActionsOn(sw: Switches): {
+  whyNothingCanChange: string;
+  setting: string;
+  settingKey: string;
+  page: string;
+  who: string;
+  alsoNeeded: string[];
+  whatItWouldAllow: string;
+} | null {
+  const onModules = Object.entries(sw.modules).filter(([, v]) => v).map(([m]) => m as WriteModule);
+  if (sw.main && onModules.length) return null;
+  const alsoNeeded = [
+    sw.main
+      ? `one switch per part of Houzs Connect, e.g. "${MODULE_NAMES.inbox}" (${moduleSwitchKey("inbox")}) for the Service inbox — none is on, so nothing can be proposed yet`
+      : `one switch per part of Houzs Connect, e.g. "${MODULE_NAMES.contacts}" (${moduleSwitchKey("contacts")}); each is off until it is turned on`,
+  ];
+  if (!sw.high) alsoNeeded.push(`"${switchName(HIGH_SWITCH)}" (${HIGH_SWITCH}) as well for anything high-risk — money, people and access, campaigns, and every removal`);
+  return {
+    whyNothingCanChange: sw.main
+      ? '"Allow AI actions" is on, but no part of Houzs Connect has its own switch on, so every propose_* is refused.'
+      : '"Allow AI actions" is off, so this connector can only read. Every propose_* is refused, and the propose tools are not even listed.',
+    setting: switchName(MAIN_SWITCH),
+    settingKey: MAIN_SWITCH,
+    page: `${SWITCH_PAGE_NAME} (${SWITCH_PAGE}) in Houzs Connect`,
+    who: SWITCH_WHO,
+    alsoNeeded,
+    whatItWouldAllow:
+      "The propose_* tools appear and this person may propose a change. Nothing is written by proposing: the person is shown the record before → after and must say yes, and a high-risk action then waits for that same person's own Approve on their AI actions page in Houzs Connect. Sign-ins, verification codes, PINs, API keys, webhooks and the connector's own switches stay closed whatever is turned on.",
+  };
+}
+
 export async function readSwitches(db: DB): Promise<Switches> {
   await ensureMcpTables(db);
   const r = await rows(db, sql`select key, enabled from connect.mcp_settings where now() is not null`);

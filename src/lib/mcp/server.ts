@@ -65,7 +65,7 @@ import {
 import { BAD_PART, base64, filePart, PART_SCHEMA, partArg } from "./file-parts";
 import { addConversationLinks, buildDataGaps, CHAT_SUMMARY_MESSAGES, chatContentRefusal, PERIOD_SCHEMA, summariseCustomerChat } from "./round4";
 import { buildXlsx, XLSX_TYPE } from "./xlsx";
-import { ACTION_TTL_MS, CONFIRMATION_ID, DAILY_LIMITS, pgActionStore, readSwitches, switchRefusal, type Switches } from "./actions";
+import { ACTION_TTL_MS, CONFIRMATION_ID, DAILY_LIMITS, howToTurnActionsOn, pgActionStore, readSwitches, switchRefusal, type Switches } from "./actions";
 import { confirmChange, listWriteActions, proposeChange, type CatalogDeps } from "./catalog-actions";
 import { catalogEntry, entryModules, WRITE_CATALOG, type WriteEntry } from "./write-catalog";
 import { planWrapper, WRAPPER_ACTION } from "./write-actions";
@@ -95,7 +95,7 @@ export const firstText = (r: ToolResult): string => {
 };
 const text = (t: string, isError = false): ToolResult => ({ content: [{ type: "text", text: t }], ...(isError ? { isError: true } : {}) });
 
-const INSTRUCTIONS = `You are connected to Houzs Connect — the company's WhatsApp customer-service and follow-up platform (Service inbox, customers/contacts, payment slips, campaigns, automations, dashboard, message logs) — as the signed-in staff member.
+const INSTRUCTIONS_READS = `You are connected to Houzs Connect — the company's WhatsApp customer-service and follow-up platform (Service inbox, customers/contacts, payment slips, campaigns, automations, dashboard, message logs) — as the signed-in staff member.
 Everything is limited to what this person can see in Houzs Connect, and READ-ONLY unless the admin switched AI actions on (below). Never guess figures a call did not return.
 ANSWER FAST — use a quick answer first; it is one call and already summarised:
 - Inbox now (open / waiting for our reply, by channel and by person, longest waits, today's and this week's messages, contacts added): inbox_overview.
@@ -119,9 +119,32 @@ Only when no quick answer fits: connect_get with a path from list_endpoints (e.g
 A field missing from a reply means it is empty. Times are UTC ISO unless a reply says Malaysia time.
 If a call says "Not available to your role", tell the person they do not have access to that part of Houzs Connect.
 Settings pages (/settings, /settings/templates, /settings/library, /settings/files, …), Internal chat (/internal/channels, /internal/search) and the person's own pages (/settings/profile, /settings/notifications, /ai-actions) are read like any other path, each with its page's own gate; API keys, sign-in security and the AI Connector page are never read.
-Each person may make ${RATE_LIMITS.perMinute} tool calls a minute and ${RATE_LIMITS.perDay} a day; over that a call says so — wait instead of retrying at once.
-ACTIONS (only while the admin switched them on; list_write_actions shows what this person can do): named tools for the common ones — propose_chat_reply and propose_send_template (messages to the customer: confirming only DRAFTS them; they are sent after the chat's agent or a supervisor approves them inside Houzs Connect), propose_conversation_assign, propose_unassign_conversation, propose_close_conversation, propose_reopen_conversation, propose_tag_conversation, propose_contact_note, propose_update_contact, propose_block_contact, propose_confirm_payment / propose_reject_payment / propose_record_payment (high risk), propose_resend_message — and propose_change {action_id, target, changes} for any other action in list_write_actions. They do NOTHING yet — they return a summary (before → after) and a confirmationId. Show the person that summary word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; if they say no or want changes, call cancel_action (and propose again). Never confirm on your own, never confirm something the person has not seen. A message to a customer (a reply, a template, a contact card, a resend, a drip enrolment) is never sent by confirm_action: it becomes a draft that the chat's agent or a supervisor approves, edits or rejects in Houzs Connect; tell the person exactly what confirm_action answers (who must approve). An action that REMOVES something (a delete, a merge, taking a tag off, taking someone out of a chat or channel, taking a person's access away) is offered where Houzs Connect has a page the connector can read first: the proposal reads that record and the card lists its own fields one by one, so the person sees exactly what goes before anything happens. Every removal is high risk, so it is never done from the chat: it waits for that person's own Approve inside Houzs Connect, and the worst of them (deleting a customer, merging customers, deleting a template at Meta, taking a person's access away) also ask them to type the record's own name or email there first. Where there is no page to read, the removal is not offered at all — say so and let them do it in Houzs Connect. Sign-ins, verification codes, PINs, API keys, webhooks and the AI Connector's own switches are never touched, whatever is asked. A HIGH-RISK action (cancels, money, people and access, campaigns, broadcasts, automations going live, templates) is never run from the chat: confirm_action stores it, and only the person's own click on Approve inside Houzs Connect (AI actions page, within 24 hours) runs it — there is no code or phrase to pass on. A confirmation is single use and expires after ${ACTION_TTL_MS / 60_000} minutes; each person may confirm ${DAILY_LIMITS.normal} actions and ${DAILY_LIMITS.high} high-risk actions in 24 hours. The action runs as the person, through Houzs Connect's own code, so its own permission, company and state checks still apply (a typed reply only inside the 24-hour window, only chats this person can see).
-${HOWTO_INSTRUCTIONS}`;
+Each person may make ${RATE_LIMITS.perMinute} tool calls a minute and ${RATE_LIMITS.perDay} a day; over that a call says so — wait instead of retrying at once.`;
+
+/** The ACTIONS paragraph, for a connector whose actions ARE open. */
+const INSTRUCTIONS_ACTIONS = `ACTIONS (only while the admin switched them on; list_write_actions shows what this person can do): named tools for the common ones — propose_chat_reply and propose_send_template (messages to the customer: confirming only DRAFTS them; they are sent after the chat's agent or a supervisor approves them inside Houzs Connect), propose_conversation_assign, propose_unassign_conversation, propose_close_conversation, propose_reopen_conversation, propose_tag_conversation, propose_contact_note, propose_update_contact, propose_block_contact, propose_confirm_payment / propose_reject_payment / propose_record_payment (high risk), propose_resend_message — and propose_change {action_id, target, changes} for any other action in list_write_actions. They do NOTHING yet — they return a summary (before → after) and a confirmationId. Show the person that summary word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; if they say no or want changes, call cancel_action (and propose again). Never confirm on your own, never confirm something the person has not seen. A message to a customer (a reply, a template, a contact card, a resend, a drip enrolment) is never sent by confirm_action: it becomes a draft that the chat's agent or a supervisor approves, edits or rejects in Houzs Connect; tell the person exactly what confirm_action answers (who must approve). An action that REMOVES something (a delete, a merge, taking a tag off, taking someone out of a chat or channel, taking a person's access away) is offered where Houzs Connect has a page the connector can read first: the proposal reads that record and the card lists its own fields one by one, so the person sees exactly what goes before anything happens. Every removal is high risk, so it is never done from the chat: it waits for that person's own Approve inside Houzs Connect, and the worst of them (deleting a customer, merging customers, deleting a template at Meta, taking a person's access away) also ask them to type the record's own name or email there first. Where there is no page to read, the removal is not offered at all — say so and let them do it in Houzs Connect. Sign-ins, verification codes, PINs, API keys, webhooks and the AI Connector's own switches are never touched, whatever is asked. A HIGH-RISK action (cancels, money, people and access, campaigns, broadcasts, automations going live, templates) is never run from the chat: confirm_action stores it, and only the person's own click on Approve inside Houzs Connect (AI actions page, within 24 hours) runs it — there is no code or phrase to pass on. A confirmation is single use and expires after ${ACTION_TTL_MS / 60_000} minutes; each person may confirm ${DAILY_LIMITS.normal} actions and ${DAILY_LIMITS.high} high-risk actions in 24 hours. The action runs as the person, through Houzs Connect's own code, so its own permission, company and state checks still apply (a typed reply only inside the 24-hour window, only chats this person can see).`;
+
+/**
+ * What the connector says about actions while it cannot take any (peer review,
+ * 24 Dec): the paragraph above describes proposing things, so saying it while
+ * every switch is off is the card-honesty defect one level up — the system
+ * tells the person what it can do and then cannot. With the switches off this
+ * paragraph is said instead, and it names the switch, the page and who may
+ * change it.
+ */
+function instructionsActionsOff(how: NonNullable<ReturnType<typeof howToTurnActionsOn>>): string {
+  return [
+    `ACTIONS: this connector CANNOT change anything in Houzs Connect right now. ${how.whyNothingCanChange} Do not offer to reply, assign, close, tag, edit, pay, send or remove anything, and do not say an action is waiting: nothing is. Answer with what you can read, and tell the person to do the change in Houzs Connect itself.`,
+    `To open them: "${how.setting}" on ${how.page}, turned on by ${how.who} Also needed: ${how.alsoNeeded.join("; ")}.`,
+    `What that would allow: ${how.whatItWouldAllow}`,
+  ].join("\n");
+}
+
+/** The instructions for THIS connector as its switches stand (initialize). */
+export function instructionsFor(sw: Switches): string {
+  const how = howToTurnActionsOn(sw);
+  return `${INSTRUCTIONS_READS}\n${how ? instructionsActionsOff(how) : INSTRUCTIONS_ACTIONS}\n${HOWTO_INSTRUCTIONS}`;
+}
 
 const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const NO_ARGS = { type: "object", properties: {}, additionalProperties: false };
@@ -1307,6 +1330,10 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
           modules: id.modules,
           readOnly: !sw.main,
           actions: actionsInWords(sw),
+          // Peer review, 24 Dec: while nothing can be changed, say exactly
+          // which switch, on which page, and who may turn it on — so the
+          // answer is something the person can act on, not "ask an admin".
+          ...(howToTurnActionsOn(sw) ? { howToTurnActionsOn: howToTurnActionsOn(sw) } : {}),
         })
       );
     } else if (name === "list_modules") {
@@ -1315,6 +1342,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
         JSON.stringify({
           readOnly: !sw.main,
           actions: actionsInWords(sw),
+          ...(howToTurnActionsOn(sw) ? { howToTurnActionsOn: howToTurnActionsOn(sw) } : {}),
           modules: moduleCatalog(id.modules),
           neverAvailable: MCP_BLOCKED_PREFIXES.slice(0, 4),
           tip: "Call list_endpoints (optionally with a module), then connect_get.",
@@ -1437,7 +1465,7 @@ export async function handleRpc(db: DB, id: Identity, m: RpcReq, origin = "", lo
     case "initialize": {
       const asked = String(m.params?.protocolVersion ?? "");
       const protocolVersion = MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0];
-      return reply({ protocolVersion, capabilities: { tools: { listChanged: false }, prompts: { listChanged: false } }, serverInfo: SERVER_INFO, instructions: INSTRUCTIONS });
+      return reply({ protocolVersion, capabilities: { tools: { listChanged: false }, prompts: { listChanged: false } }, serverInfo: SERVER_INFO, instructions: instructionsFor(await readSwitches(db)) });
     }
     case "ping":
       return reply({});
