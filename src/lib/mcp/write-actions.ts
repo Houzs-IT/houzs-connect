@@ -24,6 +24,7 @@
 //
 // Pure, or I/O through `WrapperDeps`.
 
+import { OTHER_COMPANY } from "./refs";
 import { windowOpen } from "@/lib/whatsapp/window";
 import type { Module } from "@/lib/module-access";
 import type { Changes } from "./write-catalog";
@@ -155,7 +156,6 @@ function several(q: string, what: string, giveKey: string, matches: Choice[]): {
   };
 }
 
-const OTHER_COMPANY = "That conversation is in another company of your inbox. The AI works in the company you were in when you connected it, and switching company in Houzs Connect does not change that: do it in Houzs Connect itself, or reconnect the AI app while signed in to that company. Nothing was done.";
 const NO_INBOX = "Not available to your role: Service (the inbox) is not turned on for this account in Houzs Connect.";
 
 /** The conversation, as the person: Connect's visibility (read) then the company rule (exec). */
@@ -398,7 +398,12 @@ export const WRAPPERS: Record<string, Wrapper> = {
     if (!cv.ok) return fail(cv.error, cv.status);
     const r = await deps.read(`/conversations/${cv.c.id}`, { limit: 50 });
     if (r.status !== 200) return fail(r.message, r.status);
-    const failed = arr(obj(r.body).messages).filter((m) => s(m.messageId));
+    const all = arr(obj(r.body).messages);
+    // One sent again by hand stays "failed" in the log; a later copy that went out means the customer has it.
+    const open = (m: Obj, i: number) => !all.slice(i + 1).some((x) => x.from !== "customer" && s(x.status) !== "FAILED" && s(x.type) === s(m.type) && s(x.text) === s(m.text));
+    const broken = all.filter((m) => s(m.messageId));
+    const failed = all.filter((m, i) => s(m.messageId) && ["TEXT", "TEMPLATE"].includes(s(m.type)) && open(m, i));
+    if (!failed.length && broken.length) return fail(`What failed in the chat with ${cv.t.customer} was already sent again, or is a file, which has to be attached again. So there is nothing to resend.`, 404);
     if (!failed.length) return fail(`No failed message in the last 50 of the chat with ${cv.t.customer}, so there is nothing to send again.`, 404);
     return {
       ok: true,

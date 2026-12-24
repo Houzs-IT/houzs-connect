@@ -5,6 +5,7 @@
 // read cache (src/db/fresh.ts): a Disconnect counts on the very next call.
 // Tokens and codes are stored as SHA-256 hashes only.
 
+import { errorForLog } from "@/lib/safe-error";
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { ensureMcpTables } from "@/db/ensure-mcp";
@@ -325,7 +326,7 @@ export async function logCalls(db: DB, calls: McpCallRow[]): Promise<void> {
       values ${sql.join(values, sql`, `)}
     `);
   } catch (e) {
-    console.warn("[mcp] call log failed:", e instanceof Error ? e.message : String(e));
+    console.warn("[mcp] call log failed:", errorForLog(e));
   }
 }
 

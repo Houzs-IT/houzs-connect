@@ -30,6 +30,7 @@
 // worked out once per request; the call log is one insert per request, written
 // after the answer (waitUntil) instead of before it.
 
+import { errorForLog } from "@/lib/safe-error";
 import { and, eq, sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { contact, member, message, payment } from "@/db/schema";
@@ -876,7 +877,7 @@ export async function readEndpoint(db: DB, id: Identity, rawPath: unknown, query
     body = await found.ep.run(ctx, found.params, q);
   } catch (e) {
     if (e instanceof ReadError) return { result: text(e.message, true), status: e.status, note: e.message.slice(0, 120), target, body: null, removed: [] };
-    console.error("[mcp] read failed:", target, e);
+    console.error("[mcp] read failed:", errorForLog(e));
     return { result: text("Houzs Connect could not read that just now. Try again, or narrow the query.", true), status: 500, note: "read failed", target, body: null, removed: [] };
   }
   const { value, removed } = redactSecrets(body);
@@ -1507,7 +1508,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
     if (cacheKey && !cached && !result.isError && status === 200) answerCache.set(cacheKey, id.me.id, result);
   } catch (e) {
     // Details stay in the server log; the AI gets generic text only (security review 13).
-    console.error("[mcp] tool failed:", name, e);
+    console.error("[mcp] tool failed:", name, errorForLog(e));
     result = text("The tool failed. Try again.", true);
     status = 500;
   }

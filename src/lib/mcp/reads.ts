@@ -198,9 +198,14 @@ export function chatScopeWhere(ctx: ReadCtx): Promise<SQL | undefined> {
  * The digits to look for in phone numbers, "" when the term is not written as
  * one. "Tan 1234" or an order number would match strangers by their phone.
  */
-export const phoneDigits = (term: string): string => {
+export const phoneDigits = (raw: string): string => {
+  // Copied numbers bring invisible direction marks and other dashes with them.
+  const term = raw.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\p{Pd}/gu, "-");
   const d = term.replace(/\D/g, "");
-  return d.length >= 3 && /^[\d\s+().-]+$/.test(term) ? d : "";
+  if (d.length >= 3 && /^[\d\s+()./,;:-]+$/.test(term)) return d;
+  // A whole number inside other words ("Tan 012-345 6789", wa.me/60123456789): from a 0, 60 or +, nine digits or more.
+  const inside = term.match(/(?<![\dA-Za-z-])(?:\+|0|60)[\d\s().-]{7,}\d/)?.[0].replace(/\D/g, "") ?? "";
+  return inside.length >= 9 && inside.length <= 15 ? inside : "";
 };
 
 /** The /conversations search: customer name, order refs, phone digits, or (unless customerOnly) message text. */

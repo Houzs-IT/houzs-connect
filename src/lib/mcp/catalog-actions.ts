@@ -68,6 +68,7 @@ import { approveWords, readSchedule, whenWords } from "@/app/(app)/campaigns/spe
 import { parseAmount } from "@/lib/amount";
 import type { GroupCard } from "./group-card";
 import type { Refs } from "./refs";
+import { errorForLog } from "@/lib/safe-error";
 import { withSendReceipt } from "@/lib/whatsapp/send-receipt";
 import { NO_ANSWER } from "@/lib/whatsapp/window";
 import { listDiff } from "./list-diff";
@@ -159,6 +160,8 @@ async function roleRefusal(deps: Pick<CatalogDeps, "me" | "can">, e: WriteEntry)
   if (e.role === "admin" && !ADMIN_ROLES.includes(deps.me.role)) return `Not available to your role: ${e.id} is for an owner or admin only.`;
   if (e.caps?.length) {
     for (const c of e.caps) if (await deps.can(c)) return null;
+    // Owners and admins see every contact whatever the matrix says (contact-scope.ts).
+    if (e.caps.includes("seeAll") && ADMIN_ROLES.includes(deps.me.role)) return null;
     return `Not available to your role: ${e.id} needs "${e.caps.join('" or "')}" on Settings → Roles & permissions.`;
   }
   return null;
@@ -504,7 +507,7 @@ export async function campaignSave(read: CatalogDeps["read"], e: WriteEntry, giv
 }
 
 /** What a group send, a campaign save or an approval really did, in numbers; null for any other action. */
-export function campaignResult(e: WriteEntry, value: unknown, after: Obj | null, changes: Changes = {}): { ok: boolean; text: string } | null {
+export function campaignResult(e: WriteEntry, value: unknown, after: Obj | null, changes: Changes = {}, unknown = 0): { ok: boolean; text: string } | null {
   const v = (value && typeof value === "object" ? value : {}) as Obj;
   const n = (k: string) => Number(v[k] ?? 0);
   if (e.id === "send_campaign_now" || e.id === "send_broadcast") {
@@ -512,9 +515,11 @@ export function campaignResult(e: WriteEntry, value: unknown, after: Obj | null,
     if (v.ok !== true && !(n("sent") + n("failed"))) return null;
     const left = n("remaining");
     const missed = n("recipients") - n("sent") - n("failed") - left;
-    const figures = `${n("sent")} sent, ${n("failed")} failed${missed > 0 ? `, ${missed} not sent` : ""}`;
+    // The app counts "no answer from WhatsApp" as failed; those people may well have it.
+    const figures = `${n("sent")} sent, ${Math.max(0, n("failed") - unknown)} failed${unknown ? `, ${unknown} not known (WhatsApp did not answer, so they may have it: check with them before sending it again)` : ""}${missed > 0 ? `, ${missed} not sent` : ""}`;
     if (v.ok !== true) return { ok: false, text: `Partly done: ${s(v.error)}.` };
     if (left > 0) return { ok: true, text: `Started, not finished: ${figures}, ${left} still going out by themselves. Check campaign_summary in a few minutes, and do not send it again.` };
+    if (!n("sent") && unknown) return { ok: false, text: `It is not known whether this was sent: ${figures}.` };
     if (!n("sent")) return { ok: false, text: `Not sent: nobody got it (${figures}). See message_delivery for the reasons.` };
     return { ok: true, text: `Finished: ${figures}.` };
   }
@@ -725,12 +730,17 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
         }
       : null;
   // Kept with the record as it was, so the Approve page can say when the audience has moved since.
-  const before = group?.counts ? { ...(b.view ?? {}), audienceWhenProposed: group.counts } : b.view;
+  // The other records the card names (who is kept, which drip, which colleague) are marked too, and looked at again before it runs.
+  const mark = refsMark(refs);
+  const before = group?.counts || mark ? { ...(b.view ?? {}), ...(group?.counts ? { audienceWhenProposed: group.counts } : {}), ...(mark ? { refsWhenProposed: mark } : {}) } : b.view;
   // Stored with the approved text and language, so a template changed at WhatsApp before the yes is noticed.
   const payload = { changes: rt.changes, path: b.path, before, beforeFp: b.view ? fingerprint(b.view) : null, tier: e.tier, ...(removal ? { removal } : {}), ...(typed ? { typed } : {}) };
   const id = await deps.store.create({ tokenId: deps.tokenId, memberId: deps.me.id, email: deps.me.email, kind: e.id, payload, summary });
   return { ok: true, text: "", status: 200, target, confirmationId: id, summary, tier: e.tier, structured: { before: b.view, changes, warnings } };
 }
+
+const REFS_CHANGED = "Not done — a customer, colleague, tag or drip named on the card was changed since it was proposed. Look at it again and propose again.";
+const refsMark = (r: Refs | undefined) => (r && "labels" in r && (Object.keys(r.labels).length || r.mark) ? fingerprint({ labels: r.labels, mark: r.mark ?? null }) : null);
 
 /** startConversation's own short codes, in words. */
 const START_REFUSED: Record<string, string> = {
@@ -751,14 +761,14 @@ export function interpretOutcome(e: WriteEntry, o: BindingOutcome, wrote: number
   }
   // The error itself can carry SQL, ids or a stack: logged server-side, never returned (security review 13).
   if (o.kind === "threw") {
-    console.error(`[mcp] action ${e.id} threw:`, o.message);
+    console.error(`[mcp] action ${e.id} threw:`, errorForLog(o.message));
     return { ok: false, status: 500, text: UNKNOWN_END };
   }
   if (o.kind === "response") {
     const body = o.body && typeof o.body === "object" ? (o.body as Obj) : {};
     if (o.status >= 200 && o.status < 300) return { ok: true, status: 200, text: "Done.", value: o.body };
     if (o.status >= 500) {
-      console.error(`[mcp] action ${e.id} answered ${o.status}:`, JSON.stringify(o.body ?? null).slice(0, 500));
+      console.error(`[mcp] action ${e.id} answered ${o.status}`);
       return { ok: false, status: o.status, text: UNKNOWN_END };
     }
     return { ok: false, status: o.status, text: `Not done — ${s(body.error) || `Houzs Connect answered ${o.status}`}.` };
@@ -918,7 +928,7 @@ export async function runQueued(
  * action → AFTER → audit. Used by confirm_action and by the in-app Approve.
  */
 export async function runApproved(
-  deps: Pick<CatalogDeps, "modules" | "read" | "run" | "clock" | "writesSince" | "audit" | "me">,
+  deps: Pick<CatalogDeps, "modules" | "read" | "run" | "clock" | "writesSince" | "audit" | "me" | "refs">,
   e: WriteEntry,
   changes: Changes,
   cid: string,
@@ -940,6 +950,11 @@ export async function runApproved(
   if (fp !== null && (!b.view || fingerprint(b.view) !== fp)) {
     return { ok: false, status: 409, text: "Not done — the record changed since the proposal (someone else updated it). Read it again and propose again.", structured: { before: proposedBefore, now: b.view } };
   }
+
+  const refs = await deps.refs?.(e, changes);
+  if (refs && "error" in refs) return { ok: false, status: 409, text: `Not done — ${refs.error}` };
+  const marked = (proposedBefore as Obj | null)?.refsWhenProposed;
+  if (refs && marked && marked !== refsMark(refs)) return { ok: false, status: 409, text: REFS_CHANGED };
 
   // Approve can come hours later: the app would quietly drop a send time that has passed.
   if (CAMPAIGN_SAVE.has(e.id) && s(changes.scheduleAt) && !(new Date(s(changes.scheduleAt)).getTime() > Date.now())) {
@@ -964,7 +979,7 @@ export async function runApproved(
     else if (wrote === 0 && b.view === null && !e.read) wrote = null; // no read to check against: not provable either way
   }
   const r = interpretOutcome(e, outcome, wrote);
-  const real = outcome.kind === "returned" && (r.ok || e.id === "send_broadcast" || e.id === "prepare_campaign_send") ? campaignResult(e, outcome.value, afterView, changes) : null;
+  const real = outcome.kind === "returned" && (r.ok || e.id === "send_broadcast" || e.id === "prepare_campaign_send") ? campaignResult(e, outcome.value, afterView, changes, sends.filter((x) => x.ok === null).length) : null;
   if (real) Object.assign(r, { ok: real.ok, status: real.ok ? 200 : 409, text: real.text });
   // The app says only "not_sent": what WhatsApp answered is on the receipt, and no answer is not a no.
   if (e.id === "start_conversation" && !r.ok && outcome.kind === "returned") {

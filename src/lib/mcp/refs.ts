@@ -6,7 +6,7 @@
 // person's own company and shown by name, and what the app would refuse anyway
 // is said now instead of after the yes.
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { automationRun, contact, conversation, department, dripCampaign, dripEnrollment, dripStep, member, tag } from "@/db/schema";
 import { tagCompanyId } from "@/lib/tag-scope";
@@ -15,7 +15,11 @@ type Obj = Record<string, unknown>;
 const s = (v: unknown): string => (v === undefined || v === null ? "" : String(v)).trim();
 const flat = (v: unknown) => s(v).replace(/\s+/g, " ");
 
-export type Refs = { error: string } | { labels: Record<string, string> };
+/** `labels`: shown on the card. `mark`: what else must not change before it runs. */
+export type Refs = { error: string } | { labels: Record<string, string>; mark?: string };
+
+export const OTHER_COMPANY =
+  "That conversation is in another company of your inbox. The AI works in the company you were in when you connected it, and switching company in Houzs Connect does not change that: do it in Houzs Connect itself, or reconnect the AI app while signed in to that company. Nothing was changed.";
 
 export const blockedWords = (who: string) => `${who} is blocked in Houzs Connect — unblock them on the Contacts page first.`;
 const missing = (what: string, where: string) => ({ error: `That ${what} was not found in this company. ${where} lists them.` });
@@ -29,8 +33,18 @@ export async function checkRefs(db: DB, me: { companyId: string }, actionId: str
   const co = me.companyId;
   const customer = (id: unknown) => db.query.contact.findFirst({ where: and(eq(contact.id, s(id)), eq(contact.companyId, co)), columns: { name: true, phone: true, blocked: true } });
 
+  let mark: string | undefined;
+
+  // Somebody of two companies sees both inboxes; the app changes only the one they are in.
+  if (s(c.conversationId)) {
+    const v = await db.query.conversation.findFirst({ where: eq(conversation.id, s(c.conversationId)), columns: { id: true }, with: { contact: { columns: { companyId: true } } } });
+    if (v && v.contact.companyId !== co) return { error: OTHER_COMPANY };
+  }
   if (TAGS.has(actionId)) {
-    const t = await db.query.tag.findFirst({ where: and(eq(tag.id, s(c.tagId)), eq(tag.companyId, await tagCompanyId(db, co))), columns: { name: true } });
+    // Taken off: also the company's own tag from before it shared another company's list.
+    const off = c.on === false || c.remove === true;
+    const lists = [await tagCompanyId(db, co), ...(off ? [co] : [])];
+    const t = await db.query.tag.findFirst({ where: and(eq(tag.id, s(c.tagId)), inArray(tag.companyId, lists)), columns: { name: true } });
     if (!t) return missing("tag", "/tags");
     labels.tagId = flat(t.name);
   }
@@ -63,6 +77,7 @@ export async function checkRefs(db: DB, me: { companyId: string }, actionId: str
     const who = await customer(c.contactId);
     if (!who) return missing("customer", "/contacts");
     if (actionId === "start_conversation" && who.blocked) return { error: blockedWords(flat(who.name) || who.phone) };
+    mark = `${flat(who.name)}|${who.phone}`;
     if (actionId !== "start_conversation") labels.contactId = `${flat(who.name) || "no name"} (${who.phone})`;
   }
   if (actionId === "set_automation_run_paused") {
@@ -77,19 +92,21 @@ export async function checkRefs(db: DB, me: { companyId: string }, actionId: str
   }
   if (actionId === "enroll_conversation_in_drip") {
     const [conv, drip] = await Promise.all([
-      db.query.conversation.findFirst({ where: eq(conversation.id, s(c.conversationId)), columns: { contactId: true }, with: { contact: { columns: { name: true, phone: true, blocked: true } } } }),
+      db.query.conversation.findFirst({ where: eq(conversation.id, s(c.conversationId)), columns: { contactId: true }, with: { contact: { columns: { name: true, phone: true, blocked: true, marketingOptIn: true } } } }),
       db.query.dripCampaign.findFirst({ where: and(eq(dripCampaign.id, s(c.dripId)), eq(dripCampaign.companyId, co)), columns: { name: true, status: true } }),
     ]);
     if (!drip) return missing("drip", "/drip-campaigns");
     if (drip.status !== "live") return { error: `The drip "${flat(drip.name)}" is not switched on, so nobody can be added to it.` };
     if (conv?.contact.blocked) return { error: blockedWords(flat(conv.contact.name) || conv.contact.phone) };
-    const [step, already] = await Promise.all([
-      db.query.dripStep.findFirst({ where: eq(dripStep.dripId, s(c.dripId)), columns: { id: true } }),
+    const [steps, already] = await Promise.all([
+      db.query.dripStep.findMany({ where: eq(dripStep.dripId, s(c.dripId)), orderBy: (t, { asc }) => [asc(t.position), asc(t.id)] }),
       db.query.dripEnrollment.findFirst({ where: and(eq(dripEnrollment.dripId, s(c.dripId)), eq(dripEnrollment.contactId, conv?.contactId ?? ""), eq(dripEnrollment.status, "active")), columns: { id: true } }),
     ]);
-    if (!step) return { error: `The drip "${flat(drip.name)}" has no messages yet, so nobody can be added to it.` };
+    if (!steps.length) return { error: `The drip "${flat(drip.name)}" has no messages yet, so nobody can be added to it.` };
     if (already) return { error: `This customer is already in the drip "${flat(drip.name)}".` };
     labels.dripId = flat(drip.name);
+    // Its messages, and whether the customer still takes marketing: approved hours later, it must be the same.
+    mark = JSON.stringify([conv?.contact.marketingOptIn, steps.map(({ id: _id, ...x }) => (void _id, x))]);
   }
-  return { labels };
+  return { labels, mark };
 }

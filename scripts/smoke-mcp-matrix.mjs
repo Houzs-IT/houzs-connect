@@ -197,6 +197,60 @@ const SAMPLE = {
   review_payment: (f) => ({ paymentId: f.p, status: "VERIFIED" }),
   record_payment: (f) => ({ ...C(f), amount: "99.00", method: "Cash", referenceNo: `ZZC${f.n}` }),
 };
+/** What is in the database once it ran: a row that exists only when the right thing was stored on the right record. */
+const conv = (f, w) => `select 1 from connect.conversation where id = '${f.v}' and ${w}`;
+const person = (f, w, id = f.c) => `select 1 from connect.contact where id = '${id}' and ${w}`;
+const out = (f, w) => `select 1 from connect.message where conversation_id = '${f.v}' and direction = 'OUT' and status <> 'FAILED' and ${w}`;
+const row = (table, id, w) => `select 1 from connect.${table} where id = '${id}' and ${w}`;
+const named = (table, w) => `select 1 from connect.${table} where company_id = '${CO}' and ${w}`;
+const gone = (table, id) => `select 1 where not exists (select 1 from connect.${table} where id = '${id}')`;
+// An agent reaches only their own customers, so one of the two in a group.
+const SAVED = {
+  send_message: (f, t) => out(f, `body = '${t}'`),
+  send_template_message: (f) => out(f, `type = 'TEMPLATE' and body = 'Hi Chan, your order ZZ${f.n} is delivered on Monday.'`),
+  assign_conversation: (f) => conv(f, `assigned_agent_id = '${tag}_mate'`),
+  set_conversation_status: (f) => conv(f, "status = 'PENDING'"),
+  toggle_conversation_tag: (f) => `select 1 from connect.conversation_tag where conversation_id = '${f.v}' and tag_id = '${f.tOff}'`,
+  set_payment_status: (f) => row("payment", f.p, "status = 'REJECTED'"),
+  push_conversation_to_queue: (f) => conv(f, "status = 'QUEUE'"),
+  enroll_conversation_in_drip: (f) => `select 1 from connect.drip_enrollment where drip_id = '${f.drLive}' and contact_id = '${f.c}' and status = 'active'`,
+  set_contact_marketing_opt_in: (f) => person(f, "marketing_opt_in = false"),
+  add_chat_member: (f) => `select 1 from connect.conversation_member where conversation_id = '${f.v}' and member_id = '${tag}_mate'`,
+  remove_chat_member: (f) => gone("conversation_member", f.mem),
+  unassign_conversation: (f) => conv(f, "assigned_agent_id is null"),
+  set_automation_run_paused: (f) => row("automation_run", f.run, "status = 'paused'"),
+  start_conversation: (f) => out(f, `type = 'TEMPLATE' and body like 'Hi Chan, your order ZZ${f.n} %'`),
+  add_contact: (f, t) => named("contact", `phone = '${f.newPhone}' and name = '${t}'`),
+  set_contact_blocked: (f) => person(f, "blocked"),
+  delete_contact: (f) => gone("contact", f.c),
+  set_contact_remarks: (f, t) => person(f, `attributes ->> 'remarks' = '${t}'`),
+  merge_contacts: (f) => `${gone("contact", f.dup)} and exists (${person(f, "true")})`,
+  update_contact_profile: (f, t) => person(f, `name = '${t}' and phone = '${f.phone}'`),
+  import_contacts_chunk: (f, t) => named("contact", `phone = '${f.newPhone}' and name = '${t}'`),
+  bulk_tag_contacts: (f, _t, role) => `select 1 from connect.contact_tag where tag_id = '${f.tOff}' having count(*) = ${role === "agent" ? 1 : 2}`,
+  bulk_block_contacts: (f, _t, role) => `select 1 from connect.contact where id in ('${f.c}', '${f.other}') and blocked having count(*) = ${role === "agent" ? 1 : 2}`,
+  create_tag: (f, t) => named("tag", `name = '${t} ${f.n}'`),
+  update_tag: (f, t) => row("tag", f.tOn, `name = '${t} ${f.n}'`),
+  delete_tag_everywhere: (f) => gone("tag", f.tOn),
+  set_contact_tag: (f) => `select 1 from connect.contact_tag where contact_id = '${f.c}' and tag_id = '${f.tOff}'`,
+  save_automation_graph: (f, t) => row("automation", f.au, `graph::text like '%${t}%'`),
+  create_automation: (f, t) => named("automation", `name = '${t}'`),
+  rename_automation: (f, t) => row("automation", f.au, `name = '${t}'`),
+  delete_automation: (f) => gone("automation", f.au),
+  set_automation_enabled: (f) => row("automation", f.au, "enabled"),
+  save_campaign: (f, t) => named("campaign", `name = '${t}' and audience::text like '%${f.other}%'`),
+  delete_campaign: (f) => gone("campaign", f.cpD),
+  approve_campaign: (f) => row("campaign", f.cpA, "approved_by_member_id is not null"),
+  unschedule_campaign: (f) => row("campaign", f.cpS, "status = 'draft'"),
+  send_campaign_now: (f) => row("campaign", f.cpD, "status = 'completed' and (stats ->> 'sent')::int = 2"),
+  create_drip: (f, t) => named("drip_campaign", `name = '${t}'`),
+  save_drip: (f, t) => row("drip_campaign", f.dr, `name = '${t}'`) + ` and exists (select 1 from connect.drip_step where drip_id = '${f.dr}' and after_amount = 2)`,
+  set_drip_status: (f) => row("drip_campaign", f.dr, "status = 'live'"),
+  delete_drip: (f) => gone("drip_campaign", f.dr),
+  update_payment_fields: (f) => row("payment", f.p, `amount = 75.5 and reference_no = 'ZZN${f.n}' and method = 'Cash'`),
+  review_payment: (f) => row("payment", f.p, "status = 'VERIFIED'"),
+  record_payment: (f) => `select 1 from connect.payment where contact_id = '${f.c}' and amount = 99 and method = 'Cash' and reference_no = 'ZZC${f.n}'`,
+};
 const TEXT_FIELD = Object.fromEntries(Object.entries(SAMPLE).filter(([, s]) => JSON.stringify(s({ n: 1 }, "\u0001")).includes("\\u0001")).map(([k]) => [k, true]));
 const WORDS = { chinese: "ZZTEST 你好，沙发周一送到，请留意电话", malay: "ZZTEST Sofa sampai hari Isnin, terima kasih encik", mixed: "ZZTEST boss 你的 sofa esok sampai ya 👍 \"ok\"" };
 
@@ -276,9 +330,9 @@ for (const e of ENTRIES) {
       });
       continue;
     }
-    // Allowed and nothing wrong: what the card promised is what happens, once.
+    // Allowed and nothing wrong: it runs, and what is stored afterwards is what was asked for (SAVED).
     await run("goes through", async () => {
-      const { args, w } = await start();
+      const { f, args, w } = await start();
       const p = await propose(deps, e, args);
       if (!p.ok) return `not proposed: ${p.text}`;
       if ((await written()) !== w) return "the proposal itself wrote something";
@@ -290,6 +344,8 @@ for (const e of ENTRIES) {
         const a = await approve(me, p.confirmationId);
         if (!a.ok) return `approved, then: ${a.error}`;
       }
+      const sql1 = SAVED[e.id]?.(f, "ZZTEST sofa on Monday", role);
+      if (sql1 && !(await sql.unsafe(`select exists (${sql1}) as ok`))[0].ok) return "it says done, but what was asked for is not what is stored";
       if (UNRECORDED.has(e.id)) return null;
       return (await written()) > w ? null : `said done, but no row was written: ${c.text}`;
     }, { silent: false });
@@ -433,6 +489,60 @@ for (const e of ENTRIES) {
         }
       });
     }
+    if (e.tier === "high") await run("page taken away before Approve", async (say) => {
+      const { args } = await start();
+      const p = await propose(deps, e, args);
+      if (!p.ok) return `not proposed: ${p.text}`;
+      await confirm(deps, p.confirmationId);
+      const w = await written();
+      return refused(await approve(me, p.confirmationId, []), w, say, /Not available to your role|not turned on/);
+    });
+    // ── Another record the card names changes before it runs ──
+    const SECOND = {
+      merge_contacts: [["the kept customer renamed", (f) => `update connect.contact set name = 'ZZTEST somebody else' where id = '${f.c}'`]],
+      enroll_conversation_in_drip: [
+        ["the drip's words changed", (f) => `update connect.drip_step set template_body = 'other words' where drip_id = '${f.drLive}'`],
+        ["marketing switched off", (f) => `update connect.contact set marketing_opt_in = false where id = '${f.c}'`],
+        ["the drip switched off", (f) => `update connect.drip_campaign set status = 'draft' where id = '${f.drLive}'`],
+      ],
+      assign_conversation: [["the colleague left", () => `update connect.member set active = false where id = '${tag}_mate'`, /no longer has access/]],
+      add_chat_member: [["the colleague left", () => `update connect.member set active = false where id = '${tag}_mate'`, /no longer has access/]],
+      set_contact_tag: [["the tag renamed", (f) => `update connect.tag set name = 'ZZTEST renamed ${f.n}' where id = '${f.tOff}'`]],
+      toggle_conversation_tag: [["the tag renamed", (f) => `update connect.tag set name = 'ZZTEST renamed ${f.n}' where id = '${f.tOff}'`]],
+      record_payment: [["the customer renamed", (f) => `update connect.contact set name = 'ZZTEST somebody else' where id = '${f.c}'`]],
+      start_conversation: [["the customer's number changed", (f) => `update connect.contact set phone = '${f.newPhone}' where id = '${f.c}'`]],
+    };
+    for (const [what, change, want] of SECOND[e.id] ?? []) {
+      await run("another record changed", async (say) => {
+        const { f, args } = await start();
+        const p = await propose(deps, e, args);
+        if (!p.ok) return `${what}: not proposed: ${p.text}`;
+        if (e.tier === "high") await confirm(deps, p.confirmationId);
+        await sql.unsafe(change(f));
+        const w = await written();
+        try {
+          const no = await refused(await (e.tier === "high" ? approve(me, p.confirmationId) : confirm(deps, p.confirmationId)), w, say, want);
+          return no && `${what}: ${no}`;
+        } finally {
+          await sql.unsafe(`update connect.member set active = true where id = '${tag}_mate'`);
+        }
+      });
+    }
+    // ── Somebody of two companies: they see both inboxes, and the AI changes only the one they connected in ──
+    if (e.body.conversationId) await run("chat of their other company", async (say) => {
+      await sql.unsafe(`update connect.company set code = 'HOUZS' where id = '${CO}'; update connect.company set code = '2990' where id = '${CX}';
+        insert into connect.member (id, company_id, name, email, role) values ('${tag}_twin', '${CX}', '${me.name}', '${me.email}', '${me.role}')`);
+      try {
+        const x = await fixture(CX, CHX, `${tag}_twin`);
+        const both = depsFor(me);
+        if ((await both.read(`/conversations/${x.v}`, { limit: 1 })).status !== 200) return "this person cannot see their other company's chat, so nothing is proven";
+        const { args } = await start();
+        const w = await written();
+        return await refused(await propose(both, e, { ...args, conversationId: x.v }), w, say, /another company/);
+      } finally {
+        await sql.unsafe(`delete from connect.conversation where assigned_agent_id = '${tag}_twin'; delete from connect.member where id = '${tag}_twin'; update connect.company set code = null where id in ('${CO}', '${CX}')`);
+      }
+    });
     // ── The record moves between the card and the yes ──
     const between = (name, change, want) =>
       run(name, async (say) => {
@@ -446,7 +556,7 @@ for (const e of ENTRIES) {
     if (e.target === "conversationId" && e.read) {
       await between("chat reassigned", (f) => `update connect.conversation set assigned_agent_id = '${tag}_mate' where id = '${f.v}'`);
       await between("chat resolved", (f) => `update connect.conversation set status = 'CLOSED' where id = '${f.v}'`);
-      await between("customer merged away", (f) => `delete from connect.conversation where id = '${f.v}'`);
+      await between("chat gone", (f) => `delete from connect.conversation where id = '${f.v}'`);
       if (inApp) await run("chat resolved before Approve", async (say) => {
         const { f, args } = await start();
         const p = await propose(deps, e, args);
@@ -521,7 +631,7 @@ for (const e of ENTRIES) {
             const t = a.message ?? a.error;
             say(t);
             // A list of two, one in trouble: the other went, and both are said.
-            if (/send_broadcast|send_campaign_now/.test(e.id)) return /1 sent, 1 failed/.test(t) ? null : `one of two in trouble, and it says: ${t}`;
+            if (/send_broadcast|send_campaign_now/.test(e.id)) return (how === "silent" ? /1 sent, 0 failed, 1 not known/ : /1 sent, 1 failed/).test(t) ? null : `one of two in trouble, and it says: ${t}`;
             if (a.ok) return `called sent: ${t}`;
             if (how === "silent" && !/may have|check|did not answer|unknown|not known/i.test(t)) return `no answer, and it says: ${t}`;
             return null;
@@ -531,6 +641,21 @@ for (const e of ENTRIES) {
         }, { silent: false });
       }
     }
+    if (/^(send_broadcast|send_campaign_now)$/.test(e.id)) await run("WhatsApp answers nobody", async (say) => {
+      const { args } = await start();
+      const p = await propose(deps, e, args);
+      if (!p.ok) return `not proposed: ${p.text}`;
+      await confirm(deps, p.confirmationId);
+      [whatsapp, trouble] = ["silent", ""];
+      try {
+        const a = await approve(me, p.confirmationId);
+        const t = a.message ?? a.error;
+        say(t);
+        return !a.ok && /not known whether this was sent: 0 sent, 0 failed, 2 not known/.test(t) ? null : `nobody answered, and it says: ${t}`;
+      } finally {
+        whatsapp = null;
+      }
+    }, { silent: false });
     // ── A campaign that stopped partway: only the ones not yet written to are counted, and only they get it ──
     if (e.id === "send_campaign_now") {
       const half = async (ids) => {
@@ -636,6 +761,101 @@ for (const [tool, args] of Object.entries(BY_NAME)) {
       return refused(await say(`陈小明 z${f.n}z`, f), w, note, /No (customer|contact|payment|conversation)/);
     });
   }
+}
+
+// ── A number as people paste it ──
+const reads = await load("../src/lib/mcp/reads.ts");
+{
+  const f = await fixture(CO, CH, people.admin.id);
+  const [a, b, c] = [f.phone.slice(1, 4), f.phone.slice(4, 7), f.phone.slice(7)]; // 0xx-xxx xxxx, as said in Malaysia
+  const ways = [`\u202a+${f.phone}\u202c`, `${a}\u2011${b}\u2011${c}`, `${a}\u2013${b} ${c}`, `${a}/${b}${c}`, `${a}\u200e${b}\u2060${c}`, `https://wa.me/${f.phone}`, `tel:+${f.phone}`, `${f.phone},`, `陈先生 Tan ${a}-${b} ${c}`, `陈先生 Tan (${f.phone})`];
+  for (const way of ways) await kase("a pasted number", "admin", { id: "search" }, async () => {
+    const d = depsFor(people.admin);
+    const [people1, chats] = [await d.read("/contacts", { q: way, limit: 5 }), await d.read("/conversations", { q: way, match: "customer", limit: 5 })];
+    return people1.body.contacts?.some((x) => x.id === f.c) && chats.body.conversations?.some((x) => x.id === f.v) ? null : `not found by ${JSON.stringify(way)}`;
+  });
+  for (const not of [`Tan ${f.phone.slice(-4)}`, `SO-${f.phone}`, `INV${f.phone.slice(-8)}`]) await kase("not a phone number", "admin", { id: "search" }, async () => (reads.phoneDigits(not) === "" ? null : `${not} is read as a phone number`));
+}
+
+// ── "Send again what failed" ──
+for (const role of Object.keys(ROLES)) {
+  const me = people[role];
+  const deps = depsFor(me);
+  const failed = async (type, payload, after = "") => {
+    const f = await fixture(CO, CH, me.id);
+    await sql.unsafe(`insert into connect.message (id, conversation_id, direction, body, type, status, interactive_payload, created_at) values ('${f.msg}f', '${f.v}', 'OUT', 'ZZTEST again ${f.n}', '${type}', '${after === "sent" ? "SENT" : "FAILED"}', ${payload}, now() - interval '5 minutes')`);
+    if (after === "resent") await sql.unsafe(`insert into connect.message (id, conversation_id, direction, body, type, status, created_at) values ('${f.msg}g', '${f.v}', 'OUT', 'ZZTEST again ${f.n}', '${type}', 'SENT', now() - interval '1 minute')`);
+    return f;
+  };
+  const byId = (f) => propose(deps, { id: "resend_message" }, { messageId: `${f.msg}f` });
+  const byName = async (f) => {
+    const plan = await inRequest(() => writes.planWrapper({ me: { id: me.id, name: me.name, email: me.email, companyId: CO }, modules: modulesOf(me), read: deps.read, exec: connectExec(appDb, me) }, "propose_resend_message", { conversationId: f.v }));
+    return plan.ok ? inRequest(() => ca.proposeChange(deps, plan.actionId, undefined, plan.changes)) : { ok: false, text: plan.error };
+  };
+  for (const [what, make, want] of [
+    ["already sent again by hand", () => failed("TEXT", "null", "resent"), /already sent again/],
+    ["a message that did not fail", () => failed("TEXT", "null", "sent"), /did not fail|No failed message/],
+    ["a failed picture", () => failed("IMAGE", "null"), /text or a template|has to be attached again/],
+    ["an old template", () => failed("TEMPLATE", "null"), /before Houzs Connect kept its details/],
+  ]) for (const [how, ask] of [["by id", byId], ["by chat", byName]]) await kase("resend that must not go", role, { id: "resend_message" }, async (say) => {
+    const f = await make();
+    const w = await written();
+    const no = await refused(await ask(f), w, say, want);
+    return no && `${what}, ${how}: ${no}`;
+  });
+  await kase("resend the one still open", role, { id: "resend_message" }, async () => {
+    const f = await failed("TEXT", "null", "resent");
+    await sql.unsafe(`insert into connect.message (id, conversation_id, direction, body, type, status, created_at) values ('${f.msg}h', '${f.v}', 'OUT', 'ZZTEST never arrived ${f.n}', 'TEXT', 'FAILED', now() - interval '10 minutes')`);
+    const p = await byName(f);
+    return p.ok && p.summary.includes(`ZZTEST never arrived ${f.n}`) ? null : `not the one still open: ${p.text ?? p.summary}`;
+  });
+  await kase("resend, then sent by hand before Approve", role, { id: "resend_message" }, async (say) => {
+    const f = await failed("TEXT", "null");
+    const p = await byName(f);
+    if (!p.ok) return `not proposed: ${p.text}`;
+    await confirm(deps, p.confirmationId);
+    await sql.unsafe(`insert into connect.message (id, conversation_id, direction, body, type, status) values ('${f.msg}g', '${f.v}', 'OUT', 'ZZTEST again ${f.n}', 'TEXT', 'SENT')`);
+    return refused(await approve(me, p.confirmationId), await written(), say, /already sent again/);
+  });
+}
+// ── A company that follows another's tag list can still take its own old tag off ──
+await kase("own tag, shared list", "admin", { id: "set_contact_tag" }, async () => {
+  const f = await fixture(CO, CH, people.admin.id);
+  await sql.unsafe(`update connect.company set tag_owner_company_id = '${CX}' where id = '${CO}'`);
+  try {
+    // As a new request: the app remembers a company's tag list per request.
+    const d = server.catalogDeps(Object.create(appDb), server.sessionIdentity(people.admin, modulesOf(people.admin)));
+    const off = await propose(d, { id: "set_contact_tag" }, { contactId: f.c, tagId: f.tOn, on: false });
+    const on = await propose(d, { id: "set_contact_tag" }, { contactId: f.c, tagId: f.tOff, on: true });
+    return !off.ok ? `cannot be taken off: ${off.text}` : on.ok ? "an old tag of its own can be put on" : null;
+  } finally {
+    await sql.unsafe(`update connect.company set tag_owner_company_id = null where id = '${CO}'`);
+  }
+});
+// ── A database error does not put what was written into the logs ──
+{
+  const { errorForLog } = await load("../src/lib/safe-error.ts");
+  const q0 = new Error('Failed query: insert into "connect"."note" ("body") values ($1)\nparams: ZZTEST private words,60123456789');
+  await kase("words in the logs", "admin", { id: "log" }, async () => (/ZZTEST|6012/.test(errorForLog(q0) + errorForLog(q0.message) + errorForLog(new Error("bad value ZZTEST private words"))) || !/insert into/.test(errorForLog(q0)) ? errorForLog(q0) : null));
+  // The real path: every insert of a message fails.
+  const logged = [];
+  await kase("words in the logs", "admin", { id: "send_message" }, async () => {
+    const f = await fixture(CO, CH, people.admin.id);
+    const d = depsFor(people.admin);
+    const p = await propose(d, { id: "send_message" }, { conversationId: f.v, body: "ZZTEST private words" });
+    if (!p.ok) return p.text;
+    await confirm(d, p.confirmationId);
+    await sql.unsafe("alter table connect.message add constraint zz_no check (body <> 'ZZTEST private words') not valid");
+    const was = console.error;
+    console.error = (...a) => logged.push(a.map((x) => (x instanceof Error ? x.stack : String(x))).join(" "));
+    try {
+      const a = await approve(people.admin, p.confirmationId);
+      return a.ok ? "sent" : !logged.length ? "nothing was logged, so nothing is proven" : /private words/.test(logged.join()) ? "the words are in the log" : null;
+    } finally {
+      console.error = was;
+      await sql.unsafe("alter table connect.message drop constraint zz_no");
+    }
+  });
 }
 
 // ── Leave nothing behind ──

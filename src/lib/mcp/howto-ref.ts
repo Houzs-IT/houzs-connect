@@ -526,7 +526,7 @@ export const ERRORS: ErrorEntry[] = [
   },
   {
     id: "ai-colleague-gone",
-    match: ["no longer has access to Houzs Connect, so a chat cannot go to them", "is not a member of this chat"],
+    match: ["no longer has access to Houzs Connect, so a chat cannot go to them", "is not a member of this chat", "named on the card was changed since it was proposed"],
     module: "AI Connector",
     meaning: "That colleague cannot be used for this chat.",
     cause: "They were switched off, or were never in the chat.",
@@ -577,6 +577,15 @@ export const ERRORS: ErrorEntry[] = [
     cause: "Saving it would lose steps, links or values.",
     fix: "Ask the AI to read it again and propose the whole of it, or change it in Houzs Connect.",
     source: "lib/mcp",
+  },
+  {
+    id: "ai-resend",
+    match: ["was already sent again", "and this one did not fail", "Only a text or a template message can be sent again", "cannot be repeated exactly"],
+    module: "AI Connector",
+    meaning: "That message cannot be sent again.",
+    cause: "It did not fail, somebody already sent it again, or it is a file or an old template.",
+    fix: "Open the chat and see what the customer has. If something is still missing, write it as a new message.",
+    source: "lib/ai-drafts.ts",
   },
   {
     id: "ai-customer-blocked",
