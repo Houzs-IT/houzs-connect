@@ -561,8 +561,8 @@ export const TOOLS: ToolDef[] = [
   {
     name: "propose_confirm_payment",
     wrapper: WRAPPER_ACTION.propose_confirm_payment,
-    title: "Propose confirming a payment (HIGH RISK: updates the ERP Sales Order; approved in Houzs Connect)",
-    description: `Mark a payment VERIFIED — Payments' own Confirm, which records it on the ERP Sales Order. High risk: after confirm_action it waits for the person's own Approve inside Houzs Connect. ${NEXT_STEP}`,
+    title: "Propose confirming a payment (HIGH RISK: then sent to the ERP Sales Order; approved in Houzs Connect)",
+    description: `Mark a payment VERIFIED — Payments' own Confirm, which then sends it to the ERP Sales Order. The ERP can still refuse it: read connect_get /payments/:id afterwards and tell the person its erp state. High risk: after confirm_action it waits for the person's own Approve inside Houzs Connect. ${NEXT_STEP}`,
     inputSchema: { type: "object", properties: { payment: { type: "string", description: "The payment's id, reference, order number or customer" } }, required: ["payment"], additionalProperties: false },
     annotations: WRAP_ANN(WRAPPER_ACTION.propose_confirm_payment),
   },
@@ -578,12 +578,12 @@ export const TOOLS: ToolDef[] = [
     name: "propose_record_payment",
     wrapper: WRAPPER_ACTION.propose_record_payment,
     title: "Propose recording a payment (HIGH RISK; approved in Houzs Connect)",
-    description: `Record a payment a customer made (Payments' Record payment). ${NEXT_STEP}`,
+    description: `Record a payment a customer made (Payments' Record payment). It is saved in Connect only: with no slip image it does not reach the ERP, so say it must be entered there too. ${NEXT_STEP}`,
     inputSchema: {
       type: "object",
       properties: {
         contact: { type: "string", description: "The customer: name, phone or id" },
-        amount: { type: "string" },
+        amount: { type: "string", description: "In full: 500, 1200.50 or RM 1,200.50 (never 1.5k)" },
         method: { type: "string" },
         reference: { type: "string" },
         order: { type: "string", description: "The Sales Order number" },

@@ -63,6 +63,7 @@ import {
   type WriteEntry,
 } from "./write-catalog";
 import { describeFile, fileRefusal, type AiFileMeta } from "./ai-file-rules";
+import { parseAmount } from "@/lib/amount";
 import { NO_PHONE_CHANGE, waDigits } from "@/lib/contact-edit-guard";
 import { PHOTO_UPLOAD_MAX_BYTES } from "@/lib/member-photo-limits";
 
@@ -322,6 +323,10 @@ export function diffLines(e: WriteEntry, changes: Changes, view: Obj | null, lab
       lines.push(`file: ${show(labels[k] ?? v)}`);
       continue;
     }
+    if (k === "amount" && (e.id === "update_payment_fields" || e.id === "record_payment")) {
+      lines.push(e.effect === "create" ? `amount: ${money(v, "MYR")}` : `amount: ${money(view?.amount, view?.currency)} → ${money(v, view?.currency)}`);
+      continue;
+    }
     // A message's body has no "before"; a record that has a body of its own (a template, a quick reply) does.
     const key = k === "body" && view && typeof view.body === "string" ? "body" : k in ALIAS ? ALIAS[k] : k;
     const before = e.effect === "create" || e.effect === "send" || !view ? undefined : key ? view[key] : undefined;
@@ -374,6 +379,34 @@ export async function aboutLines(deps: Pick<CatalogDeps, "read" | "contact" | "m
   if (s(changes.contactId)) return [`Customer: ${await contact(s(changes.contactId))}`];
   if (e.effect !== "create" && e.target && view && s(view.name).trim()) return [`${e.target.replace(/Id$/, "").replace(/([A-Z])/g, " $1").replace(/^./, (x) => x.toUpperCase())}: ${s(view.name)}`];
   return [];
+}
+
+const PAYMENT_STATUS = new Set(["review_payment", "set_payment_status"]);
+
+/** What happens to this payment in the ERP, said before (card) and after (result). Connect's own Confirm promises nothing more. */
+export function erpNote(e: WriteEntry, changes: Changes, view: Obj | null, when: "before" | "after"): string | null {
+  if (e.id === "record_payment") {
+    return `Saved in Connect only. It will not reach the ERP, because it has no slip image${changes.confirmed === true ? "" : " (also after it is confirmed)"}: enter it in the ERP too.`;
+  }
+  if (!PAYMENT_STATUS.has(e.id) || changes.status !== "VERIFIED" || !view) return null;
+  if (s((view.erp as Obj | undefined)?.state).startsWith("in the ERP")) return "The ERP already has this payment.";
+  const missing = [view.orderRef ? "" : "no order number", view.slipImage === false ? "no slip image" : ""].filter(Boolean).join(" and ");
+  if (missing) return `Confirmed in Connect only: the ERP does not take it, because it has ${missing}. ${view.orderRef ? "Enter it in the ERP too." : "Add the order number first (update_payment_fields, while it is To check), or enter it in the ERP too."}`;
+  return when === "before"
+    ? "After Approve it is sent to the ERP in the background. The ERP can still refuse it, so check it again a minute later."
+    : "Confirmed in Connect and being sent to the ERP now. The ERP can still refuse it: read the payment again in a minute (its erp state) before saying it is in the ERP.";
+}
+
+/** Amounts as the figure that is saved, never as typed. Returns why it cannot be, or null. */
+export function payAmount(e: WriteEntry, given: Changes): string | null {
+  if (e.id !== "update_payment_fields" && e.id !== "record_payment") return null;
+  if (e.id === "update_payment_fields" && !["amount", "referenceNo", "method", "orderRef"].some((k) => given[k] !== undefined)) return "Say what to change: amount, referenceNo, method or orderRef.";
+  if (given.amount === undefined && e.id === "update_payment_fields") return null;
+  const r = parseAmount(given.amount);
+  if (!r.ok) return r.error;
+  if (!r.amount) return "The amount cannot be blank or zero.";
+  given.amount = r.amount.toFixed(2);
+  return null;
 }
 
 /** The record before, read as the person; null view when the entry has no read. */
@@ -459,6 +492,8 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
 
   const given: Changes = rawChanges && typeof rawChanges === "object" && !Array.isArray(rawChanges) ? { ...(rawChanges as Changes) } : rawChanges === undefined ? {} : (rawChanges as Changes);
   if (e.target && typeof targetArg === "string" && targetArg.trim() && given && typeof given === "object" && !(e.target in given)) given[e.target] = targetArg.trim();
+  const badAmount = given && typeof given === "object" ? payAmount(e, given) : null;
+  if (badAmount) return fail(badAmount, 400);
   const v = validateChanges(e, given);
   if (!v.ok) return fail(v.error, 400);
   const changes = v.changes;
@@ -515,6 +550,7 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   const twin = e.tier === "high" || needsInAppApproval(e.id, changes) ? await deps.twin?.(e, changes) : null;
   if (twin) warnings = [...warnings, twin];
   const about = await aboutLines(deps, e, changes, b.path, b.view);
+  const erp = erpNote(e, changes, b.view, "before");
   const summary =
     (about.length ? `${about.join("\n")}\n` : "") +
     `${e.tier === "high" ? "HIGH-RISK — " : ""}${e.summary}\n` +
@@ -526,6 +562,7 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
       : e.tier === "high"
         ? "High risk: confirming does not run it. It then waits for YOUR click on Approve inside Houzs Connect (AI actions page).\n"
         : "") +
+    (erp ? `ERP: ${erp}\n` : "") +
     (twin ? `Careful: ${twin}\n` : "") +
     "Nothing has been done yet. It runs as you, with your own access, and only after you confirm.";
   const typed = typedConfirmation(e, b.view, changes);
@@ -763,6 +800,8 @@ export async function runApproved(
     else if (wrote === 0 && b.view === null && !e.read) wrote = null; // no read to check against: not provable either way
   }
   const r = interpretOutcome(e, outcome, wrote);
+  const erp = r.ok ? erpNote(e, changes, b.view, "after") : null;
+  if (erp) r.text = `${r.text} ${erp}`;
   const after: unknown = !r.ok ? null : e.effect === "delete" ? { deleted: true } : (afterView ?? changes);
   await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: r.ok ? after : null, changes, status: r.status, outcome: r.text });
   const value = r.value === undefined ? undefined : redactSecrets(r.value).value;

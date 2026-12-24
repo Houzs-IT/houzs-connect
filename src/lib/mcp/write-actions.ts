@@ -17,7 +17,7 @@
 //   propose_send_template         send_template_message — SENDS TO THE CUSTOMER
 //   propose_update_contact        update_contact_profile
 //   propose_block_contact         set_contact_blocked
-//   propose_confirm_payment       review_payment VERIFIED (high; onto the ERP Sales Order)
+//   propose_confirm_payment       review_payment VERIFIED (high; then sent to the ERP)
 //   propose_reject_payment        review_payment REJECTED (high)
 //   propose_record_payment        record_payment (high)
 //   propose_resend_message        resend_message — SENDS TO THE CUSTOMER
@@ -372,7 +372,7 @@ export const WRAPPERS: Record<string, Wrapper> = {
   async propose_confirm_payment(deps, args) {
     const p = await paymentAsPerson(deps, args.payment ?? args.paymentId);
     if (!p.ok) return fail(p.error, p.status);
-    return { ok: true, actionId: "review_payment", changes: { paymentId: p.id, status: "VERIFIED" }, labels: { status: "VERIFIED (confirmed: pushed onto the ERP Sales Order)" } };
+    return { ok: true, actionId: "review_payment", changes: { paymentId: p.id, status: "VERIFIED" } };
   },
 
   async propose_reject_payment(deps, args) {
