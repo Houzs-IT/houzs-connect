@@ -31,6 +31,8 @@ const STOP = new Set([
   "how", "to", "do", "does", "i", "a", "an", "the", "in", "on", "for", "of", "my", "me", "is", "are", "what", "where", "can", "we", "you", "and", "or",
   "with", "connect", "houzs", "app", "please", "help", "want", "need", "it", "this", "that", "be", "get", "should", "who", "when", "which", "macam", "mana",
   "cara", "saya", "nak", "untuk", "dan", "yang", "boleh", "open", "find", "page", "screen", "button", "go", "locate", "located",
+  // Said in almost every question here, so on their own they point at no guide.
+  "customer", "customers", "pelanggan",
 ]);
 
 const norm = (s: string): string => s.normalize("NFKC").toLowerCase();
@@ -69,6 +71,9 @@ export function scoreItem(item: Rankable, q: ReturnType<typeof queryTerms>): num
   if (qWords.has(norm(item.id))) score += 50;
   return score;
 }
+
+/** The least a guide must score to be given as the answer. */
+const MIN_GUIDE_SCORE = 3;
 
 /** Items ranked best first, zero scores dropped. */
 export function rank<T extends Rankable>(items: readonly T[], question: string): { item: T; score: number }[] {
@@ -132,7 +137,8 @@ function howTo(ctx: HowtoCtx, args: Record<string, unknown>): HowtoOutcome {
   const exact = topic ? byId.get(topic) : undefined;
   if (exact) return answer({ guides: [guideView(exact, ctx)] }, `how_to ${exact.id}`);
   const asked = [question, topic].filter(Boolean).join(" ");
-  const hits = rank(guides, asked);
+  // Below one whole keyword or two title words it is a guess, and a wrong guide is worse than the list.
+  const hits = rank(guides, asked).filter((h) => h.score >= MIN_GUIDE_SCORE);
   if (!hits.length) {
     const list = guides.map((g) => ({ id: g.id, title: g.title, kind: g.kind, audience: g.audience }));
     return answer({ matched: false, message: "No guide matches that question yet. These are the guides there are:", guides: list }, asked ? redactQuestion(asked) : "how_to (empty)", asked ? NO_GUIDE_NOTE : "");

@@ -40,7 +40,7 @@ import { resolveModules, type Module } from "@/lib/module-access";
 import { can } from "@/lib/permissions";
 import { ALL_PAGES_MAX_ROWS, joinedReply, pageShape, readAllPages } from "./all-pages";
 import { CORS_HEADERS, appLabel, classifyPath, fitReply, isBlockedPath, isExactPath, isMcpAdminRole, MAX_RESULT_CHARS, MCP_PROTOCOL_VERSIONS, MCP_BLOCKED_PREFIXES, redactSecrets } from "./core";
-import { createDraft, findTwin, queueAction } from "@/lib/ai-drafts";
+import { checkDraft, createDraft, findTwin, queueAction } from "@/lib/ai-drafts";
 import { groupCard, optOutCard } from "./group-card";
 import { conversationDoc, contactDoc, markQuoted, parseFetchId, PROMPTS, promptText, QUOTED_KEY, recordUrl } from "./quick";
 import { loadSettingsFile } from "./settings-files";
@@ -119,7 +119,7 @@ ANSWER FAST — use a quick answer first; it is one call and already summarised:
 - Who changed a record, when, and what it was before and after (assignment, replies, status, payments confirmed, contact edits): audit_trail {number, from?, to?} with the same number or name get_document takes.
 - FILES: every tool that gives a file returns the file itself in the reply, never a download link. A file over 10 MB comes in parts: call the same tool again with part=2..N as the reply's next says (a PDF in parts of whole pages, anything else in byte parts to join in order). Over 100 MB a file is not sent; say its name and size.
 Only when no quick answer fits: connect_get with a path from list_endpoints (e.g. /conversations?status=OPEN, /messages?from=YYYY-MM-DD&to=YYYY-MM-DD for the actual chat messages, /conversations/{id}?before=<oldest at> for older messages of one chat, /payments?status=PENDING). Pass q / status / days / limit to keep replies small; all_pages: true reads a whole list in one call.
-A field missing from a reply means it is empty. Times are UTC ISO unless a reply says Malaysia time.
+A field missing from a reply means it is empty. Times are UTC ISO unless a reply says Malaysia time: convert them to Malaysia time (+8 hours) before telling the person, the date too.
 If a call says "Not available to your role", tell the person they do not have access to that part of Houzs Connect.
 Settings pages (/settings, /settings/templates, /settings/library, /settings/files, …), Internal chat (/internal/channels, /internal/search) and the person's own pages (/settings/profile, /settings/notifications, /ai-actions) are read like any other path, each with its page's own gate; API keys, sign-in security and the AI Connector page are never read.
 Each person may make ${RATE_LIMITS.perMinute} tool calls a minute, with no daily limit; over that a call says so — wait instead of retrying at once.`;
@@ -460,8 +460,8 @@ export const TOOLS: ToolDef[] = [
       properties: {
         ...CONVO_ARGS,
         template: { type: "string", description: "The approved template's name" },
-        language: { type: "string", description: "Its language code, default en" },
-        params: { type: "array", items: { type: "string" }, description: "The template's {{1}}, {{2}} … values in order" },
+        language: { type: "string", description: "Its language code. Needed only when the template is approved in more than one language" },
+        params: { type: "array", items: { type: "string" }, description: "The template's {{1}}, {{2}} … values in order. /inbox/templates lists the templates with their text and how many values each takes" },
       },
       required: ["template"],
       additionalProperties: false,
@@ -513,7 +513,7 @@ export const TOOLS: ToolDef[] = [
     name: "propose_tag_conversation",
     wrapper: WRAPPER_ACTION.propose_tag_conversation,
     title: "Propose adding a tag on a conversation (needs a yes)",
-    description: `Add one of the company's tags on a conversation this person can see. Taking a tag off is never done through the AI Connector (owner rule: no delete or remove). ${NEXT_STEP}`,
+    description: `Add one of the company's tags on a conversation this person can see. To take a tag off, use propose_change with toggle_conversation_tag and remove: true: its card lists what goes, and it waits for the person's own Approve. ${NEXT_STEP}`,
     inputSchema: { type: "object", properties: { ...CONVO_ARGS, tag: { type: "string", description: "The tag's name" } }, required: ["tag"], additionalProperties: false },
     annotations: WRAP_ANN(WRAPPER_ACTION.propose_tag_conversation),
   },
@@ -592,7 +592,7 @@ export const TOOLS: ToolDef[] = [
     wrapper: WRAPPER_ACTION.propose_resend_message,
     title: "Propose resending a failed message (SENDS TO THE CUSTOMER after a yes)",
     description: `Resend one failed outbound message (System Logs' Resend). Confirming does NOT resend it: the chat's agent or a supervisor approves it inside Houzs Connect first. ${NEXT_STEP}`,
-    inputSchema: { type: "object", properties: { messageId: { type: "string" } }, required: ["messageId"], additionalProperties: false },
+    inputSchema: { type: "object", properties: { ...CONVO_ARGS, messageId: { type: "string", description: "The failed message's messageId (message_delivery, /logs/messages or /conversations/:id give it). Without it, give the chat: its newest failed message is taken" } }, additionalProperties: false },
     annotations: WRAP_ANN(WRAPPER_ACTION.propose_resend_message),
   },
   {
@@ -726,11 +726,15 @@ export function catalogDeps(db: DB, id: Identity): CatalogDeps {
       return c ? { name: c.name ?? "", phone: c.phone } : null;
     },
     message: async (mid) => {
-      const m = await db.query.message.findFirst({ where: eq(message.id, mid), columns: { conversationId: true, type: true, body: true, direction: true }, with: { conversation: { columns: {}, with: { contact: { columns: { companyId: true } } } } } });
-      return m && m.direction === "OUT" && m.conversation.contact.companyId === id.me.companyId ? { conversationId: m.conversationId, type: m.type, body: m.body ?? "" } : null;
+      const m = await db.query.message.findFirst({ where: eq(message.id, mid), columns: { conversationId: true, type: true, body: true, direction: true, createdAt: true }, with: { conversation: { columns: {}, with: { contact: { columns: { companyId: true } } } } } });
+      return m && m.direction === "OUT" && m.conversation.contact.companyId === id.me.companyId ? { conversationId: m.conversationId, type: m.type, body: m.body ?? "", at: m.createdAt } : null;
     },
     twin: (e, changes) => findTwin(db, id.me, e.id, changes),
     group: async (e, changes) => (await optOutCard(db, id.me, e.id, changes)) ?? groupCard(db, id.me, e.id, changes),
+    draftCheck: async (e, changes) => {
+      const r = await checkDraft(db, { actionId: e.id, changes, drafter: { id: id.me.id, companyId: id.me.companyId } });
+      return "error" in r ? r.error : null;
+    },
     draft: async (e, changes, confirmationId) => {
       const r = await createDraft(db, { actionId: e.id, tier: e.tier, changes, confirmationId, viaApp: await viaApp(db, id), drafter: { id: id.me.id, name: id.me.name, email: id.me.email, companyId: id.me.companyId } });
       return "error" in r ? r : { id: r.id, approver: r.approver, changes: r.changes, twin: r.twin };

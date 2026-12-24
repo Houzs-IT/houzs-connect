@@ -747,7 +747,7 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
   const { catalogEntry: entryOf } = await import("../src/lib/mcp/write-catalog.ts");
   const ownerDeps = catalogDeps(appDb, sessionIdentity(owner, ["inbox", "contacts", "logs", "payments"]));
   const about = (aid, ch) => aboutLines(ownerDeps, entryOf(aid), ch, null, null);
-  assert((await about("resend_message", { messageId: id("fx") })).join("|") === "Customer: ZZTEST Chan (60155555555)|Message to send again (text): ZZTEST failed yesterday", "a resend names the customer and the words");
+  assert(/^Customer: ZZTEST Chan \(60155555555\)\|Message to send again \(text, first tried .* Malaysia time\): ZZTEST failed yesterday$/.test((await about("resend_message", { messageId: id("fx") })).join("|")), "a resend names the customer, the time and the words");
   assert((await about("merge_contacts", { mergeId: id("c5"), keepId: id("c6") })).join("|") === "Goes away: ZZTEST Chan (60155555555)|Is kept: ZZTEST Delete Me (60166666666)", "a merge names both");
   assert((await about("send_contact_card", { conversationId: v5, contactId: id("c6") }))[1] === "Contact card of: ZZTEST Delete Me (60166666666)", "a contact card names the person on it");
   assert(/could not be read/.test((await about("set_contact_blocked", { contactId: id("cx") }))[0]), "another company's customer is never named");
@@ -775,11 +775,9 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
   d = await approve(agentA, tdraft.draftId);
   const tsent = await sql.unsafe(`select body, type from connect.message where conversation_id = '${id("v5")}' and direction = 'OUT' order by created_at desc limit 1`);
   assert(d.ok && tsent[0].body === filled && tsent[0].type === "TEMPLATE", `the chat log records the real sent text (${JSON.stringify(tsent[0])} ${JSON.stringify(d)})`);
-  pt = J(await wcall(tok.access_token, "propose_send_template", { conversationId: id("v5"), template: "zztest_delivery", params: ["only one"] }));
-  ct = await wcall(tok.access_token, "confirm_action", { confirmationId: pt.confirmationId });
+  ct = await wcall(tok.access_token, "propose_send_template", { conversationId: id("v5"), template: "zztest_delivery", params: ["only one"] });
   assert(ct.isError && ct.content[0].text.includes("takes 2 variable"), `a wrong number of variables → no draft (${ct.content[0].text})`);
-  pt = J(await wcall(tok.access_token, "propose_send_template", { conversationId: id("v5"), template: "zztest_unknown" }));
-  ct = await wcall(tok.access_token, "confirm_action", { confirmationId: pt.confirmationId });
+  ct = await wcall(tok.access_token, "propose_send_template", { conversationId: id("v5"), template: "zztest_unknown" });
   assert(ct.isError && ct.content[0].text.includes("no approved WhatsApp template"), "an unknown template → no draft");
   await sql.unsafe(`insert into connect.message (id, conversation_id, direction, type, body, status, sent_by_member_id) values ('${id("mfail")}', '${id("v5")}', 'OUT', 'TEXT', 'ZZTEST the original words', 'FAILED', '${id("a")}')`);
   // Re-review S1: Meta's approved text changed after the draft was shown → not sent.
@@ -1423,6 +1421,63 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
     await one("approve_campaign", cmp);
     await one("send_campaign_now", cmp);
     assert(/sen|done|complete/i.test(String((await campaignRow(cmp)).status)), `send_campaign_now: the campaign is marked sent (${(await campaignRow(cmp)).status})`);
+    // Drill, 25 Dec: what cannot go out is said before the person says yes, and what is needed can be found.
+    {
+      const prop = async (tool, args) => wcall(ownerTry.access_token, tool, args);
+      const said = async (tool, args, why) => {
+        const x = await prop(tool, args);
+        assert(x.isError && why.test(x.content[0].text), `${tool} ${JSON.stringify(args).slice(0, 80)} refused at the proposal (${why}): ${x.content[0].text.slice(0, 300)}`);
+        return x.content[0].text;
+      };
+      const pendings = async () => (await sql.unsafe("select count(*)::int as n from connect.mcp_pending_actions"))[0].n;
+      const n0 = await pendings();
+      const was = (await sql.unsafe(`select status, window_expires_at from connect.conversation where id = '${id("v5")}'`))[0];
+      await sql.unsafe(`update connect.conversation set status = 'CLOSED', window_expires_at = now() + interval '1 hour' where id = '${id("v5")}'`);
+      await said("propose_chat_reply", { conversationId: id("v5"), text: "ZZTEST hi" }, /This chat is resolved.*propose_reopen_conversation/);
+      await sql.unsafe(`update connect.conversation set status = 'OPEN', window_expires_at = now() - interval '1 hour' where id = '${id("v5")}'`);
+      await said("propose_change", { action_id: "send_message", target: id("v5"), changes: { body: "ZZTEST hi", kind: "reply" } }, /24-hour/);
+      await said("propose_send_template", { conversationId: id("v5"), template: "zztest_deliveri", params: ["a", "b"] }, /no approved WhatsApp template "zztest_deliveri"/);
+      await said("propose_send_template", { conversationId: id("v5"), template: "zztest_delivery", params: ["a"] }, /takes 2 variable\(s\); 1 were given/);
+      assert((await pendings()) === n0, "nothing was put to the person to confirm");
+      // A good one shows the real text before the yes; changed at WhatsApp since, the yes does not go through.
+      const body0 = drafts.templateSource.body;
+      const card = J(await prop("propose_send_template", { conversationId: id("v5"), template: "zztest_delivery", params: ["Ali", "SO-1"] }));
+      const wording = (await body0("zztest_delivery", "en")).replace("{{1}}", "Ali").replace("{{2}}", "SO-1");
+      assert(card.summary.includes(wording), `the card shows the message itself (${card.summary.slice(0, 700)})`);
+      drafts.templateSource.body = async (n, l) => (n === "zztest_delivery" && l === "en" ? "Changed {{1}} {{2}}" : null);
+      const late = await prop("confirm_action", { confirmationId: card.confirmationId });
+      assert(late.isError && /template changed at WhatsApp since the card/.test(late.content[0].text), `another wording is not sent on the old yes (${late.content[0].text.slice(0, 200)})`);
+      drafts.templateSource.body = body0;
+      await sql.unsafe(`update connect.conversation set status = 'OPEN', window_expires_at = now() + interval '1 hour' where id = '${id("v5")}'`);
+      await clearCap();
+      // The failed message can be found, by its id or by its chat.
+      await sql.unsafe(`insert into connect.message (id, conversation_id, direction, type, body, status, sent_by_member_id, created_at) values
+        ('${id("mf1")}', '${id("v5")}', 'OUT', 'TEXT', 'ZZTEST older failed', 'FAILED', '${id("a")}', now() - interval '2 minutes'), ('${id("mf2")}', '${id("v5")}', 'OUT', 'TEXT', 'ZZTEST newest failed', 'FAILED', '${id("a")}', now() - interval '1 minute')`);
+      const chat = J(await call(ownerTry.access_token, "connect_get", { path: `/conversations/${id("v5")}`, query: { limit: 50 } }));
+      const bad = chat.messages.filter((m) => m.messageId);
+      assert(bad.length === 2 && bad.every((m) => m.status === "FAILED") && chat.messages.some((m) => !m.messageId), `failed messages carry their id, others do not (${bad.length} of ${chat.messages.length})`);
+      const again0 = await prop("propose_resend_message", { conversationId: id("v5") });
+      assert(!again0.isError, `a resend by chat is proposed (${again0.content[0].text.slice(0, 300)})`);
+      const again = J(again0);
+      assert(again.summary.includes("ZZTEST newest failed") && /newest of 2 failed messages/.test(JSON.stringify(again)), `without an id, the newest failed message of the chat is taken (${again.summary})`);
+      // Its words only to someone who may open the chat: the log hides them from others.
+      const { proposeChange } = await import("../src/lib/mcp/catalog-actions.ts");
+      const { catalogDeps: depsOf, sessionIdentity: idOf } = await import("../src/lib/mcp/server.ts");
+      const real = depsOf(appDb, idOf(owner, ["inbox", "logs"]));
+      const blind = await proposeChange({ ...real, read: async (p, q) => (p.startsWith("/conversations/") ? { status: 404, body: null, message: "no" } : real.read(p, q)) }, "resend_message", undefined, { messageId: bad.at(-1).messageId });
+      assert(!blind.ok && /a chat you cannot open/.test(blind.text), `no words of a chat they cannot open (${blind.text.slice(0, 200)})`);
+      // Templates and quick replies, for someone with the inbox and not Settings.
+      const list = J(await call(ownerTry.access_token, "connect_get", { path: "/inbox/templates" }));
+      assert(Array.isArray(list.templates) || list.templatesError || Array.isArray(list.quickReplies), `templates and quick replies can be listed (${JSON.stringify(list).slice(0, 300)})`);
+      const agentOnly = depsOf(appDb, idOf(owner, ["inbox"]));
+      const mineT = await agentOnly.read("/inbox/templates", {});
+      assert(mineT.status === 200 && Object.keys(mineT.body).every((k) => ["templates", "quickReplies", "templatesError"].includes(k)) && (mineT.body.templates ?? []).every((t) => Object.keys(t).sort().join() === "category,language,name,text,values"), `with only the inbox: the templates and quick replies, and nothing else of Settings (${JSON.stringify(mineT).slice(0, 300)})`);
+      assert((await agentOnly.read("/settings/templates", {})).status !== 200, "the Settings page stays closed to them");
+      await sql.unsafe(`delete from connect.message where id in ('${id("mf1")}', '${id("mf2")}')`);
+      await said("propose_resend_message", { conversationId: id("v5") }, /No failed message in the last 50/);
+      await sql.unsafe(`update connect.conversation set status = '${was.status}' where id = '${id("v5")}'`);
+      await said("propose_tag_conversation", { conversationId: id("v5"), tag: "x", remove: true }, /toggle_conversation_tag/);
+    }
     // Drill, 25 Dec: what a campaign, a broadcast and a flow really do, on the card and in the result.
     {
       const S = await import("../src/app/(app)/campaigns/spec.ts");
@@ -1507,6 +1562,8 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
       c1 = J(await prop("bulk_block_contacts", undefined, { ids: [id("c5")], blocked: true }));
       assert(/Block: 1 person/.test(c1.summary) && /ZZTEST Chan/.test(c1.summary), "the bulk card names them");
       // One customer: only a marketing template is warned about.
+      const st0 = (await sql.unsafe(`select status from connect.conversation where id = '${id("v5")}'`))[0].status;
+      await sql.unsafe(`update connect.conversation set status = 'OPEN' where id = '${id("v5")}'`);
       const kinds = drafts.templateSource.category;
       for (const [kind, warned] of [["MARKETING", true], ["UTILITY", false]]) {
         drafts.templateSource.category = async () => kind;
@@ -1514,6 +1571,7 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
         assert(!t.isError && /this customer has marketing messages switched off/.test(J(t).summary) === warned, `${kind} template to a customer with marketing off (${t.content[0].text.slice(0, 400)})`);
       }
       drafts.templateSource.category = kinds;
+      await sql.unsafe(`update connect.conversation set status = '${st0}' where id = '${id("v5")}'`);
       await sql.unsafe(`update connect.contact set marketing_opt_in = true where id = '${id("c5")}'`);
       const aud = await get("/campaigns/audience", { kind: "all" });
       assert(aud.recipients === aud.matched - aud.blocked - aud.optedOut, `the count can be read on its own (${JSON.stringify(aud)})`);

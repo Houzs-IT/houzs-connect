@@ -99,7 +99,7 @@ export type CatalogDeps = {
   /** One contact of the person's company (id, name, phone), for the card's first line; null when there is none. */
   contact?: (id: string) => Promise<{ name: string; phone: string } | null>;
   /** One outgoing message of the person's company, for a resend's card. */
-  message?: (id: string) => Promise<{ conversationId: string; type: string; body: string } | null>;
+  message?: (id: string) => Promise<{ conversationId: string; type: string; body: string; at?: Date } | null>;
   /** The same action with the same values already waiting, or done in the last 24 hours, in words; null when none. */
   twin?: (e: WriteEntry, changes: Changes) => Promise<string | null>;
   draft?: (e: WriteEntry, changes: Changes, confirmationId: string) => Promise<{ id: string; approver: string; changes?: Changes; twin?: string | null } | { error: string }>;
@@ -109,6 +109,8 @@ export type CatalogDeps = {
    * was proposed against. Absent, a high-tier confirm is refused.
    */
   queue?: (e: WriteEntry, changes: Changes, confirmationId: string, summary: string, before: Obj | null, beforeFp: string | null) => Promise<{ id: string; twin?: string | null } | { error: string }>;
+  /** Why this message to a customer could not go out now, or null (ai-drafts.ts checkDraft). */
+  draftCheck?: (e: WriteEntry, changes: Changes) => Promise<string | null>;
   /** Who and what an action on many people reaches (group-card.ts). */
   group?: (e: WriteEntry, changes: Changes) => Promise<GroupCard | null>;
   /** Name, type and size of a file this person gave (ai-files.ts). Absent, an action that takes a file is refused. */
@@ -396,7 +398,7 @@ export async function aboutLines(deps: Pick<CatalogDeps, "read" | "contact" | "m
   };
   if (e.id === "resend_message") {
     const m = await deps.message?.(s(changes.messageId));
-    return m ? [`Customer: ${await chat(m.conversationId)}`, `Message to send again (${m.type.toLowerCase()}): ${m.body}`] : [`Message: ${NOT_READ}`];
+    return m ? [`Customer: ${await chat(m.conversationId)}`, `Message to send again (${m.type.toLowerCase()}${m.at ? `, first tried ${whenWords(m.at)}` : ""}): ${m.body}`] : [`Message: ${NOT_READ}`];
   }
   if (e.id === "merge_contacts") return [`Goes away: ${await contact(s(changes.mergeId))}`, `Is kept: ${await contact(s(changes.keepId))}`];
   if (s(changes.conversationId)) return [`Customer: ${await chat(s(changes.conversationId))}`, ...(s(changes.contactId) ? [`Contact card of: ${await contact(s(changes.contactId))}`] : [])];
@@ -432,6 +434,20 @@ export function payAmount(e: WriteEntry, given: Changes): string | null {
   if (!r.amount) return "The amount cannot be blank or zero.";
   given.amount = r.amount.toFixed(2);
   return null;
+}
+
+const AS_SENT = "The message as WhatsApp will send it (approved template, not the AI's text):";
+
+/** This company's own templates with a like name, for a name that was not found. */
+async function templateHint(deps: Pick<CatalogDeps, "read" | "modules">, changes: Changes): Promise<string> {
+  const name = s(changes.templateName ?? (changes.spec as Obj | undefined)?.templateName).toLowerCase();
+  if (!name || !deps.modules.includes("inbox")) return "";
+  const r = await deps.read("/inbox/templates", {});
+  const all = r.status === 200 ? (((r.body as Obj | null)?.templates ?? []) as Obj[]) : [];
+  if (all.some((t) => s(t.name).toLowerCase() === name)) return "";
+  const words = name.split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+  const like = [...new Set(all.map((t) => s(t.name)))].filter((n) => words.some((w) => n.toLowerCase().includes(w))).slice(0, 8);
+  return like.length ? ` Templates of this company with a like name: ${like.join(", ")}.` : " /inbox/templates lists this company's approved templates.";
 }
 
 const CAMPAIGN_SAVE = new Set(["save_campaign", "prepare_campaign_send"]);
@@ -632,6 +648,19 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   const readRefusal = await readDeleteRefusal(deps, e, changes, b.view);
   if (readRefusal) return fail(readRefusal, 403);
   // The AI's own template text is not shown next to the real one (re-review of #266).
+  if (e.id === "resend_message") {
+    // The card shows the message's words: only to someone who may open that chat (the log hides them from others).
+    const m = await deps.message?.(s(changes.messageId));
+    const chat = m ? await deps.read(`/conversations/${m.conversationId}`, { limit: 1 }) : null;
+    if (chat?.status !== 200) return fail("That message was not found, or it is in a chat you cannot open.", 404);
+  }
+  // Found out now, not after the person has said yes: a resolved chat, a closed
+  // 24-hour window, a template that is not approved or takes other values.
+  const rt = await withRealTemplates(e.id, changes);
+  if ("error" in rt) return fail(`Not proposed: ${rt.error}${await templateHint(deps, changes)}`, 409);
+  if (rt.shown && unshowable({ message: rt.shown })) return fail("Not proposed: the message is too large to show in full on the approval screen.", 413);
+  const cannot = needsInAppApproval(e.id, changes) ? await deps.draftCheck?.(e, changes) : null;
+  if (cannot) return fail(`Not proposed: ${cannot}`, 409);
   const stage = await stageDisclosure(deps, e, changes, labels);
   if (stage && "refusal" in stage) return fail(stage.refusal, 403);
   const lines = [...diffLines(e, changes, b.view, { ...labels, ...hiddenTemplateText(e.id, changes) }), ...(stage?.lines ?? [])];
@@ -653,6 +682,7 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
       : e.tier === "high"
         ? "High risk: confirming does not run it. It then waits for YOUR click on Approve inside Houzs Connect (AI actions page).\n"
         : "") +
+    (rt.shown ? `${AS_SENT}\n${rt.shown}\n` : "") +
     (erp ? `ERP: ${erp}\n` : "") +
     (twin ? `Careful: ${twin}\n` : "") +
     (group?.warnings ?? []).map((w) => `Careful: ${w}\n`).join("") +
@@ -673,7 +703,8 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
       : null;
   // Kept with the record as it was, so the Approve page can say when the audience has moved since.
   const before = group?.counts ? { ...(b.view ?? {}), audienceWhenProposed: group.counts } : b.view;
-  const payload = { changes, path: b.path, before, beforeFp: b.view ? fingerprint(b.view) : null, tier: e.tier, ...(removal ? { removal } : {}), ...(typed ? { typed } : {}) };
+  // Stored with the approved text and language, so a template changed at WhatsApp before the yes is noticed.
+  const payload = { changes: rt.changes, path: b.path, before, beforeFp: b.view ? fingerprint(b.view) : null, tier: e.tier, ...(removal ? { removal } : {}), ...(typed ? { typed } : {}) };
   const id = await deps.store.create({ tokenId: deps.tokenId, memberId: deps.me.id, email: deps.me.email, kind: e.id, payload, summary });
   return { ok: true, text: "", status: 200, target, confirmationId: id, summary, tier: e.tier, structured: { before: b.view, changes, warnings } };
 }
@@ -795,6 +826,9 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
     if (fp !== null && (!b.view || fingerprint(b.view) !== fp)) {
       return done("Not done — the record changed since the proposal (someone else updated it). Read it again and propose again.", 409, false, { before: act.payload.before ?? null, now: b.view });
     }
+    const rt = await withRealTemplates(e.id, changes);
+    if ("error" in rt) return done(`Not done — ${rt.error}`, 409);
+    if (!sameTemplate(changes, rt.changes)) return done("Not done — the approved template changed at WhatsApp since the card was shown. Propose it again to see the new wording.", 409);
     if (needsInAppApproval(e.id, changes)) {
       // Owner rule: a message to a customer is approved by a person INSIDE
       // Houzs Connect before it is sent.
@@ -809,10 +843,7 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
     // is handed to the AI.
     // Re-review of #266, S1: a template send is queued with the approved body
     // Meta holds (not the AI's text), and the card shows it in full.
-    const rt = await withRealTemplates(e.id, changes);
-    if ("error" in rt) return done(`Not done — ${rt.error}`, 409);
-    const card = rt.shown ? `${peek.summary}\n\nThe message as WhatsApp will send it (approved template, not the AI's text):\n${rt.shown}` : peek.summary;
-    if (rt.shown && unshowable({ message: rt.shown })) return done("Not done — the message is too large to show in full on the approval screen.", 413);
+    const card = peek.summary;
     const q = deps.queue ? await deps.queue(e, rt.changes, cid, card, (act.payload.before as Obj | null) ?? b.view, fp) : { error: "In-app approval is not available here, so nothing was done." };
     if ("error" in q) return done(`Not done — ${q.error}`, 409);
     const msg = `Not done yet: high-risk actions are approved only inside Houzs Connect. Open Houzs Connect > AI actions (${APPROVALS_PAGE}) and click Approve. It waits there for 24 hours; nothing has been changed.${q.twin ? ` Careful: ${q.twin}` : ""}`;

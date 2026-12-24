@@ -261,14 +261,22 @@ export async function findTwin(db: DB, me: { id: string; companyId: string }, ac
     : `the same thing, proposed by ${who}, was already approved at ${str(x.at)}. Approving this does it again.`;
 }
 
+/** A reply to a resolved chat is refused before the person is asked, with the way out. */
+export const closedChat = (conversationId: string): string =>
+  `This chat is resolved, so nothing can be sent in it. Ask the person whether to reopen it (propose_reopen_conversation with conversationId ${conversationId}), then propose the message again.`;
+
+type Checked = {
+  c: { id: string; assignedAgentId: string | null; contactId: string; assignedAgent: { name: string } | null };
+  real: { changes: Record<string, unknown>; preview: string };
+};
+
 /**
- * confirm_action's half: store the draft (nothing goes to WhatsApp) and record
- * who drafted it via the AI connector. `drafter` is the confirming person.
+ * Whether a message to a customer could be drafted now: the chat is this
+ * company's and open, WhatsApp's window allows it, the template is real. Asked
+ * when it is proposed, so the person never says yes to something that cannot go
+ * out, and again when the draft is stored.
  */
-export async function createDraft(
-  db: DB,
-  a: { actionId: string; tier: string; changes: Record<string, unknown>; drafter: { id: string; name: string; email: string; companyId: string }; confirmationId: string; viaApp: string }
-): Promise<CreatedDraft | { error: string }> {
+export async function checkDraft(db: DB, a: { actionId: string; changes: Record<string, unknown>; drafter: { id: string; companyId: string } }): Promise<{ error: string } | Checked> {
   await ensureMcpTables(db);
   const convId = await targetConversation(db, a.actionId, a.changes);
   if (!convId) return { error: "That conversation or message was not found." };
@@ -278,14 +286,28 @@ export async function createDraft(
     with: { contact: { columns: { companyId: true } }, assignedAgent: { columns: { name: true } } },
   });
   if (!c || c.contact.companyId !== a.drafter.companyId) return { error: "That conversation is not in this company." };
-  if (c.status === "CLOSED") return { error: "That conversation is CLOSED. Reopen it first, then propose the reply again." };
-  const id = `aid_${crypto.randomUUID().replace(/-/g, "")}`;
+  if (c.status === "CLOSED") return { error: closedChat(convId) };
   // In full: the connector refuses a proposal with a value too large to show (catalog-actions unshowable).
   const real = await realDraft(db, a.drafter, a.actionId, a.changes);
   if ("error" in real) return { error: real.error };
-  const preview = real.preview;
   const shut = await windowRefusal(db, c.id, a.actionId, real.changes);
   if (shut) return { error: shut };
+  return { c, real };
+}
+
+/**
+ * confirm_action's half: store the draft (nothing goes to WhatsApp) and record
+ * who drafted it via the AI connector. `drafter` is the confirming person.
+ */
+export async function createDraft(
+  db: DB,
+  a: { actionId: string; tier: string; changes: Record<string, unknown>; drafter: { id: string; name: string; email: string; companyId: string }; confirmationId: string; viaApp: string }
+): Promise<CreatedDraft | { error: string }> {
+  const ok = await checkDraft(db, a);
+  if ("error" in ok) return ok;
+  const { c, real } = ok;
+  const preview = real.preview;
+  const id = `aid_${crypto.randomUUID().replace(/-/g, "")}`;
   const twin = await findTwin(db, a.drafter, a.actionId, a.changes);
   // The chat as it stood when the person asked (the proposal), not when they said yes.
   const last = (await rows(db, sql`
