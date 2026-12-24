@@ -24,7 +24,8 @@ export default async function IntegrationsPage() {
   const L = t.set;
   const db = getDb();
   const last = async (q: ReturnType<typeof sql>) => {
-    const r = (await db.execute(q).catch(() => [])) as unknown as { at: string | null }[];
+    const r = (await db.execute(q).catch(() => null)) as unknown as { at: string | null }[] | null;
+    if (!r) return "unread" as const;
     return r[0]?.at ? new Date(r[0].at) : null;
   };
   const [wa, erpAt, driverAt] = await Promise.all([
@@ -38,6 +39,10 @@ export default async function IntegrationsPage() {
   const live = isLive();
   const ai = receiptAiState();
 
+  const hook = (at: Date | "unread" | null) =>
+    at === "unread"
+      ? { state: L.iUnknown, good: null, body: L.notRead }
+      : { state: at ? L.iConnected : L.iNotSet, good: !!at, body: at ? fmt(L.iLast, { when: when(at) }) : L.iNever };
   const cards: { name: string; icon: string; tone: string; state: string; good: boolean | null; body: string; extra?: React.ReactNode }[] = [
     { name: L.iErp, icon: "H", tone: "orange", state: L.iPaused, good: null, body: L.iErpBody },
     {
@@ -48,8 +53,8 @@ export default async function IntegrationsPage() {
       good: live ? wa?.connection === "CONNECTED" : null,
       body: wa?.displayPhoneNumber ? `${wa.displayPhoneNumber}${wa.verifiedName ? ` · ${wa.verifiedName}` : ""}` : "",
     },
-    { name: L.iErpHook, icon: "⇄", tone: "blue", state: erpAt ? L.iConnected : L.iNotSet, good: !!erpAt, body: erpAt ? fmt(L.iLast, { when: when(erpAt) }) : L.iNever },
-    { name: L.iDriver, icon: "▶", tone: "cyan", state: driverAt ? L.iConnected : L.iNotSet, good: !!driverAt, body: driverAt ? fmt(L.iLast, { when: when(driverAt) }) : L.iNever },
+    { name: L.iErpHook, icon: "⇄", tone: "blue", ...hook(erpAt) },
+    { name: L.iDriver, icon: "▶", tone: "cyan", ...hook(driverAt) },
     {
       name: L.iAi,
       icon: "✦",

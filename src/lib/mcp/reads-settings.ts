@@ -245,7 +245,7 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
     async run({ db, me }) {
       await ensureAutoAssignTable(db).catch(() => {});
       const [row, depts] = await Promise.all([
-        db.query.autoAssign.findFirst({ where: eq(autoAssign.companyId, me.companyId) }).catch(() => undefined),
+        db.query.autoAssign.findFirst({ where: eq(autoAssign.companyId, me.companyId) }),
         db.select({ id: department.id, name: department.name }).from(department).where(eq(department.companyId, me.companyId)).orderBy(asc(department.name)),
       ]);
       return {
@@ -265,7 +265,7 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
     async run({ db, me }) {
       await ensureAutoReplyTable(db).catch(() => {});
       const [row, co] = await Promise.all([
-        db.query.autoReply.findFirst({ where: eq(autoReply.companyId, me.companyId) }).catch(() => undefined),
+        db.query.autoReply.findFirst({ where: eq(autoReply.companyId, me.companyId) }),
         db.select({ name: company.name }).from(company).where(eq(company.id, me.companyId)).limit(1),
       ]);
       const s = row ?? defaultAutoReplies(co[0]?.name ?? "our company");
@@ -352,7 +352,7 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
     description: "Settings → Integrations: whether WhatsApp, the ERP webhook, driver events and the receipt-reading AI are connected, and when each last did something. Never a key or token.",
     async run({ db, me }) {
       const last = async (q: ReturnType<typeof sql>) => {
-        const r = (await db.execute(q).catch(() => [])) as unknown as { at: string | null }[];
+        const r = (await db.execute(q)) as unknown as { at: string | null }[];
         return iso(r[0]?.at ?? null);
       };
       const [wa, erpAt, driverAt] = await Promise.all([
@@ -433,7 +433,7 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
       await ensureAccessTables(db).catch(() => {});
       const [people, choices] = await Promise.all([
         db.select({ email: member.email, name: member.name, role: member.role }).from(member).where(and(eq(member.companyId, me.companyId), eq(member.active, true))).orderBy(asc(member.name)),
-        (db.execute(sql`select email, module, allowed from connect.module_access where company_id = ${me.companyId}`) as unknown as Promise<{ email: string; module: string; allowed: boolean }[]>).catch(() => []),
+        db.execute(sql`select email, module, allowed from connect.module_access where company_id = ${me.companyId}`) as unknown as Promise<{ email: string; module: string; allowed: boolean }[]>,
       ]);
       const byEmail = new Map<string, { module: string; allowed: boolean }[]>();
       for (const c of choices) byEmail.set(c.email, [...(byEmail.get(c.email) ?? []), c]);
@@ -621,8 +621,7 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
               from connect.mcp_ai_approvals
               where kind = 'action' and drafted_by_member_id = ${me.id} and company_id = ${me.companyId}
               order by (status = 'PENDING') desc, created_at desc limit ${intParam(q.limit, 50, 1, 50)}`
-        )
-        .catch(() => [])) as unknown as Record<string, unknown>[];
+        )) as unknown as Record<string, unknown>[];
       const now = Date.now();
       return {
         actions: rows.map((r) => {

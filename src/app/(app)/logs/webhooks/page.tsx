@@ -49,10 +49,10 @@ export default async function WebhookDeliveriesPage({ searchParams }: { searchPa
         )
       )
       .limit(1)
-      .catch(() => []),
+      .catch(() => null), // not read: no notice about the secret either way
     db.selectDistinct({ source: webhookEvent.source }).from(webhookEvent),
   ]);
-  const signatureVerifiedRecently = verified.length > 0;
+  const signatureVerifiedRecently = !verified || verified.length > 0;
   const items = events
     .map((e) => ({ e, s: summarise(e.source, e.eventType, e.processed, e.payload) }))
     .filter((x) => !toneFilter || x.s.tone === toneFilter);

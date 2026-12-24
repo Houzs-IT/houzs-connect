@@ -26,6 +26,7 @@ function readSeen(): string {
 export function NotifyBell() {
   const { t } = useShell();
   const [open, setOpen] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [items, setItems] = useState<Notice[] | null>(null);
   const [unseen, setUnseen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -37,8 +38,10 @@ export function NotifyBell() {
       // A tab nobody is looking at does not ask; it catches up when shown.
       if (document.visibilityState === "hidden") return;
       last = Date.now();
-      const list = await recentNotices().catch(() => []);
+      const list = await recentNotices().catch(() => null);
       if (!alive) return;
+      setFailed(!list);
+      if (!list) return; // keep what was there: a failed read is not an empty day
       setItems(list);
       setUnseen(list.length > 0 && list[0].at > readSeen());
     };
@@ -105,7 +108,7 @@ export function NotifyBell() {
           </div>
           <div className="max-h-[360px] overflow-y-auto">
             {!items || items.length === 0 ? (
-              <div className="px-3.5 py-6 text-center text-[12.5px] text-[var(--color-faint)]">{t.shell.noNotices}</div>
+              <div className="px-3.5 py-6 text-center text-[12.5px] text-[var(--color-faint)]">{failed ? t.set.notRead : t.shell.noNotices}</div>
             ) : (
               items.map((n, i) => (
                 <Link

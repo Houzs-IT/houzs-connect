@@ -1,5 +1,6 @@
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
+import { ReadFailed } from "@/components/ReadFailed";
 import { PageChrome } from "@/components/PageChrome";
 import { getCurrentMember } from "@/lib/current-member";
 import { getDict } from "@/lib/i18n/server";
@@ -19,7 +20,7 @@ export default async function DevelopersPage() {
   if (!me) notFound();
   const t = await getDict();
   const L = t.set;
-  const [keys, canManage, h] = await Promise.all([listKeys(me.companyId).catch(() => []), can(me, "settings"), headers()]);
+  const [keys, canManage, h] = await Promise.all([listKeys(me.companyId).catch(() => null), can(me, "settings"), headers()]);
   const base = `https://${h.get("host") ?? "connect"}/api/v1`;
   const endpoints: [string, string, string][] = [
     ["GET", "/contacts?q=&limit=", `curl -H "Authorization: Bearer $KEY" "${base}/contacts?q=wong"`],
@@ -35,7 +36,7 @@ export default async function DevelopersPage() {
     <PageChrome section="settings" crumbs={[L.developers]}>
       <div className="flex max-w-[1000px] flex-col gap-4 p-4 md:p-6">
         <SettingsHead title={L.developers} sub={L.devSub} />
-        <Keys
+        {keys ? <Keys
           canManage={canManage}
           rows={keys.map((k) => ({
             id: k.id,
@@ -48,7 +49,7 @@ export default async function DevelopersPage() {
             revoked: !!k.revokedAt,
             createdBy: k.createdBy,
           }))}
-        />
+        /> : <ReadFailed text={L.notRead} />}
         <SetCard icon="⇄" tone="purple" title={L.endpoints} sub={base}>
           {endpoints.map(([method, path, curl]) => (
             <div key={path} className="border-t border-[var(--color-border-subtle)] px-4 py-3">

@@ -6,6 +6,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { ensureAutoReplyTable } from "@/db/ensure-auto-reply";
 import { autoReply, company } from "@/db/schema";
+import { ReadFailed } from "@/components/ReadFailed";
 import { PageChrome } from "@/components/PageChrome";
 import { getCurrentMember } from "@/lib/current-member";
 import { isOpen, type WeekHours } from "@/lib/auto-reply/decide";
@@ -27,9 +28,21 @@ export default async function AutoRepliesPage() {
   const [row, co] = await Promise.all([
     db.query.autoReply
       .findFirst({ where: and(eq(autoReply.companyId, me.companyId), bypassReadCache()) })
-      .catch(() => undefined),
+      .catch(() => "unread" as const),
     db.query.company.findFirst({ columns: { name: true }, where: eq(company.id, me.companyId) }),
   ]);
+  const t = await getDict();
+  // No form on a failed read: saving it would write the defaults over the real messages.
+  if (row === "unread") {
+    return (
+      <PageChrome section="settings" page="autoReplies">
+        <div className="max-w-[1180px] p-4 md:p-6">
+          <SettingsHead title={t.set.autoReplies} sub={t.set.arSub} />
+          <ReadFailed text={t.set.notRead} />
+        </div>
+      </PageChrome>
+    );
+  }
   const companyName = co?.name ?? "our company";
   const saved = row
     ? { ...row, hours: (row.hours as WeekHours | null) ?? null }
@@ -37,7 +50,6 @@ export default async function AutoRepliesPage() {
   const settings = saved ?? defaultAutoReplies(companyName);
   const openNow = settings.hours ? isOpen(new Date(), settings.hours, settings.timezone) : true;
   const canEdit = isAdminRole(me.role);
-  const t = await getDict();
 
   return (
     <PageChrome section="settings" page="autoReplies">

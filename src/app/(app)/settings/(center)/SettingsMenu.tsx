@@ -19,14 +19,14 @@ export async function SettingsMenu() {
   // Roles, Team and Access are for owners, admins and Super Admins (lib/full-access.ts requireAdmin).
   const admin = isAdminRole(me.role);
   const db = getDb();
-  const n = (q: Promise<{ n: number }[]>) => q.then((r) => r[0]?.n ?? 0).catch(() => 0);
+  const n = (q: Promise<{ n: number }[]>) => q.then((r) => r[0]?.n ?? 0).catch(() => "?" as const); // not read: never shown as 0
   const [co, people, companies, depts, ar, aa, qr, tags, fields, numbers] = await Promise.all([
     db.query.company.findFirst({ columns: { name: true }, where: eq(company.id, me.companyId) }),
     n(db.select({ n: count() }).from(member).where(eq(member.companyId, me.companyId))),
     n(db.select({ n: count() }).from(company).where(eq(company.active, true))),
     n(db.select({ n: count() }).from(department).where(eq(department.companyId, me.companyId))),
-    db.query.autoReply.findFirst({ columns: { welcomeEnabled: true }, where: eq(autoReply.companyId, me.companyId) }).catch(() => undefined),
-    db.query.autoAssign.findFirst({ columns: { enabled: true }, where: eq(autoAssign.companyId, me.companyId) }).catch(() => undefined),
+    db.query.autoReply.findFirst({ columns: { welcomeEnabled: true }, where: eq(autoReply.companyId, me.companyId) }).catch(() => null),
+    db.query.autoAssign.findFirst({ columns: { enabled: true }, where: eq(autoAssign.companyId, me.companyId) }).catch(() => null),
     n(db.select({ n: count() }).from(quickReply).where(eq(quickReply.companyId, me.companyId))),
     n(tagCompanyId(db, me.companyId).then((tagCo) => db.select({ n: count() }).from(tag).where(eq(tag.companyId, tagCo)))),
     n(db.select({ n: count() }).from(contactField).where(eq(contactField.companyId, me.companyId))),
@@ -65,8 +65,8 @@ export async function SettingsMenu() {
                     ]
                   : []),
                 { href: "/settings/departments", label: L.departments, sub: fmt(L.nDepts, { n: depts }), icon: "▤", tone: "cyan" },
-                { href: "/settings/auto-replies", label: L.autoReplies, sub: ar?.welcomeEnabled ? L.welcomeOn : L.welcomeOff, icon: "↺", tone: "cyan" },
-                { href: "/settings/auto-assign", label: L.autoAssign, sub: aa?.enabled ? L.autoAssignOn : L.autoAssignOff, icon: "⇥", tone: "cyan" },
+                { href: "/settings/auto-replies", label: L.autoReplies, sub: ar === null ? "?" : ar?.welcomeEnabled ? L.welcomeOn : L.welcomeOff, icon: "↺", tone: "cyan" },
+                { href: "/settings/auto-assign", label: L.autoAssign, sub: aa === null ? "?" : aa?.enabled ? L.autoAssignOn : L.autoAssignOff, icon: "⇥", tone: "cyan" },
                 { href: "/settings/library", label: L.library, sub: `${qr} · ${tags} · ${fields}`, icon: "#", tone: "orange" },
                 { href: "/settings/developers", label: L.developers, sub: "API", icon: "‹›", tone: "blue" },
               ],
