@@ -716,7 +716,7 @@ export function sessionIdentity(me: McpMember, modules: Module[]): Identity {
 
 export function catalogDeps(db: DB, id: Identity): CatalogDeps {
   return {
-    store: pgActionStore(db),
+    store: pgActionStore(db, id.me.companyId),
     tokenId: id.tokenId,
     me: { id: id.me.id, email: id.me.email, name: id.me.name, role: String(id.me.role), companyId: id.me.companyId },
     modules: id.modules,
@@ -1264,7 +1264,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
       target = name;
     } else if (name === "attach_file") {
       target = "attach_file";
-      const takes = (await usableEntries(catalogDeps(db, id), await readSwitches(db))).some((e) => e.file);
+      const takes = (await usableEntries(catalogDeps(db, id), await readSwitches(db, id.me.companyId))).some((e) => e.file);
       const f = takes ? checkAiFile(args) : ({ ok: false, error: "No action that takes a file is switched on for you. An admin turns them on in Settings → AI Connector.", status: 403 } as const);
       if (f.ok) {
         const held = await storeAiFile(db, id.me, f);
@@ -1345,7 +1345,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
       if (o.ok && o.status === 200) answerCache.clearMember(id.me.id); // the person's summaries are stale now
     } else if (name === "cancel_action") {
       const cid = String(args.confirmationId ?? "").trim();
-      const ok = CONFIRMATION_ID.test(cid) && (await pgActionStore(db).cancel(cid, id.tokenId, id.me.id));
+      const ok = CONFIRMATION_ID.test(cid) && (await pgActionStore(db, id.me.companyId).cancel(cid, id.tokenId, id.me.id));
       status = ok ? 200 : 404;
       target = `cancel:${cid.slice(0, 40)}`;
       result = text(ok ? "Cancelled. Nothing was sent or changed." : "That confirmation is unknown, already used, cancelled or not yours.", !ok);
@@ -1393,7 +1393,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
       target = r.target;
     } else if (name === "whoami") {
       const m = id.me;
-      const sw = await readSwitches(db);
+      const sw = await readSwitches(db, id.me.companyId);
       result = text(
         JSON.stringify({
           name: m.name,
@@ -1412,7 +1412,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
         })
       );
     } else if (name === "list_modules") {
-      const sw = await readSwitches(db);
+      const sw = await readSwitches(db, id.me.companyId);
       result = text(
         JSON.stringify({
           readOnly: !sw.main,
@@ -1564,12 +1564,12 @@ export async function handleRpc(db: DB, id: Identity, m: RpcReq, origin = "", lo
     case "initialize": {
       const asked = String(m.params?.protocolVersion ?? "");
       const protocolVersion = MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0];
-      return reply({ protocolVersion, capabilities: { tools: { listChanged: false }, prompts: { listChanged: false } }, serverInfo: SERVER_INFO, instructions: instructionsFor(await readSwitches(db)) });
+      return reply({ protocolVersion, capabilities: { tools: { listChanged: false }, prompts: { listChanged: false } }, serverInfo: SERVER_INFO, instructions: instructionsFor(await readSwitches(db, id.me.companyId)) });
     }
     case "ping":
       return reply({});
     case "tools/list":
-      return reply({ tools: toolsFor(id.modules, id.me.role, await readSwitches(db)) });
+      return reply({ tools: toolsFor(id.modules, id.me.role, await readSwitches(db, id.me.companyId)) });
     case "tools/call": {
       const own = logs ?? [];
       const r = await callTool(db, id, String(m.params?.name ?? ""), (m.params?.arguments as Record<string, unknown> | undefined) ?? {}, origin, own);

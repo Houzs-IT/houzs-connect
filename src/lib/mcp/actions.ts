@@ -150,9 +150,10 @@ export function howToTurnActionsOn(sw: Switches): {
   };
 }
 
-export async function readSwitches(db: DB): Promise<Switches> {
+/** One company's switches. Every company has its own set (security audit 2026-12-25); a missing row is off. */
+export async function readSwitches(db: DB, companyId: string): Promise<Switches> {
   await ensureMcpTables(db);
-  const r = await rows(db, sql`select key, enabled from connect.mcp_settings where now() is not null`);
+  const r = await rows(db, sql`select key, enabled from connect.mcp_action_switch where company_id = ${companyId} and now() is not null`);
   const on = new Map(r.map((x) => [String(x.key), x.enabled === true]));
   const modules: Partial<Record<WriteModule, boolean>> = {};
   for (const m of WRITE_MODULES) modules[m] = on.get(moduleSwitchKey(m)) === true;
@@ -165,6 +166,8 @@ export const SWITCH_KEYS: string[] = [MAIN_SWITCH, HIGH_SWITCH, ...WRITE_MODULES
 /** Who changed a switch, as the change history shows them. */
 export type SwitchActor = { memberId: string; name?: string | null; email?: string | null; companyId?: string | null };
 export type SwitchRequest = {
+  /** The one company whose switches change. */
+  companyId: string;
   keys: readonly string[];
   enabled: boolean;
   /** The exact keys the confirm dialog listed (Turn all on / off); null for a single switch. */
@@ -191,17 +194,18 @@ export const SWITCH_AUDIT_TABLE = "ai_action_switch";
 export async function setSwitches(db: DB, r: SwitchRequest): Promise<SwitchResult> {
   const unknown = r.keys.find((k) => !SWITCH_KEYS.includes(k));
   if (unknown !== undefined) throw new Error(`Unknown AI action switch: ${unknown}`);
+  if (!r.companyId) throw new Error("No company given for the AI action switches.");
   if (!r.keys.length) return { matches: true, wouldChange: [], changes: [] };
   await ensureMcpTables(db);
   await ensureAuditTrail(db);
   const keys = JSON.stringify([...new Set(r.keys)]);
   // A missing row reads as off, so seeding it off changes nothing; it gives the next statement a row to
   // lock, so two admins at once cannot both read "off" and both write an off-to-on audit row.
-  await db.execute(sql`insert into connect.mcp_settings (key, enabled) select jsonb_array_elements_text(${keys}::jsonb), false on conflict (key) do nothing`);
+  await db.execute(sql`insert into connect.mcp_action_switch (company_id, key, enabled) select ${r.companyId}, jsonb_array_elements_text(${keys}::jsonb), false on conflict (company_id, key) do nothing`);
   const a = r.actor;
   const out = await rows(db, sql`
     with wanted as (select distinct jsonb_array_elements_text(${keys}::jsonb) as key),
-    locked as (select key, enabled from connect.mcp_settings where key in (select key from wanted) for update),
+    locked as (select key, enabled from connect.mcp_action_switch where company_id = ${r.companyId} and key in (select key from wanted) for update),
     prior as (select w.key, coalesce(l.enabled, false) as enabled from wanted w left join locked l on l.key = w.key),
     diff as (select key, enabled from prior where enabled <> ${r.enabled}::boolean),
     expected as (select jsonb_array_elements_text(${JSON.stringify(r.expected ?? [])}::jsonb) as key),
@@ -210,14 +214,14 @@ export async function setSwitches(db: DB, r: SwitchRequest): Promise<SwitchResul
         or (not exists (select key from diff except select key from expected) and not exists (select key from expected except select key from diff)) as ok
     ),
     changed as (
-      insert into connect.mcp_settings (key, enabled, updated_by_member_id, updated_at)
-      select key, ${r.enabled}::boolean, ${a.memberId}, now() from diff where (select ok from gate)
-      on conflict (key) do update set enabled = excluded.enabled, updated_by_member_id = excluded.updated_by_member_id, updated_at = now()
+      insert into connect.mcp_action_switch (company_id, key, enabled, updated_by_member_id, updated_at)
+      select ${r.companyId}, key, ${r.enabled}::boolean, ${a.memberId}, now() from diff where (select ok from gate)
+      on conflict (company_id, key) do update set enabled = excluded.enabled, updated_by_member_id = excluded.updated_by_member_id, updated_at = now()
       returning key
     ),
     audited as (
       insert into connect.audit_trail (company_id, actor_kind, actor_member_id, actor_name, actor_email, via, table_name, record_id, action, changed, before, after, detail)
-      select ${a.companyId ?? null}, 'member', ${a.memberId},
+      select ${r.companyId}, 'member', ${a.memberId},
         coalesce(${a.name ?? null}::text, (select m.name from connect.member m where m.id = ${a.memberId})),
         coalesce(${a.email ?? null}::text, (select m.email from connect.member m where m.id = ${a.memberId})),
         'web', ${SWITCH_AUDIT_TABLE}, diff.key, ${r.enabled ? "switch_on" : "switch_off"}, array['enabled'],
@@ -245,7 +249,10 @@ export async function setSwitches(db: DB, r: SwitchRequest): Promise<SwitchResul
 /** One switch (the page's single toggle): the same statement, so the same audit row in the same transaction. */
 export async function setSwitch(db: DB, key: string, enabled: boolean, by: string | SwitchActor): Promise<boolean> {
   if (!SWITCH_KEYS.includes(key)) return false;
-  await setSwitches(db, { keys: [key], enabled, expected: null, actor: typeof by === "string" ? { memberId: by } : by, note: null });
+  const actor = typeof by === "string" ? { memberId: by } : by;
+  // The person's own company: a member row belongs to exactly one.
+  const companyId = String((await rows(db, sql`select company_id from connect.member where id = ${actor.memberId}`))[0]?.company_id ?? "");
+  await setSwitches(db, { companyId, keys: [key], enabled, expected: null, actor, note: null });
   return true;
 }
 
@@ -299,9 +306,9 @@ export type ActionStore = {
 
 const asPayload = (v: unknown): Record<string, unknown> => (typeof v === "string" ? (JSON.parse(v) as Record<string, unknown>) : ((v ?? {}) as Record<string, unknown>));
 
-export function pgActionStore(db: DB): ActionStore {
+export function pgActionStore(db: DB, companyId: string): ActionStore {
   return {
-    switches: () => readSwitches(db),
+    switches: () => readSwitches(db, companyId),
     async create(a) {
       await ensureMcpTables(db);
       const id = newId();

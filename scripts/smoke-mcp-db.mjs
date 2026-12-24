@@ -899,7 +899,7 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
   // The switches this section needs, put back as they were afterwards: the
   // tests that follow rely on the ones the earlier sections left on.
   const OPENED_MODULES = ["contacts", "settings", "inbox", "internal", "automations", "campaigns", "drip", "account", "payments", "broadcast", "logs"];
-  const switchesBefore = (await actions.readSwitches(appDb)).modules;
+  const switchesBefore = (await actions.readSwitches(appDb, owner.companyId)).modules;
   for (const m of OPENED_MODULES) await actions.setSwitch(appDb, `mcp.write.${m}`, true, owner.id);
   const oemail = owner.email.toLowerCase();
   {
@@ -1721,7 +1721,7 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
 // confirms of the same confirmationId at once, and far more confirms in a row
 // than the old cap of 30 allowed.
 {
-  const pg = actions.pgActionStore(appDb);
+  const pg = actions.pgActionStore(appDb, owner.companyId);
   const email = `${tag}-cap@example.com`;
   assert(actions.DAILY_LIMITS === undefined && actions.dailyLimitRefusal === undefined, "no daily-limit code is exported any more");
   // (a) The claim is single use under real parallelism. Five callers race for
@@ -2028,7 +2028,7 @@ await fill(3500, "1 hour");
 t = await callNow(ownerTok.access_token, "whoami");
 assert(!t.isError, `no daily limit: 3,500 calls earlier today refuse nothing (${t.content[0].text})`);
 await sql.unsafe(`delete from connect.mcp_calls where tool = 'synthetic' and email = '${ownerEmail}'`);
-const ov = await admin.adminOverview(appDb);
+const ov = await admin.adminOverview(appDb, owner.companyId);
 assert(ov.connected.some((k) => k.email === agentA.email) && ov.allowed.some((a) => a.email === agentA.email), "overview lists the connection and the allowed person");
 assert(ov.calls.length > 0 && ov.calls.length <= 100, "recent lookups listed");
 assert(ov.gaps.some((g) => g.tool === "how_to" && g.question.includes("frobnicate")), "the unanswered help question is on the gap log");
@@ -2040,7 +2040,7 @@ const lc1 = await admin.runLeakCheck(appDb, `${tag}-b@example.com`, id("co"));
 assert("error" in lc1 && lc1.error.includes("Turn on"), "leak check needs the person approved");
 await store.requestAccess(appDb, { id: id("b"), email: `${tag}-b@example.com`, companyId: id("co"), name: "Agent B" }, "for reports");
 assert((await store.requestAccess(appDb, { id: id("b"), email: `${tag}-b@example.com`, companyId: id("co"), name: "Agent B" }, "")) === "already", "one pending request per person");
-const reqRow = (await admin.adminOverview(appDb)).requests.find((q) => q.email === `${tag}-b@example.com`);
+const reqRow = (await admin.adminOverview(appDb, owner.companyId)).requests.find((q) => q.email === `${tag}-b@example.com`);
 assert(reqRow && (await store.decideRequest(appDb, reqRow.id, true, owner.id)) === `${tag}-b@example.com`, "approve a request");
 const lc = await admin.runLeakCheck(appDb, `${tag}-b@example.com`, id("co"));
 assert(!("error" in lc) && lc.rows.length >= 10, "leak check ran over the list endpoints");

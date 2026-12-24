@@ -1,4 +1,4 @@
-// The AI Connector tables (migrations 0027 + 0028 + 0029 + 0031 + 0042 + 0043), self-applied at runtime.
+// The AI Connector tables (migrations 0027 + 0028 + 0029 + 0031 + 0042 + 0043 + 0044), self-applied at runtime.
 //
 // Same reason as the other ensure* modules: production does not run
 // `pnpm db:migrate` (tasks/HANDOFF.md §0). Migrations 0027 / 0028 / 0029 are the record; these
@@ -47,6 +47,8 @@ export const MCP_DDL: string[] = [
   // Migration 0042: a file the person gave the AI, held until its proposal is decided.
   "CREATE TABLE IF NOT EXISTS \"connect\".\"mcp_ai_file\" (\n  \"id\" text PRIMARY KEY NOT NULL,\n  \"company_id\" text NOT NULL,\n  \"member_id\" text NOT NULL,\n  \"name\" text NOT NULL,\n  \"mime\" text NOT NULL,\n  \"size\" integer NOT NULL,\n  \"data\" text NOT NULL,\n  \"created_at\" timestamp with time zone DEFAULT now() NOT NULL\n)",
   "CREATE INDEX IF NOT EXISTS \"mcp_ai_file_created_idx\" ON \"connect\".\"mcp_ai_file\" (\"created_at\")",
+  // Migration 0044: the action switches, one set per company (mcp_settings above is no longer read).
+  "CREATE TABLE IF NOT EXISTS \"connect\".\"mcp_action_switch\" (\n  \"company_id\" text NOT NULL,\n  \"key\" text NOT NULL,\n  \"enabled\" boolean DEFAULT false NOT NULL,\n  \"updated_by_member_id\" text,\n  \"updated_at\" timestamp with time zone DEFAULT now() NOT NULL,\n  PRIMARY KEY (\"company_id\", \"key\")\n)",
   // Phase 2 (migration 0043): report_wrong_answer's mcp_feedback + the call log's question_redacted / metric_ids / error_class / client_version.
   "ALTER TABLE \"connect\".\"mcp_calls\" ADD COLUMN IF NOT EXISTS \"question_redacted\" text",
   "ALTER TABLE \"connect\".\"mcp_calls\" ADD COLUMN IF NOT EXISTS \"metric_ids\" text[]",

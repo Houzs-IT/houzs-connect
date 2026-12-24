@@ -10,6 +10,7 @@ import { parseSubscriptionInput } from "@/lib/mcp/proactive";
 import { saveSubscription } from "@/lib/mcp/proactive-store";
 import { previewBrief, sendTestBrief, type Person } from "@/lib/mcp/proactive-run";
 import { companyName } from "@/lib/mcp/reads";
+import { OTHER_COMPANY_NOW } from "@/lib/mcp/switch-guard";
 import { runLeakCheck, type LeakReport } from "@/lib/mcp/admin";
 import { SWITCH_KEYS, setSwitches, switchName } from "@/lib/mcp/actions";
 import { switchAdmin } from "@/lib/mcp/switch-access";
@@ -96,16 +97,18 @@ export async function disconnectPerson(email: string): Promise<Result> {
 /**
  * The main "Allow AI actions" switch, a module's switch (mcp.write.<module>) or the high-risk switch (mcp.write.high).
  * Connector admins only, from this page only, never through the AI (lib/mcp/switch-guard.ts). The switch and its
- * change-history row are written in one statement (lib/mcp/actions.ts setSwitches); "Turn all on / off" is
+ * change-history row (of the person's current company only) are written in one statement (lib/mcp/actions.ts setSwitches); "Turn all on / off" is
  * POST /api/ai-connector/admin/actions/all, with the same check.
  */
-export async function setMcpActionSwitch(key: string, enabled: boolean): Promise<Result> {
+export async function setMcpActionSwitch(key: string, enabled: boolean, companyId: string): Promise<Result> {
   const g = await switchAdmin("POST");
   if (!g.ok) return { ok: false, error: g.error };
   const k = String(key ?? "");
   if (!SWITCH_KEYS.includes(k) || typeof enabled !== "boolean") return { ok: false, error: "Unknown switch." };
+  // The company the page showed must still be the one this session is in.
+  if (companyId !== g.me.companyId) return { ok: false, error: OTHER_COMPANY_NOW };
   const db = await mcpDb(getDb());
-  const r = await setSwitches(db, { keys: [k], enabled, expected: null, actor: { memberId: g.me.id, name: g.me.name, email: g.me.email, companyId: g.me.companyId }, note: null });
+  const r = await setSwitches(db, { companyId: g.me.companyId, keys: [k], enabled, expected: null, actor: { memberId: g.me.id, name: g.me.name, email: g.me.email, companyId: g.me.companyId }, note: null });
   revalidatePath(PATH);
   const name = switchName(k);
   return { ok: true, message: r.changes.length ? `${name}: ${enabled ? "on" : "off"}.` : `${name} was already ${enabled ? "on" : "off"}.` };

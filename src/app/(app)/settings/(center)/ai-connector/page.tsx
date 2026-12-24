@@ -42,7 +42,7 @@ export default async function AiConnectorPage() {
   const host = h.get("host");
   const origin = originFor(host, `${h.get("x-forwarded-proto") ?? "https"}://${host ?? "localhost"}`);
   const mine = await myConnector(db, me);
-  const overview = mine.isAdmin ? await adminOverview(db) : null;
+  const overview = mine.isAdmin ? await adminOverview(db, me.companyId) : null;
   // Round 4d: my morning brief + urgent alerts (opt-in, off by default).
   const brief = await myBriefSettings(db, getCloudflareContext().env, me, mine.allowed);
   // Round 2 A: high-risk actions proposed through the connector wait for this person's click on /ai-actions.
@@ -64,7 +64,7 @@ export default async function AiConnectorPage() {
                 <AiActionsList items={approvals} />
               </div>
             </Section>
-            <SwitchHistory version={switchState} />
+            <SwitchHistory version={`${me.companyId}:${switchState}`} company={overview.actions.company.name} />
           </>
         )}
         {!overview && mine.allowed && (

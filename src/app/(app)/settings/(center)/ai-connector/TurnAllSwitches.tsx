@@ -17,7 +17,7 @@ const btn =
  * the switches it would change are not exactly the ones listed: the page then
  * reloads and the dialog opens again with the fresh list.
  */
-export function TurnAllSwitches({ switches, busy, onWorking }: { switches: SwitchState[]; busy: boolean; onWorking: (working: boolean) => void }) {
+export function TurnAllSwitches({ company, switches, busy, onWorking }: { company: { id: string; name: string }; switches: SwitchState[]; busy: boolean; onWorking: (working: boolean) => void }) {
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const reopen = useRef(false);
@@ -60,7 +60,7 @@ export function TurnAllSwitches({ switches, busy, onWorking }: { switches: Switc
       const res = await fetch("/api/ai-connector/admin/actions/all", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: turningOn, expected }),
+        body: JSON.stringify({ enabled: turningOn, expected, companyId: company.id }),
       });
       const body = (await res.json().catch(() => ({}))) as { changed?: string[]; error?: string };
       if (res.status === 409) {
@@ -108,6 +108,9 @@ export function TurnAllSwitches({ switches, busy, onWorking }: { switches: Switc
         <div className="border-b border-[var(--color-border-subtle)] px-5 py-3 text-[15px] font-semibold">{turningOn ? "Turn all AI actions on?" : "Turn all AI actions off?"}</div>
         <div className="max-h-[60dvh] overflow-auto px-5 py-4 text-[13px] leading-6 text-[var(--color-muted)]">
           {error === STALE && <p className="mb-3 text-[var(--color-danger)]">{STALE}</p>}
+          <p className="mb-2">
+            For <b className="text-[var(--color-ink)]">{company.name}</b> only. Other companies keep their own switches.
+          </p>
           <p>{turningOn ? "This turns on:" : "This turns off:"}</p>
           <ul className="mt-1 list-disc pl-5 text-[var(--color-ink)]">
             {toChange.map((x) => (
