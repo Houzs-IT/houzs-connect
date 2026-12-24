@@ -236,10 +236,15 @@ try {
   // 42P01 reads as "no directory", so the hiccup is a column that cannot be read.
   await client`create view connect.erp_account_mark as select erp_user_id, mark, (1 / (erp_user_id - erp_user_id))::text as changed_at from connect.erp_account_mark_x`;
   const tried = await refresh(tok4.refreshToken);
+  const ask = (t) => server.handleMcpPost(db, new Request("http://zz.localhost/api/mcp", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${t}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }) }), "http://zz.localhost");
+  const asked = await ask(tok4.accessToken);
   console.error = hushed;
   await client`drop view connect.erp_account_mark`;
   await client`alter table connect.erp_account_mark_x rename to erp_account_mark`;
   assert(tried.status === 503, `try again, not "connect again" (${tried.status})`);
+  assert(asked.status === 503 && !asked.headers.get("www-authenticate"), `nor is a question answered with "connect again" (${asked.status})`);
+  assert((await ask(tok4.accessToken)).status === 200, "the same connection answers afterwards");
+  assert((await ask("zz-no-such-token")).status === 401, "an unknown token is still refused");
   assert((await refresh(tok4.refreshToken)).status === 200, "and the same token still renews");
 
   // ── the first requests after a deploy create the tables together ──

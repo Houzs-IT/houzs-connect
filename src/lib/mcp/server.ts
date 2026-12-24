@@ -45,7 +45,7 @@ import { checkDraft, createDraft, findTwin, queueAction } from "@/lib/ai-drafts"
 import { groupCard, optOutCard } from "./group-card";
 import { checkRefs } from "./refs";
 import { conversationDoc, contactDoc, markQuoted, parseFetchId, PROMPTS, promptText, QUOTED_KEY, quotedText, recordUrl } from "./quick";
-import { erpAccountAllows } from "@/lib/session-ends";
+import { erpAccountState } from "@/lib/session-ends";
 import { loadSettingsFile } from "./settings-files";
 import { ENDPOINTS, ReadError, companyName, documentCandidates, endpointOpenTo, findEndpoint, moduleCatalog, searchRecords, type McpMember, type ReadCtx } from "./reads";
 import { runGetDocument, runGetFile, type FetchedFile, type FileRef, type GetDocumentDeps, type GetDocumentReply, type ImageItem, type ResourceItem } from "./get-document";
@@ -813,14 +813,17 @@ function actionsInWords(sw: Switches): string {
  * The person behind a connector token, or null (unknown / expired / revoked /
  * inactive / access removed / AI Connector access taken away). Two queries: the
  * token + every access rule (store.checkAccessToken), then the member row with
- * its department. Both bypass Hyperdrive's read cache.
+ * its department. Both bypass Hyperdrive's read cache. `onUnknown`: told when the
+ * null only means the ERP account could not be read right now.
  */
-export async function mcpIdentity(db: DB, token: string): Promise<Identity | null> {
+export async function mcpIdentity(db: DB, token: string, onUnknown?: () => void): Promise<Identity | null> {
   await Promise.all([mcpDb(db), ensureAccessTables(db)]);
   const t = await checkAccessToken(db, token);
   if (!t || !t.active || t.removed) return null;
   // Their ERP account: still active, password not changed since they connected (lib/session-ends.ts).
-  if (!(await erpAccountAllows(db, t.memberId, t.connectedAt))) return null;
+  const account = await erpAccountState(db, t.memberId, t.connectedAt);
+  if (account === "unknown") onUnknown?.();
+  if (account !== "ok") return null;
   // Fresh (db/fresh.ts): a person switched off a moment ago must not get one more answer.
   const me = await db.query.member.findFirst({ where: and(eq(member.id, t.memberId), bypassReadCache()), with: { department: true } });
   if (!me || !me.active) return null;
@@ -1641,7 +1644,10 @@ const MAX_BODY_BYTES = 8 * 1024 * 1024;
  */
 export async function handleMcpPost(db: DB, req: Request, origin: string, defer?: (p: Promise<unknown>) => void): Promise<Response> {
   const token = (req.headers.get("authorization") ?? "").match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? "";
-  const id0 = token ? await mcpIdentity(db, token) : null;
+  let unknown = false;
+  const id0 = token ? await mcpIdentity(db, token, () => (unknown = true)) : null;
+  // Not "invalid_token": the AI app would ask the person to connect again.
+  if (unknown) return json({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "Houzs Connect could not check this account right now. Try again in a minute." } }, 503, { "Retry-After": "30" });
   const id = id0 ? { ...id0, clientVersion: clientVersionOf(req.headers.get("user-agent")) } : null;
   if (!id) {
     return json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Unauthorized" } }, 401, {

@@ -141,7 +141,7 @@ export async function POST(req: NextRequest) {
     if (!eventId) return;
     await db
       .update(webhookEvent)
-      // "|sig:valid" on a real delivery is also what arms enforcement.
+      // "|sig:valid": System Logs > Webhooks reads it to say the secret works.
       .set({ processed, eventType: sig === "off" ? note : `${note}|sig:${sig}` })
       .where(eq(webhookEvent.id, eventId))
       .catch(() => {});
