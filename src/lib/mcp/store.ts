@@ -18,6 +18,7 @@ import {
   randomToken,
   sha256Hex,
 } from "./core";
+import { cleanQuestion, redactQuestion, type FeedbackStore, type FindCustomerText } from "./wrong-answer";
 
 type Row = Record<string, unknown>;
 const rows = async (db: DB, q: ReturnType<typeof sql>): Promise<Row[]> => (await db.execute(q)) as unknown as Row[];
@@ -275,7 +276,16 @@ export async function revokeEmailTokens(db: DB, email: string): Promise<number> 
 
 // ── call log ──────────────────────────────────────────────────────────────
 
-export type McpCallRow = { tokenId: string; memberId: string; email: string; companyId: string; clientId: string; tool: string; target: string; status: number; ok: boolean; note: string; ms: number };
+export type McpCallRow = {
+  tokenId: string; memberId: string; email: string; companyId: string; clientId: string; tool: string; target: string; status: number; ok: boolean; note: string; ms: number;
+  /** Phase 2 (migration 0043): the tool's own question / search text, redacted (wrong-answer.ts redactQuestion); never a value. */
+  questionRedacted?: string | null;
+  /** The raw question, only to be cleaned into questionRedacted here; never stored. */
+  question?: string;
+  metricIds?: string[] | null;
+  errorClass?: string | null;
+  clientVersion?: string | null;
+};
 
 /**
  * Every call of one request in ONE insert. server.ts hands this to waitUntil,
@@ -298,15 +308,95 @@ export async function countRecentCalls(db: DB, email: string): Promise<{ minute:
 export async function logCalls(db: DB, calls: McpCallRow[]): Promise<void> {
   if (!calls.length) return;
   try {
+    // This runs after the answer went out (waitUntil), so the look-up slows nobody down. If it fails, the question is not kept.
+    for (const c of calls) {
+      if (c.question) c.questionRedacted = await cleanQuestion(c.question, findCustomerText(db)).then(redactQuestion, () => null);
+    }
     const values = calls.map(
       (c) => sql`(${`mcpl_${randomToken(12)}`}, ${c.tokenId}, ${c.memberId}, ${c.email.toLowerCase()}, ${c.companyId}, ${c.clientId},
-        ${c.tool.slice(0, 60)}, ${c.target.slice(0, 500)}, ${c.status}, ${c.ok}, ${c.note.slice(0, 300)}, ${c.ms})`
+        ${c.tool.slice(0, 60)}, ${c.target.slice(0, 500)}, ${c.status}, ${c.ok}, ${c.note.slice(0, 300)}, ${c.ms},
+        ${c.questionRedacted ? c.questionRedacted.slice(0, 300) : null},
+        ${c.metricIds?.length ? sql`array(select jsonb_array_elements_text(${JSON.stringify(c.metricIds.slice(0, 20).map((m) => m.slice(0, 80)))}::jsonb))` : sql`null`},
+        ${c.errorClass ? c.errorClass.slice(0, 40) : null}, ${c.clientVersion ? c.clientVersion.slice(0, 80) : null})`
     );
     await db.execute(sql`
-      insert into connect.mcp_calls (id, token_id, member_id, email, company_id, client_id, tool, target, status, ok, note, ms)
+      insert into connect.mcp_calls (id, token_id, member_id, email, company_id, client_id, tool, target, status, ok, note, ms,
+        question_redacted, metric_ids, error_class, client_version)
       values ${sql.join(values, sql`, `)}
     `);
   } catch (e) {
     console.warn("[mcp] call log failed:", e instanceof Error ? e.message : String(e));
   }
+}
+
+/**
+ * Clear the question text older than QUESTION_RETENTION_DAYS (owner default 180)
+ * from the call log and the reports. Only the text goes. Bounded per tick; a
+ * failure is thrown, so the cron reports it.
+ */
+export async function purgeOldQuestions(db: DB, days: number, limit = 5000): Promise<number> {
+  await ensureMcpTables(db);
+  let n = 0;
+  for (const t of [sql`connect.mcp_calls`, sql`connect.mcp_feedback`]) {
+    const r = await rows(db, sql`
+      update ${t} set question_redacted = null
+      where id in (select id from ${t} where question_redacted is not null and created_at < now() - make_interval(days => ${days}) limit ${limit})
+      returning id
+    `);
+    n += r.length;
+  }
+  return n;
+}
+
+// ── report_wrong_answer (phase 2, migration 0043) ─────────────────────────
+
+/** mcp_feedback for wrong-answer.ts: count, earlier filed report, insert. */
+export function pgFeedbackStore(db: DB): FeedbackStore {
+  return {
+    async reserve(f, perDay) {
+      await ensureMcpTables(db);
+      return db.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`mcp_feedback:${f.staffId}`}))`);
+        const one = async (q: ReturnType<typeof sql>) => ((await tx.execute(q)) as unknown as Row[])[0];
+        const same = await one(sql`
+          select status, hub_ticket_code from connect.mcp_feedback
+          where idempotency_key = ${f.idempotencyKey} and (status = 'filed' or (status = 'sending' and created_at > now() - interval '1 minute'))
+          order by (status = 'filed') desc limit 1
+        `);
+        if (same?.status === "filed") return { kind: "duplicate" as const, hubTicketCode: s(same, "hub_ticket_code") };
+        if (same) return { kind: "busy" as const };
+        // Only what reached the hub, or may have, counts: a hub that is down does not use up the day.
+        const n = await one(sql`
+          select count(*)::int as n from connect.mcp_feedback
+          where staff_id = ${f.staffId} and status in ('sending', 'filed') and created_at > now() - interval '1 day'
+        `);
+        if (Number(n?.n ?? 0) >= perDay) return { kind: "limit" as const };
+        await tx.execute(sql`
+          insert into connect.mcp_feedback (id, call_id, kind, metric_id, mcp_value, staff_value, staff_id, idempotency_key, hub_ticket_code, status, question_redacted)
+          values (${f.id}, ${f.callId}, ${f.kind}, ${f.metricId}, ${f.mcpValue}, ${f.staffValue}, ${f.staffId}, ${f.idempotencyKey}, null, 'sending', ${f.questionRedacted || null})
+        `);
+        return { kind: "ok" as const };
+      });
+    },
+    async finish(id, status, code) {
+      await db.execute(sql`update connect.mcp_feedback set status = ${status}, hub_ticket_code = ${code} where id = ${id}`);
+    },
+    findCustomerText: findCustomerText(db),
+  };
+}
+
+/** Which contacts' names and which chat sentences are in a text (wrong-answer.ts dropFound). Its result is never shown to anyone. */
+export function findCustomerText(db: DB): FindCustomerText {
+  return async (text, sentences) => {
+    // Names: every contact whose name is somewhere in the text. Messages: a sentence of the text that is in a chat (message_body_trgm index).
+      const like = (x: string) => `%${x.replace(/[\\%_]/g, "\\$&")}%`;
+      const [names, ...hits] = await Promise.all([
+        rows(db, sql`
+          select distinct name from connect.contact
+          where length(trim(name)) >= 2 and position(lower(trim(name)) in ${text.toLowerCase()}) > 0 limit 100
+        `),
+        ...sentences.map((x) => rows(db, sql`select 1 as hit from connect.message where body ilike ${like(x)} limit 1`)),
+      ]);
+      return { names: names.map((r) => s(r, "name")), messages: sentences.filter((_, i) => hits[i].length > 0) };
+  };
 }
