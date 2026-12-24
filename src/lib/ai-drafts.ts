@@ -527,7 +527,8 @@ export async function decideDraft(
   if (!failed && !sends.length && outcome.kind === "returned" && (outcome.value === undefined || outcome.value === null)) {
     failed = "Houzs Connect did not send it (its own checks refused it: permission, or a blocked customer).";
   }
-  const sentText = d.actionId === "send_message" ? str(changes.body) : d.preview;
+  // What the customer got: the template's own text, without the "Careful" line written for the approver.
+  const sentText = d.actionId === "send_message" ? str(changes.body) : (d.actionId === "send_template_message" && str(changes.preview)) || d.preview;
   await db.execute(sql`
     update connect.mcp_ai_approvals set status = ${failed ? "FAILED" : "SENT"}, sent_text = ${failed ? null : sentText}, note = ${failed ?? (edited ? "Edited before sending." : null)}
     where id = ${d.id}

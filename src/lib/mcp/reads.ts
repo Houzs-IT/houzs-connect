@@ -194,6 +194,7 @@ export function chatScopeWhere(ctx: ReadCtx): Promise<SQL | undefined> {
   return p;
 }
 
+/** The digits of an order number are not a phone number: a phone matches only what is written as one. */
 /** The /conversations search: customer name, order refs, phone digits, or (unless customerOnly) message text. */
 function conversationMatch(term: string, customerOnly = false): SQL | undefined {
   if (!term) return undefined;
@@ -202,7 +203,7 @@ function conversationMatch(term: string, customerOnly = false): SQL | undefined 
     sql`exists (select 1 from connect.contact c where c.id = ${conversation.contactId} and (
       c.name ilike ${like(term)}
       or exists (select 1 from jsonb_each_text(c.attributes) kv where kv.key like 'ref%' and kv.value ilike ${like(term)})
-      ${digits.length >= 3 ? sql`or c.phone like ${`%${digits}%`}` : sql``}))`,
+      ${digits.length >= 3 && /^[\d\s+().-]+$/.test(term) ? sql`or c.phone like ${`%${digits}%`}` : sql``}))`,
     customerOnly ? undefined : sql`exists (select 1 from connect.message m where m.conversation_id = ${conversation.id} and m.body ilike ${like(term)})`
   );
 }
@@ -218,7 +219,8 @@ function erpView(status: string, sync: ErpSyncState | null): { state: string; re
   }
   if (status !== "VERIFIED") return { state: "not sent (only a confirmed payment is sent)", reason: null, salesOrder: null };
   if (sync?.status === "BLOCKED") return { state: "NOT in the ERP: refused, and it is not tried again by itself", reason: sync.reason ?? null, salesOrder: null };
-  return { state: "NOT in the ERP yet: still being sent", reason: sync?.reason ?? null, salesOrder: null };
+  if (!sync) return { state: "NOT in the ERP: there is no sign it was ever sent. If it was confirmed just now, look again in a minute; otherwise enter it there", reason: null, salesOrder: null };
+  return { state: "NOT in the ERP yet: still being sent", reason: sync.reason ?? null, salesOrder: null };
 }
 
 /** A campaign's figures without the send's own bookkeeping (who was done, who holds it now). */
@@ -929,14 +931,15 @@ export const ENDPOINTS: Endpoint[] = [
       const gap = audience.kind === "ids" ? "kind is all, tag or attribute here." : audienceGap(audience);
       if (gap) throw new ReadError(400, gap);
       const a = await audienceNow(db, me.companyId, unpackSpec({ spec: { audience } })!);
-      return { ...a.counts, inWords: a.words };
+      return { ...a.counts, who: undefined, inWords: a.words };
     },
   },
   {
     path: "/campaigns/:id",
     module: "campaigns",
     description: "One campaign in full: its message, audience, WhatsApp number, send time and approval, and who it reaches now. save_campaign with its id changes only the fields you give.",
-    async run({ db, me }, p) {
+    params: { count: "no = without who it reaches now" },
+    async run({ db, me }, p, q) {
       const c = await db.query.campaign.findFirst({ where: and(eq(campaign.id, p.id), eq(campaign.companyId, me.companyId)) });
       if (!c) throw new ReadError(404, "Campaign not found in this company.");
       const spec = unpackSpec(c.audience);
@@ -954,7 +957,7 @@ export const ENDPOINTS: Endpoint[] = [
         spec,
         stats: publicStats(c.stats),
         createdAt: c.createdAt,
-        reachesNow: spec && ["draft", "scheduled"].includes(c.status) && (await can(me, "campaigns")) ? (await audienceNow(db, me.companyId, spec)).words : null,
+        reachesNow: q.count !== "no" && spec && ["draft", "scheduled"].includes(c.status) && (await can(me, "campaigns")) ? (await audienceNow(db, me.companyId, spec)).words : null,
       };
     },
   },
@@ -997,7 +1000,7 @@ export const ENDPOINTS: Endpoint[] = [
         status: a.status,
         enabled: a.enabled,
         version: a.version,
-        steps: (g.nodes ?? []).slice(0, 200).map((n) => ({ id: n.id, type: n.type, data: n.data })),
+        steps: (g.nodes ?? []).filter(Boolean).slice(0, 200).map((n) => ({ id: n.id, type: n.type, data: n.data })),
         graph: a.graph,
         updatedAt: a.updatedAt,
       };
@@ -1013,7 +1016,7 @@ export const ENDPOINTS: Endpoint[] = [
       const v = await db.query.automationVersion.findFirst({ where: and(eq(automationVersion.id, p.versionId), eq(automationVersion.automationId, a.id)) });
       if (!v) throw new ReadError(404, "That saved version is not one of this automation's.");
       const g = (v.graph ?? {}) as { nodes?: { id?: string; type?: string; data?: Record<string, unknown> }[] };
-      return { id: v.id, automationId: a.id, version: v.version, label: v.label, createdAt: v.createdAt, steps: (g.nodes ?? []).map((n) => ({ id: n.id, type: n.type, data: n.data })) };
+      return { id: v.id, automationId: a.id, version: v.version, label: v.label, createdAt: v.createdAt, steps: (g.nodes ?? []).filter(Boolean).map((n) => ({ id: n.id, type: n.type, data: n.data })) };
     },
   },
   {

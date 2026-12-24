@@ -48,6 +48,7 @@ import type { BindingOutcome } from "./write-registry";
 import {
   beforeView,
   catalogEntry,
+  hasLiteralBinding,
   entryDeleteRefusal,
   entryModules,
   fingerprint,
@@ -463,7 +464,7 @@ export async function campaignSave(read: CatalogDeps["read"], e: WriteEntry, giv
   if (s(given.id)) {
     if (!["name", "channelId", "spec", "scheduleAt", "requiresApproval"].some((k) => given[k] !== undefined)) return "Say what to change: name, channelId, spec, scheduleAt or requiresApproval.";
     if (given.name !== undefined && !s(given.name).trim()) return "A campaign's name cannot be blank.";
-    const r = await read(`/campaigns/${encodeURIComponent(s(given.id))}`, {});
+    const r = await read(`/campaigns/${encodeURIComponent(s(given.id))}`, { count: "no" });
     if (r.status !== 200) return r.message;
     const was = r.body as Obj;
     if (!["draft", "scheduled"].includes(s(was.status))) return `This campaign is ${s(was.status)} already and cannot be changed. Duplicate it instead.`;
@@ -476,6 +477,9 @@ export async function campaignSave(read: CatalogDeps["read"], e: WriteEntry, giv
       const other = given.spec.templateName !== undefined && given.spec.templateName !== old.templateName;
       given.spec = { ...old, ...(other ? { bindings: [], templateLang: "" } : {}), ...given.spec };
     }
+    // The whole campaign is saved again, so what the AI may not set or show stops the save, whoever put it there.
+    if (hasLiteralBinding(given)) return "This campaign has fixed text in a template variable, which cannot be saved through the AI Connector. Change it on the Campaigns page.";
+    if (unshowable({ spec: given.spec })) return "This campaign's saved audience or message is too long to show in full on a card, so it cannot be changed from here. Change it on the Campaigns page.";
     for (const k of ["name", "channelId", "requiresApproval"]) if (given[k] === undefined) given[k] = was[k];
     if (given.scheduleAt === undefined) given.scheduleAt = was.scheduleAt ? new Date(s(was.scheduleAt)).toISOString() : "";
   } else {
@@ -490,10 +494,11 @@ export async function campaignSave(read: CatalogDeps["read"], e: WriteEntry, giv
 }
 
 /** What a group send, a campaign save or an approval really did, in numbers; null for any other action. */
-export function campaignResult(e: WriteEntry, value: unknown, after: Obj | null): { ok: boolean; text: string } | null {
+export function campaignResult(e: WriteEntry, value: unknown, after: Obj | null, changes: Changes = {}): { ok: boolean; text: string } | null {
   const v = (value && typeof value === "object" ? value : {}) as Obj;
   const n = (k: string) => Number(v[k] ?? 0);
   if (e.id === "send_campaign_now" || e.id === "send_broadcast") {
+    if (v.unknown === true) return { ok: false, text: s(v.error) };
     if (v.ok !== true && !(n("sent") + n("failed"))) return null;
     const left = n("remaining");
     const missed = n("recipients") - n("sent") - n("failed") - left;
@@ -504,10 +509,14 @@ export function campaignResult(e: WriteEntry, value: unknown, after: Obj | null)
     return { ok: true, text: `Finished: ${figures}.` };
   }
   if (e.id === "save_campaign" && v.ok === true) {
-    const at = after?.scheduleAt ? new Date(s(after.scheduleAt)) : null;
+    // A new campaign has no read back: what was saved is what was given.
+    const row = after ?? changes;
+    const at = row.scheduleAt ? new Date(s(row.scheduleAt)) : null;
     if (v.status !== "scheduled") return { ok: true, text: "Saved as a draft. It has no send time, so nothing goes out." };
-    return { ok: true, text: `Saved and scheduled${at ? ` for ${whenWords(at)}` : ""}.${after?.requiresApproval ? " It waits for a manager to approve it first." : ""}` };
+    return { ok: true, text: `Saved and scheduled${at ? ` for ${whenWords(at)}` : ""}.${row.requiresApproval ? " It waits for a manager to approve it first." : ""}` };
   }
+  // It saves first and counts after: the save stands even when nobody would get it.
+  if (e.id === "prepare_campaign_send" && v.ok !== true && s(v.id)) return { ok: false, text: `Partly done: the campaign was saved, but it cannot be sent as it is: ${s(v.error).replace(/\.$/, "")}.` };
   if (e.id === "approve_campaign" && after) return { ok: true, text: `Approved. ${approveWords({ status: s(after.status), scheduleAt: after.scheduleAt ? new Date(s(after.scheduleAt)) : null }).replace(/^Once approved it/, "It").replace("once approved it", "it")}` };
   return null;
 }
@@ -516,7 +525,7 @@ export function campaignResult(e: WriteEntry, value: unknown, after: Obj | null)
 async function readBefore(deps: Pick<CatalogDeps, "read">, e: WriteEntry, changes: Changes): Promise<{ ok: true; path: string | null; view: Obj | null } | { ok: false; status: number; error: string }> {
   const plan = readPlan(e, changes);
   if (!plan) return { ok: true, path: null, view: null };
-  const r = await deps.read(plan.path, plan.pick ? { limit: 200 } : { limit: 10 });
+  const r = await deps.read(plan.path, plan.pick ? { limit: 200 } : { limit: 10, ...(plan.path.startsWith("/campaigns/") ? { count: "no" } : {}) });
   if (r.status !== 200) return { ok: false, status: r.status, error: r.message }; // Connect's own visibility / company refusal
   if (plan.pick) {
     const row = pickRow(r.body, plan.pick);
@@ -671,12 +680,13 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   if (group && "error" in group) return fail(group.error, 409);
   const about = group?.lines.length ? group.lines : await aboutLines(deps, e, changes, b.path, b.view);
   const erp = erpNote(e, changes, b.view, "before");
+  const isNew = CAMPAIGN_SAVE.has(e.id) && !s(changes.id);
   const summary =
     (about.length ? `${about.join("\n")}\n` : "") +
     `${e.tier === "high" ? "HIGH-RISK — " : ""}${e.summary}\n` +
     `Action: ${e.id}${targetValue ? ` on ${e.target} ${targetValue}` : ""} (${e.module}, ${e.tier} tier${e.openWorld ? ", goes outside the company" : ""}).\n` +
-    (lines.length ? `Changes:\n${lines.map((l) => `- ${l}`).join("\n")}\n` : "") +
-    (b.view ? "" : e.effect === "create" ? "Before: none (a new record).\n" : "Before: Houzs Connect has no read for this record, so it cannot be shown or checked for later changes.\n") +
+    (lines.length ? `Changes:\n${lines.map((l) => `- ${isNew ? l.replace(": (not shown) → ", ": ") : l}`).join("\n")}\n` : "") +
+    (b.view ? "" : e.effect === "create" || isNew ? "Before: none (a new record).\n" : "Before: Houzs Connect has no read for this record, so it cannot be shown or checked for later changes.\n") +
     (needsInAppApproval(e.id, changes)
       ? "A message to the customer: confirming only drafts it. It is sent after the chat's agent or a supervisor approves it inside Houzs Connect.\n"
       : e.tier === "high"
@@ -709,6 +719,10 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   return { ok: true, text: "", status: 200, target, confirmationId: id, summary, tier: e.tier, structured: { before: b.view, changes, warnings } };
 }
 
+/** An error partway: never "not done, try again", which would send twice. */
+const UNKNOWN_END =
+  "It is not known whether this was done: Houzs Connect stopped with an error, and part of it may already be in. Look at the record in Houzs Connect before trying again, and never send a message again before checking who already got it.";
+
 /** What the call did, in words: done, refused by the action itself, or failed. */
 export function interpretOutcome(e: WriteEntry, o: BindingOutcome, wrote: number | null): { ok: boolean; status: number; text: string; value?: unknown } {
   if (o.kind === "redirect") {
@@ -718,14 +732,14 @@ export function interpretOutcome(e: WriteEntry, o: BindingOutcome, wrote: number
   // The error itself can carry SQL, ids or a stack: logged server-side, never returned (security review 13).
   if (o.kind === "threw") {
     console.error(`[mcp] action ${e.id} threw:`, o.message);
-    return { ok: false, status: 500, text: "Not done — Houzs Connect could not do that just now. Try again in a minute, or do it in Houzs Connect." };
+    return { ok: false, status: 500, text: UNKNOWN_END };
   }
   if (o.kind === "response") {
     const body = o.body && typeof o.body === "object" ? (o.body as Obj) : {};
     if (o.status >= 200 && o.status < 300) return { ok: true, status: 200, text: "Done.", value: o.body };
     if (o.status >= 500) {
       console.error(`[mcp] action ${e.id} answered ${o.status}:`, JSON.stringify(o.body ?? null).slice(0, 500));
-      return { ok: false, status: o.status, text: "Not done — Houzs Connect could not do that just now. Try again in a minute, or do it in Houzs Connect." };
+      return { ok: false, status: o.status, text: UNKNOWN_END };
     }
     return { ok: false, status: o.status, text: `Not done — ${s(body.error) || `Houzs Connect answered ${o.status}`}.` };
   }
@@ -907,6 +921,11 @@ export async function runApproved(
     return { ok: false, status: 409, text: "Not done — the record changed since the proposal (someone else updated it). Read it again and propose again.", structured: { before: proposedBefore, now: b.view } };
   }
 
+  // Approve can come hours later: the app would quietly drop a send time that has passed.
+  if (CAMPAIGN_SAVE.has(e.id) && s(changes.scheduleAt) && !(new Date(s(changes.scheduleAt)).getTime() > Date.now())) {
+    return { ok: false, status: 409, text: `Not done — the send time on the card, ${whenWords(new Date(s(changes.scheduleAt)))}, has already passed. Propose it again with a later time.` };
+  }
+
   const since = await deps.clock();
   const outcome = await deps.run(e, changes, cid);
   // The record after, as the person (a delete: gone when the read now refuses it).
@@ -925,7 +944,7 @@ export async function runApproved(
     else if (wrote === 0 && b.view === null && !e.read) wrote = null; // no read to check against: not provable either way
   }
   const r = interpretOutcome(e, outcome, wrote);
-  const real = outcome.kind === "returned" && (r.ok || e.id === "send_broadcast") ? campaignResult(e, outcome.value, afterView) : null;
+  const real = outcome.kind === "returned" && (r.ok || e.id === "send_broadcast" || e.id === "prepare_campaign_send") ? campaignResult(e, outcome.value, afterView, changes) : null;
   if (real) Object.assign(r, { ok: real.ok, status: real.ok ? 200 : 409, text: real.text });
   const erp = r.ok ? erpNote(e, changes, b.view, "after") : null;
   if (erp) r.text = `${r.text} ${erp}`;
