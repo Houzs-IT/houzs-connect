@@ -387,10 +387,9 @@ const sheet3 = files3.get("xl/worksheets/sheet1.xml");
 assert(sheet3.includes('<c r="B2" s="2"><v>1234.5</v></c>') && sheet3.includes("Wong &amp; &lt;Co&gt;") && sheet3.includes("2026-11-26 01:05") && sheet3.includes('state="frozen"'), "xlsx sheet: money, escaping, Malaysia time, frozen header");
 
 // Rate limit
-assert(r3.RATE_LIMITS.perMinute === 60 && r3.RATE_LIMITS.perDay === 3000, "limits 60 / min, 3,000 / day");
-assert(r3.rateLimitMessage({ minute: 59, day: 2999 }) === null, "under the limit");
-assert(r3.rateLimitMessage({ minute: 60, day: 1 }).startsWith("Too many requests — wait a minute"), "minute limit");
-assert(r3.rateLimitMessage({ minute: 0, day: 3000 }).startsWith("Daily limit reached"), "daily limit");
+assert(r3.RATE_LIMITS.perMinute === 60 && !("perDay" in r3.RATE_LIMITS), "60 a minute, no daily limit");
+assert(r3.rateLimitMessage({ minute: 59 }) === null, "under the limit");
+assert(r3.rateLimitMessage({ minute: 60 }).startsWith("Too many requests — wait a minute"), "minute limit");
 
 // Tool list: the mood scan is listed only to supervisors / admins
 const srv = await import("../src/lib/mcp/server.ts");
