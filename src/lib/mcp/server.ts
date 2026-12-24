@@ -722,10 +722,11 @@ export function catalogDeps(db: DB, id: Identity): CatalogDeps {
     twin: (e, changes) => findTwin(db, id.me, e.id, changes),
     draft: async (e, changes, confirmationId) => {
       const r = await createDraft(db, { actionId: e.id, tier: e.tier, changes, confirmationId, viaApp: await viaApp(db, id), drafter: { id: id.me.id, name: id.me.name, email: id.me.email, companyId: id.me.companyId } });
-      return "error" in r ? r : { id: r.id, approver: r.approver, changes: r.changes };
+      return "error" in r ? r : { id: r.id, approver: r.approver, changes: r.changes, twin: r.twin };
     },
-    queue: async (e, changes, confirmationId, summary, before, beforeFp) =>
-      queueAction(db, {
+    queue: async (e, changes, confirmationId, summary, before, beforeFp) => {
+      const twin = await findTwin(db, id.me, e.id, changes);
+      const q = await queueAction(db, {
         actionId: e.id,
         tier: e.tier,
         target: e.target ? String(changes[e.target] ?? "") || null : null,
@@ -736,7 +737,9 @@ export function catalogDeps(db: DB, id: Identity): CatalogDeps {
         confirmationId,
         viaApp: await viaApp(db, id),
         proposer: { id: id.me.id, name: id.me.name, email: id.me.email, companyId: id.me.companyId },
-      }),
+      });
+      return { ...q, twin };
+    },
     clock: async () => {
       const r = (await db.execute(sql`select clock_timestamp() as now`)) as unknown as { now: Date | string }[];
       const v = r[0]?.now;

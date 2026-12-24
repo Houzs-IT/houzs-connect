@@ -5,7 +5,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 
-/** ok: null = the row was written, but the call to WhatsApp never came back. */
+/** ok: null = not known: the call to WhatsApp got no answer, so the customer may or may not have it. */
 export type SendReceipt = { messageId: string; ok: boolean | null; reason: string | null };
 
 const store = new AsyncLocalStorage<SendReceipt[]>();

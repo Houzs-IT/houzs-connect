@@ -94,13 +94,13 @@ export type CatalogDeps = {
    */
   /** The same action with the same values already waiting, or done in the last 24 hours, in words; null when none. */
   twin?: (e: WriteEntry, changes: Changes) => Promise<string | null>;
-  draft?: (e: WriteEntry, changes: Changes, confirmationId: string) => Promise<{ id: string; approver: string; changes?: Changes } | { error: string }>;
+  draft?: (e: WriteEntry, changes: Changes, confirmationId: string) => Promise<{ id: string; approver: string; changes?: Changes; twin?: string | null } | { error: string }>;
   /**
    * A high-tier action: store it for the proposer's own click inside Houzs
    * Connect (lib/ai-drafts.ts queueAction), with the summary and the BEFORE it
    * was proposed against. Absent, a high-tier confirm is refused.
    */
-  queue?: (e: WriteEntry, changes: Changes, confirmationId: string, summary: string, before: Obj | null, beforeFp: string | null) => Promise<{ id: string } | { error: string }>;
+  queue?: (e: WriteEntry, changes: Changes, confirmationId: string, summary: string, before: Obj | null, beforeFp: string | null) => Promise<{ id: string; twin?: string | null } | { error: string }>;
   /** Name, type and size of a file this person gave (ai-files.ts). Absent, an action that takes a file is refused. */
   file?: (id: unknown, withBytes: boolean) => Promise<(AiFileMeta & { bytes?: Uint8Array }) | null>;
   now?: () => number;
@@ -618,7 +618,7 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
       // Houzs Connect before it is sent.
       const dr = deps.draft ? await deps.draft(e, changes, cid) : { error: "AI drafts are not available here, so nothing was sent." };
       if ("error" in dr) return done(`Not done — ${dr.error}`, 409);
-      const msg = `Drafted. It will be sent only after ${dr.approver} approves it in Houzs Connect.`;
+      const msg = `Drafted. It will be sent only after ${dr.approver} approves it in Houzs Connect.${dr.twin ? ` Careful: ${dr.twin}` : ""}`;
       await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: { draftId: dr.id, status: "PENDING_APPROVAL" }, changes: dr.changes ?? changes, status: 202, outcome: msg });
       return done(msg, 202, true, { done: false, drafted: true, pendingApproval: true, draftId: dr.id, approver: dr.approver, action_id: e.id });
     }
@@ -633,7 +633,7 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
     if (rt.shown && unshowable({ message: rt.shown })) return done("Not done — the message is too large to show in full on the approval screen.", 413);
     const q = deps.queue ? await deps.queue(e, rt.changes, cid, card, b.view, fp) : { error: "In-app approval is not available here, so nothing was done." };
     if ("error" in q) return done(`Not done — ${q.error}`, 409);
-    const msg = `Not done yet: high-risk actions are approved only inside Houzs Connect. Open Houzs Connect > AI actions (${APPROVALS_PAGE}) and click Approve. It waits there for 24 hours; nothing has been changed.`;
+    const msg = `Not done yet: high-risk actions are approved only inside Houzs Connect. Open Houzs Connect > AI actions (${APPROVALS_PAGE}) and click Approve. It waits there for 24 hours; nothing has been changed.${q.twin ? ` Careful: ${q.twin}` : ""}`;
     await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: { approvalId: q.id, status: "PENDING_APPROVAL" }, changes: rt.changes, status: 202, outcome: msg });
     return done(msg, 202, true, { done: false, pendingApproval: true, approvalId: q.id, approveAt: APPROVALS_PAGE, action_id: e.id });
   }

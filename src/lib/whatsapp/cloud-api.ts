@@ -2,6 +2,7 @@
 // the env is set (WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID). In DEMO these functions are
 // no-ops so the app runs without a Meta account; flip the env to go live with no other
 // code change. Docs: https://developers.facebook.com/docs/whatsapp/cloud-api
+import { NO_ANSWER } from "./window";
 import type { FlowButton } from "@/lib/automation/types";
 import { metaToken } from "./token";
 
@@ -31,6 +32,8 @@ const GRAPH = "https://graph.facebook.com/v23.0";
  */
 export interface SendOutcome {
   error?: string;
+  /** The request may have reached Meta but its answer did not reach us: the customer may have the message. */
+  unknown?: boolean;
 }
 
 /**
@@ -101,7 +104,10 @@ async function post(
   }).catch(() => null);
 
   if (!res) {
-    if (out) out.error = "Could not reach Meta (network error).";
+    if (out) {
+      out.error = NO_ANSWER;
+      out.unknown = true;
+    }
     return null;
   }
   if (!res.ok) {

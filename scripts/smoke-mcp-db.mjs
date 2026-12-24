@@ -684,7 +684,21 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
     assert(posts === 1 && !d.ok && /WhatsApp did not take it/.test(d.error) && /ZZTEST Meta says no/.test(d.error) && (await status(x)) === "FAILED", `a refused reply is told as not sent, although another message went out (${JSON.stringify(d)})`);
     r = await asA(() => resendMessage(id("fx")));
     assert(!r.ok && /refused it again/.test(r.error) && /ZZTEST Meta says no/.test(r.error), `a resend refused again says so (${JSON.stringify(r)})`);
+    // No answer from WhatsApp is neither sent nor refused: the customer may have it.
+    mode = "drop";
+    x = await draftVia("ZZTEST no answer from WhatsApp.");
+    d = await approve(agentA, x.body.draftId);
+    assert(!d.ok && /^WhatsApp did not answer, so it is not known/.test(d.error) && /not known/.test((await draftRow(x.body.draftId)).note), `no answer is told as not known (${JSON.stringify(d)})`);
+    r = await asA(() => resendMessage(id("fx")));
+    assert(!r.ok && /^WhatsApp did not answer/.test(r.error), `also on a resend (${JSON.stringify(r)})`);
+    const { sendOutboundContacts } = await import("../src/lib/whatsapp/transport.ts");
+    const { withSendReceipt } = await import("../src/lib/whatsapp/send-receipt.ts");
+    const card = () => inRequest(() => withSendReceipt(() => sendOutboundContacts(v5, [{ name: { formatted_name: "ZZTEST Card", first_name: "ZZTEST" }, phones: [{ phone: "60110000001" }] }], { body: "ZZTEST card" })));
+    let c = await card();
+    assert(c.sends.length === 1 && c.sends[0].ok === null && !c.value.ok, "a contact card with no answer is not known either");
     mode = "accept";
+    c = await card();
+    assert(c.sends[0].ok === true && c.value.ok, "and an accepted one is sent");
     x = await draftVia("ZZTEST accepted by WhatsApp.");
     d = await approve(agentA, x.body.draftId);
     assert(d.ok && /handed to WhatsApp/.test(d.message) && (await status(x)) === "SENT", `an accepted reply is told as handed over (${JSON.stringify(d)})`);
@@ -703,6 +717,25 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
   const other = J(await wcall(tok.access_token, "propose_chat_reply", { conversationId: v5, text: "ZZTEST something else." }));
   assert(!/Careful/.test(other.summary), "a different reply carries no such warning");
   await inRequest(() => drafts.decideDraft(appDb, agentA, x.body.draftId, "reject", runner));
+  // Both proposed before either is confirmed: the second yes says it.
+  const two = [];
+  for (let i = 0; i < 2; i++) two.push(J(await wcall(tok.access_token, "propose_chat_reply", { conversationId: v5, text: "ZZTEST two at once." })));
+  const yes = [];
+  for (const q of two) yes.push(await wcall(tok.access_token, "confirm_action", { confirmationId: q.confirmationId }));
+  assert(!/Careful/.test(yes[0].content[0].text) && /Careful: the same thing/.test(yes[1].content[0].text), `the second yes warns (${yes[1].content[0].text.slice(0, 300)})`);
+  for (const y of yes) await inRequest(() => drafts.decideDraft(appDb, agentA, J(y).draftId, "reject", runner));
+  // A draft from before the last message was kept can still be approved.
+  x = await draftVia("ZZTEST drafted before the deploy.");
+  await sql.unsafe(`update connect.mcp_ai_approvals set before_fp = null where id = '${x.body.draftId}'`);
+  d = await approve(agentA, x.body.draftId);
+  assert(d.ok, `an older draft is not stuck (${JSON.stringify(d)})`);
+  // Two messages in the same instant do not block it, and more than 50 new ones say how many are not shown.
+  x = await draftVia("ZZTEST many new messages.");
+  await sql.unsafe(`insert into connect.message (id, conversation_id, direction, body, status, is_bot, created_at) select '${id("tie")}' || lpad(g::text, 3, '0'), '${v5}', 'IN', 'ZZTEST new ' || g, 'SENT', false, now() from generate_series(1, 57) g`);
+  d = await approve(agentA, x.body.draftId);
+  assert(!d.ok && d.newer.length === 50 && d.hidden === 7, `50 shown, 7 said to be hidden (${d.newer?.length}, ${d.hidden})`);
+  d = await approveSeen(agentA, x.body.draftId, d.newer.at(-1).id);
+  assert(d.ok, `messages with one timestamp do not block it (${JSON.stringify(d)})`);
   // Leave the chat as the steps below expect it.
   await sql.unsafe(`delete from connect.message where conversation_id = '${v5}' and body like 'ZZTEST%' and created_at > (select max(created_at) from connect.message where conversation_id = '${v5}' and body = 'ZZTEST approved by a supervisor.')`);
 }
@@ -734,6 +767,8 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
   // Re-review S1: Meta's approved text changed after the draft was shown → not sent.
   pt = J(await wcall(tok.access_token, "propose_send_template", { conversationId: id("v5"), template: "zztest_delivery", params: ["ZZTEST Wong", "HC-SO-ZZ2"] }));
   ct = await wcall(tok.access_token, "confirm_action", { confirmationId: pt.confirmationId });
+  const again2 = J(await wcall(tok.access_token, "propose_send_template", { conversationId: id("v5"), template: "zztest_delivery", params: ["ZZTEST Wong", "HC-SO-ZZ2"] }));
+  assert(/Careful: the same thing/.test(again2.summary), "the same template with its language left out is a duplicate");
   const before2 = await outCount(id("v5"));
   drafts.templateSource.body = async (n, l) => (n === "zztest_delivery" && l === "en" ? "Hi {{1}}, order {{2}}: NEW wording." : null);
   d = await approve(agentA, J(ct).draftId);
@@ -763,6 +798,13 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
   pt = J(rs);
   ct = await wcall(tok.access_token, "confirm_action", { confirmationId: pt.confirmationId });
   assert(!ct.isError && (await draftRow(J(ct).draftId)).preview.includes("ZZTEST the original words"), `a resend draft shows the original message (${ct.content[0].text.slice(0, 200)})`);
+  assert(/already waiting/.test((await drafts.findTwin(appDb, { ...agentA, id: id("b") }, "resend_message", { messageId: id("mfail") })) ?? ""), "a colleague's resend of the same message is a duplicate");
+  // The same file given twice has two ids.
+  await sql.unsafe(`insert into connect.mcp_ai_file (id, company_id, member_id, name, mime, size, data) select 'aif_' || repeat(g::text, 32), '${id("co")}', '${id("a")}', 'zztest.pdf', 'application/pdf', 9, 'eno=' from generate_series(1, 2) g`);
+  const fd = await inRequest(() => drafts.createDraft(appDb, { actionId: "send_attachment", tier: "normal", changes: { conversationId: id("v5"), fileId: `aif_${"1".repeat(32)}` }, confirmationId: "zz-none", viaApp: "Claude", drafter: agentA }));
+  assert(fd.id && /already waiting/.test((await drafts.findTwin(appDb, agentA, "send_attachment", { conversationId: id("v5"), fileId: `aif_${"2".repeat(32)}` })) ?? ""), `the same file twice is a duplicate (${JSON.stringify(fd)})`);
+  await sql.unsafe(`delete from connect.mcp_ai_approvals where id = '${fd.id}'`);
+  await sql.unsafe(`delete from connect.mcp_ai_file where id in ('aif_${"1".repeat(32)}', 'aif_${"2".repeat(32)}')`);
   await sql.unsafe(`update connect.mcp_ai_approvals set status = 'REJECTED' where id = '${J(ct).draftId}'`);
   await sql.unsafe(`delete from connect.message where id = '${id("mfail")}'`);
 }

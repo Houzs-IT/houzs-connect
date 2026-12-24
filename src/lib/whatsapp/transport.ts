@@ -234,7 +234,7 @@ export async function sendOutbound(
       // number). The row must say so — a message that reads SENT in the inbox
       // while the customer got nothing is worse than no message at all.
       const reason = outcome.error ?? "Meta refused the message and gave no reason.";
-      receipt.ok = !!waId;
+      receipt.ok = waId ? true : outcome.unknown ? null : false;
       receipt.reason = waId ? null : reason;
       [row = msg] = await db
         .update(message)
@@ -249,6 +249,7 @@ export async function sendOutbound(
                 interactivePayload: {
                   kind: "send_error",
                   reason,
+                  ...(outcome.unknown ? { unknown: true } : {}),
                   ...(opts.template ? { template: opts.template } : {}),
                   ...(replyTo ? { replyTo } : {}),
                 },
@@ -321,9 +322,10 @@ export async function sendOutboundMedia(
     })
     .returning();
   const receipt = beginSend(msg.id);
-  const ended = (error: string | null) => {
-    receipt.ok = !error;
+  const ended = async (error: string | null, unknown = false) => {
+    receipt.ok = error ? (unknown ? null : false) : true;
     receipt.reason = error;
+    if (error) await db.update(message).set({ status: "FAILED" }).where(eq(message.id, msg.id));
     return error ? { ok: false, error } : { ok: true };
   };
   // An operator replying clears the unread badge, same as a typed reply does.
@@ -337,27 +339,22 @@ export async function sendOutboundMedia(
     where: eq(conversation.id, conversationId),
     with: { contact: true },
   });
-  if (!convo) return ended(null);
+  if (!convo) return ended("The conversation is gone.");
 
   // Same number the attachment was uploaded under (media-actions.ts), which is
   // the number this conversation lives on.
   const from = await senderForChannel(db, convo.channelId);
-  if (!from) {
-    await db.update(message).set({ status: "FAILED" }).where(eq(message.id, msg.id));
-    return ended(UNASSIGNED_SENDER);
-  }
+  if (!from) return ended(UNASSIGNED_SENDER);
   const cfg = mediaConfig(from);
-  if (!cfg) return ended(null);
+  if (!cfg) return ended("WhatsApp is not set up here (no access token).");
 
   const res = await sendMediaMessage(cfg, convo.contact.phone, m.kind, m.mediaId, {
     fileName: m.fileName,
     caption: m.caption,
   });
-  await db
-    .update(message)
-    .set(res.ok ? { waMessageId: res.data } : { status: "FAILED" })
-    .where(eq(message.id, msg.id));
-  return ended(res.ok ? null : res.error);
+  if (!res.ok) return ended(res.error, res.unknown);
+  await db.update(message).set({ waMessageId: res.data }).where(eq(message.id, msg.id));
+  return ended(null);
 }
 
 /**
@@ -390,9 +387,10 @@ export async function sendOutboundContacts(
     })
     .returning();
   const receipt = beginSend(msg.id);
-  const ended = (error: string | null) => {
-    receipt.ok = !error;
+  const ended = async (error: string | null, unknown = false) => {
+    receipt.ok = error ? (unknown ? null : false) : true;
     receipt.reason = error;
+    if (error) await db.update(message).set({ status: "FAILED" }).where(eq(message.id, msg.id));
     return error ? { ok: false, error } : { ok: true };
   };
   await db
@@ -405,22 +403,17 @@ export async function sendOutboundContacts(
     where: eq(conversation.id, conversationId),
     with: { contact: true },
   });
-  if (!convo) return ended(null);
+  if (!convo) return ended("The conversation is gone.");
 
   const from = await senderForChannel(db, convo.channelId);
-  if (!from) {
-    await db.update(message).set({ status: "FAILED" }).where(eq(message.id, msg.id));
-    return ended(UNASSIGNED_SENDER);
-  }
+  if (!from) return ended(UNASSIGNED_SENDER);
   const cfg = mediaConfig(from);
-  if (!cfg) return ended(null);
+  if (!cfg) return ended("WhatsApp is not set up here (no access token).");
 
   const res = await sendContactsMessage(cfg, convo.contact.phone, cards);
-  await db
-    .update(message)
-    .set(res.ok ? { waMessageId: res.data } : { status: "FAILED" })
-    .where(eq(message.id, msg.id));
-  return ended(res.ok ? null : res.error);
+  if (!res.ok) return ended(res.error, res.unknown);
+  await db.update(message).set({ waMessageId: res.data }).where(eq(message.id, msg.id));
+  return ended(null);
 }
 
 /** Record an inbound message (real WA webhook in LIVE; simulator in DEMO). */

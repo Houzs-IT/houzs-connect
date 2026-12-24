@@ -1,9 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { message } from "@/db/schema";
+import { bypassReadCache } from "@/db/fresh";
 import { getCurrentMember } from "@/lib/current-member";
 import { WINDOW_CLOSED, windowOpen } from "@/lib/whatsapp/window";
 import { sendOutbound, type TemplateSend } from "@/lib/whatsapp/transport";
@@ -21,7 +22,7 @@ export async function resendMessage(messageId: string): Promise<{ ok: boolean; i
   if (!me) return { ok: false, error: "Not signed in." };
   const db = getDb();
   const row = await db.query.message.findFirst({
-    where: eq(message.id, messageId),
+    where: and(eq(message.id, messageId), bypassReadCache()),
     with: { conversation: { with: { contact: true } } },
   });
   if (!row || row.conversation.contact.companyId !== me.companyId) return { ok: false, error: "Not found." };
@@ -48,7 +49,8 @@ export async function resendMessage(messageId: string): Promise<{ ok: boolean; i
   revalidatePath("/logs");
   revalidatePath(`/inbox/${row.conversationId}`);
   if (sent.status === "FAILED") {
-    const why = (sent.interactivePayload as { reason?: string } | null)?.reason;
+    const { reason: why, unknown } = (sent.interactivePayload ?? {}) as { reason?: string; unknown?: boolean };
+    if (unknown) return { ok: false, error: why };
     return { ok: false, error: `WhatsApp refused it again${why ? `: ${why}` : "."}` };
   }
   return { ok: true, id: sent.id };
