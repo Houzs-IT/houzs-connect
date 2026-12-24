@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useShell } from "@/components/shell/ShellProvider";
 import { displayName, formatPhone, initials, tint } from "@/lib/format";
 import { fmt } from "@/lib/i18n/dict";
@@ -61,6 +61,12 @@ export function PaymentReview({
   });
   const [dirty, setDirty] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  // On a phone the buttons stay at the bottom while the message is further down the
+  // page: bring a refusal into view, or the button looks as if it did nothing.
+  const msgRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (msg && !msg.ok) msgRef.current?.scrollIntoView({ block: "center" });
+  }, [msg]);
   const erpLock = erpLockReason(erpSync);
   const [pending, start] = useTransition();
   const [turn, setTurn] = useState(0);
@@ -292,7 +298,7 @@ export function PaymentReview({
               {L.save}
             </button>
           )}
-          {msg && <p className={`text-[12px] ${msg.ok ? "text-[var(--color-success)]" : "text-[var(--color-danger)]"}`}>{msg.text}</p>}
+          {msg && <p ref={msgRef} role={msg.ok ? "status" : "alert"} className={`text-[12px] ${msg.ok ? "text-[var(--color-success)]" : "text-[var(--color-danger)]"}`}>{msg.text}</p>}
           {dupWith && (
             <p className="rounded-[10px] bg-[var(--color-pastel-orange)] px-3 py-2.5 text-[12px] text-[var(--color-warning)]">
               {fmt(L.dupWarn, { ref: f.referenceNo, who: dupWith })}
