@@ -1,7 +1,7 @@
 import { cache } from "react";
 import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { ensureAccessTables } from "@/db/ensure-access";
+import { accessTablesReady, readSavedAccess } from "@/lib/saved-access";
 
 /*
   What each role may do. The defaults below are the redesign's starting
@@ -63,26 +63,22 @@ const columnOf = (role: string): MatrixRole => (role === "OWNER" ? "ADMIN" : (ro
 
 export type Matrix = Record<MatrixRole, Record<Capability, boolean>>;
 
-/** The company's whole matrix: defaults with its saved choices laid over. */
+/** The company's whole matrix: defaults with its saved choices laid over. Throws when those cannot be read (lib/saved-access.ts). */
 export const companyMatrix = cache(async (companyId: string): Promise<Matrix> => {
   const m = {} as Matrix;
   for (const r of MATRIX_ROLES) {
     m[r] = {} as Record<Capability, boolean>;
     for (const c of CAPABILITIES) m[r][c] = DEFAULTS[c].includes(r);
   }
-  try {
-    const db = getDb();
-    await ensureAccessTables(db);
-    const rows = (await db.execute(sql`
-      select role, capability, allowed from connect.role_permission where company_id = ${companyId}
-    `)) as unknown as { role: string; capability: string; allowed: boolean }[];
-    for (const r of rows) {
-      if (r.role in m && (CAPABILITIES as readonly string[]).includes(r.capability) && r.role !== "SUPER_ADMIN") {
-        m[r.role as MatrixRole][r.capability as Capability] = r.allowed;
-      }
+  const db = getDb();
+  await accessTablesReady(db);
+  const rows = await readSavedAccess<{ role: string; capability: string; allowed: boolean }>(db, sql`
+    select role, capability, allowed from connect.role_permission where company_id = ${companyId}
+  `);
+  for (const r of rows) {
+    if (r.role in m && (CAPABILITIES as readonly string[]).includes(r.capability) && r.role !== "SUPER_ADMIN") {
+      m[r.role as MatrixRole][r.capability as Capability] = r.allowed;
     }
-  } catch {
-    // Table not there and not creatable: the defaults stand.
   }
   return m;
 });

@@ -10,25 +10,21 @@ import { redirect } from "next/navigation";
 import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
-import { ensureAccessTables } from "@/db/ensure-access";
 import { getCurrentMember } from "@/lib/current-member";
 import { actingMember } from "@/lib/acting-member";
 import { homeFor, resolveModules, type Module } from "@/lib/module-access";
 import { isAdminRole } from "@/lib/permissions";
+import { accessTablesReady, readSavedAccess } from "@/lib/saved-access";
 
-/** This person's saved ticks in one company. A missing table (before ensure ran) means none. */
+/** This person's saved ticks in one company. Throws when they cannot be read (lib/saved-access.ts): a module taken away must not open again. */
 export async function moduleChoices(companyId: string, email: string): Promise<{ module: string; allowed: boolean }[]> {
-  try {
-    const db = getDb();
-    await ensureAccessTables(db);
-    // Fresh (db/fresh.ts): a tick changed a moment ago must count on the next page.
-    return (await db.execute(sql`
-      select module, allowed from connect.module_access
-      where company_id = ${companyId} and email = ${email.toLowerCase()} and ${bypassReadCache()}
-    `)) as unknown as { module: string; allowed: boolean }[];
-  } catch {
-    return [];
-  }
+  const db = getDb();
+  await accessTablesReady(db);
+  // Fresh (db/fresh.ts): a tick changed a moment ago must count on the next page.
+  return readSavedAccess(db, sql`
+    select module, allowed from connect.module_access
+    where company_id = ${companyId} and email = ${email.toLowerCase()} and ${bypassReadCache()}
+  `);
 }
 
 async function modulesOfCurrent(): Promise<Module[]> {

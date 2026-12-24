@@ -221,6 +221,21 @@ try {
   const again = jar.get(auth.SESSION_COOKIE);
   await client`update connect.session_revoked set revoked_at = revoked_at - interval '61 seconds' where revoked_at > now()`;
   assert(again !== under && (await signedIn(again)) === id("b") && (await signedIn(under)) === null, "signing in again ends the session it replaces");
+  // What the Team page saved cannot be read: nobody gets in on a guess, and the ERP's role is not written over the one set here.
+  await client`update connect.member set role = 'VIEWER', erp_user_id = (select id from public.users where lower(email) = ${mail("b")}) where id = ${id("b")}`;
+  await client`insert into connect.role_override (email, role) values (${mail("b")}, 'VIEWER') on conflict (email) do update set role = 'VIEWER'`;
+  for (const [table, column] of [["role_override", "role"], ["access_removed", "email"]]) {
+    await client.unsafe(`alter table connect.${table} rename column ${column} to zz_hidden`);
+    const said = await enter("ZZTEST-new-1");
+    const renewed = table === "access_removed" ? await refresh(tok3.refreshToken) : null;
+    await client.unsafe(`alter table connect.${table} rename column zz_hidden to ${column}`);
+    assert(/could not be checked/.test(said?.error ?? ""), `${table} not read: the sign-in says so (${JSON.stringify(said)})`);
+    if (renewed) assert(renewed.status === 503, `${table} not read: the AI app is told to try again, not to connect again (${renewed.status})`);
+    const [{ role }] = await client`select role::text as role from connect.member where id = ${id("b")}`;
+    assert(role === "VIEWER", `${table} not read: the role set in Connect stays (${role})`);
+  }
+  assert((await enter("ZZTEST-new-1")) === "/inbox", "and the sign-in works once it reads again");
+  await client`delete from connect.role_override where email = ${mail("b")}`;
   // A code from before the change is not redeemed after it.
   const codeBefore = await store.createCode(db, { clientId: id("app"), memberId: id("a"), redirectUri: "https://zztest.invalid/cb", codeChallenge: await core.pkceS256("v".repeat(50)) });
   await sleep(5);
