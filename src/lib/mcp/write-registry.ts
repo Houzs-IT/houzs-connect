@@ -202,6 +202,15 @@ export const BINDINGS: Record<string, Adapter> = {
   // `on` is the state the person ASKED FOR — what the card says — so it is
   // inverted here; sending it straight through did the opposite of the card
   // (found by running it, 24 Dec, smoke-mcp-db.mjs).
+  //
+  // The ROOT CAUSE is the handler's convention, not this line: a server action
+  // that takes "what it is now" and flips it only works for the one caller that
+  // knows the current state. This inversion is a bridge over that, and it is
+  // only right while the convention holds. If you make toggleModule take the
+  // state the caller WANTS — the right fix, and the one a reviewer reaches for
+  // — DELETE the `!` here in the same commit. Leave it in and the card's "off"
+  // turns the module ON: the failure goes in the direction that grants access.
+  // scripts/smoke-mcp-db.mjs drives both directions against real rows.
   toggle_module_access: async (c) => (await access()).toggleModule(form({ email: c.email, module: c.module, on: !b(c.on) })),
   reset_module_access: async (c) => (await access()).resetAccess(form({ email: c.email })),
   set_role_permission: async (c) => (await roles()).setPermission(s(c.role), s(c.capability), b(c.allowed)),

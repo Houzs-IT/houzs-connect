@@ -371,6 +371,15 @@ export function interpretOutcome(e: WriteEntry, o: BindingOutcome, wrote: number
   // A void server action says nothing either way: what the audit trail recorded decides.
   if (wrote === null) return { ok: true, status: 200, text: "Done (Houzs Connect did not report back; check the record)." };
   if (wrote > 0) return { ok: true, status: 200, text: "Done." };
+  // An action the change history cannot show (write-catalog.ts `unlogged`):
+  // saying "refused" here would be a lie, and so would "done" — say which.
+  if (e.unlogged) {
+    return {
+      ok: true,
+      status: 200,
+      text: "Houzs Connect did not report back, and this change is not one the change history records, so the connector cannot confirm it either way — open the record in Houzs Connect to be sure.",
+    };
+  }
   return { ok: false, status: 409, text: "Nothing was changed — Houzs Connect refused it (its own permission or state check), or it was already so." };
 }
 

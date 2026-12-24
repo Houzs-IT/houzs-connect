@@ -68,7 +68,21 @@ async function editor() {
   return me?.role === "SUPER_ADMIN" ? me : null;
 }
 
-/** One tick: the row's current state is posted with it; it flips. */
+/**
+ * One tick: the row's CURRENT state is posted with it; this flips it.
+ *
+ * WARNING before you change that convention (bug of 24 Dec 2026). Taking the
+ * state the caller WANTS is the sane design, and the next person to read this
+ * will reach for it. But this function has a second caller: the AI Connector
+ * (lib/mcp/write-registry.ts `toggle_module_access`), whose own `on` is the
+ * wanted state — what the approval card shows the person — and which therefore
+ * INVERTS it here. Change this to take the wanted state and that inversion
+ * becomes the bug again, in the direction that GRANTS access: a card reading
+ * "campaigns: off" would turn campaigns on. So change both together, and
+ * delete the inversion in write-registry.ts in the same commit.
+ * scripts/smoke-mcp-db.mjs drives both directions against real rows and will
+ * fail if only one side moves.
+ */
 export async function toggleModule(formData: FormData): Promise<void> {
   const me = await editor();
   if (!me) return;

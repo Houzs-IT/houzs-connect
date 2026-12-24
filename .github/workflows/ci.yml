@@ -157,6 +157,13 @@ jobs:
       - name: AI Connector smoke test (real Postgres)
         run: node scripts/smoke-mcp-db.mjs
 
+      # Every opened action is wired to real code, the catalogue names the same
+      # export the registry calls, and each one is either driven end to end or
+      # says why it cannot be (24 Dec 2026). Prints the per-module readiness
+      # table the owner reads before turning a switch on.
+      - name: AI Connector action wiring and readiness (no DB)
+        run: node scripts/smoke-mcp-wiring.mjs
+
       # AI Connector coverage reads (owner 2026-12-16): Internal chat, Settings and
       # the person's own pages, each with its page's gate (module, admin, channel
       # membership, company); photos through get_file; settings before-reads.
