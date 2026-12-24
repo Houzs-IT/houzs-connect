@@ -1,4 +1,4 @@
-// The AI Connector tables (migrations 0027 + 0028 + 0029 + 0031 + 0042), self-applied at runtime.
+// The AI Connector tables (migrations 0027 + 0028 + 0029 + 0031 + 0042 + 0043), self-applied at runtime.
 //
 // Same reason as the other ensure* modules: production does not run
 // `pnpm db:migrate` (tasks/HANDOFF.md §0). Migrations 0027 / 0028 / 0029 are the record; these
@@ -47,6 +47,15 @@ export const MCP_DDL: string[] = [
   // Migration 0042: a file the person gave the AI, held until its proposal is decided.
   "CREATE TABLE IF NOT EXISTS \"connect\".\"mcp_ai_file\" (\n  \"id\" text PRIMARY KEY NOT NULL,\n  \"company_id\" text NOT NULL,\n  \"member_id\" text NOT NULL,\n  \"name\" text NOT NULL,\n  \"mime\" text NOT NULL,\n  \"size\" integer NOT NULL,\n  \"data\" text NOT NULL,\n  \"created_at\" timestamp with time zone DEFAULT now() NOT NULL\n)",
   "CREATE INDEX IF NOT EXISTS \"mcp_ai_file_created_idx\" ON \"connect\".\"mcp_ai_file\" (\"created_at\")",
+  // Phase 2 (migration 0043): report_wrong_answer's mcp_feedback + the call log's question_redacted / metric_ids / error_class / client_version.
+  "ALTER TABLE \"connect\".\"mcp_calls\" ADD COLUMN IF NOT EXISTS \"question_redacted\" text",
+  "ALTER TABLE \"connect\".\"mcp_calls\" ADD COLUMN IF NOT EXISTS \"metric_ids\" text[]",
+  "ALTER TABLE \"connect\".\"mcp_calls\" ADD COLUMN IF NOT EXISTS \"error_class\" text",
+  "ALTER TABLE \"connect\".\"mcp_calls\" ADD COLUMN IF NOT EXISTS \"client_version\" text",
+  "CREATE TABLE IF NOT EXISTS \"connect\".\"mcp_feedback\" (\n  \"id\" text PRIMARY KEY NOT NULL,\n  \"call_id\" text,\n  \"kind\" text NOT NULL,\n  \"metric_id\" text,\n  \"mcp_value\" text,\n  \"staff_value\" text,\n  \"staff_id\" text NOT NULL,\n  \"idempotency_key\" text NOT NULL,\n  \"hub_ticket_code\" text,\n  \"status\" text NOT NULL,\n  \"question_redacted\" text,\n  \"created_at\" timestamp with time zone DEFAULT now() NOT NULL\n)",
+  "CREATE INDEX IF NOT EXISTS \"mcp_feedback_staff_idx\" ON \"connect\".\"mcp_feedback\" (\"staff_id\", \"created_at\")",
+  "CREATE INDEX IF NOT EXISTS \"mcp_feedback_key_idx\" ON \"connect\".\"mcp_feedback\" (\"idempotency_key\")",
+  "CREATE INDEX IF NOT EXISTS \"mcp_calls_question_idx\" ON \"connect\".\"mcp_calls\" (\"created_at\") WHERE \"question_redacted\" IS NOT NULL",
 ];
 
 let ensured: Promise<void> | null = null;
