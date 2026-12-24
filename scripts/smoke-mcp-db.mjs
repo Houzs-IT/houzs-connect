@@ -2183,9 +2183,9 @@ x = await rpc(ownerTok.access_token, Array.from({ length: server.MAX_BATCH + 1 }
 assert(x.status === 400 && x.body.error.code === -32600, `a batch over ${server.MAX_BATCH} is refused`);
 await ageCalls();
 assert(!(await callNow(ownerTok.access_token, "whoami")).isError, "a minute later it works again");
-await fill(r3.RATE_LIMITS.perDay, "1 hour");
+await fill(3500, "1 hour");
 t = await callNow(ownerTok.access_token, "whoami");
-assert(t.isError && t.content[0].text.startsWith("Daily limit reached"), `daily limit (${t.content[0].text})`);
+assert(!t.isError, `no daily limit: 3,500 calls earlier today refuse nothing (${t.content[0].text})`);
 await sql.unsafe(`delete from connect.mcp_calls where tool = 'synthetic' and email = '${ownerEmail}'`);
 const ov = await admin.adminOverview(appDb);
 assert(ov.connected.some((k) => k.email === agentA.email) && ov.allowed.some((a) => a.email === agentA.email), "overview lists the connection and the allowed person");

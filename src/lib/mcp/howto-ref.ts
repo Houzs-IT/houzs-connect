@@ -363,11 +363,11 @@ export const ERRORS: ErrorEntry[] = [
   },
   {
     id: "rate-limit",
-    match: ["Too many requests — wait a minute", "Daily limit reached"],
+    match: ["Too many requests — wait a minute"],
     module: "AI Connector",
-    meaning: "You hit the AI Connector's per-minute or per-day lookup limit.",
+    meaning: "You hit the AI Connector's per-minute lookup limit.",
     cause: "Many lookups in a short time.",
-    fix: "Wait a minute (or until tomorrow for the daily limit), then ask again.",
+    fix: "Wait a minute, then ask again.",
     source: "lib/mcp/round3.ts rateLimitMessage",
   },
   {
