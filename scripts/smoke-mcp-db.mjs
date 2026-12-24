@@ -739,7 +739,11 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
   // A name that is only written in a message never picks a chat to change (drill, 25 Dec).
   await say("IN", "ZZTEST please tell Limzz I called");
   let pk = await wcall(tok.access_token, "propose_close_conversation", { query: "Limzz" });
-  assert(pk.isError && /none was picked/.test(pk.content[0].text) && pk.content[0].text.includes(v5) && !pk.content[0].text.includes("I called"), `a name in a message is asked about, not picked (${pk.content[0].text.slice(0, 300)})`);
+  assert(pk.isError && /none was picked/.test(pk.content[0].text) && pk.content[0].text.includes(v5) && pk.content[0].text.includes("60155555555") && !pk.content[0].text.includes("I called"), `a name in a message is asked about, not picked (${pk.content[0].text.slice(0, 300)})`);
+  // Two customers of one name are told apart by phone.
+  const wa = await import("../src/lib/mcp/write-actions.ts");
+  const twins = await wa.conversationAsPerson({ modules: ["inbox"], read: async () => ({ status: 200, body: { conversations: [{ id: "cvA", customer: "ZZTEST Tan", phone: "60111", status: "OPEN" }, { id: "cvB", customer: "ZZTEST Tan", phone: "60122", status: "OPEN" }, { id: "cvC", customer: "60133", phone: "60133", status: "OPEN" }] } }) }, { query: "ZZTEST Tan" });
+  assert(!twins.ok && twins.error.includes('"ZZTEST Tan 60111"') && twins.error.includes('"ZZTEST Tan 60122"') && twins.error.includes('"60133"'), `same name, different phone (${twins.error})`);
   pk = J(await wcall(tok.access_token, "propose_close_conversation", { query: "ZZTEST Chan" }));
   assert(pk.summary.startsWith("Customer: ZZTEST Chan (60155555555)\n"), `the customer's own name picks it, and the card says who (${pk.summary?.slice(0, 200)})`);
   const { catalogDeps, sessionIdentity } = await import("../src/lib/mcp/server.ts");
@@ -1496,8 +1500,15 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
       assert(S.whenWords(new Date("2027-01-05T02:00:00Z")) === "Tue, 5 Jan 2027, 10:00 am Malaysia time", `in words (${S.whenWords(new Date("2027-01-05T02:00:00Z"))})`);
       // The results, in numbers.
       const res = (aid, v, after = null) => campaignResult(catalogEntry(aid), v, after);
-      let r = res("send_campaign_now", { ok: true, sent: 18, failed: 2, recipients: 800, remaining: 780 });
+      const ago = (h) => new Date(Date.now() - h * 3_600_000).toISOString();
+      let r = res("send_campaign_now", { ok: true, sent: 18, failed: 2, recipients: 800, remaining: 780, startedAt: ago(0) });
       assert(r.ok && /Started, not finished: 18 sent, 2 failed, 780 still going out/.test(r.text), `the first batch is not "done" (${r.text})`);
+      // The scheduler leaves one that started over 6 hours ago alone: never say the rest goes by itself.
+      for (const startedAt of [ago(5.9), ago(6.1), ago(48), undefined]) {
+        r = res("send_campaign_now", { ok: true, sent: 18, failed: 2, recipients: 800, remaining: 780, startedAt });
+        assert(r.ok && /780 not written to yet/.test(r.text) && /does NOT go out by itself/.test(r.text) && !/do not send it again/.test(r.text), `an old campaign's rest waits for a person (${startedAt}: ${r.text})`);
+      }
+      assert(/still going out by themselves/.test(res("send_campaign_now", { ok: true, sent: 1, failed: 0, recipients: 9, remaining: 8, startedAt: ago(5) }).text), "one from 5 hours ago does go on");
       r = res("send_campaign_now", { ok: true, sent: 0, failed: 20, recipients: 20, remaining: 0 });
       assert(!r.ok && /Not sent: nobody got it/.test(r.text), `all failed is not "done" (${r.text})`);
       r = res("send_broadcast", { ok: false, sent: 20, failed: 0, remaining: 5, error: "Stopped after 20 sent" });
@@ -1552,6 +1563,18 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
       assert(stored.before.audienceWhenProposed.recipients === 1, "the count is kept with the proposal");
       assert((await audienceChange(appDb, owner, "send_campaign_now", stored.changes, stored.before)) === null, "no change, no warning");
       assert(/changed since this was proposed: 5 people then, 1 person now/.test(await audienceChange(appDb, owner, "send_campaign_now", stored.changes, { audienceWhenProposed: { recipients: 5 } })), "an audience that moved is said on the Approve page");
+      // Half sent, days ago: the card counts who is left, and the send says when it started.
+      await sql.unsafe(`insert into connect.contact (id, company_id, name, phone, marketing_opt_in) values ('${id("half")}', '${id("co")}', 'ZZTEST Half', '60177777001', true)`);
+      const old = ago(48);
+      await one("save_campaign", undefined, { name: "ZZTEST Campaign H", spec: spec([id("c5"), id("half")]) });
+      const dh = (await campaignsNamed("ZZTEST Campaign H"))[0].id;
+      await sql.unsafe(`update connect.campaign set status = 'sending', stats = '${JSON.stringify({ sent: 1, startedAt: old, doneIds: [id("half")] })}'::jsonb where id = '${dh}'`);
+      c1 = J(await prop("send_campaign_now", dh, {}));
+      assert(/1 person would get it\. It is half sent: 1 person of this list was already written to/.test(c1.summary) && !c1.summary.includes("60177777001"), `a half-sent one counts only who is left (${c1.summary.slice(0, 600)})`);
+      const { sendCampaignChunk } = await import("../src/app/(app)/campaigns/send.ts");
+      const chunk = await inRequest(() => sendCampaignChunk(appDb, id("co"), dh));
+      assert(chunk.ok && chunk.startedAt === old, `a later batch still says when the campaign started (${JSON.stringify(chunk)})`);
+      await sql.unsafe(`delete from connect.campaign where id = '${dh}'`);
       await one("send_campaign_now", d1);
       assert(/^(Finished: 1 sent, 0 failed|Not sent: nobody got it)/.test(await note("send_campaign_now")), `the result gives numbers (${await note("send_campaign_now")})`);
       await no("send_campaign_now", d1, {}, /already\. Duplicate it/);
@@ -1674,8 +1697,8 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
   // Drill, 25 Dec: amounts as typed, fields not given, and what the ERP really did.
   {
     const { parseAmount } = await import("../src/lib/amount.ts");
-    for (const [typed, want] of [["RM. 500", 500], ["RM 1,200.50", 1200.5], ["myr500", 500], ["1200", 1200], ["0.5", 0.5], ["１２", 12], ["", null]]) assert(parseAmount(typed).amount === want, `${typed} is ${want}`);
-    for (const typed of ["1.5k", "-500", "1.200,50", "12.345", "1,2,3", "500 or 600", "RM", ".500", "five"]) assert(!parseAmount(typed).ok, `${typed} is refused`);
+    for (const [typed, want] of [["RM. 500", 500], ["RM 1,200.50", 1200.5], ["myr500", 500], ["1200", 1200], ["0.5", 0.5], ["１２", 12], ["999,999,999", 999999999], ["999999999", 999999999], ["", null]]) assert(parseAmount(typed).amount === want, `${typed} is ${want}`);
+    for (const typed of ["1.5k", "-500", "1.200,50", "12.345", "1,2,3", "500 or 600", "RM", ".500", "five", "1,000,000,000", "1000000000"]) assert(!parseAmount(typed).ok, `${typed} is refused`);
     const prop = async (action_id, target, changes) => wcall(ownerTry.access_token, "propose_change", { action_id, target, changes });
     const slip = async (nm, more = {}) => {
       const v = { amount: 250, status: "PENDING", reference_no: "ZZR", method: "Cash", order_ref: "ZZSO", ...more };
@@ -1710,9 +1733,9 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
     const noOrder = await slip("px2", { order_ref: "" });
     card = await one("review_payment", noOrder, { status: "VERIFIED" });
     assert(/ERP: Confirmed in Connect only: the ERP does not take it, because it has no order number and no slip image/.test(card.summary), `the card says the ERP will not take it (${card.summary.slice(0, 700)})`);
-    const full = await slip("px3", { media: "/api/media/123456789" });
+    const full = await slip("px3", { media: "whatsapp-media:123456789" });
     card = await one("review_payment", full, { status: "VERIFIED" });
-    assert(/can still refuse it/.test(card.summary) && !/pushed onto|pushes it/.test(card.summary), "a complete one is said to be sent, not received");
+    assert(card.summary.includes("ERP: After Approve it is sent to the ERP in the background. The ERP can still refuse it, so check it again a minute later.") && !/does not take it|pushed onto|pushes it/.test(card.summary), `a complete one is said to be sent, not received (${card.summary.slice(0, 700)})`);
     const getPay = async (path, query) => J(await call(ownerTry.access_token, "connect_get", { path, ...(query ? { query } : {}) }));
     let seen = JSON.stringify(await getPay(`/payments/${full}`));
     assert(/NOT in the ERP yet: still being sent/.test(seen), `the read says it is not there yet (${seen.slice(0, 500)})`);
