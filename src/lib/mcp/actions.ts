@@ -1,4 +1,4 @@
-// AI Connector actions: the switches, the daily limits and the single-use
+// AI Connector actions: the switches and the single-use
 // proposals (migration 0028, src/db/ensure-mcp.ts). Same design as Hookka's
 // mcp-actions.ts (hookka-erp-testing PR #1633), widened on 2026-12-13 from
 // three actions to the whole write catalog (write-catalog.ts):
@@ -14,7 +14,14 @@
 //     action runs ONCE as the person. A high-tier action and a message to a
 //     customer are never completed from the chat: the claim stores them for a
 //     person's click inside Houzs Connect (lib/ai-drafts.ts).
-//   - ONE daily limit rule per person (DAILY_LIMITS, dailyLimitRefusal).
+//   - NO daily limit. The owner removed it on 25 Dec 2026 ("不要limit"): the
+//     count of confirmed actions is not capped at all. What still holds every
+//     action back is unchanged — the switches, the person's own yes in chat on
+//     a card that shows before → after, and the person's own Approve inside
+//     Houzs Connect for anything high-risk. The proposal claim stays SINGLE USE
+//     and atomic on its own (consume: one UPDATE … RETURNING), so two parallel
+//     confirms of the same confirmationId still run the action exactly once.
+//     connect.mcp_daily_cap is left in place but is no longer read or written.
 //
 // Every comparison against time uses Postgres now() (a stable function), so
 // Hyperdrive never answers it from its read cache (src/db/fresh.ts).
@@ -24,7 +31,7 @@ import type { DB } from "@/db/client";
 import { ensureMcpTables } from "@/db/ensure-mcp";
 import { ensureAuditTrail } from "@/db/ensure-audit-trail";
 import { randomToken } from "./core";
-import { catalogEntry, isDeleteEntry, NEVER_DELETE_REASON, WRITE_MODULES, type Tier, type WriteEntry, type WriteModule } from "./write-catalog";
+import { catalogEntry, isDeleteEntry, NEVER_DELETE_REASON, WRITE_MODULES, type WriteEntry, type WriteModule } from "./write-catalog";
 
 type Row = Record<string, unknown>;
 const rows = async (db: DB, q: ReturnType<typeof sql>): Promise<Row[]> => (await db.execute(q)) as unknown as Row[];
@@ -34,10 +41,6 @@ export const MAIN_SWITCH = "actions";
 export const HIGH_SWITCH = "mcp.write.high";
 export const moduleSwitchKey = (m: WriteModule) => `mcp.write.${m}`;
 export const ACTIONS_OFF_MESSAGE = 'AI actions are switched off by your admin (Settings → AI Connector: "Allow AI actions").';
-
-/** The only daily limit on confirmed actions: per person, over the last 24 hours, by tier. */
-export const DAILY_LIMITS: Record<Exclude<Tier, "excluded">, number> = { normal: 30, high: 10 };
-const DAY_MS = 24 * 3600_000;
 
 /** The admin page's words for each module switch. */
 export const MODULE_LABELS: Record<WriteModule, string> = {
@@ -266,23 +269,8 @@ export function switchRefusal(sw: Switches, e: WriteEntry): string | null {
   return null;
 }
 
-/** Confirmed actions per tier over the last 24 hours → the refusal, or null. */
-export function dailyLimitRefusal(tier: Tier, used: { normal: number; high: number }): string | null {
-  if (tier === "excluded") return null;
-  if (used[tier] < DAILY_LIMITS[tier]) return null;
-  return `You have reached the limit of ${DAILY_LIMITS[tier]} ${tier === "high" ? "high-risk " : ""}AI actions in 24 hours. Do it in Houzs Connect instead, or try again later.`;
-}
-
 /** The tier of a stored kind (a catalog id; anything else counted as normal). */
 export const tierOfKind = (kind: string): "normal" | "high" => (catalogEntry(kind)?.tier === "high" ? "high" : "normal");
-
-/** Confirmed actions per tier since now - 24 h. */
-export async function usedToday(store: ActionStore, email: string, now = Date.now()): Promise<{ normal: number; high: number }> {
-  const kinds = await store.confirmedKindsSince(email, new Date(now - DAY_MS).toISOString());
-  const used = { normal: 0, high: 0 };
-  for (const [k, n] of Object.entries(kinds)) used[tierOfKind(k)] += n;
-  return used;
-}
 
 const newId = () => `mcpx_${randomToken(18).replace(/[^A-Za-z0-9]/g, "").slice(0, 24).padEnd(24, "0")}`;
 export const CONFIRMATION_ID = /^mcpx_[A-Za-z0-9]{24}$/;
@@ -296,17 +284,17 @@ export type ActionStore = {
   /** A pending action this token + person may still confirm, without claiming it. */
   peek(id: string, tokenId: string, memberId: string): Promise<Pending | null>;
   /**
-   * Single use: claims the row; a second call finds it used. With `cap`, the
-   * person's confirms of that tier in the last 24 hours are counted and the row
-   * claimed in ONE statement, so parallel confirms cannot pass the daily limit
-   * together: "limit" when it is reached (the row stays unclaimed).
+   * Single use: ONE `update … where (still live) returning`, so the row is
+   * claimed by exactly one caller. Postgres re-checks `used_at is null` on the
+   * row as the first claim left it, so parallel confirms of the same
+   * confirmationId cannot both come back with the proposal — the losers get
+   * null and the action runs once. There is no daily cap to count any more
+   * (25 Dec 2026), which is why this is a single statement and not a CTE.
    */
-  consume(id: string, tokenId: string, memberId: string, cap?: { tier: "normal" | "high"; limit: number }): Promise<Pending | "limit" | null>;
+  consume(id: string, tokenId: string, memberId: string): Promise<Pending | null>;
   /** Keep the outcome, drop the payload. */
   finish(id: string, status: number, note: string): Promise<void>;
   cancel(id: string, tokenId: string, memberId: string): Promise<boolean>;
-  /** Confirmed actions by this person (email) since `sinceIso`, per kind. */
-  confirmedKindsSince(email: string, sinceIso: string): Promise<Record<string, number>>;
 };
 
 const asPayload = (v: unknown): Record<string, unknown> => (typeof v === "string" ? (JSON.parse(v) as Record<string, unknown>) : ((v ?? {}) as Record<string, unknown>));
@@ -333,45 +321,15 @@ export function pgActionStore(db: DB): ActionStore {
       const x = r[0];
       return x ? { kind: String(x.kind), payload: asPayload(x.payload), summary: String(x.summary ?? "") } : null;
     },
-    async consume(id, tokenId, memberId, cap) {
+    async consume(id, tokenId, memberId) {
       await ensureMcpTables(db);
-      const live = sql`id = ${id} and token_id = ${tokenId} and member_id = ${memberId} and used_at is null and cancelled_at is null and expires_at > now()`;
-      if (!cap) {
-        const r = await rows(db, sql`update connect.mcp_pending_actions set used_at = now() where ${live} returning kind, payload, summary`);
-        const x = r[0];
-        return x ? { kind: String(x.kind), payload: asPayload(x.payload), summary: String(x.summary ?? "") } : null;
-      }
-      // ONE statement (security review 11 / round 2 C): the person's counter row
-      // for the tier is updated only while it holds fewer than `limit` confirms of
-      // the last 24 hours, and the proposal is claimed only if that update
-      // happened. Parallel confirms queue on the counter row's lock, and Postgres
-      // re-checks the limit on the row as the previous confirm left it, so they
-      // can never pass the limit together. `own` locks the proposal row first
-      // (FOR UPDATE): a second confirm of the SAME id waits, then finds it used
-      // (Postgres re-checks the row) and bumps nothing, so a lost claim never
-      // spends a slot (review of #266, item 6).
       const r = await rows(db, sql`
-        with own as (select email from connect.mcp_pending_actions where ${live} for update),
-        bump as (
-          insert into connect.mcp_daily_cap as c (email, tier, used)
-          select email, ${cap.tier}, array[now()] from own
-          on conflict (email, tier) do update
-            set used = array_append(array(select u from unnest(c.used) u where u > now() - interval '24 hours'), now())
-            where (select count(*) from unnest(c.used) u where u > now() - interval '24 hours') < ${cap.limit}
-          returning 1
-        ),
-        claim as (
-          update connect.mcp_pending_actions set used_at = now()
-          where ${live} and exists (select 1 from bump)
-          returning kind, payload, summary
-        )
-        select (select count(*) from own)::int as own, (select count(*) from bump)::int as bumped, claim.kind, claim.payload, claim.summary
-        from (select 1) one left join claim on true
+        update connect.mcp_pending_actions set used_at = now()
+        where id = ${id} and token_id = ${tokenId} and member_id = ${memberId} and used_at is null and cancelled_at is null and expires_at > now()
+        returning kind, payload, summary
       `);
       const x = r[0];
-      if (!x || Number(x.own) === 0) return null;
-      if (Number(x.bumped) === 0) return "limit";
-      return x.kind ? { kind: String(x.kind), payload: asPayload(x.payload), summary: String(x.summary ?? "") } : null;
+      return x ? { kind: String(x.kind), payload: asPayload(x.payload), summary: String(x.summary ?? "") } : null;
     },
     async finish(id, status, note) {
       try {
@@ -388,15 +346,6 @@ export function pgActionStore(db: DB): ActionStore {
         returning id
       `);
       return r.length > 0;
-    },
-    async confirmedKindsSince(email, sinceIso) {
-      await ensureMcpTables(db);
-      const r = await rows(db, sql`
-        select kind, count(*)::int as n from connect.mcp_pending_actions
-        where email = ${email.toLowerCase()} and used_at is not null and used_at >= ${sinceIso}::timestamptz
-        group by kind
-      `);
-      return Object.fromEntries(r.map((x) => [String(x.kind), Number(x.n ?? 0)]));
     },
   };
 }

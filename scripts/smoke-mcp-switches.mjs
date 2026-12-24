@@ -116,7 +116,7 @@ for (const [src, label] of [
   [turnAll, "Turn all AI actions off?"],
   [turnAll, "This turns on:"],
   [turnAll, "This turns off:"],
-  [turnAll, "High-risk actions still need Approve on this page. Every action still uses the person&apos;s own permissions, needs their yes, and counts toward the daily limits."],
+  [turnAll, "High-risk actions still need Approve on this page. Every action still uses the person&apos;s own permissions and needs their yes. There is no daily limit on actions."],
   [turnAll, "The AI can then only look things up."],
   [turnAll, "The switches changed since you opened this. Check the list again."],
   [turnAll, "Nothing changed: every switch was already"],

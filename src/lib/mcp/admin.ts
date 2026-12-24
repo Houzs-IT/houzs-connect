@@ -11,7 +11,7 @@ import { FILE_MAX_BYTES, PART_MAX_BYTES } from "./file-parts";
 import { mcpIdentity, readEndpoint } from "./server";
 import { hasMcpAccess, issueTokens, mcpDb, revokeToken } from "./store";
 import { NO_GUIDE_NOTE } from "./howto";
-import { ACTION_TTL_MS, DAILY_LIMITS, HIGH_SWITCH, MAIN_SWITCH, MODULE_LABELS, SWITCH_AUDIT_TABLE, moduleSwitchKey, readSwitches, switchName, type Switches } from "./actions";
+import { ACTION_TTL_MS, HIGH_SWITCH, MAIN_SWITCH, MODULE_LABELS, SWITCH_AUDIT_TABLE, moduleSwitchKey, readSwitches, switchName, type Switches } from "./actions";
 import { allSwitchKeys, switchRows, type SwitchRow } from "./switch-rows";
 import { catalogCounts, WRITE_MODULES, type WriteModule } from "./write-catalog";
 
@@ -72,7 +72,6 @@ export type AdminOverview = {
     switches: Switches;
     modules: { module: WriteModule; key: string; title: string; normal: number; high: number }[];
     highKey: string;
-    perDay: { normal: number; high: number };
     ttlMinutes: number;
     confirmedToday: number;
     /** The page's switch rows (card 2): one per module, then the high-risk row. */
@@ -171,7 +170,6 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
       switches,
       modules: WRITE_MODULES.map((m) => ({ module: m, key: moduleSwitchKey(m), title: MODULE_LABELS[m], normal: COUNTS.perModule[m]?.normal ?? 0, high: COUNTS.perModule[m]?.high ?? 0 })).filter((m) => m.normal + m.high > 0),
       highKey: HIGH_SWITCH,
-      perDay: DAILY_LIMITS,
       ttlMinutes: ACTION_TTL_MS / 60_000,
       confirmedToday: n(confirmed[0], "n"),
       list: switchRows(switches),

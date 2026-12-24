@@ -395,9 +395,14 @@ for (const id of ["save_automation_graph", "save_auto_replies", "submit_template
   assert(cat.catalogEntry(id)?.tier === "high", `${id} is high tier (in-app approval)`);
 }
 assert(cat.catalogEntry("mark_conversation_read")?.tier === "excluded", "mark_conversation_read (a WhatsApp read receipt) is not offered");
-// Review of #266 item 6: the proposal row is locked before the counter is bumped (a timing race is not
-// reliably reproducible in a test, so the statement's shape is pinned here; smoke-mcp-db runs it for real).
-assert(/with own as \(select email from connect\.mcp_pending_actions where \$\{live\} for update\)/.test(readFileSync(resolve(root, "src/lib/mcp/actions.ts"), "utf8")), "the daily cap locks the proposal before counting");
+// The claim is ONE conditional UPDATE (no daily cap since 25 Dec 2026). A timing race is not reliably
+// reproducible in a test, so the statement's shape is pinned here; smoke-mcp-db races it for real.
+{
+  const src = readFileSync(resolve(root, "src/lib/mcp/actions.ts"), "utf8");
+  const consume = src.slice(src.indexOf("async consume("), src.indexOf("async finish("));
+  assert(/update connect\.mcp_pending_actions set used_at = now\(\)\s+where [^`]*used_at is null and cancelled_at is null and expires_at > now\(\)\s+returning/.test(consume), "the claim is one UPDATE that requires the row to be unused");
+  assert((consume.match(/sql`/g) ?? []).length === 1 && !/mcp_daily_cap/.test(consume), "the claim is a single statement and counts no cap");
+}
 // A write target is one id: never a dot segment, "/", "%", "?" or "#" (it is filled into the before-read path).
 {
   const blocked = cat.WRITE_CATALOG.find((e) => e.id === "set_contact_blocked");

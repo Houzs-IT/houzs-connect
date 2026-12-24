@@ -58,7 +58,7 @@ export function AiActionSwitches({ a }: { a: AdminOverview["actions"] }) {
       <Section
         testId="ai-section-main"
         title="Allow AI actions"
-        sub={`The main switch. While it is off, the AI can only look things up. Off by default. Each change is shown to the person first (before and after) and needs their yes; one confirmation does one change, valid ${a.ttlMinutes} minutes. At most ${a.perDay.normal} confirmed actions per person a day, ${a.perDay.high} of them high-risk. Every action is in the lookups list and in the Audit trail as AI Connector.`}
+        sub={`The main switch. While it is off, the AI can only look things up. Off by default. Each change is shown to the person first (before and after) and needs their yes; one confirmation does one change, valid ${a.ttlMinutes} minutes, and used once. There is no daily limit on how many actions a person may confirm. Every action is in the lookups list and in the Audit trail as AI Connector.`}
         right={
           <div className="flex flex-wrap items-start justify-end gap-3">
             <Switch label="Allow AI actions" checked={mainOn} disabled={busy} onChange={(on) => set(a.mainKey, on)} />
