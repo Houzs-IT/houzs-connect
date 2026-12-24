@@ -255,10 +255,10 @@ assert(x.status === 202, "a notification → 202");
 x = await rpc(tok.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list" });
 assert(
   x.body.result.tools.map((t) => t.name).join() ===
-    "inbox_overview,waiting_now,service_performance,reply_speed,agent_workload,message_delivery,contacts_summary,campaign_summary,daily_brief,data_gaps,export_excel,search,fetch,get_document,get_file,audit_trail,how_to,module_overview,glossary,explain_error,onboarding,explain_screen,where_is,show_me,whoami,list_modules,list_endpoints,connect_get",
+    "inbox_overview,waiting_now,service_performance,reply_speed,agent_workload,message_delivery,contacts_summary,campaign_summary,daily_brief,data_gaps,export_excel,search,fetch,get_document,get_file,audit_trail,how_to,module_overview,glossary,explain_error,onboarding,explain_screen,where_is,show_me,report_wrong_answer,whoami,list_modules,list_endpoints,connect_get",
   `quick answers, search / fetch, then the general tools (${x.body.result.tools.map((t) => t.name).join()})`
 );
-assert(x.body.result.tools.every((t) => t.annotations.readOnlyHint === true && !("module" in t)), "all tools read-only; no internal fields sent");
+assert(x.body.result.tools.every((t) => t.annotations.readOnlyHint === (t.name !== "report_wrong_answer") && !("module" in t)), "all tools read-only but the IT report; no internal fields sent");
 x = await rpc(tok.access_token, { jsonrpc: "2.0", id: 2, method: "prompts/list" });
 assert(x.body.result.prompts.map((p) => p.name).join() === "daily-brief,inbox_today,service_review,find_customer,my_queue,how_do_i,what_does_it_mean,explain_this_error,my_first_week", `prompts/list for an agent: no supervisor prompts (${x.body.result.prompts.map((p) => p.name).join()})`);
 x = await rpc(tok.access_token, { jsonrpc: "2.0", id: 2, method: "prompts/get", params: { name: "find_customer", arguments: { who: "Wong" } } });
@@ -1449,6 +1449,25 @@ assert(!t.isError && t.structuredContent?.link === `${ORIGIN}/contacts` && lastC
 
 const calls = await sql.unsafe(`select count(*)::int as n, count(*) filter (where not ok)::int as refused from connect.mcp_calls where member_id = '${id("a")}'`);
 assert(calls[0].n >= 20 && calls[0].refused >= 6, `every call logged (${calls[0].n}, ${calls[0].refused} refused)`);
+
+// Phase 2 (owner 2026-12-16): report_wrong_answer with no hub key (a script has no Worker env), and the
+// call log's new fields: question_redacted (secrets and values scrubbed), metric_ids, error_class.
+t = await call(tok.access_token, "report_wrong_answer", { question: "ZZTEST why is contacts 123456 and not 99999? ali@example.test", mcp_value: "123456", staff_value: "99999", metric_id: "contacts_total" });
+assert(t.isError && t.content[0].text.includes("IT must set the hub key"), `report_wrong_answer without a hub key says IT must set it (${t.content[0].text.slice(0, 120)})`);
+const fb = await sql.unsafe(`select status, kind, metric_id, hub_ticket_code, idempotency_key from connect.mcp_feedback where staff_id = '${id("a")}'`);
+assert(fb.length === 1 && fb[0].status === "hub_not_configured" && fb[0].kind === "wrong_number" && fb[0].metric_id === "contacts_total" && !fb[0].hub_ticket_code && fb[0].idempotency_key.length === 64, `the attempt is in mcp_feedback (${JSON.stringify(fb)})`);
+const wrl = await sql.unsafe(`select question_redacted, to_json(metric_ids) as metric_ids, error_class, target, note from connect.mcp_calls where member_id = '${id("a")}' and tool = 'report_wrong_answer' order by created_at desc limit 1`);
+assert(wrl[0]?.error_class === "not_configured" && wrl[0]?.metric_ids?.[0] === "contacts_total" && String(wrl[0]?.question_redacted).startsWith("ZZTEST why is contacts"), `the call log has error_class, metric_ids and the question (${JSON.stringify(wrl[0])})`);
+assert(!/123456|99999|ali@example/.test(JSON.stringify(wrl[0])), "the call log holds neither number nor the email");
+t = await call(tok.access_token, "search", { query: "Wong 0123456789" });
+const sl = await sql.unsafe(`select question_redacted from connect.mcp_calls where member_id = '${id("a")}' and tool = 'search' order by created_at desc limit 1`);
+assert(sl[0]?.question_redacted === null, `a search text (a customer's name) is not kept (${JSON.stringify(sl[0])})`);
+// A customer's name and a customer's own sentence, pasted without quotes, are in neither the row nor the log.
+t = await call(tok.access_token, "report_wrong_answer", { question: "ZZTEST chats of Wong Ah Kow this week. When is my sofa delivered?", mcp_value: "4 for wong ah kow", staff_value: "6", note: "Lim Mei: Private thread of department two" });
+const fb2 = JSON.stringify(await sql.unsafe(`select * from connect.mcp_feedback where staff_id = '${id("a")}'`)) + JSON.stringify(await sql.unsafe(`select * from connect.mcp_calls where member_id = '${id("a")}' and tool = 'report_wrong_answer'`)) + t.content[0].text;
+assert(!/wong ah kow|lim mei|my sofa|department two/i.test(fb2) && /ZZTEST chats of \[customer\] this week/.test(fb2), `no customer name or message is kept (${fb2.slice(0, 600)})`);
+const ok1 = await sql.unsafe(`select count(*)::int as n from connect.mcp_calls where member_id = '${id("a")}' and ok and error_class is not null and note <> 'no-guide'`);
+assert(ok1[0].n === 0, "an answered call has no error_class");
 
 // ── get_document + get_file (owner 2026-12-12), as Agent A (Delivery: sees v1, not v2) ──
 {
