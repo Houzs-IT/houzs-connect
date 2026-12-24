@@ -38,6 +38,8 @@ export default async function IntegrationsPage() {
   ]);
   const live = isLive();
   const ai = receiptAiState();
+  // Meta did not answer, or answered with an error: not the same as "not set up".
+  const waUnread = live && (!wa || !!wa.error);
 
   const hook = (at: Date | "unread" | null) =>
     at === "unread"
@@ -49,9 +51,9 @@ export default async function IntegrationsPage() {
       name: L.iWa,
       icon: "☏",
       tone: "green",
-      state: !live ? L.iDemo : wa?.connection === "CONNECTED" ? L.iConnected : (wa?.connection ?? L.iNotSet),
-      good: live ? wa?.connection === "CONNECTED" : null,
-      body: wa?.displayPhoneNumber ? `${wa.displayPhoneNumber}${wa.verifiedName ? ` · ${wa.verifiedName}` : ""}` : "",
+      state: !live ? L.iDemo : wa?.connection === "CONNECTED" ? L.iConnected : (wa?.connection ?? (waUnread ? L.iUnknown : L.iNotSet)),
+      good: live && !waUnread ? wa?.connection === "CONNECTED" : null,
+      body: waUnread ? L.notRead : wa?.displayPhoneNumber ? `${wa.displayPhoneNumber}${wa.verifiedName ? ` · ${wa.verifiedName}` : ""}` : "",
     },
     { name: L.iErpHook, icon: "⇄", tone: "blue", ...hook(erpAt) },
     { name: L.iDriver, icon: "▶", tone: "cyan", ...hook(driverAt) },

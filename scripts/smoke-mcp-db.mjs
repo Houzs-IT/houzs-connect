@@ -2604,6 +2604,26 @@ assert(live[0].n === 0, "the leak-check token is revoked afterwards");
   assert(!(await ps.activeSubscribers(appDb)).some((s) => s.memberId === id("b")), "access removed → no longer a subscriber");
   await store.grantAccess(appDb, `${tag}-b@example.com`, owner.id);
 
+  // A list that cannot be read: tried again on the next ticks; the third and last brief goes out saying so.
+  {
+    const quiet = console.error;
+    console.error = () => {};
+    await sql.unsafe("alter table connect.contact rename to zz_contact");
+    const ticks = [];
+    try {
+      for (const m of [62, 64, 66]) {
+        await ageCalls();
+        server.clearAnswerCache();
+        ticks.push(await pr.runProactiveTick(appDb, MAIL_ON, ORIGIN, new Date(at.getTime() + m * 60_000), fakeSend));
+      }
+    } finally {
+      await sql.unsafe("alter table connect.zz_contact rename to contact");
+      console.error = quiet;
+    }
+    const got = outbox.filter((m) => m.to === `${tag}-b@example.com`);
+    assert(ticks.map((t) => t.briefsSent).join() === "0,0,1" && got.length === 1 && got[0].subject.includes("some lists not read") && !got[0].html.includes("nothing needs a look"), `an unread list is retried, then said (${JSON.stringify(ticks)} ${got[0]?.subject})`);
+  }
+
   // Unsubscribe link: brief and alerts off.
   const ut = await ps.unsubscribeToken(appDb, id("a"));
   assert(ps.UNSUB_TOKEN_RE.test(ut), "unsubscribe token made on first save");

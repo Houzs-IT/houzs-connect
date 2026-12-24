@@ -77,7 +77,7 @@ export async function noticesSince(
     : loaded;
   const out: Notice[] = [];
   // A background read must never sit on the database: give up after 5 seconds
-  // and show nothing this time. SET LOCAL, so it ends with the transaction and
+  // and (browser alerts) show nothing this time. SET LOCAL, so it ends with the transaction and
   // never reaches another request through the pool.
   const q = async <T,>(s: ReturnType<typeof sql>) =>
     (await db
@@ -86,6 +86,8 @@ export async function noticesSince(
         return tx.execute(s);
       })
       .catch((e) => {
+        // The bell says the day could not be read; it never shows a failed read as "nothing new".
+        if (opts.all) throw e;
         console.warn("NOTICE_QUERY_SKIPPED", (e as Error).message.slice(0, 200));
         return [];
       })) as unknown as T[];

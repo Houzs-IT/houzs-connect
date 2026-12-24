@@ -5,6 +5,7 @@ import { getDb } from "@/db/client";
 import { campaign, channel, member } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { mayExport } from "@/lib/export-gate";
+import { ReadFailed } from "@/components/ReadFailed";
 import { campaignCounts, campaignErrors, campaignMessages } from "@/lib/campaign-messages";
 import { formatPhone } from "@/lib/format";
 import { fmt } from "@/lib/i18n/dict";
@@ -46,8 +47,8 @@ export default async function CampaignDetailPage({
       ? db.query.member.findFirst({ where: eq(member.id, row.approvedByMemberId) })
       : Promise.resolve(null),
     campaignCounts([row.id]),
-    campaignMessages(row.id),
-    campaignErrors(row.id),
+    campaignMessages(row.id).catch(() => null),
+    campaignErrors(row.id).catch(() => null),
   ]);
 
   const stats = (row.stats as CampaignStats | null) ?? {};
@@ -116,7 +117,7 @@ export default async function CampaignDetailPage({
                 {label as string}
                 {isMsg && (
                   <span className="rounded-full bg-[var(--color-surface-dim)] px-1.5 text-[10.5px] text-[var(--color-muted)]">
-                    {msgs.length}
+                    {msgs ? msgs.length : "?"}
                   </span>
                 )}
               </Link>
@@ -144,7 +145,9 @@ export default async function CampaignDetailPage({
       </header>
 
       <main className="scroll-thin min-h-0 flex-1 overflow-y-auto p-4 md:p-4">
-        {onMessages ? (
+        {onMessages && !msgs ? (
+          <ReadFailed text={t.set.notRead} />
+        ) : onMessages && msgs ? (
           <MessagesTab
             rows={msgs.map((m) => ({
               id: m.id,
@@ -271,7 +274,9 @@ export default async function CampaignDetailPage({
                 <span>{L.errorPct}</span>
                 <span />
               </div>
-              {errors.length === 0 ? (
+              {!errors ? (
+                <ReadFailed text={t.set.notRead} />
+              ) : errors.length === 0 ? (
                 <p className="px-4 py-4 text-[12.5px] text-[var(--color-faint)]">
                   {failed > 0 ? fmt(L.refused, { n: failed }) : L.noErrors}
                 </p>

@@ -340,7 +340,7 @@ export function buildMoodScan(
 
 // ── daily_brief ─────────────────────────────────────────────────────────────
 
-export type BriefPart = { ok: true; value: unknown } | { ok: false; message: string };
+export type BriefPart = { ok: true; value: unknown } | { ok: false; message: string; /** Could not be read just now, as opposed to no access. */ unread?: boolean };
 
 /**
  * daily_brief: what is this person's today in Connect. Each part is one
@@ -351,7 +351,7 @@ export function buildDailyBrief(
   me: { name: string },
   origin: string
 ) {
-  const section = <T,>(p: BriefPart, f: (v: unknown) => T): T | { unavailable: string } => (p.ok ? f(p.value) : { unavailable: p.message });
+  const section = <T,>(p: BriefPart, f: (v: unknown) => T): T | { unavailable: string; unread?: true } => (p.ok ? f(p.value) : { unavailable: p.message, ...(p.unread ? { unread: true as const } : {}) });
   const link = (id: unknown) => `${origin}/inbox/open/${encodeURIComponent(str(id))}`;
   return {
     myConversations: section(parts.mine, (v) => {
@@ -394,7 +394,7 @@ export function buildDailyBrief(
       const o = obj(v);
       return { today: obj(o.todayOutbound), failedLast24h: obj(o.failed).count, latest: arr(obj(o.failed).latest).slice(0, 5) };
     }),
-    note: "Only what this person can see in Houzs Connect. Times are Malaysia time.",
+    note: "Only what this person can see in Houzs Connect. Times are Malaysia time. A part marked unread could not be read just now: say so, never that there is nothing.",
   };
 }
 

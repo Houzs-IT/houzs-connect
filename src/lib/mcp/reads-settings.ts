@@ -362,7 +362,7 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
       ]);
       const live = isLive();
       return {
-        whatsapp: { mode: live ? "LIVE" : "DEMO", connection: live ? (wa?.connection ?? "not set") : "demo", number: wa?.displayPhoneNumber ?? null, verifiedName: wa?.verifiedName ?? null },
+        whatsapp: { mode: live ? "LIVE" : "DEMO", connection: live ? (wa?.connection ?? (!wa || wa.error ? "not known (Meta could not be asked)" : "not set")) : "demo", number: wa?.displayPhoneNumber ?? null, verifiedName: wa?.verifiedName ?? null },
         erpOrders: "paused",
         erpWebhook: { connected: !!erpAt, lastEventAt: erpAt },
         driverEvents: { connected: !!driverAt, lastEventAt: driverAt },

@@ -35,7 +35,7 @@ await migrate(db, { migrationsFolder: resolve(projectRoot, "src/db/migrations"),
 
 const { getDb } = await import("../src/db/client.ts");
 const { recordFailure } = await import("../src/lib/whatsapp/failed-status.ts");
-const { campaignErrors } = await import("../src/lib/campaign-messages.ts");
+const { campaignErrors, campaignMessages } = await import("../src/lib/campaign-messages.ts");
 const { noticesSince, clearFailureCache } = await import("../src/lib/notifications.ts");
 
 const CO = "smoke-fail-co", A = "smoke-fail-a", B = "smoke-fail-b";
@@ -92,6 +92,19 @@ try {
     `the campaign summary shows Meta's reason (got ${JSON.stringify(summary)})`
   );
   assert(summary.some((r) => r.reason === "Refused by WhatsApp when sending"), "a send refused outright is grouped as such");
+
+  // A read that fails is not an empty answer: the bell and the campaign page say so.
+  const quiet = console.warn;
+  console.warn = () => {};
+  const threw = (p) => p.then(() => false, () => true);
+  await client`alter table connect.contact rename to zz_contact`;
+  const [bell, list] = [await threw(failed(A, false, true)), await threw(campaignMessages("smoke-fail-camp"))];
+  const alerts = await failed(A, false, false);
+  await client`alter table connect.zz_contact rename to contact`;
+  console.warn = quiet;
+  assert(bell && alerts.length === 0, "the bell learns the read failed; the browser alerts stay quiet");
+  assert(list, "a campaign's messages that cannot be read are not 'none'");
+  assert((await failed(A, false, true)).length === 1, "the next read shows the failed message again");
 } finally {
   await cleanup();
   await client.end();

@@ -1,3 +1,4 @@
+import { pgCode } from "@/lib/member-login";
 import { sql } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
 import { applyOnce } from "@/db/ensure-once";
@@ -165,8 +166,9 @@ export async function campaignMessages(campaignId: string, limit = 500): Promise
       replied: !!r.replied,
       waMessageId: r.wa_message_id,
     }));
-  } catch {
-    return [];
+  } catch (e) {
+    if (pgCode(e) === "42703") return []; // before migration 0011: nothing is linked yet
+    throw e; // not read is not "none"
   }
 }
 
@@ -189,7 +191,8 @@ export async function campaignErrors(campaignId: string): Promise<CampaignErrorR
       order by 3 desc
     `)) as unknown as { reason: string; code: string | null; n: number }[];
     return rows.map((r) => ({ reason: r.reason, code: r.code, count: r.n }));
-  } catch {
-    return [];
+  } catch (e) {
+    if (pgCode(e) === "42703") return []; // before migration 0011: nothing is linked yet
+    throw e; // not read is not "none"
   }
 }
