@@ -69,7 +69,7 @@ const access = read("src/lib/mcp/switch-access.ts");
 assert(/switchAdmin\("POST", req\.url\)/.test(allRoute) && /status === 409|, 409\)/.test(allRoute) && /expected/.test(allRoute), "Turn all route: the guard, expected, 409");
 assert(/switchAdmin\("GET", req\.url\)/.test(histRoute), "history route: the guard");
 const single = serverAction.slice(serverAction.indexOf("export async function setMcpActionSwitch"));
-assert(/switchAdmin\("POST"\)/.test(single.slice(0, 600)) && /setSwitches\(/.test(single.slice(0, 900)), "the single switch: the same guard, the same statement");
+assert(/switchAdmin\("POST"\)/.test(single.slice(0, 600)) && /setSwitches\(/.test(single.slice(0, 1200)), "the single switch: the same guard, the same statement");
 assert(/actingMember\(\)/.test(access) && /authorization/.test(access) && /sec-fetch-site/.test(access) && /"origin"/.test(access), "the guard reads the connector context and the request's headers");
 const cat = await load("../src/lib/mcp/write-catalog.ts");
 const entry = cat.WRITE_CATALOG.find((e) => e.kind === "route" && e.method === "POST" && e.path === "/api/ai-connector/admin/actions/all");
@@ -114,6 +114,8 @@ for (const [src, label] of [
   [turnAll, "Turn all off"],
   [turnAll, "Turn all AI actions on?"],
   [turnAll, "Turn all AI actions off?"],
+  [turnAll, "only. Other companies keep their own switches."],
+  [cards, "only. Every other company has its own and is not changed from here."],
   [turnAll, "This turns on:"],
   [turnAll, "This turns off:"],
   [turnAll, "High-risk actions still need Approve on this page. Every action still uses the person&apos;s own permissions and needs their yes. There is no daily limit on actions."],
@@ -123,7 +125,7 @@ for (const [src, label] of [
   [page, "AI actions waiting for your approval"],
   [read("src/app/(app)/ai-actions/AiActionsList.tsx"), "Nothing is waiting for your approval."],
   [history, 'title="Change history"'],
-  [history, "Every AI action switch change, newest first: who, when, which switch, before and after."],
+  [history, "Every AI action switch change, newest first: who, when, which switch, before and after. ${company} only."],
   [history, "No switch has been changed yet."],
   [history, "Newer"],
   [history, "Older"],
@@ -149,13 +151,13 @@ const T = `sw${Date.now().toString(36)}`;
 await sql.unsafe(`insert into connect.company (id, name, slug) values ('${T}-co', 'Switch Co ${T}', '${T}-co')`);
 await sql.unsafe(`insert into connect.member (id, company_id, name, email, role) values ('${T}-own', '${T}-co', 'Owner ${T}', '${T}-own@example.com', 'SUPER_ADMIN')`);
 const actor = { memberId: `${T}-own`, name: `Owner ${T}`, email: `${T}-own@example.com`, companyId: `${T}-co` };
-await sql.unsafe(`delete from connect.mcp_settings`);
 
-const state = async () => Object.fromEntries((await sql.unsafe(`select key, enabled from connect.mcp_settings`)).map((r) => [r.key, r.enabled]));
+const state = async (co = actor.companyId) => Object.fromEntries((await sql.unsafe(`select key, enabled from connect.mcp_action_switch where company_id = '${co}'`)).map((r) => [r.key, r.enabled]));
 // Every audit_trail row, whatever its table: a switch change must add exactly one, a no-op none
 // (the generic row trigger is not on mcp_settings; the seed insert records nothing).
 const audits = async () => Number((await sql.unsafe(`select count(*)::int as n from connect.audit_trail`))[0].n);
-const switchAudits = async () => Number((await sql.unsafe(`select count(*)::int as n from connect.audit_trail where table_name = '${A.SWITCH_AUDIT_TABLE}'`))[0].n);
+// This company's only, as the page shows: other tests leave changes of other companies behind.
+const switchAudits = async () => Number((await sql.unsafe(`select count(*)::int as n from connect.audit_trail where table_name = '${A.SWITCH_AUDIT_TABLE}' and company_id = '${actor.companyId}'`))[0].n);
 const genericTrigger = async () => Number((await sql.unsafe(`select count(*)::int as n from pg_trigger where tgname = 'audit_trail_row' and tgrelid = 'connect.mcp_settings'::regclass`))[0].n);
 assert((await genericTrigger()) === 0, "no generic audit trigger on mcp_settings (migration 0032 / the runtime ensure)");
 {
@@ -168,7 +170,7 @@ assert((await genericTrigger()) === 0, "no generic audit trigger on mcp_settings
   assert((await genericTrigger()) === 0, "the runtime ensure's statement drops it, and runs twice harmlessly");
 }
 const isAll = (st, v) => all.every((k) => (st[k] === true) === v);
-const set = (over) => A.setSwitches(db, { keys: all, enabled: true, expected: all, actor, note: "Turn all on", ...over });
+const set = (over) => A.setSwitches(db, { companyId: actor.companyId, keys: all, enabled: true, expected: all, actor, note: "Turn all on", ...over });
 
 // 1. Turn all on: every switch, one audit row each, in one statement.
 let a0 = await audits();
@@ -206,7 +208,7 @@ assert(isAll(await state(), false) && (await audits()) - a0 === all.length, "eve
 
 // 5. Atomicity: a forced failure on one switch leaves every switch unchanged.
 await sql.unsafe(`create or replace function connect.zz_switch_fail() returns trigger language plpgsql as $f$ begin if new.key = '${A.HIGH_SWITCH}' then raise exception 'forced switch failure'; end if; return new; end $f$`);
-await sql.unsafe(`create trigger zz_switch_fail before update on connect.mcp_settings for each row execute function connect.zz_switch_fail()`);
+await sql.unsafe(`create trigger zz_switch_fail before update on connect.mcp_action_switch for each row execute function connect.zz_switch_fail()`);
 a0 = await audits();
 let threw = false;
 try {
@@ -215,7 +217,7 @@ try {
   threw = true;
 }
 assert(threw && isAll(await state(), false) && (await audits()) === a0, "atomicity: one switch failing leaves every switch off and writes no row");
-await sql.unsafe(`drop trigger zz_switch_fail on connect.mcp_settings`);
+await sql.unsafe(`drop trigger zz_switch_fail on connect.mcp_action_switch`);
 
 // 6. The audit row is in the same statement: a forced audit failure leaves the switches unchanged.
 await sql.unsafe(`create or replace function connect.zz_audit_fail() returns trigger language plpgsql as $f$ begin if new.table_name = '${A.SWITCH_AUDIT_TABLE}' then raise exception 'forced audit failure'; end if; return new; end $f$`);
@@ -241,17 +243,58 @@ const last = (await sql.unsafe(`select * from connect.audit_trail where table_na
 assert((await audits()) - a0 === 1 && last.record_id === A.MAIN_SWITCH && last.actor_name === actor.name && last.detail === null && last.action === "switch_on", "single switch: one row, the person's name, no note");
 
 // 7. The change history read: newest first, 25 a page.
-const h = await admin.switchHistory(db, "1");
-assert(h.page === 1 && h.pageSize === 25 && h.total === (await switchAudits()), "history: page 1, 25 a page, the total");
+const h = await admin.switchHistory(db, actor.companyId, "1");
+assert(h.page === 1 && h.pageSize === 25 && h.total === (await switchAudits()) && h.total > 0, "history: page 1, 25 a page, the total");
 assert(h.changes[0].key === A.MAIN_SWITCH && h.changes[0].name === "Allow AI actions" && h.changes[0].before === false && h.changes[0].after === true && h.changes[0].by === actor.name && h.changes[0].note === "", "history: the newest change first, Off → On, who");
 assert(h.changes.some((c) => c.note === "Turn all off" && c.before === true && c.after === false), "history: the Turn all note under the switch");
 const ats = h.changes.map((c) => Date.parse(c.at));
 assert(ats.every((t, i) => i === 0 || t <= ats[i - 1]), "history: newest first");
-const h2 = await admin.switchHistory(db, "2");
+const h2 = await admin.switchHistory(db, actor.companyId, "2");
 assert(h2.page === 2 && h2.changes.length === Math.max(0, Math.min(25, h.total - 25)) && (h2.changes.length === 0 || h2.changes[0].id !== h.changes[0].id), "history: page 2 continues");
-assert((await admin.switchHistory(db, "abc")).page === 1 && (await admin.switchHistory(db, "-4")).page === 1, "history: a bad page reads page 1");
+assert((await admin.switchHistory(db, actor.companyId, "abc")).page === 1 && (await admin.switchHistory(db, actor.companyId, "-4")).page === 1, "history: a bad page reads page 1");
 
+
+// 8. One company's switches are that company's only (security audit 2026-12-25).
+await sql.unsafe(`insert into connect.company (id, name, slug) values ('${T}-co2', 'Second Co ${T}', '${T}-co2')`);
+await sql.unsafe(`insert into connect.member (id, company_id, name, email, role) values ('${T}-own2', '${T}-co2', 'Owner ${T}', '${T}-own@example.com', 'SUPER_ADMIN')`);
+const co2 = `${T}-co2`;
+await set({ enabled: false, expected: [A.MAIN_SWITCH], note: "Turn all off" });
+await set({});
+const none = (sw) => !sw.main && !sw.high && Object.values(sw.modules).every((v) => !v);
+const on1 = await A.readSwitches(db, actor.companyId);
+assert(on1.main && on1.high && Object.values(on1.modules).every(Boolean), "company 1: everything on");
+assert(none(await A.readSwitches(db, co2)) && Object.keys(await state(co2)).length === 0, "company 2 is untouched: every switch still off");
+const send = cat.catalogEntry("send_message");
+assert(A.switchRefusal(on1, send) === null && A.switchRefusal(await A.readSwitches(db, co2), send) === A.ACTIONS_OFF_MESSAGE, "the same action is open in company 1 and refused in company 2");
+assert(none(await A.pgActionStore(db, co2).switches()) && (await A.pgActionStore(db, actor.companyId).switches()).main, "propose / confirm read the acting person's company");
+assert((await admin.switchHistory(db, co2, "1")).total === 0, "company 2's change history has none of company 1's changes");
+await A.setSwitch(db, A.MAIN_SWITCH, true, `${T}-own2`); // the same email, the row of company 2
+assert((await A.readSwitches(db, co2)).main, "company 2 turned on by itself");
+await set({ enabled: false, note: "Turn all off" });
+assert(none(await A.readSwitches(db, actor.companyId)) && (await A.readSwitches(db, co2)).main, "turning company 1 off leaves company 2 on");
+const h3 = await admin.switchHistory(db, co2, "1");
+assert(h3.total === 1 && h3.changes[0].key === A.MAIN_SWITCH, "its own history has its own change");
+// The old, company-less table opens nothing.
+await sql.unsafe(`insert into connect.mcp_settings (key, enabled) select k, true from jsonb_array_elements_text('${JSON.stringify(all)}'::jsonb) k on conflict (key) do update set enabled = true`);
+assert(none(await A.readSwitches(db, actor.companyId)), "a switch left on in the old table counts for nobody");
 await sql.unsafe(`delete from connect.mcp_settings`);
+threw = false;
+try {
+  await set({ companyId: "" });
+} catch {
+  threw = true;
+}
+assert(threw, "no company given: refused");
+const ov = await admin.adminOverview(db, co2);
+assert(ov.actions.company.id === co2 && ov.actions.company.name === `Second Co ${T}` && ov.actions.switches.main && !ov.actions.switches.high, "the page shows the current company's name and its switches");
+// Both write paths compare the company the page showed with the session's, and pass the session's.
+for (const [what, src] of [["single switch", single], ["Turn all", allRoute]]) {
+  const cmp = src.search(/companyId !== g\.me\.companyId/);
+  assert(cmp > 0 && cmp < src.indexOf("setSwitches(db") && /setSwitches\(db, \{\s*companyId: g\.me\.companyId/.test(src), `${what}: a page left open on another company changes nothing`);
+}
+assert(!/mcp_settings/.test(read("src/lib/mcp/actions.ts") + read("src/lib/mcp/admin.ts") + read("src/lib/ai-drafts.ts")), "nothing reads the old table");
+
+await sql.unsafe(`delete from connect.mcp_action_switch where company_id in ('${T}-co', '${T}-co2')`);
 await sql.end();
 console.log(`smoke-mcp-switches: ok (${n} assertions)`);
 process.exit(0);

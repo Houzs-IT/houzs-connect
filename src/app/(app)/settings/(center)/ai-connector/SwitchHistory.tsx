@@ -12,7 +12,7 @@ const TD = "px-4 py-2 align-top text-[12.5px] text-[var(--color-ink)] sm:px-5";
 const btn = "h-[30px] rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[12px] font-semibold text-[var(--color-ink)] disabled:opacity-50";
 
 /** Section 4: who turned which AI action switch on or off, newest first (GET /api/ai-connector/admin/switch-history). */
-export function SwitchHistory({ version }: { version: string }) {
+export function SwitchHistory({ version, company }: { version: string; company: string }) {
   const [page, setPage] = useState(1);
   const [data, setData] = useState<SwitchHistoryPage | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -34,7 +34,7 @@ export function SwitchHistory({ version }: { version: string }) {
 
   const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
   return (
-    <Section testId="ai-section-history" title="Change history" sub="Every AI action switch change, newest first: who, when, which switch, before and after.">
+    <Section testId="ai-section-history" title="Change history" sub={`Every AI action switch change, newest first: who, when, which switch, before and after. ${company} only.`}>
       {err && <p className="px-4 py-3 text-[13px] text-[var(--color-danger)] sm:px-5">{err}</p>}
       {!err && !data && <Empty>Loading…</Empty>}
       {data && data.changes.length === 0 && <Empty>No switch has been changed yet.</Empty>}

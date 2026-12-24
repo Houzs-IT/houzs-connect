@@ -73,6 +73,8 @@ export type AdminOverview = {
     modules: { module: WriteModule; key: string; title: string; normal: number; high: number }[];
     highKey: string;
     ttlMinutes: number;
+    /** The one company these switches belong to. */
+    company: { id: string; name: string };
     confirmedToday: number;
     /** The page's switch rows (card 2): one per module, then the high-risk row. */
     list: SwitchRow[];
@@ -84,7 +86,7 @@ export type AdminOverview = {
 
 const COUNTS = catalogCounts();
 
-export async function adminOverview(db: DB): Promise<AdminOverview> {
+export async function adminOverview(db: DB, companyId: string): Promise<AdminOverview> {
   await mcpDb(db);
   await ensureAccessTables(db).catch(() => {});
   const [stats, requests, connected, allowed, calls, staff, switches, confirmed, gaps] = await Promise.all([
@@ -126,8 +128,11 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
         and lower(m.email) not in (select email from connect.access_removed)
       group by lower(m.email) order by 2
     `).catch(() => [] as Row[]),
-    readSwitches(db),
-    q(db, sql`select count(*)::int as n from connect.mcp_pending_actions where used_at > now() - interval '24 hours'`),
+    readSwitches(db, companyId),
+    q(db, sql`
+      select (select count(*)::int from connect.mcp_pending_actions p join connect.member m on m.id = p.member_id where p.used_at > now() - interval '24 hours' and m.company_id = ${companyId}) as n,
+        (select name from connect.company where id = ${companyId}) as company
+    `),
     // Round 5 gap log: the help tools log an unanswered question with note NO_GUIDE_NOTE and the
     // redacted question as target (lib/mcp/howto.ts redactQuestion).
     q(db, sql`
@@ -171,6 +176,7 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
       modules: WRITE_MODULES.map((m) => ({ module: m, key: moduleSwitchKey(m), title: MODULE_LABELS[m], normal: COUNTS.perModule[m]?.normal ?? 0, high: COUNTS.perModule[m]?.high ?? 0 })).filter((m) => m.normal + m.high > 0),
       highKey: HIGH_SWITCH,
       ttlMinutes: ACTION_TTL_MS / 60_000,
+      company: { id: companyId, name: s(confirmed[0], "company") },
       confirmedToday: n(confirmed[0], "n"),
       list: switchRows(switches),
       mainKey: MAIN_SWITCH,
@@ -193,15 +199,16 @@ export type SwitchHistoryPage = {
   changes: { id: string; at: string | null; by: string; key: string; name: string; before: boolean; after: boolean; note: string }[];
 };
 
-export async function switchHistory(db: DB, pageIn: unknown): Promise<SwitchHistoryPage> {
+/** One company's switch changes. */
+export async function switchHistory(db: DB, companyId: string, pageIn: unknown): Promise<SwitchHistoryPage> {
   const page = Math.min(HISTORY_MAX_PAGE, Math.max(1, Math.floor(Number(pageIn ?? 1)) || 1));
   const [list, total] = await Promise.all([
     q(db, sql`
       select id, at, actor_name, actor_email, record_id, before->>'enabled' as before_enabled, after->>'enabled' as after_enabled, detail->>'note' as note
-      from connect.audit_trail where table_name = ${SWITCH_AUDIT_TABLE} and now() is not null
+      from connect.audit_trail where table_name = ${SWITCH_AUDIT_TABLE} and company_id = ${companyId} and now() is not null
       order by at desc, id desc limit ${HISTORY_PAGE_SIZE} offset ${(page - 1) * HISTORY_PAGE_SIZE}
     `),
-    q(db, sql`select count(*)::int as n from connect.audit_trail where table_name = ${SWITCH_AUDIT_TABLE} and now() is not null`),
+    q(db, sql`select count(*)::int as n from connect.audit_trail where table_name = ${SWITCH_AUDIT_TABLE} and company_id = ${companyId} and now() is not null`),
   ]);
   return {
     page,

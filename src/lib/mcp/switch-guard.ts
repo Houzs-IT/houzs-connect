@@ -33,6 +33,8 @@ export type Refusal = { status: 401 | 403; error: string };
 
 export const NOT_THROUGH_AI = "AI action switches can only be changed on the AI Connector page, never through the AI.";
 export const OWN_PAGE_ONLY = "AI action switches can only be changed from Houzs Connect's own AI Connector page.";
+/** The page shows one company's switches; the session may have moved to another company in another tab since. */
+export const OTHER_COMPANY_NOW = "You are now in another company in Houzs Connect, so nothing was changed. Reload this page and check which company it shows.";
 export const ADMIN_ONLY = "Only the AI Connector admin can do that.";
 
 export function switchRefusal(i: GuardInput): Refusal | null {

@@ -46,7 +46,7 @@ export function AiActionSwitches({ a }: { a: AdminOverview["actions"] }) {
   const busy = pending || bulk;
   const set = (key: string, enabled: boolean) =>
     start(async () => {
-      const r = await setMcpActionSwitch(key, enabled);
+      const r = await setMcpActionSwitch(key, enabled, a.company.id);
       setMsg({ ok: r.ok, text: r.ok ? (r.message ?? "Done.") : (r.error ?? "Something went wrong.") });
       router.refresh();
     });
@@ -62,10 +62,13 @@ export function AiActionSwitches({ a }: { a: AdminOverview["actions"] }) {
         right={
           <div className="flex flex-wrap items-start justify-end gap-3">
             <Switch label="Allow AI actions" checked={mainOn} disabled={busy} onChange={(on) => set(a.mainKey, on)} />
-            <TurnAllSwitches switches={all} busy={pending} onWorking={setBulk} />
+            <TurnAllSwitches company={a.company} switches={all} busy={pending} onWorking={setBulk} />
           </div>
         }
       >
+        <p data-testid="ai-switch-company" className="px-4 pt-3 text-[13px] text-[var(--color-ink)] sm:px-5">
+          These switches are for <b>{a.company.name}</b> only. Every other company has its own and is not changed from here.
+        </p>
         <p className="px-4 py-2.5 text-[12px] text-[var(--color-faint)] sm:px-5">Confirmed in the last 24 h: {a.confirmedToday}.</p>
         {msg && (
           <div role="status" className={`mx-4 mb-3 rounded-[10px] px-3 py-2 text-[13px] sm:mx-5 ${msg.ok ? "bg-[var(--color-pastel-green)] text-[var(--color-pastel-green-ink)]" : "bg-[var(--color-danger-soft)] text-[var(--color-danger)]"}`}>
