@@ -199,7 +199,10 @@ export async function login(
   // not globally unique (the same person recurs once per company).
   // Connect's own decisions (lib/team-access.ts): access removed here, or a
   // role an admin picked here instead of the one the ERP maps to.
-  if (await isAccessRemoved(db, email)) {
+  const unread = { error: "Your access could not be checked just now. Try again in a moment." };
+  const removed = await isAccessRemoved(db, email).catch(() => null);
+  if (removed === null) return unread;
+  if (removed) {
     await signInRefused(db, email, "access removed");
     return { error: "Your access to Houzs Connect was removed. Ask an admin to restore it." };
   }
@@ -231,7 +234,9 @@ export async function login(
 
   // A row synced from the Houzs ERP follows it. A manual grant keeps the role set on it.
   if (who.houzs && m.erpUserId != null) {
-    const override = await roleOverride(db, email);
+    // Not read: never write the ERP's role over one an admin picked here.
+    const override = await roleOverride(db, email).catch(() => undefined);
+    if (override === undefined) return unread;
     const role = (override ?? roleFromErp(who.houzs.roleName)) as ReturnType<typeof roleFromErp>;
     await db
       .update(member)
@@ -273,8 +278,13 @@ export async function login(
 }
 
 export async function logout() {
-  const me = await getCurrentMember();
-  if (me) await recordAuditEvent(getDb(), { table: "auth", recordId: me.id, action: "sign_out" });
+  // Only for the audit row: signing out must work whatever cannot be read.
+  try {
+    const me = await getCurrentMember();
+    if (me) await recordAuditEvent(getDb(), { table: "auth", recordId: me.id, action: "sign_out" });
+  } catch (e) {
+    console.error("[logout] not written to the audit trail", e);
+  }
   const jar = await cookies();
   // Ended on the server too, so a copy of the cookie stops working with it.
   const token = jar.get(SESSION_COOKIE)?.value;

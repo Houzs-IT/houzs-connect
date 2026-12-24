@@ -18,27 +18,18 @@
 
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
+import { readSavedAccess } from "@/lib/saved-access";
 
-const rows = async <T,>(db: DB, q: ReturnType<typeof sql>) => (await db.execute(q)) as unknown as T[];
-
-/** True when this person's Connect access was removed. A missing table (before ensure ran) means no. */
+/** True when this person's Connect access was removed. A missing table (before ensure ran) means no; one that cannot be read throws (lib/saved-access.ts). */
 export async function isAccessRemoved(db: DB, email: string): Promise<boolean> {
-  try {
-    const r = await rows<{ x: number }>(db, sql`select 1 as x from connect.access_removed where email = ${email.toLowerCase()} limit 1`);
-    return r.length > 0;
-  } catch {
-    return false;
-  }
+  const r = await readSavedAccess<{ x: number }>(db, sql`select 1 as x from connect.access_removed where email = ${email.toLowerCase()} limit 1`);
+  return r.length > 0;
 }
 
-/** The role an admin set in Connect for this person, if any. */
+/** The role an admin set in Connect for this person, if any. Throws when it cannot be read. */
 export async function roleOverride(db: DB, email: string): Promise<string | null> {
-  try {
-    const r = await rows<{ role: string }>(db, sql`select role from connect.role_override where email = ${email.toLowerCase()}`);
-    return r[0]?.role ?? null;
-  } catch {
-    return null;
-  }
+  const r = await readSavedAccess<{ role: string }>(db, sql`select role from connect.role_override where email = ${email.toLowerCase()}`);
+  return r[0]?.role ?? null;
 }
 
 /**

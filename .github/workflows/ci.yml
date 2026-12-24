@@ -257,6 +257,12 @@ jobs:
       - name: Session ends smoke test (real Postgres)
         run: node scripts/smoke-session-ends.mjs
 
+      # What a Super Admin saved on Settings → Roles / Access / Team cannot be
+      # read: nothing they closed opens, and the person is told it could not be
+      # checked, not that they have no permission.
+      - name: Saved access unread smoke test (real Postgres)
+        run: node scripts/smoke-access-unread.mjs
+
       # Security audit 2026-12-15 CN-05: changing or deleting a template on the
       # shared WABA needs "Manage settings" and the template to be the person's
       # company's; shared templates are a Super Admin's.

@@ -45,7 +45,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const { id } = await params;
   const db = getDb();
   const auth = await authorizeInboxWrite(db, me, id, "other");
-  if (!auth.ok) return new Response("Not found", { status: 404 });
+  if (!auth.ok) return auth.unread ? new Response(auth.error, { status: 503 }) : new Response("Not found", { status: 404 });
   const convo = auth.convo;
   const q = new URL(req.url).searchParams;
   // format=png: the bubble page only, as JSON, for the browser to draw as PNG pages

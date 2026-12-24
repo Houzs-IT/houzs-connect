@@ -36,7 +36,6 @@ import type { DB } from "@/db/client";
 import { contact, member, message, payment } from "@/db/schema";
 import { describeMessageMedia, describeReceipt, loadMessageMedia, loadReceipt, type LoadedFile, type R2Like } from "@/lib/chat-files";
 import { bypassReadCache } from "@/db/fresh";
-import { ensureAccessTables } from "@/db/ensure-access";
 import { resolveModules, type Module } from "@/lib/module-access";
 import { can } from "@/lib/permissions";
 import { ALL_PAGES_MAX_ROWS, joinedReply, pageShape, readAllPages } from "./all-pages";
@@ -86,6 +85,7 @@ import { hasShot, resolveShot, SHOW_ME_TOOL, showMeText, type ShotHit } from "./
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { AUDIT_TRAIL_TOOL, runAuditTrail } from "./audit-trail";
 import { actAs, memberActor, readTrail } from "@/lib/audit-trail";
+import { accessTablesReady, readSavedAccess } from "@/lib/saved-access";
 import { AnswerCache, CACHED_TOOLS, parseAnswer, PROMPT_TOOL, QUICK_OUTPUT_SCHEMA, ROLE_PROMPTS, rolePromptText, STRUCTURED_TOOLS, withLinks } from "./round4c";
 
 export const SERVER_INFO = { name: "houzs-connect", title: "Houzs Connect", version: "1.0.0" };
@@ -817,7 +817,7 @@ function actionsInWords(sw: Switches): string {
  * null only means the ERP account could not be read right now.
  */
 export async function mcpIdentity(db: DB, token: string, onUnknown?: () => void): Promise<Identity | null> {
-  await Promise.all([mcpDb(db), ensureAccessTables(db)]);
+  await Promise.all([mcpDb(db), accessTablesReady(db)]);
   const t = await checkAccessToken(db, token);
   if (!t || !t.active || t.removed) return null;
   // Their ERP account: still active, password not changed since they connected (lib/session-ends.ts).
@@ -1218,7 +1218,7 @@ async function fetchRecord(db: DB, id: Identity, rawId: unknown, origin: string)
 async function howtoViewer(db: DB, id: Identity): Promise<Viewer> {
   const saved = id.me.role === "SUPER_ADMIN"
     ? []
-    : await (db.execute(sql`select capability, allowed from connect.role_permission where company_id = ${id.me.companyId} and role = ${id.me.role === "OWNER" ? "ADMIN" : id.me.role}`) as unknown as Promise<{ capability: string; allowed: boolean }[]>).catch(() => []);
+    : await readSavedAccess<{ capability: string; allowed: boolean }>(db, sql`select capability, allowed from connect.role_permission where company_id = ${id.me.companyId} and role = ${id.me.role === "OWNER" ? "ADMIN" : id.me.role}`);
   return { role: id.me.role, modules: id.modules, caps: capsFor(id.me.role, saved), company: (await companyName(db, id.me.companyId).catch(() => "")) ?? "" };
 }
 

@@ -18,6 +18,7 @@ import { contact, conversation, conversationMember, member, note } from "@/db/sc
 import { getVisibility } from "@/lib/access";
 import { conversationVisible, inboxWriteRefusal, type InboxWrite } from "@/lib/inbox-guard";
 import { can } from "@/lib/permissions";
+import { ACCESS_UNREAD, AccessUnreadError } from "@/lib/saved-access";
 import { logActivity } from "@/lib/activity";
 import { setConversationClosedAt } from "@/db/ensure-conversation-closed-at";
 import { sendOutbound } from "@/lib/whatsapp/transport";
@@ -73,9 +74,9 @@ export async function authorizeInboxWrite(
   me: Actor,
   conversationId: string,
   write: InboxWrite
-): Promise<{ ok: true; convo: AuthorizedConversation } | { ok: false; error: string }> {
+): Promise<{ ok: true; convo: AuthorizedConversation } | { ok: false; error: string; /** Not refused: it could not be checked. Say so, or throw. */ unread?: true }> {
   // One wave, not three in a row: none of these reads needs another's answer.
-  const [convo, seeAll, reply, assign, allMembers] = await Promise.all([
+  const read = await Promise.all([
     authorizeConversationFor(db, me, conversationId),
     can(me, "seeAll"),
     can(me, "reply"),
@@ -84,7 +85,12 @@ export async function authorizeInboxWrite(
       where: eq(member.companyId, me.companyId),
       columns: { id: true, managerId: true },
     }),
-  ]);
+  ]).catch((e) => {
+    if (e instanceof AccessUnreadError) return null;
+    throw e;
+  });
+  if (!read) return { ok: false, error: ACCESS_UNREAD, unread: true };
+  const [convo, seeAll, reply, assign, allMembers] = read;
   if (!convo) return { ok: false, error: "Conversation not found in this company." };
   const vis = getVisibility(me, allMembers, seeAll);
   const visible = conversationVisible(vis, convo) || (await isChatMember(db, convo.id, me.id));
