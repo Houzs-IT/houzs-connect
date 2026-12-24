@@ -239,6 +239,7 @@ export function Composer({
   const [contactQuery, setContactQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [templateBusy, setTemplateBusy] = useState(false);
   // Set from a message's Reply button. Tagged with its conversation so a quote
   // picked in one thread never rides along after switching to another.
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
@@ -342,6 +343,7 @@ export function Composer({
 
   async function openTemplates() {
     setPanel("template");
+    setError(null);
     setTemplateQuery("");
     if (templates.length === 0) {
       setLoading(true);
@@ -759,6 +761,7 @@ export function Composer({
           onClose={() => {
             setPanel(null);
             setChosen(null);
+            setError(null);
           }}
         >
           {!loading && !chosen && templates.length > 0 && (
@@ -810,7 +813,24 @@ export function Composer({
           )}
 
           {chosen && (
-            <form action={sendTemplateMessage} className="px-1 pb-1">
+            <form
+              // Closed only once it went: a send that failed is said here, with the values still filled in.
+              action={async (fd) => {
+                setError(null);
+                setTemplateBusy(true);
+                try {
+                  await sendTemplateMessage(fd);
+                  setPanel((now) => (now === "template" ? null : now));
+                } catch (e) {
+                  unstable_rethrow(e); // a redirect (signed out) is Next's to handle
+                  setError("The template was not sent. Try again in a moment.");
+                } finally {
+                  setTemplateBusy(false);
+                }
+              }}
+              className="px-1 pb-1"
+            >
+              {error && <Problem>{error}</Problem>}
               <input type="hidden" name="conversationId" value={conversationId} />
               <input type="hidden" name="templateName" value={chosen.name} />
               <input type="hidden" name="language" value={chosen.language} />
@@ -868,15 +888,18 @@ export function Composer({
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => setChosen(null)}
+                  onClick={() => {
+                    setChosen(null);
+                    setError(null);
+                  }}
                   className="rounded-lg border border-[var(--color-border)] px-3 py-1.5 text-[12.5px] text-[var(--color-muted)]"
                 >
                   Back
                 </button>
                 <button
                   type="submit"
-                  onClick={() => setTimeout(() => setPanel(null), 0)}
-                  className="flex-1 rounded-lg bg-[var(--color-accent)] px-3 py-1.5 text-[12.5px] font-medium text-white"
+                  disabled={templateBusy}
+                  className="flex-1 rounded-lg bg-[var(--color-accent)] px-3 py-1.5 text-[12.5px] font-medium text-white disabled:opacity-60"
                 >
                   Send template
                 </button>

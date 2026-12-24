@@ -574,7 +574,8 @@ export type ChatReminderState = { failed: boolean; saved: number };
 export async function setChatReminder(_prev: ChatReminderState, formData: FormData): Promise<ChatReminderState> {
   const conversationId = String(formData.get("conversationId") ?? "");
   const choice = String(formData.get("choice") ?? "");
-  const auth = await authorizeConversation(conversationId);
+  // Not checked is said beside the button, like any other failure to save.
+  const auth = await authorizeConversation(conversationId).catch(() => null);
   if (!auth) return { failed: true, saved: 0 };
   if (choice === "clear") {
     await clearChatReminder(auth.db, auth.me.id, conversationId);

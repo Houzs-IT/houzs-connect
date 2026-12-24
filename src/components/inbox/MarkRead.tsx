@@ -11,7 +11,7 @@ import { markConversationRead } from "@/app/(app)/inbox/actions";
  */
 export function MarkRead({ conversationId }: { conversationId: string }) {
   useEffect(() => {
-    void markConversationRead(conversationId);
+    markConversationRead(conversationId).catch(() => {}); // it stays unread; opening the chat again retries
   }, [conversationId]);
   return null;
 }

@@ -11,7 +11,8 @@
 // With `pulse` (the inbox), a poll first asks that URL whether anything changed
 // and re-renders only when the answer differs from the last one, or when
 // `quietSeconds` have passed without a re-render. If the question cannot be
-// answered (offline, signed out, an error) it re-renders, as it always did.
+// answered (offline, signed out) it re-renders, as it always did; a server error
+// waits for `quietSeconds` first.
 // Without `pulse` every poll re-renders.
 //
 // It backs off when the tab is hidden, because a background tab polling the
@@ -51,6 +52,8 @@ export function LiveRefresh({
       asking = true;
       try {
         const res = await fetch(pulse, { cache: "no-store", credentials: "same-origin" });
+        // The server is in trouble: a re-render now would swap the page, and a half-typed reply, for an error.
+        if (res.status >= 500 && Date.now() - refreshedAt < quietSeconds * 1000) return;
         const v = res.ok ? ((await res.json()) as { v?: unknown }).v : null;
         if (stopped) return;
         // `seen` is the value read BEFORE this re-render starts, so a change that
