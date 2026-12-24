@@ -23,7 +23,7 @@ export const AUDITED_TABLES = [
   "automation", "automation_version", "auto_reply", "auto_assign",
   "template_binding", "template_owner", "template_media", "quick_reply", "form",
   "role_permission", "role_override", "module_access", "access_request", "access_removed",
-  "api_key", "notification_pref", "internal_channel", "internal_channel_member", "internal_channel_auto",
+  "api_key", "notification_pref", "chat_reminder", "internal_channel", "internal_channel_member", "internal_channel_auto",
   "mcp_access", "mcp_access_requests", "mcp_tokens", "mcp_oauth_clients", "mcp_brief_subscriptions",
 ] as const;
 

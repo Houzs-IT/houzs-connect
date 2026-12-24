@@ -44,7 +44,11 @@ assert(tool.isSecretField("password_hash") && tool.isSecretField("accessToken") 
 assert(!tool.isSecretField("pinned") && !tool.isSecretField("name") && !tool.isSecretField("code") && !tool.isSecretField("order_ref") && !tool.isSecretField("key"), "ordinary field names are not");
 const mig = readFileSync(resolve(projectRoot, "src/db/migrations/0030_audit_trail.sql"), "utf8");
 const mig2 = readFileSync(resolve(projectRoot, "src/db/migrations/0032_audit_trail_v2.sql"), "utf8");
-assert([...ddl.AUDIT_DDL, ddl.AUDIT_HARDEN_SQL].every((s) => mig.includes(s) || mig2.includes(s)), "migrations 0030 + 0032 hold every runtime statement, word for word");
+// 0040 adds connect.chat_reminder to the audited tables, so it carries the one
+// statement whose table list changed (24 Dec 2026).
+const mig3 = readFileSync(resolve(projectRoot, "src/db/migrations/0040_audit_chat_reminder.sql"), "utf8");
+assert([...ddl.AUDIT_DDL, ddl.AUDIT_HARDEN_SQL].every((s) => mig.includes(s) || mig2.includes(s) || mig3.includes(s)), "migrations 0030 + 0032 + 0040 hold every runtime statement, word for word");
+assert(ddl.AUDITED_TABLES.includes("chat_reminder") && mig3.includes("'chat_reminder'") && /-- REVERSAL:/.test(mig3), "chat_reminder is audited, and 0040 says how to reverse it");
 assert(/-- REVERSAL:/.test(mig) && /-- REVERSAL:/.test(mig2), "migrations 0030 and 0032 say how to reverse them");
 assert(!ddl.AUDITED_TABLES.includes("mcp_settings") && ddl.OWN_AUDIT_TABLES.includes("mcp_settings"), "the AI action switches are audited by their own statement, not the generic trigger");
 const journal = JSON.parse(readFileSync(resolve(projectRoot, "src/db/migrations/meta/_journal.json"), "utf8"));
