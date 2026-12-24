@@ -739,7 +739,11 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
   // A name that is only written in a message never picks a chat to change (drill, 25 Dec).
   await say("IN", "ZZTEST please tell Limzz I called");
   let pk = await wcall(tok.access_token, "propose_close_conversation", { query: "Limzz" });
-  assert(pk.isError && /none was picked/.test(pk.content[0].text) && pk.content[0].text.includes(v5) && !pk.content[0].text.includes("I called"), `a name in a message is asked about, not picked (${pk.content[0].text.slice(0, 300)})`);
+  assert(pk.isError && /none was picked/.test(pk.content[0].text) && pk.content[0].text.includes(v5) && pk.content[0].text.includes("60155555555") && !pk.content[0].text.includes("I called"), `a name in a message is asked about, not picked (${pk.content[0].text.slice(0, 300)})`);
+  // Two customers of one name are told apart by phone.
+  const wa = await import("../src/lib/mcp/write-actions.ts");
+  const twins = await wa.conversationAsPerson({ modules: ["inbox"], read: async () => ({ status: 200, body: { conversations: [{ id: "cvA", customer: "ZZTEST Tan", phone: "60111", status: "OPEN" }, { id: "cvB", customer: "ZZTEST Tan", phone: "60122", status: "OPEN" }, { id: "cvC", customer: "60133", phone: "60133", status: "OPEN" }] } }) }, { query: "ZZTEST Tan" });
+  assert(!twins.ok && twins.error.includes('"ZZTEST Tan 60111"') && twins.error.includes('"ZZTEST Tan 60122"') && twins.error.includes('"60133"'), `same name, different phone (${twins.error})`);
   pk = J(await wcall(tok.access_token, "propose_close_conversation", { query: "ZZTEST Chan" }));
   assert(pk.summary.startsWith("Customer: ZZTEST Chan (60155555555)\n"), `the customer's own name picks it, and the card says who (${pk.summary?.slice(0, 200)})`);
   const { catalogDeps, sessionIdentity } = await import("../src/lib/mcp/server.ts");
