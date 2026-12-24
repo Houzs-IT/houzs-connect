@@ -192,6 +192,7 @@ export function chatScopeWhere(ctx: ReadCtx): Promise<SQL | undefined> {
   return p;
 }
 
+/** The digits of an order number are not a phone number: a phone matches only what is written as one. */
 /** The /conversations search: customer name, order refs, phone digits, or (unless customerOnly) message text. */
 function conversationMatch(term: string, customerOnly = false): SQL | undefined {
   if (!term) return undefined;
@@ -200,7 +201,7 @@ function conversationMatch(term: string, customerOnly = false): SQL | undefined 
     sql`exists (select 1 from connect.contact c where c.id = ${conversation.contactId} and (
       c.name ilike ${like(term)}
       or exists (select 1 from jsonb_each_text(c.attributes) kv where kv.key like 'ref%' and kv.value ilike ${like(term)})
-      ${digits.length >= 3 ? sql`or c.phone like ${`%${digits}%`}` : sql``}))`,
+      ${digits.length >= 3 && /^[\d\s+().-]+$/.test(term) ? sql`or c.phone like ${`%${digits}%`}` : sql``}))`,
     customerOnly ? undefined : sql`exists (select 1 from connect.message m where m.conversation_id = ${conversation.id} and m.body ilike ${like(term)})`
   );
 }
