@@ -44,6 +44,7 @@ import { BUILT_IN_FIELDS } from "@/lib/automation/vars";
 import { loadBilling, pickMonth } from "@/lib/billing";
 import { brandForCompanyId } from "@/lib/brand-company";
 import { resolveModules, roleModules } from "@/lib/module-access";
+import { readSavedAccess } from "@/lib/saved-access";
 import { NOTIFY_KINDS, loadPrefs } from "@/lib/notifications";
 import { CAPABILITIES, MATRIX_ROLES, can, companyMatrix, isAdminRole } from "@/lib/permissions";
 import { receiptAiState } from "@/lib/receipt-vision";
@@ -433,7 +434,8 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
       await ensureAccessTables(db).catch(() => {});
       const [people, choices] = await Promise.all([
         db.select({ email: member.email, name: member.name, role: member.role }).from(member).where(and(eq(member.companyId, me.companyId), eq(member.active, true))).orderBy(asc(member.name)),
-        (db.execute(sql`select email, module, allowed from connect.module_access where company_id = ${me.companyId}`) as unknown as Promise<{ email: string; module: string; allowed: boolean }[]>).catch(() => []),
+        // Not read is an error, never "the defaults": this answer is also the "before" on the access cards.
+        readSavedAccess<{ email: string; module: string; allowed: boolean }>(db, sql`select email, module, allowed from connect.module_access where company_id = ${me.companyId}`),
       ]);
       const byEmail = new Map<string, { module: string; allowed: boolean }[]>();
       for (const c of choices) byEmail.set(c.email, [...(byEmail.get(c.email) ?? []), c]);

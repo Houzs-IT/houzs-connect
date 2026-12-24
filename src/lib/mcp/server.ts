@@ -36,7 +36,6 @@ import type { DB } from "@/db/client";
 import { contact, member, message, payment } from "@/db/schema";
 import { describeMessageMedia, describeReceipt, loadMessageMedia, loadReceipt, type LoadedFile, type R2Like } from "@/lib/chat-files";
 import { bypassReadCache } from "@/db/fresh";
-import { ensureAccessTables } from "@/db/ensure-access";
 import { resolveModules, type Module } from "@/lib/module-access";
 import { can } from "@/lib/permissions";
 import { ALL_PAGES_MAX_ROWS, joinedReply, pageShape, readAllPages } from "./all-pages";

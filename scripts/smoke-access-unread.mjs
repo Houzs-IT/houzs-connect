@@ -54,6 +54,7 @@ const { getCurrentMember } = require("../src/lib/current-member.ts");
 const { isAccessRemoved, roleOverride } = require("../src/lib/team-access.ts");
 const { authorizeInboxWrite } = require("../src/lib/inbox-writes.ts");
 const { exportGate } = require("../src/lib/export-gate.ts");
+const settingsReads = require("../src/lib/mcp/reads-settings.ts");
 const { sendMessage } = require("../src/app/actions.ts");
 const { logout } = require("../src/app/login/actions.ts");
 const db = getDb();
@@ -129,6 +130,12 @@ try {
   assert((await unread("role_override", "role", () => outcome(roleOverride(db, EMAIL)))) === "failed", "a role set in Connect that cannot be read is not 'none'");
   const gate = await unread("access_removed", "email", () => outcome(exportGate("campaign")));
   assert(gate?.res?.status === 503, "an export says the same when it is the person's access that cannot be read");
+  // The connector's Access list, also the "before" on the access cards: an error, never the defaults.
+  const list = settingsReads.SETTINGS_ENDPOINTS.find((r) => r.path === "/settings/access");
+  const admin = { ...(await getCurrentMember()), role: "ADMIN" };
+  assert(Array.isArray((await outcome(list.run({ db, me: admin }, {}, {})))?.people), "the Access list reads when it can");
+  const shown = await unread("module_access", "allowed", () => outcome(list.run({ db, me: admin }, {}, {})));
+  assert(shown === "failed", `the connector does not show the defaults as saved (got ${JSON.stringify(shown).slice(0, 80)})`);
   const kept = jar.get("hc_session");
   const out = await unread("access_removed", "email", () => outcome(logout()));
   assert(out === "sent to /login" && !jar.has("hc_session"), `signing out always works (got ${out})`);
