@@ -160,6 +160,16 @@ export function safeFileName(raw: string): string {
   return (cleaned || "attachment").slice(0, 200);
 }
 
+/**
+ * Excel and Word put a picture of the copied cells or text on the clipboard
+ * next to the text itself. Such a paste is text, not a photo. An image copied
+ * from a web page has HTML but no plain text; a file copied in Finder has its
+ * name as plain text but no HTML. Both of those are files.
+ */
+export function isPastedText(data: { getData(type: string): string }): boolean {
+  return !!data.getData("text/html") && !!data.getData("text/plain").trim();
+}
+
 /** Meta caps media captions at 1024 characters. */
 export const MAX_CAPTION_CHARS = 1024;
 
