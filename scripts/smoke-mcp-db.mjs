@@ -739,7 +739,11 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
   // A name that is only written in a message never picks a chat to change (drill, 25 Dec).
   await say("IN", "ZZTEST please tell Limzz I called");
   let pk = await wcall(tok.access_token, "propose_close_conversation", { query: "Limzz" });
-  assert(pk.isError && /none was picked/.test(pk.content[0].text) && pk.content[0].text.includes(v5) && !pk.content[0].text.includes("I called"), `a name in a message is asked about, not picked (${pk.content[0].text.slice(0, 300)})`);
+  assert(pk.isError && /none was picked/.test(pk.content[0].text) && pk.content[0].text.includes(v5) && pk.content[0].text.includes("60155555555") && !pk.content[0].text.includes("I called"), `a name in a message is asked about, not picked (${pk.content[0].text.slice(0, 300)})`);
+  // Two customers of one name are told apart by phone.
+  const wa = await import("../src/lib/mcp/write-actions.ts");
+  const twins = await wa.conversationAsPerson({ modules: ["inbox"], read: async () => ({ status: 200, body: { conversations: [{ id: "cvA", customer: "ZZTEST Tan", phone: "60111", status: "OPEN" }, { id: "cvB", customer: "ZZTEST Tan", phone: "60122", status: "OPEN" }, { id: "cvC", customer: "60133", phone: "60133", status: "OPEN" }] } }) }, { query: "ZZTEST Tan" });
+  assert(!twins.ok && twins.error.includes('"ZZTEST Tan 60111"') && twins.error.includes('"ZZTEST Tan 60122"') && twins.error.includes('"60133"'), `same name, different phone (${twins.error})`);
   pk = J(await wcall(tok.access_token, "propose_close_conversation", { query: "ZZTEST Chan" }));
   assert(pk.summary.startsWith("Customer: ZZTEST Chan (60155555555)\n"), `the customer's own name picks it, and the card says who (${pk.summary?.slice(0, 200)})`);
   const { catalogDeps, sessionIdentity } = await import("../src/lib/mcp/server.ts");
@@ -1616,8 +1620,8 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
   // Drill, 25 Dec: amounts as typed, fields not given, and what the ERP really did.
   {
     const { parseAmount } = await import("../src/lib/amount.ts");
-    for (const [typed, want] of [["RM. 500", 500], ["RM 1,200.50", 1200.5], ["myr500", 500], ["1200", 1200], ["0.5", 0.5], ["１２", 12], ["", null]]) assert(parseAmount(typed).amount === want, `${typed} is ${want}`);
-    for (const typed of ["1.5k", "-500", "1.200,50", "12.345", "1,2,3", "500 or 600", "RM", ".500", "five"]) assert(!parseAmount(typed).ok, `${typed} is refused`);
+    for (const [typed, want] of [["RM. 500", 500], ["RM 1,200.50", 1200.5], ["myr500", 500], ["1200", 1200], ["0.5", 0.5], ["１２", 12], ["999,999,999", 999999999], ["999999999", 999999999], ["", null]]) assert(parseAmount(typed).amount === want, `${typed} is ${want}`);
+    for (const typed of ["1.5k", "-500", "1.200,50", "12.345", "1,2,3", "500 or 600", "RM", ".500", "five", "1,000,000,000", "1000000000"]) assert(!parseAmount(typed).ok, `${typed} is refused`);
     const prop = async (action_id, target, changes) => wcall(ownerTry.access_token, "propose_change", { action_id, target, changes });
     const slip = async (nm, more = {}) => {
       const v = { amount: 250, status: "PENDING", reference_no: "ZZR", method: "Cash", order_ref: "ZZSO", ...more };
@@ -1652,9 +1656,9 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
     const noOrder = await slip("px2", { order_ref: "" });
     card = await one("review_payment", noOrder, { status: "VERIFIED" });
     assert(/ERP: Confirmed in Connect only: the ERP does not take it, because it has no order number and no slip image/.test(card.summary), `the card says the ERP will not take it (${card.summary.slice(0, 700)})`);
-    const full = await slip("px3", { media: "/api/media/123456789" });
+    const full = await slip("px3", { media: "whatsapp-media:123456789" });
     card = await one("review_payment", full, { status: "VERIFIED" });
-    assert(/can still refuse it/.test(card.summary) && !/pushed onto|pushes it/.test(card.summary), "a complete one is said to be sent, not received");
+    assert(card.summary.includes("ERP: After Approve it is sent to the ERP in the background. The ERP can still refuse it, so check it again a minute later.") && !/does not take it|pushed onto|pushes it/.test(card.summary), `a complete one is said to be sent, not received (${card.summary.slice(0, 700)})`);
     const getPay = async (path, query) => J(await call(ownerTry.access_token, "connect_get", { path, ...(query ? { query } : {}) }));
     let seen = JSON.stringify(await getPay(`/payments/${full}`));
     assert(/NOT in the ERP yet: still being sent/.test(seen), `the read says it is not there yet (${seen.slice(0, 500)})`);
