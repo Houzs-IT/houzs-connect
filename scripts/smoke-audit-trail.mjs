@@ -57,6 +57,37 @@ const login = readFileSync(resolve(projectRoot, "src/app/login/actions.ts"), "ut
 assert(login.includes('action: "sign_in"') && login.includes('"sign_in_failed"') && login.includes('action: "sign_out"'), "sign-in, failed sign-in and sign-out are recorded by the login actions");
 assert(!/password\s*[,}]/.test(login.slice(login.indexOf("async function signInRefused"), login.indexOf("type LoginState"))), "a refused sign-in records no password");
 
+// ── pure: only what is missing is run (production 2026-12-24: the whole DDL re-run for one trigger, 81 errors) ──
+const ensure = await load("../src/db/ensure-audit-trail.ts");
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const complete = {
+  hasTable: true, ownsTable: true, missingIndexes: [], version: ddl.AUDIT_VERSION, hasRowFunctions: true, hasGuardFunction: true,
+  hasGuardTriggers: true, missingTriggers: [], missingMessageTriggers: false, strayTriggers: false,
+};
+const INDEXES = ddl.AUDIT_DDL.map((x) => /^CREATE INDEX IF NOT EXISTS "(\w+)"/.exec(x)?.[1]).filter(Boolean);
+const nothing = {
+  hasTable: false, ownsTable: true, missingIndexes: INDEXES, version: null, hasRowFunctions: false, hasGuardFunction: false,
+  hasGuardTriggers: false, missingTriggers: ["contact"], missingMessageTriggers: true, strayTriggers: true,
+};
+const ROW_TRIGGERS = ddl.AUDIT_DDL.find((x) => x.includes('CREATE TRIGGER "audit_trail_row"'));
+assert(INDEXES.length === 4, "the four indexes are recognised by name");
+assert(same(ensure.auditRepairSteps(nothing).flat(), ddl.AUDIT_DDL), "nothing installed: every statement of AUDIT_DDL, once, in order");
+assert(ensure.auditRepairSteps(complete).length === 0, "everything installed: no statement");
+assert(same(ensure.auditRepairSteps({ ...complete, ownsTable: false, missingTriggers: ["chat_reminder"] }), [[ROW_TRIGGERS]]), "one trigger missing: only the trigger statement");
+assert(ensure.auditRepairSteps({ ...complete, ownsTable: false, missingIndexes: INDEXES, hasGuardTriggers: false }).length === 0, "what only the table's owner may add is not attempted by another login");
+assert(ensure.auditRepairSteps({ ...complete, version: "older" }).flat().every((x) => /^(CREATE OR REPLACE|COMMENT ON) FUNCTION/.test(x)), "another version: the functions, nothing else");
+
+// A failure is never the caller's error, and is tried again after 10 minutes, not before.
+const realNow = Date.now;
+let asked = 0;
+const downDb = { async execute() { asked++; throw new Error("database is down"); } };
+assert((await ensure.ensureAuditTrail(downDb)) === false && asked === 1, "a failed check answers false and does not throw");
+Date.now = () => realNow() + 9 * 60_000;
+assert((await ensure.ensureAuditTrail(downDb)) === false && asked === 1, "within 10 minutes it is not asked again");
+Date.now = () => realNow() + 11 * 60_000;
+assert((await ensure.ensureAuditTrail(downDb)) === false && asked === 2, "after 10 minutes it is");
+Date.now = realNow;
+
 // ── real Postgres ──
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("DATABASE_URL is not set (a throwaway localhost Postgres).");
@@ -73,12 +104,14 @@ const { eq, sql } = await import("drizzle-orm");
 const s = await load("../src/db/schema.ts");
 const { getDb } = await load("../src/db/client.ts");
 const { ensureSettingsExtras } = await load("../src/db/ensure-settings-extras.ts");
-const { ensureAuditTrail } = await load("../src/db/ensure-audit-trail.ts");
+const { ensureAuditTrail, checkAuditTrail } = ensure;
 const { actAs, memberActor, recordAuditEvent, readTrail } = await load("../src/lib/audit-trail.ts");
 
 const db = getDb();
 await ensureSettingsExtras(db);
+Date.now = () => realNow() + 22 * 60_000; // past the retry wait the failures above started
 assert(await ensureAuditTrail(db), "the runtime ensure finds the trail and every trigger (api_key's added at runtime)");
+Date.now = realNow;
 
 const T = `at${Date.now().toString(36)}`;
 const id = (x) => `${T}-${x}`;
@@ -232,6 +265,8 @@ try {
   assert(r.isError && r.status === 400, "a bad date is refused");
   assert(tool.AUDIT_TRAIL_TOOL.annotations.readOnlyHint === true, "the tool is read-only");
 
+  await productionOwnership();
+
   console.log(`OK smoke-audit-trail: ${n} assertions`);
 } finally {
   for (const t of ["message", "payment", "conversation", "contact", "tag", "channel", "member", "api_key", "company"]) {
@@ -239,4 +274,151 @@ try {
   }
   await client.end();
   await db.$client.end?.().catch?.(() => {});
+}
+
+/**
+ * As in production: connect.audit_trail belongs to postgres (AUDIT_HARDEN_SQL),
+ * everything else to houzs_connect, and the app signs in as houzs_connect. In a
+ * database of its own, dropped at the end.
+ */
+async function productionOwnership() {
+  const { default: postgres } = await import("postgres");
+  const { drizzle } = await import("drizzle-orm/postgres-js");
+  const dbName = `audit_ensure_${T}`;
+  const password = `pw_${T}`;
+  const at = (user, pass) => {
+    const u = new URL(url);
+    u.pathname = `/${dbName}`;
+    if (user) [u.username, u.password] = [user, pass];
+    return u.toString();
+  };
+  const open = [];
+  /** One isolate: its own connection, every statement it sends, and every Postgres notice. */
+  const connect = (user, pass) => {
+    const c = { ran: [], notices: [] };
+    c.sql = postgres(at(user, pass), {
+      max: 1, prepare: false, fetch_types: false, ssl: false,
+      debug: (_id, q) => c.ran.push(q),
+      onnotice: (m) => c.notices.push(m),
+    });
+    c.db = drizzle(c.sql, { schema: s });
+    c.ddl = () => c.ran.filter((q) => /^\s*(create|alter|drop|comment|do|grant|revoke)\b/i.test(q));
+    c.locks = () => c.ran.filter((q) => q.includes("pg_advisory"));
+    c.warnings = () => c.notices.filter((m) => m.severity === "WARNING").map((m) => m.message);
+    c.reset = () => { c.ran.length = 0; c.notices.length = 0; };
+    open.push(c);
+    return c;
+  };
+
+  const roleExisted = (await client.unsafe("select 1 from pg_roles where rolname = 'houzs_connect'")).length > 0;
+  await client.unsafe(`${roleExisted ? "alter" : "create"} role houzs_connect login password '${password}'`);
+  await client.unsafe(`create database "${dbName}"`);
+  const warned = [];
+  const realWarn = console.warn;
+  try {
+    const owner = connect();
+    await migrate(owner.db, { migrationsFolder: resolve(projectRoot, "src/db/migrations"), migrationsSchema: "connect", migrationsTable: "__drizzle_migrations" });
+    await owner.sql.unsafe(`DO $d$
+      DECLARE r record;
+      BEGIN
+        ALTER SCHEMA connect OWNER TO houzs_connect;
+        FOR r IN SELECT c.oid::regclass AS t FROM pg_class c WHERE c.relnamespace = 'connect'::regnamespace AND c.relkind = 'r' AND c.relname <> 'audit_trail' LOOP
+          EXECUTE format('ALTER TABLE %s OWNER TO houzs_connect', r.t);
+        END LOOP;
+        FOR r IN SELECT p.oid::regprocedure AS f FROM pg_proc p WHERE p.pronamespace = 'connect'::regnamespace LOOP
+          EXECUTE format('ALTER FUNCTION %s OWNER TO houzs_connect', r.f);
+        END LOOP;
+      END $d$`);
+    const app = connect("houzs_connect", password);
+    const [me] = await app.sql.unsafe("select current_user::text as who, (select tableowner::text from pg_tables where schemaname = 'connect' and tablename = 'audit_trail') as owner");
+    assert(me.who === "houzs_connect" && me.owner !== "houzs_connect", "the app signs in as houzs_connect and audit_trail belongs to someone else");
+    let refusal = "";
+    await app.sql.unsafe(ddl.AUDIT_DDL.find((x) => x.startsWith("CREATE INDEX"))).catch((e) => (refusal = e.message));
+    assert(refusal === "must be owner of table audit_trail", "this is production's error: re-running an index that exists is refused");
+    const hasTrigger = async (t) => (await owner.sql.unsafe(`select 1 from pg_trigger where tgname = 'audit_trail_row' and tgrelid = 'connect.${t}'::regclass`)).length === 1;
+
+    console.warn = (...a) => warned.push(a.join(" "));
+
+    // Everything in place: one read, no DDL, no lock.
+    app.reset();
+    assert(await checkAuditTrail(app.db), "a complete trail is found complete");
+    assert(app.ran.length === 1 && !app.ddl().length && !app.locks().length, "a complete trail: one read, no DDL and no lock");
+
+    // One trigger missing (a table newly added to AUDITED_TABLES).
+    await owner.sql.unsafe(`drop trigger audit_trail_row on connect.chat_reminder`);
+    app.reset();
+    assert(await checkAuditTrail(app.db), "a missing trigger is added");
+    assert(await hasTrigger("chat_reminder"), "chat_reminder has its trigger again");
+    assert(same(app.ddl(), [ROW_TRIGGERS]), "and nothing but the trigger statement ran");
+    assert(!warned.length && !app.warnings().length, `no "must be owner", no other error: ${[...warned, ...app.warnings()].join(" | ")}`);
+
+    // The same number of triggers, on the wrong tables: still seen.
+    await owner.sql.unsafe(`drop trigger audit_trail_row on connect.tag`);
+    await owner.sql.unsafe(`create trigger audit_trail_row after insert on connect.message for each row when (false) execute function connect.audit_row()`);
+    assert((await checkAuditTrail(app.db)) && (await hasTrigger("tag")), "a missing trigger is found by its table, not by the total");
+    await owner.sql.unsafe(`drop trigger audit_trail_row on connect.message`);
+
+    // Several isolates at once, with the functions to replace as well.
+    const isolates = Array.from({ length: 8 }, () => connect("houzs_connect", password));
+    await Promise.all(isolates.map((c) => c.sql.unsafe("select 1")));
+    for (let round = 1; round <= 5; round++) {
+      await owner.sql.unsafe(`drop trigger audit_trail_row on connect.chat_reminder`);
+      await owner.sql.unsafe(`comment on function connect.audit_row() is 'older'`);
+      for (const c of isolates) c.reset();
+      const ok = await Promise.all(isolates.map((c) => checkAuditTrail(c.db)));
+      const said = [...warned, ...isolates.flatMap((c) => c.warnings())];
+      assert(ok.every(Boolean) && !said.length, `round ${round}: 8 isolates at once, no "tuple concurrently updated": ${said.join(" | ")}`);
+      assert(isolates.filter((c) => c.ddl().length).length === 1, `round ${round}: exactly one of them ran the DDL`);
+    }
+
+    // The lock is held elsewhere: give up within seconds, throw nothing, repair later.
+    await owner.sql.unsafe(`drop trigger audit_trail_row on connect.chat_reminder`);
+    let release;
+    const held = new Promise((r) => (release = r));
+    let locked;
+    const isLocked = new Promise((r) => (locked = r));
+    const holder = connect("houzs_connect", password).sql.begin(async (tx) => {
+      await tx.unsafe("select pg_advisory_xact_lock(hashtext('connect.audit_trail:ensure'))");
+      locked();
+      await held;
+    });
+    await isLocked;
+    const started = realNow();
+    const stuck = await checkAuditTrail(app.db).finally(release);
+    await holder;
+    assert(stuck === false && realNow() - started < 10_000 && warned.some((w) => w.includes("lock timeout")), "a lock that is not released is waited for 3 seconds, then left for the retry");
+    warned.length = 0;
+    assert((await checkAuditTrail(app.db)) && (await hasTrigger("chat_reminder")), "the next try repairs it");
+
+    // The hardening is as it was, and houzs_connect's writes are recorded.
+    const [p] = await owner.sql.unsafe(`select (select tableowner::text from pg_tables where schemaname = 'connect' and tablename = 'audit_trail') as owner,
+      has_table_privilege('houzs_connect', 'connect.audit_trail', 'INSERT') as ins,
+      has_table_privilege('houzs_connect', 'connect.audit_trail', 'UPDATE') as upd,
+      has_table_privilege('houzs_connect', 'connect.audit_trail', 'DELETE') as del,
+      has_table_privilege('houzs_connect', 'connect.audit_trail', 'TRUNCATE') as trunc`);
+    assert(p.owner === me.owner && p.ins && !p.upd && !p.del && !p.trunc, "audit_trail keeps its owner; houzs_connect may add rows, never change or remove them");
+    await app.db.insert(s.company).values({ id: id("co"), name: "Owned", slug: id("co") });
+    assert((await owner.sql.unsafe(`select 1 from connect.audit_trail where record_id = '${id("co")}' and action = 'create'`)).length === 1, "a change made as houzs_connect is recorded");
+
+    // An index only the owner may add: said, not attempted, and the trail still counts as in place.
+    await owner.sql.unsafe(`drop index connect.audit_trail_contact_idx`);
+    app.reset();
+    assert((await checkAuditTrail(app.db)) && !app.ddl().length && warned.length === 1 && warned[0].includes("audit_trail_contact_idx"), "a missing index on a table it does not own is reported, not attempted");
+    warned.length = 0;
+
+    // A database with no trail at all is still installed in full.
+    await owner.sql.unsafe(`drop table connect.audit_trail`);
+    await owner.sql.unsafe(`drop function connect.audit_row() cascade`);
+    await owner.sql.unsafe(`drop function connect.audit_append_only(), connect.audit_mask(jsonb), connect.audit_secret_key(text)`);
+    app.reset();
+    assert(await checkAuditTrail(app.db), `a database with no trail gets all of it: ${warned.join(" | ")}`);
+    assert(same(app.ddl(), ddl.AUDIT_DDL.filter((x) => !x.includes("DROP TRIGGER IF EXISTS"))), "with every AUDIT_DDL statement, in order (there is no stray trigger to drop)");
+    app.reset();
+    assert((await checkAuditTrail(app.db)) && !app.ddl().length && !warned.length, "and the next isolate finds nothing left to do");
+  } finally {
+    console.warn = realWarn;
+    await Promise.all(open.map((c) => c.sql.end({ timeout: 5 }).catch(() => {})));
+    await client.unsafe(`drop database if exists "${dbName}" with (force)`).catch((e) => console.warn("cleanup:", e.message));
+    if (!roleExisted) await client.unsafe("drop role if exists houzs_connect").catch((e) => console.warn("cleanup:", e.message));
+  }
 }
