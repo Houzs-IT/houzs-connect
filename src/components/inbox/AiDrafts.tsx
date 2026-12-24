@@ -11,6 +11,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { approveAiDraft, rejectAiDraft } from "@/app/(app)/inbox/ai-draft-actions";
+import { AiFilePreview, type AiFileView } from "@/components/AiFilePreview";
 import { primaryBtn, secondaryBtn } from "@/components/inbox/HeaderActions";
 
 export type AiDraftView = {
@@ -24,6 +25,7 @@ export type AiDraftView = {
   editable: boolean;
   decidedBy: string | null;
   note: string | null;
+  file?: AiFileView | null;
 };
 
 const STATUS_LABEL: Record<AiDraftView["status"], string> = {
@@ -85,6 +87,7 @@ function DraftCard({ d, canDecide }: { d: AiDraftView; canDecide: boolean }) {
       ) : (
         <p className="whitespace-pre-wrap text-[13.5px] text-[var(--color-ink)]">{d.text}</p>
       )}
+      {open && canDecide && d.file && <AiFilePreview file={d.file} />}
       {d.note && !open && <p className="mt-1 text-[12px] text-[var(--color-muted)]">{d.note}</p>}
       {d.decidedBy && !open && <p className="mt-1 text-[12px] text-[var(--color-muted)]">By {d.decidedBy}</p>}
       {open && !canDecide && (

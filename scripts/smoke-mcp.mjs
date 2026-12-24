@@ -387,10 +387,9 @@ const sheet3 = files3.get("xl/worksheets/sheet1.xml");
 assert(sheet3.includes('<c r="B2" s="2"><v>1234.5</v></c>') && sheet3.includes("Wong &amp; &lt;Co&gt;") && sheet3.includes("2026-11-26 01:05") && sheet3.includes('state="frozen"'), "xlsx sheet: money, escaping, Malaysia time, frozen header");
 
 // Rate limit
-assert(r3.RATE_LIMITS.perMinute === 60 && r3.RATE_LIMITS.perDay === 3000, "limits 60 / min, 3,000 / day");
-assert(r3.rateLimitMessage({ minute: 59, day: 2999 }) === null, "under the limit");
-assert(r3.rateLimitMessage({ minute: 60, day: 1 }).startsWith("Too many requests — wait a minute"), "minute limit");
-assert(r3.rateLimitMessage({ minute: 0, day: 3000 }).startsWith("Daily limit reached"), "daily limit");
+assert(r3.RATE_LIMITS.perMinute === 60 && !("perDay" in r3.RATE_LIMITS), "60 a minute, no daily limit");
+assert(r3.rateLimitMessage({ minute: 59 }) === null, "under the limit");
+assert(r3.rateLimitMessage({ minute: 60 }).startsWith("Too many requests — wait a minute"), "minute limit");
 
 // Tool list: the mood scan is listed only to supervisors / admins
 const srv = await import("../src/lib/mcp/server.ts");
@@ -555,8 +554,8 @@ assert(!srv.toolsFor([], "AGENT").some((t) => t.name === "data_gaps") && srv.too
 // ── Runtime DDL == migrations 0027 + 0028 + 0029 ──
 const { MCP_DDL } = await import("../src/db/ensure-mcp.ts");
 const CR = String.fromCharCode(13);
-const mig = ["0027_mcp_connector", "0028_mcp_actions", "0029_mcp_proactive", "0031_mcp_security", "0043_mcp_feedback"].map((f) => readFileSync(resolve(root, `src/db/migrations/${f}.sql`), "utf8").split(CR).join("")).join(String.fromCharCode(10));
-for (const t of ["mcp_access", "mcp_access_requests", "mcp_oauth_clients", "mcp_auth_requests", "mcp_oauth_codes", "mcp_tokens", "mcp_calls", "mcp_settings", "mcp_pending_actions", "mcp_brief_subscriptions", "mcp_proactive_keys", "mcp_proactive_sends", "mcp_ai_approvals", "mcp_daily_cap", "mcp_feedback"]) {
+const mig = ["0027_mcp_connector", "0028_mcp_actions", "0029_mcp_proactive", "0031_mcp_security", "0042_mcp_ai_file", "0043_mcp_feedback"].map((f) => readFileSync(resolve(root, `src/db/migrations/${f}.sql`), "utf8").split(CR).join("")).join(String.fromCharCode(10));
+for (const t of ["mcp_ai_file", "mcp_access", "mcp_access_requests", "mcp_oauth_clients", "mcp_auth_requests", "mcp_oauth_codes", "mcp_tokens", "mcp_calls", "mcp_settings", "mcp_pending_actions", "mcp_brief_subscriptions", "mcp_proactive_keys", "mcp_proactive_sends", "mcp_ai_approvals", "mcp_daily_cap", "mcp_feedback"]) {
   assert(MCP_DDL.some((s) => s.startsWith(`CREATE TABLE IF NOT EXISTS "connect"."${t}"`)), `ensure creates ${t}`);
 }
 for (const s of MCP_DDL) assert(mig.includes(s), `migration carries: ${s.slice(0, 60)}`);
@@ -565,6 +564,7 @@ assert(journal.entries.some((e) => e.tag === "0027_mcp_connector"), "0027 is in 
 assert(journal.entries.some((e) => e.tag === "0028_mcp_actions"), "0028 is in the journal");
 assert(journal.entries.some((e) => e.tag === "0029_mcp_proactive"), "0029 is in the journal");
 assert(journal.entries.some((e) => e.tag === "0031_mcp_security"), "0031 is in the journal");
+assert(journal.entries.some((e) => e.tag === "0042_mcp_ai_file"), "0042 is in the journal");
 assert(journal.entries.some((e) => e.tag === "0043_mcp_feedback"), "0043 is in the journal");
 
 // ── Read-only by construction: nothing reachable from the MCP handlers imports a "use server" module ──

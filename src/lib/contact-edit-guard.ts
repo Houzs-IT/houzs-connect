@@ -35,6 +35,16 @@ export function contactEditRefusal(f: ContactEditFacts, phoneChange: boolean): s
   return null;
 }
 
+/**
+ * A typed number as the digits WhatsApp uses (contacts/actions.ts normalisePhone):
+ * the leading 0 of a Malaysian number becomes 60. Here so the AI connector's card
+ * shows the very number that will be saved.
+ */
+export function waDigits(raw: string): string {
+  const d = raw.replace(/[^\d]/g, "");
+  return d.startsWith("0") ? `60${d.slice(1)}` : d;
+}
+
 // ── Merging two contacts (independent review of #277, M2) ──
 // A merge moves the loser's conversations, payments, automation runs and form
 // answers onto the keeper, and so onto the keeper's phone number: merging a

@@ -19,8 +19,8 @@
 //             discard and archive-that-hides (owner rule: the connector never
 //             deletes; no switch or tier turns it back on), sign-in / session / token
 //             endpoints, webhooks, cron and internal endpoints, the connector's
-//             own endpoints and settings, demo / staging-only endpoints, file
-//             uploads (files are handled separately), and exports that only
+//             own endpoints and settings, demo / staging-only endpoints, the file
+//             uploads attach_file does not cover, and exports that only
 //             read (a read is not a write; reads go through lib/mcp/reads.ts).
 //
 // `body` is the write fence: the only keys a proposal may carry, with their
@@ -36,6 +36,7 @@ import type { Module } from "@/lib/module-access";
 import type { Capability } from "@/lib/permissions";
 import type { RemovalRule } from "./removal";
 import { applyRedLine, credentialRefusal } from "./red-line";
+import type { FileRule } from "./ai-file-rules";
 
 export type Tier = "normal" | "high" | "excluded";
 /** The catalog's modules: Connect's own, plus the person's own settings and IT Support. */
@@ -102,6 +103,8 @@ export type WriteEntry = {
    * (see migration 0040) instead of setting this.
    */
   unlogged?: true;
+  /** The action takes a file (its `fileId`, from attach_file): where it goes and what that place takes (ai-file-rules.ts). */
+  file?: FileRule;
   /** List keys that may not be empty: an empty list replaces (deletes) every existing row (owner rule: never through the connector). */
   nonEmpty?: string[];
   /**
@@ -133,7 +136,7 @@ function route(method: WriteEntry["method"], path: string, id: string, module: W
 }
 
 const READ_ONLY = "Reads only (a server action that changes nothing); reads go through the connector's read catalogue.";
-const UPLOAD = "File upload: files are handled separately, never through a write proposal.";
+const UPLOAD = "File upload not offered through the connector: no use of it was found in the 90 days to 25 Dec 2026. attach_file covers files to customers, internal chat and profile photos.";
 const CONNECTOR = "The AI Connector's own access and settings: never changed through the connector itself.";
 const SESSION = "Changes the browser session (sign-in cookie / company switch), not business data.";
 const NO_PAGE_TO_READ = "Changes what a person may see or do, and Houzs Connect has no page the connector can read first, so a card could never show what they have now next to what they would have: it stays on the Team / Access page (owner 2026-12-23).";
@@ -240,7 +243,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(INBOX, "setAutomationRunPaused", "set_automation_run_paused", "inbox", "high", "update", "Pause or resume an automation running on a conversation.", "Signed in; conversation visible to the person; the run on that conversation.", { ...CONVO, runId: "id!", pause: "bool!" }, { ...CONVO_READ, unlogged: true }),
   act(INBOX, "setChatReminder", "set_chat_reminder", "inbox", "normal", "update", "Set or clear my own \"Remind me\" on a conversation (in an hour, tomorrow 09:00, in three days, a date and time, or clear).", "Signed in; conversation visible to the person.", { ...CONVO, choice: "str!" }, CONVO_READ),
   act(START, "startConversation", "start_conversation", "inbox", "high", "send", "Start a conversation with a contact by sending an approved template (one message to one customer).", "\"Reply to customers\"; the contact in the person's company and not blocked.", { contactId: "id!", templateName: "str!", language: "str", preview: "text", params: "text" }, { target: "contactId", read: "/contacts/:contactId", modules: ["inbox"], caps: ["reply"], openWorld: true }),
-  no(MEDIA, "sendAttachment", "send_attachment", "inbox", "Send a file to the customer.", UPLOAD),
+  act(MEDIA, "sendAttachment", "send_attachment", "inbox", "normal", "send", "Send a picture or PDF to the customer, with an optional caption.", "Conversation visible to the person; \"Reply to customers\".", { ...CONVO, fileId: "id!", caption: "text" }, { ...CONVO_READ, openWorld: true, file: { use: "customer", caption: { key: "caption", max: 1024 } } }),
   no(MEDIA, "sendVoiceNote", "send_voice_note", "inbox", "Send a voice note to the customer.", UPLOAD),
   no(MEDIA, "listInboxContacts", "list_inbox_contacts", "inbox", "Contacts for the contact-card picker.", READ_ONLY),
   act(MEDIA, "sendContactCard", "send_contact_card", "inbox", "normal", "send", "Send a contact card (name and phone of a contact of this company) to the customer.", "Conversation visible to the person; \"Reply to customers\"; the card's contact in the same company.", { ...CONVO, contactId: "id!" }, { ...CONVO_READ, openWorld: true }),
@@ -254,7 +257,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(CONT, "deleteContact", "delete_contact", "contacts", "high", "delete", "Delete a customer with their chats, messages, notes and payment slips (no undo).", "Contacts + \"Manage settings\" (mayDeleteContacts); contact in the person's company.", { contactId: "id!" }, { target: "contactId", read: "/contacts/:contactId", caps: ["settings"], removal: { what: "the customer, and with them every chat, message, internal note, payment slip, form answer and automation run on that customer", undo: "none", typed: "name" } }),
   act(CONT, "setContactRemarks", "set_contact_remarks", "contacts", "high", "update", "Replace a contact's Remarks (at most 2,000 characters).", "Signed in; the Contacts module, or a chat with the customer the person can see.", { contactId: "id!", remarks: "text!" }, { target: "contactId", read: "/contacts/:contactId", modules: ["contacts", "inbox"] }),
   act(CONT, "mergeContacts", "merge_contacts", "contacts", "high", "delete", "Merge a duplicate customer into another: the duplicate's chats, tags and payments move across, then the duplicate is deleted (no undo).", "Contacts + \"Manage settings\"; both contacts in the person's company.", { mergeId: "id!", keepId: "id!" }, { target: "mergeId", read: "/contacts/:mergeId", caps: ["settings"], removal: { what: "the DUPLICATE customer shown below — its chats, tags and payments move to the customer in \"Sends keepId\", and then this record is deleted", undo: "none", typed: "name" } }),
-  act(CONT, "updateContactProfile", "update_contact_profile", "contacts", "high", "update", "Change a contact's name and email.", "Signed in; the Contacts module, or a chat with the customer the person can see.", { contactId: "id!", name: "str", email: "str" }, { target: "contactId", read: "/contacts/:contactId" }),
+  act(CONT, "updateContactProfile", "update_contact_profile", "contacts", "high", "update", "Change a contact's name, email or phone number. A new phone number is where every later message goes.", "Signed in; the Contacts module, or a chat with the customer the person can see. A new phone number: the Contacts module and \"Manage settings\".", { contactId: "id!", name: "str", email: "str", phone: "str" }, { target: "contactId", read: "/contacts/:contactId" }),
   act(CONT, "setContactStarred", "set_contact_starred", "contacts", "high", "update", "Star or unstar a contact.", "Signed in; the Contacts module, or a chat with the customer the person can see.", { contactId: "id!", starred: "bool!" }, { target: "contactId", read: "/contacts/:contactId" }),
   no(CONT, "previewImportPhones", "preview_import_phones", "contacts", "Check phone numbers before an import.", READ_ONLY),
   act(CONT, "importContactsChunk", "import_contacts_chunk", "contacts", "high", "create", "Import a chunk of contacts (up to hundreds of rows at once; may add tags that start automations).", "Signed in; rows go into the person's company.", { rows: "arr!", tagName: "str", final: "bool" }),
@@ -305,9 +308,9 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(FORMS, "deleteForm", "delete_form", "settings", "high", "delete", "Delete a WhatsApp form.", "\"Manage settings\"; form in the person's company.", { formId: "id!" }, { target: "formId", read: "/settings/forms[forms]", caps: ["settings"], removal: { what: "the form and every answer customers have given it (the answers count below)", undo: "none" } }),
 
   // ── Internal chat (staff only, never leaves the company) ──
-  act(INTERNAL, "postMessage", "post_internal_message", "internal", "normal", "create", "Post a message in an internal channel or DM (optionally in a thread, or about a customer conversation).", "Signed in; a member of the channel; posting allowed by the channel's settings.", { channelId: "id!", body: "text!", parentId: "id", alsoInChannel: "bool", conversationId: "id" }, { target: "channelId" }),
+  act(INTERNAL, "postMessage", "post_internal_message", "internal", "normal", "create", "Post a message in an internal channel or DM (optionally in a thread, or about a customer conversation).", "Signed in; a member of the channel; posting allowed by the channel's settings.", { channelId: "id!", body: "text!", parentId: "id", alsoInChannel: "bool", conversationId: "id" }, { target: "channelId", read: "/internal/channels/:channelId" }),
   no(INTERNAL, "searchPeople", "search_people", "internal", "Find staff of every company for a new DM.", READ_ONLY),
-  no(INTERNAL, "postAttachmentMessage", "post_internal_attachment", "internal", "Post files in an internal channel.", UPLOAD),
+  act(INTERNAL, "postAttachmentMessage", "post_internal_attachment", "internal", "high", "create", "Post a picture or PDF in an internal channel or DM, with an optional message.", "Signed in; a member of the channel; posting allowed by the channel's settings.", { channelId: "id!", fileId: "id!", body: "text", parentId: "id", conversationId: "id" }, { target: "channelId", read: "/internal/channels/:channelId", file: { use: "internal", caption: { key: "body", max: 4000 } } }),
   act(INTERNAL, "createChannel", "create_channel", "internal", "normal", "create", "Create an internal channel (open or private) with its first members.", "Signed in.", { name: "str!", topic: "str", access: "enum:open|approval", memberIds: "ids" }),
   act(INTERNAL, "updateChannel", "update_channel", "internal", "normal", "update", "Rename a channel, change its topic or who may join.", "A channel admin (or an app admin); changing access needs manage rights.", { id: "id!", name: "str!", topic: "str", access: "enum:open|approval" }, { target: "id", read: CHANNEL_READ }),
   no(INTERNAL, "setChannelIcon", "set_channel_icon", "internal", "Set a channel's photo.", UPLOAD),
@@ -358,8 +361,8 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(TEAM, "removeAccess", "remove_member_access", "settings", "high", "update", "Take away a person's access to Houzs Connect (they are signed out everywhere).", "Super Admin; an owner / admin only for someone wholly in their own company, never a Super Admin.", { email: "email!" }, { target: "email", read: "/settings/team[people:email]", role: "admin", removal: { what: "this person's access to Houzs Connect — every session of theirs ends at once and they cannot sign in again", part: "Their record stays on the Team page, and nothing they wrote is deleted", undo: "give it back with restore_member_access", typed: "email" } }),
   act(TEAM, "restoreAccess", "restore_member_access", "settings", "high", "update", "Give a removed person their access back.", "Super Admin; an owner / admin only for someone wholly in their own company, never a Super Admin or a Super Admin's removal.", { email: "email!" }, { target: "email", read: "/settings/team[people:email]", role: "admin" }),
   act(TEAM, "setOrg", "set_member_org", "settings", "high", "update", "Change a person's department, division or manager (decides which chats they and their managers see).", "Super Admin only; ERP-synced people are changed in the ERP.", { email: "email!", department: "str", division: "str", reportsTo: "str" }, { target: "email", read: "/settings/team[people:email]", role: "super" }),
-  no(TEAMPHOTO, "uploadPhotoFor", "upload_member_photo", "settings", "Upload a colleague's photo.", UPLOAD),
-  act(TEAMPHOTO, "removePhotoFor", "remove_member_photo", "settings", "high", "update", "Take a colleague's photo off.", "\"Manage settings\"; the colleague in the person's company.", { email: "email!" }, { target: "email", read: "/settings/team[people:email]", caps: ["settings"], removal: { what: "the colleague's photo", part: "Their record, role and access stay exactly as they are", undo: "upload a photo again in Houzs Connect (a file is never sent through the connector)" } }),
+  act(TEAMPHOTO, "uploadPhotoFor", "upload_member_photo", "settings", "high", "update", "Set a colleague's photo; it replaces the one they have.", "Owner or admin.", { email: "email!", fileId: "id!" }, { target: "email", read: "/settings/team[people:email]", role: "admin", file: { use: "photo" } }),
+  act(TEAMPHOTO, "removePhotoFor", "remove_member_photo", "settings", "high", "update", "Take a colleague's photo off.", "\"Manage settings\"; the colleague in the person's company.", { email: "email!" }, { target: "email", read: "/settings/team[people:email]", caps: ["settings"], removal: { what: "the colleague's photo", part: "Their record, role and access stay exactly as they are", undo: "set a photo again" } }),
   no(STAGING, "createStagingLogin", "create_staging_login", "settings", "Create a staging-only sign-in.", "Staging / test endpoint that creates a sign-in."),
   // The three sign-up decisions are closed on the same rule: a pending request is
   // on no page the connector can read, and final approval hands out a role and
@@ -430,8 +433,8 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(AIC, "sendMyTestBrief", "send_my_test_brief", "system", "Email me a test brief.", CONNECTOR),
 
   // ── The person's own settings ──
-  no(MYPHOTO, "uploadMyPhoto", "upload_my_photo", "account", "Upload my photo.", UPLOAD),
-  act(MYPHOTO, "removeMyPhoto", "remove_my_photo", "account", "high", "update", "Take my own photo off.", "Signed in (the person's own profile).", {}, { read: "/settings/profile", removal: { what: "your own photo", part: "Your profile, role and access stay exactly as they are", undo: "upload a photo again in Houzs Connect (a file is never sent through the connector)" } }),
+  act(MYPHOTO, "uploadMyPhoto", "upload_my_photo", "account", "high", "update", "Set my own photo; it replaces the one I have.", "Signed in (the person's own profile).", { fileId: "id!" }, { read: "/settings/profile", file: { use: "photo" } }),
+  act(MYPHOTO, "removeMyPhoto", "remove_my_photo", "account", "high", "update", "Take my own photo off.", "Signed in (the person's own profile).", {}, { read: "/settings/profile", removal: { what: "your own photo", part: "Your profile, role and access stay exactly as they are", undo: "set a photo again" } }),
   act(NOTIFY, "setNotifyPref", "set_notify_pref", "account", "normal", "update", "Turn one kind of notification on or off for the person, in the browser or by email.", "Signed in (their own preference).", { kind: "str!", channel: "enum:browser|email!", on: "bool!" }, { read: "/settings/notifications" }),
   no(NOTIFY, "checkNotices", "check_notices", "account", "New notices since a time.", READ_ONLY),
   no(NOTIFY, "recentNotices", "recent_notices", "account", "Recent notices.", READ_ONLY),

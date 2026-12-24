@@ -353,8 +353,8 @@ export const WRAPPERS: Record<string, Wrapper> = {
     const ct = await contactAsPerson(deps, args.contact ?? args.contactId);
     if (!ct.ok) return fail(ct.error, ct.status);
     const changes: Changes = { contactId: ct.id };
-    for (const k of ["name", "email"]) if (typeof args[k] === "string") changes[k] = s(args[k]).trim();
-    if (Object.keys(changes).length === 1) return fail("Say what to change: name and/or email.");
+    for (const k of ["name", "email", "phone"]) if (typeof args[k] === "string") changes[k] = s(args[k]).trim();
+    if (Object.keys(changes).length === 1) return fail("Say what to change: name, email and/or phone.");
     return { ok: true, actionId: "update_contact_profile", changes };
   },
 
