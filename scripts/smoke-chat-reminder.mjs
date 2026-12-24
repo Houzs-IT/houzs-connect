@@ -3,7 +3,8 @@
 // A member picks in 1 hour / tomorrow 09:00 (Kuala Lumpur) / in 3 days. One open
 // reminder per member per chat: setting again replaces it, Clear ends it. When it
 // is due it is a followUp notice: the poller alerts once as it crosses, the bell
-// lists every due, not-cleared reminder of mine, and nobody sees another's.
+// lists every due, not-cleared reminder of mine, and nobody sees another's. The
+// chat's assigned agent also gets the due alert for another member's reminder (not the bell).
 //
 // Runs the REAL src/lib/chat-reminder.ts and noticesSince against a throwaway
 // database. LOCALHOST ONLY — it refuses any other DATABASE_URL.
@@ -113,6 +114,12 @@ try {
   assert((await follow(A, ago(24 * 60), true)).length === 0, "setting a new time takes the old one out of the bell");
   await clearChatReminder(app, A, c1);
   assert((await myChatReminder(app, A, c1)) === null, "Clear reminder clears it");
+
+  // Gap 2: the chat's assigned agent gets the due alert when another member set the reminder.
+  await client`update connect.conversation set assigned_agent_id = ${B} where id = ${c2}`;
+  await setChatReminder(app, A, c2, ago(3));
+  assert((await follow(B, ago(15), false)).some((x) => x.href === `/inbox/${c2}` && x.body === "Reminder Agent A set on your chat"), "the assigned agent gets the alert for another member's reminder");
+  assert((await follow(B, ago(24 * 60), true)).every((x) => !/Agent A/.test(x.body)), "the assigned agent's bell never lists another member's reminder");
 } finally {
   await cleanup();
   await client.end();

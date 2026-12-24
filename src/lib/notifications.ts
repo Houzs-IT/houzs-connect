@@ -234,20 +234,23 @@ export async function noticesSince(
   }
 
   if (prefs.followUp.browser) {
-    // My own "Remind me" on a chat (connect.chat_reminder): alerts once as remind_at
-    // crosses, and the bell lists every due one I have not cleared.
-    const rows = await q<{ id: string; name: string | null; phone: string; at: string }>(sql`
-      select cv.id, ct.name, ct.phone, r.remind_at as at
+    // A "Remind me" on a chat (connect.chat_reminder) alerts once as remind_at crosses.
+    // The setter gets it, and so does the chat's assigned agent, but only as an alert:
+    // the bell lists just the setter's own, because only the setter can clear one.
+    const forAssignee = opts.all ? sql`false` : sql`(cv.assigned_agent_id = ${me.id} and r.member_id <> ${me.id})`;
+    const rows = await q<{ id: string; name: string | null; phone: string; at: string; setter: string; setterName: string }>(sql`
+      select cv.id, ct.name, ct.phone, r.remind_at as at, r.member_id as setter, sm.name as "setterName"
       from connect.chat_reminder r
       join connect.conversation cv on cv.id = r.conversation_id
       join connect.contact ct on ct.id = cv.contact_id and ct.company_id = ${me.companyId}
-      where r.member_id = ${me.id} and r.cleared_at is null
+      join connect.member sm on sm.id = r.member_id
+      where (r.member_id = ${me.id} or ${forAssignee}) and r.cleared_at is null
         and r.remind_at ${opts.all ? sql`<=` : sql`between ${since.toISOString()}::timestamptz and`} now()
       order by r.remind_at desc
       limit 5
     `);
     for (const r of rows) {
-      out.push({ kind: "followUp", title: r.name || r.phone, body: "Reminder you set", href: `/inbox/${r.id}`, at: String(r.at) });
+      out.push({ kind: "followUp", title: r.name || r.phone, body: r.setter === me.id ? "Reminder you set" : `Reminder ${r.setterName} set on your chat`, href: `/inbox/${r.id}`, at: String(r.at) });
     }
   }
 
