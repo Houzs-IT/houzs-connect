@@ -45,7 +45,9 @@ import { conversationDoc, contactDoc, markQuoted, parseFetchId, PROMPTS, promptT
 import { loadSettingsFile } from "./settings-files";
 import { ENDPOINTS, ReadError, companyName, documentCandidates, endpointOpenTo, findEndpoint, moduleCatalog, searchRecords, type McpMember, type ReadCtx } from "./reads";
 import { runGetDocument, runGetFile, type FetchedFile, type FileRef, type GetDocumentDeps, type GetDocumentReply, type ImageItem, type ResourceItem } from "./get-document";
-import { checkAccessToken, countRecentCalls, getClient, logCalls, mcpDb, type McpCallRow } from "./store";
+import { checkAccessToken, countRecentCalls, getClient, logCalls, mcpDb, pgFeedbackStore, type McpCallRow } from "./store";
+import { clientVersionOf, errorClassOf, questionOf, reportWrongAnswer, WRONG_ANSWER_TOOL, type HubConfig } from "./wrong-answer";
+import { GLOSSARY } from "./howto-ref";
 import {
   buildDailyBrief,
   DAILY_BRIEF_PROMPT,
@@ -85,7 +87,11 @@ import { AnswerCache, CACHED_TOOLS, parseAnswer, PROMPT_TOOL, QUICK_OUTPUT_SCHEM
 export const SERVER_INFO = { name: "houzs-connect", title: "Houzs Connect", version: "1.0.0" };
 
 /** One request's caller. `memo` is per request (made fresh by mcpIdentity) — see ReadCtx. */
-export type Identity = { tokenId: string; clientId: string; me: McpMember; modules: Module[]; memo: Map<string, Promise<unknown>> };
+export type Identity = {
+  tokenId: string; clientId: string; me: McpMember; modules: Module[]; memo: Map<string, Promise<unknown>>;
+  /** The MCP client's User-Agent (wrong-answer.ts clientVersionOf), for mcp_calls.client_version. */
+  clientVersion?: string | null;
+};
 type RpcReq = { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
 /** MCP content: text, plus an image (show_me, get_file) or an embedded resource (get_file, export_excel) — the bytes ride outside the text cap. */
 export type ContentItem = { type: "text"; text: string } | ImageItem | ResourceItem;
@@ -121,7 +127,8 @@ Only when no quick answer fits: connect_get with a path from list_endpoints (e.g
 A field missing from a reply means it is empty. Times are UTC ISO unless a reply says Malaysia time.
 If a call says "Not available to your role", tell the person they do not have access to that part of Houzs Connect.
 Settings pages (/settings, /settings/templates, /settings/library, /settings/files, …), Internal chat (/internal/channels, /internal/search) and the person's own pages (/settings/profile, /settings/notifications, /ai-actions) are read like any other path, each with its page's own gate; API keys, sign-in security and the AI Connector page are never read.
-Each person may make ${RATE_LIMITS.perMinute} tool calls a minute, with no daily limit; over that a call says so — wait instead of retrying at once.`;
+Each person may make ${RATE_LIMITS.perMinute} tool calls a minute, with no daily limit; over that a call says so — wait instead of retrying at once.
+WRONG NUMBER: when the person says a number they see in Houzs Connect disagrees with a number you gave, call report_wrong_answer {question, mcp_value, staff_value, metric_id?, call_id?, note?} once. Write the question as what was counted (which figure, page and dates): never a customer's name, number or message. It files an IT ticket (no confirmation needed, nothing in Connect changes); tell them the ticket number it returns. If it says IT must set the hub key, tell them exactly that.`;
 
 /** The ACTIONS paragraph, for a connector whose actions ARE open. */
 const INSTRUCTIONS_ACTIONS = `ACTIONS (only while the admin switched them on; list_write_actions shows what this person can do): named tools for the common ones — propose_chat_reply and propose_send_template (messages to the customer: confirming only DRAFTS them; they are sent after the chat's agent or a supervisor approves them inside Houzs Connect), propose_conversation_assign, propose_unassign_conversation, propose_close_conversation, propose_reopen_conversation, propose_tag_conversation, propose_contact_note, propose_update_contact, propose_block_contact, propose_confirm_payment / propose_reject_payment / propose_record_payment (high risk), propose_resend_message — and propose_change {action_id, target, changes} for any other action in list_write_actions. A picture or PDF the person gave you goes through attach_file first, which returns a fileId for propose_change (send_attachment and the other file actions). They do NOTHING yet — they return a summary (before → after) and a confirmationId. Show the person that summary word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; if they say no or want changes, call cancel_action (and propose again). Never confirm on your own, never confirm something the person has not seen. A message to a customer (a reply, a template, a contact card, a resend, a drip enrolment) is never sent by confirm_action: it becomes a draft that the chat's agent or a supervisor approves, edits or rejects in Houzs Connect; tell the person exactly what confirm_action answers (who must approve). An action that REMOVES something (a delete, a merge, taking a tag off, taking someone out of a chat or channel, taking a person's access away) is offered where Houzs Connect has a page the connector can read first: the proposal reads that record and the card lists its own fields one by one, so the person sees exactly what goes before anything happens. Every removal is high risk, so it is never done from the chat: it waits for that person's own Approve inside Houzs Connect, and the worst of them (deleting a customer, merging customers, deleting a template at Meta, taking a person's access away) also ask them to type the record's own name or email there first. Where there is no page to read, the removal is not offered at all — say so and let them do it in Houzs Connect. Sign-ins, verification codes, PINs, API keys, webhooks and the AI Connector's own switches are never touched, whatever is asked. A HIGH-RISK action (cancels, money, people and access, campaigns, broadcasts, automations going live, templates) is never run from the chat: confirm_action stores it, and only the person's own click on Approve inside Houzs Connect (AI actions page, within 24 hours) runs it — there is no code or phrase to pass on. A confirmation is single use and expires after ${ACTION_TTL_MS / 60_000} minutes. There is no daily limit on the number of actions. The action runs as the person, through Houzs Connect's own code, so its own permission, company and state checks still apply (a typed reply only inside the 24-hour window, only chats this person can see).`;
@@ -368,6 +375,7 @@ export const TOOLS: ToolDef[] = [
   ...HOWTO_TOOLS.map((t) => ({ ...t }) as ToolDef),
   ...SCREEN_TOOLS.map((t) => ({ ...t }) as ToolDef),
   { ...SHOW_ME_TOOL } as ToolDef,
+  WRONG_ANSWER_TOOL,
   { name: "whoami", title: "Who am I connected as", description: "The Houzs Connect account this connection uses: name, company, role and which modules it can read.", inputSchema: NO_ARGS, annotations: RO },
   { name: "list_modules", title: "List modules", description: "The Houzs Connect modules this person can read, with how many read endpoints each has.", inputSchema: NO_ARGS, annotations: RO },
   {
@@ -1238,6 +1246,8 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
   let status = 200;
   let note = "";
   let target = "";
+  let question: string | null = null;
+  let metricIds: string[] | null = null;
   let result: ToolResult;
   try {
     // Per person (email), tool calls only; refused calls are logged as 429 and not counted.
@@ -1311,6 +1321,29 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
                 : "Nothing has been done yet. Show this summary to the person word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; otherwise call cancel_action.",
           })
         : text(o.text, true);
+    } else if (name === WRONG_ANSWER_TOOL.name) {
+      // Phase 2: files one hub ticket with Connect's own hub key; writes nothing in Connect but mcp_feedback.
+      const m = id.me;
+      const o = await reportWrongAnswer(
+        {
+          reporter: { id: m.id, reporterId: m.email.trim().toLowerCase(), name: m.name, email: m.email, company: await companyName(db, m.companyId), department: m.department?.name ?? null },
+          hub: hubConfig(),
+          store: pgFeedbackStore(db),
+          fetch: (input, init) => fetch(input, init),
+          now: new Date(),
+          mcpVersion: SERVER_INFO.version,
+          newId: () => `mcpf_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
+          metricDefinition: glossaryDefinition,
+          knownMetric: (m) => glossaryDefinition(m) !== null || TOOLS.some((t) => t.name === m),
+        },
+        args,
+      );
+      status = o.status;
+      note = o.note;
+      target = o.target;
+      question = o.questionRedacted;
+      metricIds = o.metricIds;
+      result = o.structured && o.ok ? { content: [{ type: "text", text: JSON.stringify({ message: o.text, ...o.structured }) }] } : text(o.text, !o.ok);
     } else if (name === "list_write_actions") {
       const o = await listWriteActions(catalogDeps(db, id), args.module);
       status = o.status;
@@ -1482,8 +1515,32 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
     ok: !result.isError,
     note,
     ms: Date.now() - t0,
+    questionRedacted: question,
+    question: question === null ? questionOf(name, args) : "",
+    metricIds,
+    errorClass: errorClassOf(status, !result.isError, note),
+    clientVersion: id.clientVersion ?? null,
   });
   return result;
+}
+
+/** The hub address and Connect's hub key (the same ones IT Support uses), or null while either is unset. */
+function hubConfig(): HubConfig | null {
+  try {
+    const env = getCloudflareContext().env as unknown as { IT_HUB_URL?: string; IT_HUB_API_KEY?: string };
+    const base = (env.IT_HUB_URL ?? "").trim().replace(/\/+$/, "");
+    const key = (env.IT_HUB_API_KEY ?? "").trim();
+    return base && key ? { base, key } : null;
+  } catch {
+    return null; // not inside a Worker request (scripts): no hub
+  }
+}
+
+/** A glossary term's definition as the metric definition of a wrong-answer report (Connect has no metric registry yet). */
+function glossaryDefinition(metricId: string): string | null {
+  const k = metricId.trim().toLowerCase().replace(/[_.]+/g, " ");
+  const t = GLOSSARY.find((g) => g.term.toLowerCase() === k || g.aliases.some((a) => a.toLowerCase() === k));
+  return t ? t.definition.slice(0, 500) : null;
 }
 
 /**
@@ -1571,7 +1628,8 @@ const MAX_BODY_BYTES = 8 * 1024 * 1024;
  */
 export async function handleMcpPost(db: DB, req: Request, origin: string, defer?: (p: Promise<unknown>) => void): Promise<Response> {
   const token = (req.headers.get("authorization") ?? "").match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? "";
-  const id = token ? await mcpIdentity(db, token) : null;
+  const id0 = token ? await mcpIdentity(db, token) : null;
+  const id = id0 ? { ...id0, clientVersion: clientVersionOf(req.headers.get("user-agent")) } : null;
   if (!id) {
     return json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Unauthorized" } }, 401, {
       "WWW-Authenticate": `Bearer realm="houzs-connect", resource_metadata="${origin}/.well-known/oauth-protected-resource/api/mcp"${token ? ', error="invalid_token"' : ""}`,
