@@ -118,6 +118,9 @@ try {
   assert(write?.ok === false && /could not be checked/i.test(write.error), `a reply is refused, and says why (got ${JSON.stringify(write?.ok ? "allowed" : write)})`);
   assert((await unread("access_removed", "email", () => outcome(isAccessRemoved(db, EMAIL)))) === "failed", "removed access that cannot be read is not 'not removed'");
   assert((await unread("role_override", "role", () => outcome(roleOverride(db, EMAIL)))) === "failed", "a role set in Connect that cannot be read is not 'none'");
+  await client.unsafe(`update connect.member set role = 'SUPER_ADMIN' where id = '${M}'`);
+  const boss = await unread("module_access", "allowed", () => outcome(requireModule("contacts")));
+  assert(boss?.id === M, "a Super Admin is never locked out by it");
 } finally {
   [console.error, console.warn] = quiet;
   await cleanup();

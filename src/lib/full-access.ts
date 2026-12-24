@@ -30,7 +30,8 @@ export async function moduleChoices(companyId: string, email: string): Promise<{
 async function modulesOfCurrent(): Promise<Module[]> {
   const me = await getCurrentMember();
   if (!me) return [];
-  return resolveModules(me.role, await moduleChoices(me.companyId, me.email));
+  // A Super Admin has every module whatever was saved: nothing to read, so nothing can lock them out.
+  return resolveModules(me.role, me.role === "SUPER_ADMIN" ? [] : await moduleChoices(me.companyId, me.email));
 }
 
 const sessionModules = cache(modulesOfCurrent);
