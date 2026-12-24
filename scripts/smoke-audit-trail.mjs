@@ -44,14 +44,51 @@ assert(tool.isSecretField("password_hash") && tool.isSecretField("accessToken") 
 assert(!tool.isSecretField("pinned") && !tool.isSecretField("name") && !tool.isSecretField("code") && !tool.isSecretField("order_ref") && !tool.isSecretField("key"), "ordinary field names are not");
 const mig = readFileSync(resolve(projectRoot, "src/db/migrations/0030_audit_trail.sql"), "utf8");
 const mig2 = readFileSync(resolve(projectRoot, "src/db/migrations/0032_audit_trail_v2.sql"), "utf8");
-// 0040 adds connect.chat_reminder and connect.drip_enrollment to the audited
-// tables, so it carries the one statement whose table list changed (24 Dec 2026).
-const mig3 = readFileSync(resolve(projectRoot, "src/db/migrations/0040_audit_chat_reminder.sql"), "utf8");
-assert([...ddl.AUDIT_DDL, ddl.AUDIT_HARDEN_SQL].every((s) => mig.includes(s) || mig2.includes(s) || mig3.includes(s)), "migrations 0030 + 0032 + 0040 hold every runtime statement, word for word");
-for (const t of ["chat_reminder", "drip_enrollment"]) {
-  assert(ddl.AUDITED_TABLES.includes(t) && mig3.includes(`'${t}'`) && mig3.includes(`ON "connect"."${t}"`), `${t} is audited, and 0040 says how to reverse it`);
+// Each later table added to the audited list carries the one statement whose
+// table list changed, in a file of ITS OWN. Pinned per table and per file on
+// purpose (peer review, 24 Dec 2026): an applied migration is immutable,
+// because the runner applies a file only when the journal's "when" is newer
+// than the last applied one and never looks at the file's hash
+// (node_modules/drizzle-orm/pg-core/dialect.js). Editing an applied file is
+// therefore silently skipped on every database that already has it, while a
+// fresh one applies it and the whole suite stays green. A table asserted
+// against the WRONG file is exactly that mistake, so each is named here.
+const CARRIED_BY = {
+  chat_reminder: "0040_audit_chat_reminder",
+  drip_enrollment: "0041_audit_drip_enrollment",
+};
+const later = Object.fromEntries(
+  Object.entries(CARRIED_BY).map(([t, f]) => [t, readFileSync(resolve(projectRoot, `src/db/migrations/${f}.sql`), "utf8")])
+);
+assert(
+  [...ddl.AUDIT_DDL, ddl.AUDIT_HARDEN_SQL].every((s) => mig.includes(s) || mig2.includes(s) || Object.values(later).some((f) => f.includes(s))),
+  `migrations 0030 + 0032 + ${Object.values(CARRIED_BY).join(" + ")} hold every runtime statement, word for word`
+);
+for (const [t, file] of Object.entries(CARRIED_BY)) {
+  const f = later[t];
+  assert(ddl.AUDITED_TABLES.includes(t), `${t} is in the audited tables`);
+  assert(f.includes(`'${t}'`) && f.includes(`ON "connect"."${t}"`), `${t} is carried by ${file}, which says how to reverse it`);
+  assert(/-- REVERSAL:/.test(f), `${file} says how to reverse it`);
 }
-assert(/-- REVERSAL:/.test(mig3), "0040 says how to reverse it");
+// Strictly increasing, in file order: a new audit migration whose "when" is not
+// newer than the one before it is never applied to a database that has that one.
+{
+  const entries = JSON.parse(readFileSync(resolve(projectRoot, "src/db/migrations/meta/_journal.json"), "utf8")).entries;
+  const whens = Object.values(CARRIED_BY)
+    .slice()
+    .sort()
+    .map((f) => {
+      const e = entries.find((x) => x.tag === f);
+      assert(e, `${f} is in the journal`);
+      return [f, Number(e?.when)];
+    });
+  for (let i = 1; i < whens.length; i++) {
+    assert(
+      whens[i][1] > whens[i - 1][1],
+      `${whens[i][0]} has a "when" newer than ${whens[i - 1][0]} (${whens[i][1]} > ${whens[i - 1][1]}), or the runner skips it on a database that already has ${whens[i - 1][0]}`
+    );
+  }
+}
 assert(/-- REVERSAL:/.test(mig) && /-- REVERSAL:/.test(mig2), "migrations 0030 and 0032 say how to reverse them");
 assert(!ddl.AUDITED_TABLES.includes("mcp_settings") && ddl.OWN_AUDIT_TABLES.includes("mcp_settings"), "the AI action switches are audited by their own statement, not the generic trigger");
 const journal = JSON.parse(readFileSync(resolve(projectRoot, "src/db/migrations/meta/_journal.json"), "utf8"));
@@ -71,6 +108,35 @@ const { scriptDb } = await load("./_env.ts");
 const { db: plain, sql: client } = scriptDb();
 const { migrate } = await import("drizzle-orm/postgres-js/migrator");
 await migrate(plain, { migrationsFolder: resolve(projectRoot, "src/db/migrations"), migrationsSchema: "connect", migrationsTable: "__drizzle_migrations" });
+
+// THE MIGRATIONS ALONE must put a trigger on every audited table, read from the
+// live schema (pg_trigger), not from the files. This is the assertion that
+// catches a migration the runner skipped: file text cannot, and neither can a
+// check that runs after ensureAuditTrail below, because the runtime ensure adds
+// whatever is missing and hides it (peer review, 24 Dec 2026).
+{
+  const have = (
+    await client.unsafe(`
+      select c.relname as t from pg_trigger g
+      join pg_class c on c.oid = g.tgrelid
+      join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'connect' and g.tgname = 'audit_trail_row' and not g.tgisinternal
+    `)
+  ).map((r) => r.t);
+  // Only the tables the migrations themselves create: a few others
+  // (auto_assign, template_owner, module_access) are made at runtime by their
+  // own ensure* helper, and ensureAuditTrail below is what covers those.
+  const exists = (
+    await client.unsafe(`select c.relname as t from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'connect' and c.relkind = 'r'`)
+  ).map((r) => r.t);
+  const fromMigrations = ddl.AUDITED_TABLES.filter((t) => exists.includes(t));
+  assert(fromMigrations.includes("drip_enrollment") && fromMigrations.includes("chat_reminder"), "the migrations create the tables added to the audited list in 0040 and 0041");
+  const missing = fromMigrations.filter((t) => !have.includes(t));
+  assert(
+    missing.length === 0,
+    `every audited table the migrations create has its trigger from the migrations alone (missing: ${missing.join(", ") || "none"}). A table listed in AUDITED_TABLES but missing here means its migration never ran: most likely an applied file was EDITED instead of a new one being added, so the runner skipped it.`
+  );
+}
 
 const { eq, sql } = await import("drizzle-orm");
 const s = await load("../src/db/schema.ts");
