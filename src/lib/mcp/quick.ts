@@ -218,6 +218,11 @@ export function markQuoted<T>(v: T): T {
   return { [QUOTED_KEY]: QUOTED_NOTICE, ...(v as Obj) } as T;
 }
 
+/** The notice above data that is not one whole JSON object (a list, or an answer cut at the size cap). Plain words pass through. */
+export function quotedText(t: string): string {
+  return /(^|\n)\s*[{[]/.test(t) ? `${QUOTED_NOTICE}\n${t}` : t;
+}
+
 /** A conversation (reads.ts /conversations/:id) as readable text for fetch. */
 export function conversationDoc(c: unknown): { title: string; text: string; metadata: Obj } {
   const d = obj(c);

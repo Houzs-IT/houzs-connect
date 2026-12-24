@@ -1,6 +1,7 @@
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
 import { storedHeaderFile } from "@/lib/whatsapp/templateMedia";
+import { templateFileVisible } from "./scope";
 import { contentDisposition } from "@/lib/whatsapp/media-limits";
 
 const notFound = () =>
@@ -8,16 +9,18 @@ const notFound = () =>
 
 /**
  * A template's stored header file (lib/whatsapp/templateMedia.ts), for the
- * Templates page preview. Signed-in staff only: Meta never fetches this, the
+ * Templates page preview. Signed-in staff whose company sees that
+ * template on the Templates page (scope.ts): Meta never fetches this, the
  * send path uploads the file to WhatsApp itself. With a `?v=` matching the
  * stored file the answer is cached for a year (a new file is a new URL).
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  if (!(await getCurrentMember())) return new Response("Unauthorized", { status: 401 });
+  const me = await getCurrentMember();
+  if (!me) return new Response("Unauthorized", { status: 401 });
   const { id } = await params;
   try {
     const file = await storedHeaderFile(getDb(), id);
-    if (!file) return notFound();
+    if (!file || !(await templateFileVisible(getDb(), me.companyId, id))) return notFound();
     const current = new URL(req.url).searchParams.get("v") === String(file.updatedAt.getTime());
     return new Response(file.bytes, {
       headers: {

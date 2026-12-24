@@ -1,7 +1,7 @@
 import { intakeReceipt } from "@/lib/receipt-intake";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextRequest, NextResponse } from "next/server";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { ensureContactColumns } from "@/db/ensure";
 import {
@@ -16,31 +16,10 @@ import { loadRoutingTable, pickInboundChannel } from "@/lib/whatsapp/channels";
 import { maybeAutoReply } from "@/lib/auto-reply/run";
 import { autoAssignConversation } from "@/lib/assignment/auto-assign";
 import { mustRefuse, signatureState, type SignatureState } from "@/lib/whatsapp/signature";
+import { sharedSecretMatches } from "@/lib/webhook-auth";
 import { MEDIA_TYPE, describeNonText } from "@/lib/whatsapp/inbound-text";
 import { storeInboundMedia } from "@/lib/whatsapp/store-inbound-media";
 import { recordFailure, type StatusError } from "@/lib/whatsapp/failed-status";
-
-/**
- * Whether signature enforcement has armed (see mustRefuse): some delivery in the
- * last 30 days verified against the configured secret. Remembered per isolate
- * once true — it never un-arms on its own.
- */
-let armed = false;
-async function signatureArmed(db: ReturnType<typeof getDb>): Promise<boolean> {
-  if (armed) return true;
-  const rows = await db
-    .select({ id: webhookEvent.id })
-    .from(webhookEvent)
-    .where(
-      sql`${webhookEvent.source} = 'whatsapp' and ${webhookEvent.eventType} like '%|sig:valid' and ${webhookEvent.createdAt} > now() - interval '30 days'`
-    )
-    .limit(1)
-    .catch(() => null);
-  // A failed lookup counts as armed (fail closed) but is not remembered.
-  if (!rows) return true;
-  armed = rows.length > 0;
-  return armed;
-}
 
 /**
  * Meta WhatsApp Cloud API webhook.
@@ -50,10 +29,8 @@ async function signatureArmed(db: ReturnType<typeof getDb>): Promise<boolean> {
  */
 export async function GET(req: NextRequest) {
   const p = req.nextUrl.searchParams;
-  if (
-    p.get("hub.mode") === "subscribe" &&
-    p.get("hub.verify_token") === process.env.WHATSAPP_VERIFY_TOKEN
-  ) {
+  // No token set on the Worker: nothing to subscribe with, so refused.
+  if (p.get("hub.mode") === "subscribe" && (await sharedSecretMatches(p.get("hub.verify_token"), process.env.WHATSAPP_VERIFY_TOKEN))) {
     return new NextResponse(p.get("hub.challenge") ?? "", { status: 200 });
   }
   return new NextResponse("forbidden", { status: 403 });
@@ -122,16 +99,14 @@ export async function POST(req: NextRequest) {
   await ensureContactColumns(db).catch(() => {});
 
   // Did Meta send this? (src/lib/whatsapp/signature.ts) A forged delivery is
-  // refused before it can reach an inbox or trigger an automatic reply — once a
-  // real delivery has proven the configured secret right.
+  // refused before it can reach an inbox or trigger an automatic reply.
   const sig: SignatureState = await signatureState(
     raw,
     req.headers.get("x-hub-signature-256"),
     process.env.WHATSAPP_APP_SECRET,
     process.env.WHATSAPP_MODE
   );
-  if (sig === "valid") armed = true;
-  if (mustRefuse(sig, await signatureArmed(db))) {
+  if (mustRefuse(sig)) {
     // The forged body is not kept: it is not a customer's, and storing it
     // would hand the sender a way to write into System Logs.
     await db
@@ -166,7 +141,7 @@ export async function POST(req: NextRequest) {
     if (!eventId) return;
     await db
       .update(webhookEvent)
-      // "|sig:valid" on a real delivery is also what arms enforcement.
+      // "|sig:valid": System Logs > Webhooks reads it to say the secret works.
       .set({ processed, eventType: sig === "off" ? note : `${note}|sig:${sig}` })
       .where(eq(webhookEvent.id, eventId))
       .catch(() => {});

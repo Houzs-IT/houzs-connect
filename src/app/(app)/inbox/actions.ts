@@ -21,6 +21,7 @@ import { clearChatReminder, remindAtFor, setChatReminder as setChatReminderCore 
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { retireSession } from "@/lib/session-ends";
 import { SESSION_COOKIE, SESSION_COOKIE_OPTIONS, signSession } from "@/lib/erp-auth";
 
 /**
@@ -48,7 +49,9 @@ export async function openConversationInScope(conversationId: string, search: st
   const secret = getCloudflareContext().env.SESSION_SECRET;
   if (!scope || !secret) redirect("/inbox");
 
-  (await cookies()).set(SESSION_COOKIE, await signSession(scope.memberId, secret), SESSION_COOKIE_OPTIONS);
+  const jar = await cookies();
+  await retireSession(db, jar.get(SESSION_COOKIE)?.value, secret);
+  jar.set(SESSION_COOKIE, await signSession(scope.memberId, secret), SESSION_COOKIE_OPTIONS);
   redirect(target);
 }
 

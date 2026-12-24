@@ -14,7 +14,7 @@ function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERT FAILED: ${msg}`);
 }
 
-const { signatureState, mustRefuse } = await import("../src/lib/whatsapp/signature.ts");
+const { signatureState, mustRefuse } = await import("../src/lib/whatsapp/signature.ts").then((m) => (Object.keys(m).length === 1 && m.default ? m.default : m));
 
 const secret = "test-app-secret";
 const body = JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: "1" }] });
@@ -31,10 +31,22 @@ assert((await signatureState(body, good, undefined, "DEMO")) === "off", "no secr
 assert((await signatureState(body, good, undefined, "LIVE")) === "unconfigured", "no secret on LIVE is unconfigured");
 assert((await signatureState(body, good, "", "LIVE")) === "unconfigured", "an empty secret counts as not configured");
 assert((await signatureState(body, null, undefined, undefined)) === "unconfigured", "an unset WHATSAPP_MODE fails closed");
-assert(mustRefuse("unconfigured", false) && mustRefuse("unconfigured", true), "unconfigured is refused whether armed or not");
+// A delivery that does not verify is refused, whatever arrived before it.
+for (const st of ["unconfigured", "invalid", "absent"]) assert(mustRefuse(st) === true, `${st} is refused`);
+assert(mustRefuse.length === 1, "the answer depends on this delivery alone, never on earlier ones");
+assert(!mustRefuse("valid") && !mustRefuse("off"), "a valid delivery, or the check being off, is never refused");
+const { readFileSync } = await import("node:fs");
+const hook = readFileSync(new URL("../src/app/api/webhooks/whatsapp/route.ts", import.meta.url), "utf8");
+assert(/if \(mustRefuse\(sig\)\) \{/.test(hook) && !/armed/i.test(hook), "the webhook refuses on this delivery's own signature");
+assert(hook.includes('sharedSecretMatches(p.get("hub.verify_token")'), "the subscribe check goes through the shared-secret compare");
 
-assert(mustRefuse("invalid", true) && mustRefuse("absent", true), "once armed, unverified deliveries are refused");
-assert(!mustRefuse("invalid", false) && !mustRefuse("absent", false), "before any delivery has verified, nothing is refused");
-assert(!mustRefuse("valid", true) && !mustRefuse("off", true), "a valid delivery, or the check being off, is never refused");
+const wa = await import("../src/lib/webhook-auth.ts").then((m) => (Object.keys(m).length === 1 && m.default ? m.default : m));
+assert(await wa.sharedSecretMatches("k-1", "k-1"), "the right shared secret matches");
+for (const [a, b] of [["k-1", "k-2"], ["k-1", undefined], [null, undefined], ["", ""], [undefined, "k-1"], ["k-11", "k-1"]]) {
+  assert(!(await wa.sharedSecretMatches(a, b)), `${a} against ${b} does not match`);
+}
+for (const f of ["../src/app/api/cron/route.ts", "../src/app/api/admin/sync-org/route.ts"]) {
+  assert(readFileSync(new URL(f, import.meta.url), "utf8").includes("await sharedSecretMatches(req.headers.get("), `${f} compares its secret in constant time`);
+}
 
 console.log("smoke-webhook-signature: all assertions passed");

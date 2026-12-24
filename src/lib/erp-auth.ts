@@ -49,7 +49,7 @@ export async function verifyErpPassword(password: string, stored: string): Promi
 }
 
 // ── Stateless signed session (HMAC-SHA256) ──
-const SESSION_TTL_MS = 7 * 24 * 3600 * 1000; // 7 days
+export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000; // 7 days
 
 async function hmac(secret: string, data: string): Promise<string> {
   const key = await crypto.subtle.importKey(

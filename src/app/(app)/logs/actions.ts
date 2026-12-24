@@ -7,6 +7,8 @@ import { message } from "@/db/schema";
 import { bypassReadCache } from "@/db/fresh";
 import { getCurrentMember } from "@/lib/current-member";
 import { WINDOW_CLOSED, windowOpen } from "@/lib/whatsapp/window";
+import { myModules } from "@/lib/full-access";
+import { authorizeInboxWrite } from "@/lib/inbox-writes";
 import { sendOutbound, type TemplateSend } from "@/lib/whatsapp/transport";
 
 /**
@@ -20,12 +22,16 @@ import { sendOutbound, type TemplateSend } from "@/lib/whatsapp/transport";
 export async function resendMessage(messageId: string): Promise<{ ok: boolean; id?: string; error?: string }> {
   const me = await getCurrentMember();
   if (!me) return { ok: false, error: "Not signed in." };
+  if (!(await myModules()).includes("logs")) return { ok: false, error: "System Logs is not turned on for your account." };
   const db = getDb();
   const row = await db.query.message.findFirst({
     where: and(eq(message.id, messageId), bypassReadCache()),
     with: { conversation: { with: { contact: true } } },
   });
   if (!row || row.conversation.contact.companyId !== me.companyId) return { ok: false, error: "Not found." };
+  // It is a reply to a customer: the same rule as the composer (the chat visible to them, "Reply to customers" on).
+  const may = await authorizeInboxWrite(db, me, row.conversationId, "reply");
+  if (!may.ok) return { ok: false, error: may.error };
   if (row.direction !== "OUT" || row.status !== "FAILED") return { ok: false, error: "Only a failed outgoing message can be sent again." };
 
   const payload = (row.interactivePayload ?? null) as { template?: TemplateSend; replyTo?: string } | null;

@@ -98,6 +98,8 @@ const { recordAuditEvent } = await load("../src/lib/audit-trail.ts");
 const { STAFF_TABLES_DDL, hashStaffPassword } = await load("../src/lib/staging-logins.ts");
 const db = getDb();
 await ensureAuditTrail(db);
+// Created here = dropped at the end: a Houzs member with no ERP account may not use Connect (lib/session-ends.ts), which would refuse the other scripts' people.
+const [{ had }] = await client`select to_regclass('public.users') is not null as had`;
 for (const q of STAFF_TABLES_DDL) await client.unsafe(q);
 // The ERP's columns and failed-login table (migrations 0007, 20261110T2100, 20261016T0910).
 await client.unsafe(`ALTER TABLE public.users ADD COLUMN IF NOT EXISTS totp_secret text`);
@@ -252,6 +254,7 @@ try {
   await client`delete from public.auth_failed_logins where email like ${T + "-%"}`.catch(() => {});
   await client`delete from "connect"."houzs_code_attempt" where key like ${"u:" + T + "-%"} or key in ${client(tags.length ? tags.map((t) => "c:" + t) : ["-"])}`.catch(() => {});
   await client`delete from public.users where email like ${T + "-%"}`.catch(() => {});
+  if (!had) await client.unsafe(`drop table if exists public.auth_failed_logins, public.users, public.roles cascade`).catch(() => {});
   await client.end();
   await db.$client.end?.().catch?.(() => {});
 }
