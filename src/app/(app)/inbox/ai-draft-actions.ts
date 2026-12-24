@@ -18,18 +18,18 @@ import { runQueued } from "@/lib/mcp/catalog-actions";
 
 const DRAFT_ID = /^aid_[a-f0-9]{32}$/;
 
-async function decide(draftId: string, decision: "approve" | "reject", edited?: string | null): Promise<Decision> {
+async function decide(draftId: string, decision: "approve" | "reject", edited?: string | null, seenLast?: string | null): Promise<Decision> {
   const me = await getCurrentMember();
   if (!me) return { ok: false, error: "forbidden" };
   if (!DRAFT_ID.test(String(draftId ?? ""))) return { ok: false, error: "That AI draft was not found." };
-  const r = await decideDraft(getDb(), me, draftId, decision, (id, changes, as) => runBinding(id, changes, as), edited);
+  const r = await decideDraft(getDb(), me, draftId, decision, (id, changes, as) => runBinding(id, changes, as), edited, seenLast);
   if (r.conversationId) revalidatePath(`/inbox/${r.conversationId}`);
   return r;
 }
 
 /** Send the AI draft as drafted, or with the approver's edited words (a plain reply only). */
-export async function approveAiDraft(draftId: string, editedText?: string | null): Promise<Decision> {
-  return decide(draftId, "approve", editedText ?? null);
+export async function approveAiDraft(draftId: string, editedText?: string | null, seenLast?: string | null): Promise<Decision> {
+  return decide(draftId, "approve", editedText ?? null, typeof seenLast === "string" ? seenLast : null);
 }
 
 /** Never send this AI draft. */

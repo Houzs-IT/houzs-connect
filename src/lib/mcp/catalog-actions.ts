@@ -92,13 +92,15 @@ export type CatalogDeps = {
    * Houzs Connect (lib/ai-drafts.ts createDraft). Absent, such a send is refused:
    * confirm_action never sends to a customer by itself.
    */
-  draft?: (e: WriteEntry, changes: Changes, confirmationId: string) => Promise<{ id: string; approver: string; changes?: Changes } | { error: string }>;
+  /** The same action with the same values already waiting, or done in the last 24 hours, in words; null when none. */
+  twin?: (e: WriteEntry, changes: Changes) => Promise<string | null>;
+  draft?: (e: WriteEntry, changes: Changes, confirmationId: string) => Promise<{ id: string; approver: string; changes?: Changes; twin?: string | null } | { error: string }>;
   /**
    * A high-tier action: store it for the proposer's own click inside Houzs
    * Connect (lib/ai-drafts.ts queueAction), with the summary and the BEFORE it
    * was proposed against. Absent, a high-tier confirm is refused.
    */
-  queue?: (e: WriteEntry, changes: Changes, confirmationId: string, summary: string, before: Obj | null, beforeFp: string | null) => Promise<{ id: string } | { error: string }>;
+  queue?: (e: WriteEntry, changes: Changes, confirmationId: string, summary: string, before: Obj | null, beforeFp: string | null) => Promise<{ id: string; twin?: string | null } | { error: string }>;
   /** Name, type and size of a file this person gave (ai-files.ts). Absent, an action that takes a file is refused. */
   file?: (id: unknown, withBytes: boolean) => Promise<(AiFileMeta & { bytes?: Uint8Array }) | null>;
   now?: () => number;
@@ -460,6 +462,9 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   const stage = await stageDisclosure(deps, e, changes, labels);
   if (stage && "refusal" in stage) return fail(stage.refusal, 403);
   const lines = [...diffLines(e, changes, b.view, { ...labels, ...hiddenTemplateText(e.id, changes) }), ...(stage?.lines ?? [])];
+  // The same thing asked twice (a lost answer, a second try) is said before anyone says yes to it.
+  const twin = e.tier === "high" || needsInAppApproval(e.id, changes) ? await deps.twin?.(e, changes) : null;
+  if (twin) warnings = [...warnings, twin];
   const summary =
     `${e.tier === "high" ? "HIGH-RISK — " : ""}${e.summary}\n` +
     `Action: ${e.id}${targetValue ? ` on ${e.target} ${targetValue}` : ""} (${e.module}, ${e.tier} tier${e.openWorld ? ", goes outside the company" : ""}).\n` +
@@ -470,6 +475,7 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
       : e.tier === "high"
         ? "High risk: confirming does not run it. It then waits for YOUR click on Approve inside Houzs Connect (AI actions page).\n"
         : "") +
+    (twin ? `Careful: ${twin}\n` : "") +
     "Nothing has been done yet. It runs as you, with your own access, and only after you confirm.";
   const typed = typedConfirmation(e, b.view, changes);
   // The red "This removes…" banner on the Approve page. A stage tag going ON is
@@ -554,9 +560,23 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
   let target = `confirm:${cid.slice(0, 40)}`;
   const fail = (text: string, status: number): Outcome => ({ ok: false, text, status, target });
   if (!CONFIRMATION_ID.test(cid)) return fail("Give the confirmationId from propose_change (or a propose_… tool).", 400);
-  const gone = "That confirmation is unknown, already used, cancelled, expired (10 minutes) or not yours. Propose it again.";
+  // A repeated "yes" (a dropped connection, a double click) gets the first one's
+  // result and runs nothing; only the same person on the same connection learns it.
+  const past = async (): Promise<Outcome> => {
+    const o = await deps.store.outcome(cid, deps.tokenId, deps.me.id);
+    if (!o) return fail("Houzs Connect has no such confirmation for you on this connection. If the proposal came from another system or another person, it is confirmed there.", 404);
+    target = o.kind;
+    if (o.state === "done") {
+      const good = o.status < 400;
+      return { ok: good, status: o.status, target, text: `Already confirmed, so nothing was run again. The result was: ${o.text}`, ...(good ? { structured: { repeated: true, action_id: o.kind } } : {}) };
+    }
+    if (o.state === "cancelled") return fail("You cancelled that proposal; nothing was done. Propose it again only if the person still wants it.", 409);
+    if (o.state === "expired") return fail("That confirmation expired after 10 minutes; nothing was done. Propose it again.", 410);
+    if (o.state === "running") return fail("That was already confirmed and is still running. Do not propose it again: confirm once more in a minute to get its result.", 409);
+    return fail("That was already confirmed, but how it ended was not recorded. Do not propose it again before checking the record in Houzs Connect.", 409);
+  };
   const peek = await deps.store.peek(cid, deps.tokenId, deps.me.id);
-  if (!peek) return fail(gone, 404);
+  if (!peek) return past();
   const e = catalogEntry(peek.kind);
   if (!e) return fail("That proposal is from an older version of the connector. Propose it again.", 409);
   target = `${e.id} ${e.target ? s((peek.payload.changes as Obj | undefined)?.[e.target]) : ""}`.trim();
@@ -567,7 +587,7 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
   // below is still the guard that matters: ONE statement, so two parallel
   // confirms of this confirmationId cannot both get the proposal.
   const act = await deps.store.consume(cid, deps.tokenId, deps.me.id);
-  if (!act) return fail(gone, 404);
+  if (!act) return past();
   const done = async (text: string, status: number, ok = false, structured?: Obj): Promise<Outcome> => {
     await deps.store.finish(cid, status, text);
     return { ok, text, status, target, ...(structured ? { structured } : {}) };
@@ -598,7 +618,7 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
       // Houzs Connect before it is sent.
       const dr = deps.draft ? await deps.draft(e, changes, cid) : { error: "AI drafts are not available here, so nothing was sent." };
       if ("error" in dr) return done(`Not done — ${dr.error}`, 409);
-      const msg = `Drafted. It will be sent only after ${dr.approver} approves it in Houzs Connect.`;
+      const msg = `Drafted. It will be sent only after ${dr.approver} approves it in Houzs Connect.${dr.twin ? ` Careful: ${dr.twin}` : ""}`;
       await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: { draftId: dr.id, status: "PENDING_APPROVAL" }, changes: dr.changes ?? changes, status: 202, outcome: msg });
       return done(msg, 202, true, { done: false, drafted: true, pendingApproval: true, draftId: dr.id, approver: dr.approver, action_id: e.id });
     }
@@ -613,7 +633,7 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
     if (rt.shown && unshowable({ message: rt.shown })) return done("Not done — the message is too large to show in full on the approval screen.", 413);
     const q = deps.queue ? await deps.queue(e, rt.changes, cid, card, b.view, fp) : { error: "In-app approval is not available here, so nothing was done." };
     if ("error" in q) return done(`Not done — ${q.error}`, 409);
-    const msg = `Not done yet: high-risk actions are approved only inside Houzs Connect. Open Houzs Connect > AI actions (${APPROVALS_PAGE}) and click Approve. It waits there for 24 hours; nothing has been changed.`;
+    const msg = `Not done yet: high-risk actions are approved only inside Houzs Connect. Open Houzs Connect > AI actions (${APPROVALS_PAGE}) and click Approve. It waits there for 24 hours; nothing has been changed.${q.twin ? ` Careful: ${q.twin}` : ""}`;
     await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: { approvalId: q.id, status: "PENDING_APPROVAL" }, changes: rt.changes, status: 202, outcome: msg });
     return done(msg, 202, true, { done: false, pendingApproval: true, approvalId: q.id, approveAt: APPROVALS_PAGE, action_id: e.id });
   }

@@ -419,6 +419,10 @@ export async function sendTestMessage(input: {
   if (!msg) return { ok: false, error: "The send was refused before it left." };
 
   revalidatePath("/inbox");
+  if (msg.status === "FAILED") {
+    const why = (msg.interactivePayload as { reason?: string } | null)?.reason;
+    return { ok: false, error: `The test was not sent${why ? `: ${why}` : "."}` };
+  }
   return { ok: true, to: `${target.name ?? "Contact"} (${target.phone})`, message: body };
 }
 

@@ -354,11 +354,11 @@ export const ERRORS: ErrorEntry[] = [
   },
   {
     id: "confirmation-expired",
-    match: ["That confirmation is unknown, already used, cancelled, expired"],
+    match: ["Houzs Connect has no such confirmation for you on this connection", "That confirmation expired after 10 minutes", "Already confirmed, so nothing was run again", "That was already confirmed"],
     module: "AI Connector",
     meaning: "The AI's proposal can no longer be confirmed.",
-    cause: "It was older than 10 minutes, already confirmed, cancelled, or made by another person.",
-    fix: "Ask the AI to propose it again and confirm the new summary.",
+    cause: "It was already confirmed (the message then gives the first result), older than 10 minutes, cancelled, or made by another person or in another system.",
+    fix: "Already confirmed: do not propose it again, look at the result given or at the record. Expired: ask the AI to propose it again and confirm the new summary.",
     source: "lib/mcp/write-actions.ts confirmWrite",
   },
   {

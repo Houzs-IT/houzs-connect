@@ -11,6 +11,8 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { approveAiDraft, rejectAiDraft } from "@/app/(app)/inbox/ai-draft-actions";
+import { NO_ANSWER } from "@/lib/whatsapp/window";
+import type { NewerMessage } from "@/lib/ai-drafts";
 import { AiFilePreview, type AiFileView } from "@/components/AiFilePreview";
 import { primaryBtn, secondaryBtn } from "@/components/inbox/HeaderActions";
 
@@ -31,7 +33,7 @@ export type AiDraftView = {
 const STATUS_LABEL: Record<AiDraftView["status"], string> = {
   PENDING: "Waiting for approval",
   SENDING: "Sending",
-  SENT: "Approved and sent",
+  SENT: "Approved, handed to WhatsApp",
   RUNNING: "Running",
   DONE: "Approved and done",
   FAILED: "Approved, not sent",
@@ -57,15 +59,23 @@ function DraftCard({ d, canDecide }: { d: AiDraftView; canDecide: boolean }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(d.text);
   const [error, setError] = useState<string | null>(null);
+  const [newer, setNewer] = useState<NewerMessage[]>([]);
+  const [hidden, setHidden] = useState(0);
+  const seen = newer.at(-1)?.id ?? null;
   const [pending, start] = useTransition();
   const open = d.status === "PENDING";
 
-  const act = (fn: () => Promise<{ ok: boolean; error?: string }>) =>
+  const act = (fn: () => Promise<{ ok: boolean; error?: string; newer?: NewerMessage[]; hidden?: number }>) =>
     start(async () => {
       setError(null);
       const r = await fn();
-      if (!r.ok) setError(r.error ?? "Not done.");
-      else setEditing(false);
+      if (!r.ok) {
+        setError(r.error ?? "Not done.");
+        if (r.newer?.length) {
+          setNewer(r.newer);
+          setHidden(r.hidden ?? 0);
+        }
+      } else setEditing(false);
       router.refresh();
     });
 
@@ -75,7 +85,7 @@ function DraftCard({ d, canDecide }: { d: AiDraftView; canDecide: boolean }) {
         <span className="rounded-[6px] bg-[var(--color-warning-soft)] px-1.5 py-0.5 font-semibold text-[var(--color-ink)]">Drafted by AI for {d.draftedBy}</span>
         <span>via {d.viaApp}</span>
         <span>{when(d.createdAt)}</span>
-        <span className="ml-auto font-semibold">{STATUS_LABEL[d.status]}</span>
+        <span className="ml-auto font-semibold">{d.status === "FAILED" && d.note === NO_ANSWER ? "Approved, result not known" : STATUS_LABEL[d.status]}</span>
       </div>
       {editing ? (
         <textarea
@@ -97,7 +107,7 @@ function DraftCard({ d, canDecide }: { d: AiDraftView; canDecide: boolean }) {
         <div className="mt-2 flex flex-wrap gap-2">
           {editing ? (
             <>
-              <button type="button" className={primaryBtn} disabled={pending} onClick={() => act(() => approveAiDraft(d.id, text))}>
+              <button type="button" className={primaryBtn} disabled={pending} onClick={() => act(() => approveAiDraft(d.id, text, seen))}>
                 Send edited reply
               </button>
               <button type="button" className={secondaryBtn} disabled={pending} onClick={() => { setEditing(false); setText(d.text); }}>
@@ -106,8 +116,8 @@ function DraftCard({ d, canDecide }: { d: AiDraftView; canDecide: boolean }) {
             </>
           ) : (
             <>
-              <button type="button" className={primaryBtn} disabled={pending} onClick={() => act(() => approveAiDraft(d.id))}>
-                Approve &amp; send
+              <button type="button" className={primaryBtn} disabled={pending} onClick={() => act(() => approveAiDraft(d.id, null, seen))}>
+                {newer.length ? "Send anyway" : "Approve & send"}
               </button>
               {d.editable && (
                 <button type="button" className={secondaryBtn} disabled={pending} onClick={() => setEditing(true)}>
@@ -119,6 +129,17 @@ function DraftCard({ d, canDecide }: { d: AiDraftView; canDecide: boolean }) {
               </button>
             </>
           )}
+        </div>
+      )}
+      {open && newer.length > 0 && (
+        <div className="mt-2 max-h-[40vh] overflow-y-auto rounded-[8px] bg-[var(--color-warning-soft)] p-2 text-[12.5px] text-[var(--color-ink)]" data-testid="ai-draft-newer">
+          <p className="font-semibold">Written in this chat since the reply was drafted</p>
+          {hidden > 0 && <p className="mt-1 font-semibold">{hidden} earlier new messages are not listed here; read them in the chat above.</p>}
+          {newer.map((m) => (
+            <p key={m.id} className="mt-1 whitespace-pre-wrap break-words">
+              <b>{m.who}</b> {when(m.at)}: {m.text}
+            </p>
+          ))}
         </div>
       )}
       {error && <p className="mt-1 text-[12px] font-semibold text-[var(--color-danger)]">{error}</p>}

@@ -12,6 +12,7 @@
 //   messages https://developers.facebook.com/docs/whatsapp/cloud-api/reference/messages
 
 import { MAX_CAPTION_CHARS, type AttachmentKind } from "./media-limits";
+import { NO_ANSWER } from "./window";
 import { addressing } from "./cloud-api";
 import { metaToken } from "./token";
 
@@ -39,7 +40,7 @@ export function mediaConfig(senderId?: string | null): MediaApiConfig | null {
   return { phoneId, token };
 }
 
-export type GraphResult<T> = { ok: true; data: T } | { ok: false; error: string };
+export type GraphResult<T> = { ok: true; data: T } | { ok: false; error: string; unknown?: boolean };
 
 interface GraphError {
   error?: { message?: string; error_user_msg?: string; code?: number };
@@ -145,14 +146,8 @@ async function postMessage(
       signal: AbortSignal.timeout(30_000),
     });
   } catch (e) {
-    const err = e as { name?: string; message?: string };
-    return {
-      ok: false,
-      error:
-        err?.name === "TimeoutError"
-          ? "Meta did not respond in time."
-          : (err?.message ?? "Network error"),
-    };
+    console.error("WA_SEND_NO_ANSWER", (e as Error)?.name, (e as Error)?.message);
+    return { ok: false, error: NO_ANSWER, unknown: true };
   }
   const text = await res.text().catch(() => "");
   if (!res.ok) return { ok: false, error: graphError(text, res.status) };

@@ -56,7 +56,7 @@ export async function startConversation(formData: FormData): Promise<{ ok: true;
     type: "TEMPLATE",
     template: { name: templateName, lang: language, params },
   });
-  if (!sent) return { ok: false, error: "not_sent" };
   revalidatePath("/inbox");
+  if (!sent || sent.status === "FAILED") return { ok: false, error: "not_sent" };
   return { ok: true, id: convo.id };
 }

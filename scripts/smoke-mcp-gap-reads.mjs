@@ -222,7 +222,8 @@ try {
   const audit = await sql.unsafe(`select actor_member_id, via, before, detail from connect.audit_trail where table_name = 'mcp_action' and record_id = '${prop.confirmationId}'`);
   assert(audit[0] && audit[0].actor_member_id === id("a") && audit[0].via === "ai_connector" && audit[0].before?.mine?.muted === false, `audit: who, via ai_connector, the channel before (${JSON.stringify(audit[0] ?? null).slice(0, 300)})`);
   t = await inRequest(() => call(T.a, "confirm_action", { confirmationId: prop.confirmationId }));
-  assert(t.isError, "a confirmation runs once");
+  assert(!t.isError && /Already confirmed, so nothing was run again/.test(t.content[0].text), `a repeated yes gets the first result (${t.content[0].text.slice(0, 200)})`);
+  assert((await sql.unsafe(`select count(*)::int as n from connect.audit_trail where table_name = 'mcp_action' and record_id = '${prop.confirmationId}'`))[0].n === audit.length, "a confirmation runs once");
 } finally {
   await sql.unsafe(`delete from connect.mcp_pending_actions where member_id in ('${id("adm")}', '${id("a")}', '${id("b")}')`).catch(() => {});
   for (const k of ["actions", "mcp.write.settings", "mcp.write.internal"]) await actions.setSwitch(appDb, k, false, id("adm")).catch(() => {});

@@ -23,7 +23,7 @@
 // Nothing here imports a "use server" module: the run is injected by the app's
 // server actions, so the connector's import ratchet still holds.
 
-import { and, eq, gte, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { conversation, message } from "@/db/schema";
 import { ensureMcpTables } from "@/db/ensure-mcp";
@@ -40,6 +40,8 @@ import { hasMcpAccess } from "@/lib/mcp/store";
 import { catalogEntry } from "@/lib/mcp/write-catalog";
 import { describeFile } from "@/lib/mcp/ai-file-rules";
 import { aiFileContent, aiFileMeta } from "@/lib/mcp/ai-files";
+import { withSendReceipt } from "@/lib/whatsapp/send-receipt";
+import { NO_ANSWER, WINDOW_CLOSED, windowOpen } from "@/lib/whatsapp/window";
 
 export { DRAFTED_ACTIONS, draftPreview, editable, needsInAppApproval } from "@/lib/ai-draft-rules";
 
@@ -117,7 +119,7 @@ async function targetConversation(db: DB, actionId: string, c: Record<string, un
   return m?.conversationId ?? null;
 }
 
-export type CreatedDraft = { id: string; conversationId: string; approver: string; changes: Record<string, unknown> };
+export type CreatedDraft = { id: string; conversationId: string; approver: string; changes: Record<string, unknown>; twin: string | null };
 
 export { templateSource } from "@/lib/mcp/real-template";
 
@@ -171,6 +173,88 @@ async function stillAllowed(db: DB, d: Draft): Promise<string | null> {
 }
 
 /**
+ * Why WhatsApp would refuse this draft now, or null: only a template (also a
+ * template sent again) goes out once the customer's 24-hour window is closed.
+ */
+async function windowRefusal(db: DB, conversationId: string, actionId: string, c: Record<string, unknown>): Promise<string | null> {
+  if (actionId === "send_template_message") return null;
+  if (actionId === "resend_message") {
+    const m = await db.query.message.findFirst({ where: and(eq(message.id, str(c.messageId)), bypassReadCache()), columns: { type: true } });
+    if (m?.type === "TEMPLATE") return null;
+  }
+  const conv = await db.query.conversation.findFirst({ where: and(eq(conversation.id, conversationId), bypassReadCache()), columns: { windowExpiresAt: true } });
+  return windowOpen(conv?.windowExpiresAt, Date.now()) ? null : WINDOW_CLOSED;
+}
+
+/** What was written in the chat after the draft was proposed; the approver reads it before anything goes out. */
+export type NewerMessage = { id: string; from: "customer" | "us"; who: string; text: string; at: string };
+const NEWER_MAX = 50;
+
+/**
+ * The chat since the draft: what is new (oldest first), how many more there are
+ * than shown, and the id of the last message of all, for the claim.
+ */
+async function sinceDraft(db: DB, d: Draft): Promise<{ newer: NewerMessage[]; hidden: number; last: string }> {
+  // before_fp of a reply draft = the chat's last message when it was proposed
+  // ("" = none yet). A draft from before that was kept: the last one when it was made.
+  const base =
+    d.beforeFp === null
+      ? sql`select created_at, id from connect.message where conversation_id = ${d.conversationId} and created_at <= (select created_at from connect.mcp_ai_approvals where id = ${d.id}) order by created_at desc, id desc limit 1`
+      : sql`select created_at, id from connect.message where id = ${d.beforeFp}`;
+  const r = await rows(db, sql`
+    with base as (${base})
+    select m.id, m.direction, m.is_bot, m.body, m.type, m.created_at, s.name as sender, count(*) over () as total
+    from connect.message m left join connect.member s on s.id = m.sent_by_member_id
+    where m.conversation_id = ${d.conversationId}
+      and (not exists (select 1 from base) or (m.created_at, m.id) > (select created_at, id from base))
+      and now() is not null
+    order by m.created_at desc, m.id desc limit ${NEWER_MAX}
+  `);
+  const last = r.length ? str(r[0].id) : str((await rows(db, sql`select id from connect.message where conversation_id = ${d.conversationId} and now() is not null order by created_at desc, id desc limit 1`))[0]?.id);
+  const newer = r.reverse().map((x) => ({
+    id: str(x.id),
+    from: x.direction === "IN" ? ("customer" as const) : ("us" as const),
+    who: x.direction === "IN" ? "Customer" : x.is_bot ? "Automatic message" : str(x.sender) || "Colleague",
+    text: str(x.body) || `[${str(x.type).toLowerCase()}]`,
+    at: new Date(x.created_at as string).toISOString(),
+  }));
+  return { newer, hidden: Math.max(0, Number(r[0]?.total ?? 0) - newer.length), last };
+}
+
+/**
+ * The same thing already waiting, or done in the last 24 hours, in words; null
+ * when none. A message is the same when the same words, template or file go to
+ * the same chat, whoever proposed it; any other action, when the same person
+ * proposed it with the same values.
+ */
+export async function findTwin(db: DB, me: { id: string; companyId: string }, actionId: string, changes: Record<string, unknown>): Promise<string | null> {
+  await ensureMcpTables(db);
+  let same;
+  if ((DRAFTED_ACTIONS as readonly string[]).includes(actionId)) {
+    const real = await realDraft(db, me, actionId, changes);
+    if ("error" in real) return null;
+    same = sql`kind = 'reply' and preview = ${real.preview} and conversation_id = ${(await targetConversation(db, actionId, changes)) ?? ""}`;
+  } else {
+    const rt = await withRealTemplates(actionId, changes);
+    if ("error" in rt) return null;
+    same = sql`kind = 'action' and drafted_by_member_id = ${me.id} and changes - 'preview' = ${JSON.stringify(rt.changes)}::jsonb - 'preview'`;
+  }
+  const x = (await rows(db, sql`
+    select status, drafted_by_name, drafted_by_member_id, to_char(coalesce(decided_at, created_at) at time zone 'Asia/Kuala_Lumpur', 'DD Mon HH24:MI') as at
+    from connect.mcp_ai_approvals
+    where company_id = ${me.companyId} and action_id = ${actionId} and created_at > now() - interval '24 hours'
+      and (status in ('SENDING', 'RUNNING', 'SENT', 'DONE') or (status = 'PENDING' and expires_at > now()))
+      and ${same}
+    order by (status = 'PENDING') desc, created_at desc limit 1
+  `))[0];
+  if (!x) return null;
+  const who = str(x.drafted_by_member_id) === me.id ? "you" : str(x.drafted_by_name) || "a colleague";
+  return x.status === "PENDING"
+    ? `the same thing, proposed by ${who} at ${str(x.at)}, is already waiting for approval. Approving both does it twice.`
+    : `the same thing, proposed by ${who}, was already approved at ${str(x.at)}. Approving this does it again.`;
+}
+
+/**
  * confirm_action's half: store the draft (nothing goes to WhatsApp) and record
  * who drafted it via the AI connector. `drafter` is the confirming person.
  */
@@ -193,11 +277,20 @@ export async function createDraft(
   const real = await realDraft(db, a.drafter, a.actionId, a.changes);
   if ("error" in real) return { error: real.error };
   const preview = real.preview;
+  const shut = await windowRefusal(db, c.id, a.actionId, real.changes);
+  if (shut) return { error: shut };
+  const twin = await findTwin(db, a.drafter, a.actionId, a.changes);
+  // The chat as it stood when the person asked (the proposal), not when they said yes.
+  const last = (await rows(db, sql`
+    select id from connect.message where conversation_id = ${c.id}
+      and created_at <= coalesce((select created_at from connect.mcp_pending_actions where id = ${a.confirmationId}), now())
+    order by created_at desc, id desc limit 1
+  `))[0];
   await db.execute(sql`
     insert into connect.mcp_ai_approvals
-      (id, kind, company_id, conversation_id, action_id, tier, changes, preview, drafted_by_member_id, drafted_by_name, drafted_by_email, via_app, confirmation_id, assigned_agent_id, expires_at, rules_version)
+      (id, kind, company_id, conversation_id, action_id, tier, changes, preview, drafted_by_member_id, drafted_by_name, drafted_by_email, via_app, confirmation_id, assigned_agent_id, before_fp, expires_at, rules_version)
     values (${id}, 'reply', ${a.drafter.companyId}, ${c.id}, ${a.actionId}, ${a.tier}, ${JSON.stringify(real.changes)}::jsonb, ${preview}, ${a.drafter.id}, ${a.drafter.name},
-      ${a.drafter.email}, ${a.viaApp}, ${a.confirmationId}, ${c.assignedAgentId ?? null}, now() + make_interval(secs => ${DRAFT_TTL_MS / 1000}), ${APPROVAL_RULES})
+      ${a.drafter.email}, ${a.viaApp}, ${a.confirmationId}, ${c.assignedAgentId ?? null}, ${str(last?.id)}, now() + make_interval(secs => ${DRAFT_TTL_MS / 1000}), ${APPROVAL_RULES})
   `);
   await recordAuditEvent(db, {
     table: "mcp_ai_approvals",
@@ -211,7 +304,7 @@ export async function createDraft(
     actor: { kind: "member", memberId: a.drafter.id, name: a.drafter.name, email: a.drafter.email, companyId: a.drafter.companyId, via: "ai_connector", onBehalfOf: null },
   });
   const approver = c.assignedAgent?.name ? `${c.assignedAgent.name} (the chat's agent) or a supervisor` : "a supervisor (the chat has no agent)";
-  return { id, conversationId: c.id, approver, changes: real.changes };
+  return { id, conversationId: c.id, approver, changes: real.changes, twin };
 }
 
 /**
@@ -305,16 +398,22 @@ export type DraftRunner = (
   as: { memberId: string; confirmationId: string }
 ) => Promise<{ kind: "returned"; value: unknown } | { kind: "response"; status: number; body: unknown } | { kind: "redirect"; to: string } | { kind: "threw"; message: string }>;
 
-export type Decision = { ok: true; message: string; conversationId: string } | { ok: false; error: string; conversationId?: string };
+export type Decision = { ok: true; message: string; conversationId: string } | { ok: false; error: string; conversationId?: string; newer?: NewerMessage[]; hidden?: number };
 
-/** Approve (optionally with edited words) or reject a draft, as `me`. Double-click safe: only one call claims it. */
+/**
+ * Approve (optionally with edited words) or reject a draft, as `me`. Double-click
+ * safe: only one call claims it. `seenLast` is the id of the newest message the
+ * approver was shown after being stopped; without it, anything written in the
+ * chat since the proposal stops the send.
+ */
 export async function decideDraft(
   db: DB,
   me: CurrentMember,
   draftId: string,
   decision: "approve" | "reject",
   run: DraftRunner,
-  editedText?: string | null
+  editedText?: string | null,
+  seenLast?: string | null
 ): Promise<Decision> {
   await ensureMcpTables(db);
   const found = (await rows(db, sql`select * from connect.mcp_ai_approvals where id = ${draftId} and kind = 'reply'`))[0];
@@ -360,17 +459,34 @@ export async function decideDraft(
   }
   const changes = rt.changes;
 
-  // The claim: one approval wins, a second click finds it SENDING / SENT.
+  const shut = await windowRefusal(db, convId, d.actionId, changes);
+  if (shut) return { ok: false, error: `Not sent: ${shut}`, conversationId: convId };
+  const { newer, hidden, last: lastSeen } = await sinceDraft(db, d);
+  if (newer.length && lastSeen !== seenLast) {
+    return { ok: false, error: "Not sent yet: someone wrote in this chat after this reply was drafted. Read the new messages, then send it anyway, edit it or reject it.", conversationId: convId, newer, hidden };
+  }
+
+  // The claim: one approval wins, a second click finds it SENDING / SENT. A
+  // message that arrives between the check above and here stops it too.
   const claimed = await rows(db, sql`
     update connect.mcp_ai_approvals set status = 'SENDING', decided_by_member_id = ${me.id}, decided_by_name = ${me.name}, decided_at = now()
-    where id = ${d.id} and status = 'PENDING' and expires_at > now() returning id, now() as at
+    where id = ${d.id} and status = 'PENDING' and expires_at > now()
+      and coalesce((select id from connect.message where conversation_id = ${convId} order by created_at desc, id desc limit 1), '') = ${lastSeen}
+    returning id
   `);
-  if (!claimed.length) return { ok: false, error: stateText(await currentStatus(db, d.id)), conversationId: convId };
-  const since = new Date(claimed[0].at as string);
+  if (!claimed.length) {
+    const now = await currentStatus(db, d.id);
+    if (now?.status === "PENDING") return { ok: false, error: "Not sent yet: a new message just arrived in this chat. Read it, then decide again.", conversationId: convId, ...(await sinceDraft(db, d)) };
+    return { ok: false, error: stateText(now), conversationId: convId };
+  }
 
-  const outcome = await run(d.actionId, changes, { memberId: me.id, confirmationId: d.id });
+  const { value: outcome, sends } = await withSendReceipt(() => run(d.actionId, changes, { memberId: me.id, confirmationId: d.id }));
+  const refused = sends.find((x) => x.ok === false);
   let failed: string | null = null;
-  if (outcome.kind === "threw") {
+  if (refused) failed = `WhatsApp did not take it: ${refused.reason ?? "no reason given."}`;
+  else if (sends.some((x) => x.ok === null)) failed = NO_ANSWER;
+  else if (outcome.kind === "threw" && sends.length) console.error(`[ai-draft] ${d.actionId} threw after sending:`, outcome.message);
+  else if (outcome.kind === "threw") {
     console.error(`[ai-draft] ${d.actionId} threw:`, outcome.message);
     failed = "Houzs Connect could not send it just now.";
   } else if (outcome.kind === "redirect") failed = "Houzs Connect refused it (not signed in, or no access).";
@@ -378,14 +494,9 @@ export async function decideDraft(
   else if (outcome.kind === "returned" && outcome.value && typeof outcome.value === "object" && ((outcome.value as Row).ok === false || typeof (outcome.value as Row).error === "string")) {
     failed = str((outcome.value as Row).error) || "Houzs Connect refused it.";
   }
-  // A void send says nothing: the thread decides - a new message from us since the claim.
-  if (!failed && outcome.kind === "returned" && (outcome.value === undefined || outcome.value === null)) {
-    const sent = await db
-      .select({ id: message.id })
-      .from(message)
-      .where(and(eq(message.conversationId, convId), eq(message.direction, "OUT"), gte(message.createdAt, since), bypassReadCache()))
-      .limit(1);
-    if (!sent.length) failed = "Houzs Connect did not send it (its own checks refused it: permission, the 24-hour window, or a blocked customer).";
+  // A void send says nothing: the rows it wrote decide, never another message in the thread.
+  if (!failed && !sends.length && outcome.kind === "returned" && (outcome.value === undefined || outcome.value === null)) {
+    failed = "Houzs Connect did not send it (its own checks refused it: permission, or a blocked customer).";
   }
   const sentText = d.actionId === "send_message" ? str(changes.body) : d.preview;
   await db.execute(sql`
@@ -398,12 +509,12 @@ export async function decideDraft(
     { status: failed ? "FAILED" : "SENT", text: failed ? null : sentText },
     failed ? { reason: failed } : { edited }
   );
-  if (failed) return { ok: false, error: `Not sent: ${failed}`, conversationId: convId };
-  return { ok: true, message: edited ? "Your edited reply was sent." : "Approved and sent.", conversationId: convId };
+  if (failed) return { ok: false, error: failed === NO_ANSWER ? failed : `Not sent: ${failed}`, conversationId: convId };
+  return { ok: true, message: edited ? "Your edited reply was handed to WhatsApp." : "Approved and handed to WhatsApp.", conversationId: convId };
 }
 
 async function currentStatus(db: DB, id: string): Promise<{ status: string; note: string | null } | null> {
-  const r = (await rows(db, sql`select status, note from connect.mcp_ai_approvals where id = ${id}`))[0];
+  const r = (await rows(db, sql`select status, note from connect.mcp_ai_approvals where id = ${id} and now() is not null`))[0];
   return r ? { status: str(r.status), note: (r.note as string | null) ?? null } : null;
 }
 
@@ -412,7 +523,7 @@ function stateText(s: { status: string; note: string | null } | null): string {
   if (s.status === "EXPIRED") return `This AI draft expired and will not be sent${s.note ? `: ${s.note}` : "."}`;
   if (s.status === "SENDING" || s.status === "SENT") return "This AI draft was already approved.";
   if (s.status === "REJECTED") return "This AI draft was already rejected.";
-  if (s.status === "FAILED") return "This AI draft was approved but could not be sent.";
+  if (s.status === "FAILED") return `This AI draft was already approved. ${s.note === NO_ANSWER ? NO_ANSWER : "It could not be sent."}`;
   return "This AI draft can no longer be approved.";
 }
 

@@ -40,7 +40,7 @@ import { resolveModules, type Module } from "@/lib/module-access";
 import { can } from "@/lib/permissions";
 import { ALL_PAGES_MAX_ROWS, joinedReply, pageShape, readAllPages } from "./all-pages";
 import { CORS_HEADERS, appLabel, classifyPath, fitReply, isBlockedPath, isExactPath, isMcpAdminRole, MAX_RESULT_CHARS, MCP_PROTOCOL_VERSIONS, MCP_BLOCKED_PREFIXES, redactSecrets } from "./core";
-import { createDraft, queueAction } from "@/lib/ai-drafts";
+import { createDraft, findTwin, queueAction } from "@/lib/ai-drafts";
 import { conversationDoc, contactDoc, markQuoted, parseFetchId, PROMPTS, promptText, QUOTED_KEY, recordUrl } from "./quick";
 import { loadSettingsFile } from "./settings-files";
 import { ENDPOINTS, ReadError, companyName, documentCandidates, endpointOpenTo, findEndpoint, moduleCatalog, searchRecords, type McpMember, type ReadCtx } from "./reads";
@@ -448,7 +448,7 @@ export const TOOLS: ToolDef[] = [
     name: "propose_chat_reply",
     wrapper: WRAPPER_ACTION.propose_chat_reply,
     title: "Propose a reply to a customer (SENDS TO THE CUSTOMER after a yes)",
-    description: `Draft a WhatsApp reply in a customer conversation this person can see. Confirming does NOT send it: it waits as an AI draft on the chat until the chat's agent or a supervisor approves (or edits, or rejects) it inside Houzs Connect; only then is it sent, through the inbox's own send. Only inside the 24-hour reply window (outside it WhatsApp refuses typed text; use propose_send_template). If anyone replies first, it is not sent. ${NEXT_STEP}`,
+    description: `Draft a WhatsApp reply in a customer conversation this person can see. Confirming does NOT send it: it waits as an AI draft on the chat until the chat's agent or a supervisor approves (or edits, or rejects) it inside Houzs Connect; only then is it sent, through the inbox's own send. Only inside the 24-hour reply window (outside it WhatsApp refuses typed text; use propose_send_template). If anyone writes in the chat before that, the approver is shown the new messages and has to decide again before it is sent. ${NEXT_STEP}`,
     inputSchema: {
       type: "object",
       properties: { ...CONVO_ARGS, text: { type: "string", description: `The reply, plain text, at most 4096 characters` } },
@@ -727,12 +727,14 @@ export function catalogDeps(db: DB, id: Identity): CatalogDeps {
       const f = await aiFileMeta(db, id.me, fileId);
       return f && withBytes ? aiFileContent(db, id.me.companyId, fileId) : f;
     },
+    twin: (e, changes) => findTwin(db, id.me, e.id, changes),
     draft: async (e, changes, confirmationId) => {
       const r = await createDraft(db, { actionId: e.id, tier: e.tier, changes, confirmationId, viaApp: await viaApp(db, id), drafter: { id: id.me.id, name: id.me.name, email: id.me.email, companyId: id.me.companyId } });
-      return "error" in r ? r : { id: r.id, approver: r.approver, changes: r.changes };
+      return "error" in r ? r : { id: r.id, approver: r.approver, changes: r.changes, twin: r.twin };
     },
-    queue: async (e, changes, confirmationId, summary, before, beforeFp) =>
-      queueAction(db, {
+    queue: async (e, changes, confirmationId, summary, before, beforeFp) => {
+      const twin = await findTwin(db, id.me, e.id, changes);
+      const q = await queueAction(db, {
         actionId: e.id,
         tier: e.tier,
         target: e.target ? String(changes[e.target] ?? "") || null : null,
@@ -743,7 +745,9 @@ export function catalogDeps(db: DB, id: Identity): CatalogDeps {
         confirmationId,
         viaApp: await viaApp(db, id),
         proposer: { id: id.me.id, name: id.me.name, email: id.me.email, companyId: id.me.companyId },
-      }),
+      });
+      return { ...q, twin };
+    },
     clock: async () => {
       const r = (await db.execute(sql`select clock_timestamp() as now`)) as unknown as { now: Date | string }[];
       const v = r[0]?.now;
@@ -1348,7 +1352,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
       const ok = CONFIRMATION_ID.test(cid) && (await pgActionStore(db).cancel(cid, id.tokenId, id.me.id));
       status = ok ? 200 : 404;
       target = `cancel:${cid.slice(0, 40)}`;
-      result = text(ok ? "Cancelled. Nothing was sent or changed." : "That confirmation is unknown, already used, cancelled or not yours.", !ok);
+      result = text(ok ? "Cancelled. Nothing was sent or changed." : "Houzs Connect has no waiting confirmation like that for you on this connection, so there was nothing to cancel (it may already be confirmed, cancelled or expired).", !ok);
     } else if (isHowtoTool(name)) {
       // Round 5: pure help — no Connect data; a question no guide answers is logged (note "no-guide").
       const o = runHowtoTool({ viewer: await howtoViewer(db, id), origin, hasShot }, name, args);
