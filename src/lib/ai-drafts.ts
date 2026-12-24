@@ -38,6 +38,8 @@ import { sameTemplate, withRealTemplates } from "@/lib/mcp/real-template";
 import { readSwitches, switchRefusal } from "@/lib/mcp/actions";
 import { hasMcpAccess } from "@/lib/mcp/store";
 import { catalogEntry } from "@/lib/mcp/write-catalog";
+import { describeFile } from "@/lib/mcp/ai-file-rules";
+import { aiFileContent, aiFileMeta } from "@/lib/mcp/ai-files";
 
 export { DRAFTED_ACTIONS, draftPreview, editable, needsInAppApproval } from "@/lib/ai-draft-rules";
 
@@ -72,6 +74,8 @@ export type Draft = {
   decidedAt: Date | null;
   sentText: string | null;
   note: string | null;
+  /** Type of the attached file; only the list queries read it. */
+  fileMime: string | null;
 };
 
 type Row = Record<string, unknown>;
@@ -103,6 +107,7 @@ const toDraft = (r: Row): Draft => ({
   decidedAt: r.decided_at ? new Date(r.decided_at as string) : null,
   sentText: (r.sent_text as string | null) ?? null,
   note: (r.note as string | null) ?? null,
+  fileMime: (r.file_mime as string | null) ?? null,
 });
 
 /** The conversation a drafted action goes to: given, or the failed message's own (resend). */
@@ -132,11 +137,16 @@ const draftedList = `(${DRAFTED_ACTIONS.map((x) => `'${x}'`).join(", ")})`;
  * its approved body with the variables filled, and that text is what the chat
  * log records; a resend shows the original message.
  */
-async function realDraft(db: DB, actionId: string, c: Record<string, unknown>): Promise<{ changes: Record<string, unknown>; preview: string } | { error: string }> {
+async function realDraft(db: DB, drafter: { id: string; companyId: string }, actionId: string, c: Record<string, unknown>): Promise<{ changes: Record<string, unknown>; preview: string } | { error: string }> {
   if (actionId === "resend_message") {
     const m = await db.query.message.findFirst({ where: and(eq(message.id, str(c.messageId)), bypassReadCache()), columns: { body: true, type: true } });
     if (!m) return { error: "That message was not found." };
     return { changes: c, preview: `Send again (${m.type}): ${m.body ?? ""}` };
+  }
+  if (actionId === "send_attachment") {
+    const f = await aiFileMeta(db, drafter, c.fileId);
+    if (!f) return { error: "The attached file is no longer held. Attach it again and propose again." };
+    return { changes: c, preview: `File: ${describeFile(f)}${str(c.caption).trim() ? `\nCaption: ${str(c.caption).trim()}` : ""}` };
   }
   const r = await withRealTemplates(actionId, c);
   if ("error" in r) return r;
@@ -180,7 +190,7 @@ export async function createDraft(
   if (c.status === "CLOSED") return { error: "That conversation is CLOSED. Reopen it first, then propose the reply again." };
   const id = `aid_${crypto.randomUUID().replace(/-/g, "")}`;
   // In full: the connector refuses a proposal with a value too large to show (catalog-actions unshowable).
-  const real = await realDraft(db, a.actionId, a.changes);
+  const real = await realDraft(db, a.drafter, a.actionId, a.changes);
   if ("error" in real) return { error: real.error };
   const preview = real.preview;
   await db.execute(sql`
@@ -238,11 +248,18 @@ export async function expireStale(db: DB, conversationId: string): Promise<numbe
   return gone.length;
 }
 
+/** The attached file's type, for the lists (null: no file, or it is gone). */
+const fileMime = sql`(select f.mime from connect.mcp_ai_file f where f.id = a.changes->>'fileId' and f.company_id = a.company_id) as file_mime`;
+
+/** Where the person deciding looks at the attached file, or null. */
+export const approvalFileView = (d: Draft): { src: string; image: boolean } | null =>
+  approvalHasFile(d) && d.fileMime ? { src: `/api/ai-file/${d.id}`, image: d.fileMime.startsWith("image/") } : null;
+
 /** The chat's drafts, newest first (pending ones expired first if stale). */
 export async function listDrafts(db: DB, conversationId: string, limit = 10): Promise<Draft[]> {
   await expireStale(db, conversationId);
   const r = await rows(db, sql`
-    select * from connect.mcp_ai_approvals where conversation_id = ${conversationId} and kind = 'reply'
+    select a.*, ${fileMime} from connect.mcp_ai_approvals a where conversation_id = ${conversationId} and kind = 'reply'
     order by (status = 'PENDING') desc, created_at desc limit ${limit}
   `);
   return r.map(toDraft);
@@ -265,6 +282,20 @@ export async function mayApprove(db: DB, me: CurrentMember, conversationId: stri
   const scope = await unifiedConversationWhere(db, await inboxScopes(db, me));
   const seen = await db.select({ id: conversation.id }).from(conversation).where(and(eq(conversation.id, conversationId), scope)).limit(1);
   return seen.length > 0;
+}
+
+/** True when the approval carries a file the person can look at first. */
+const approvalHasFile = (d: Pick<Draft, "actionId" | "changes">): boolean => !!catalogEntry(d.actionId)?.file && typeof d.changes.fileId === "string";
+
+/** The file on a WAITING approval, for someone who may decide it: the chat's approvers for a draft, the proposer for an action. */
+export async function approvalFile(db: DB, me: CurrentMember, id: string) {
+  await ensureMcpTables(db);
+  const found = (await rows(db, sql`select * from connect.mcp_ai_approvals where id = ${id} and status = 'PENDING' and expires_at > now()`))[0];
+  if (!found || str(found.company_id) !== me.companyId) return null;
+  const d = toDraft(found);
+  if (!approvalHasFile(d)) return null;
+  const may = d.kind === "action" ? d.draftedById === me.id : await mayApprove(db, me, d.conversationId);
+  return may ? aiFileContent(db, me.companyId, d.changes.fileId) : null;
 }
 
 /** One run of the app's own send, as the approver (write-registry.runBinding in the app). */
@@ -444,7 +475,7 @@ export async function expireActions(db: DB, memberId: string): Promise<number> {
 export async function listMyActions(db: DB, me: Pick<CurrentMember, "id" | "companyId">, limit = 50): Promise<Draft[]> {
   await expireActions(db, me.id);
   const r = await rows(db, sql`
-    select * from connect.mcp_ai_approvals where kind = 'action' and drafted_by_member_id = ${me.id} and company_id = ${me.companyId}
+    select a.*, ${fileMime} from connect.mcp_ai_approvals a where kind = 'action' and drafted_by_member_id = ${me.id} and company_id = ${me.companyId}
     order by (status = 'PENDING') desc, created_at desc limit ${limit}
   `);
   return r.map(toDraft);

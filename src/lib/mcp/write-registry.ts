@@ -18,7 +18,10 @@
 // exactly one binding here and nothing else does).
 
 import { runAsMember } from "@/lib/acting-member";
+import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
+import { bypassReadCache } from "@/db/fresh";
+import { contact } from "@/db/schema";
 import { auditActorOf, setAuditActor } from "@/db/audit-actor";
 import type { Changes } from "./write-catalog";
 
@@ -63,6 +66,20 @@ const templates = () => import("@/app/(app)/templates/actions");
 const notify = () => import("@/app/notify-actions");
 const teamPhoto = () => import("@/app/(app)/settings/(center)/team/photo-actions");
 const myPhoto = () => import("@/app/(app)/settings/(center)/profile/actions");
+
+/** The attached file as the browser would post it, for the person now acting (their company only). */
+async function fileOf(c: Changes): Promise<File> {
+  const me = await (await import("@/lib/current-member")).getCurrentMember();
+  const f = me ? await (await import("./ai-files")).aiFileContent(getDb(), me.companyId, c.fileId) : null;
+  if (!f) throw new Error("the attached file is gone");
+  return new File([f.bytes], f.name, { type: f.mime });
+}
+/** form() plus the file under the action's own field name. */
+async function fileForm(field: string, c: Changes, o: Record<string, unknown>): Promise<FormData> {
+  const f = form(o);
+  f.set(field, await fileOf(c));
+  return f;
+}
 
 /** A route handler called in-process with a Request built from the changes (no files). */
 const INTERNAL_ORIGIN = "https://connect.internal";
@@ -124,6 +141,10 @@ export const BINDINGS: Record<string, Adapter> = {
   unassign_conversation: async (c) => (await inbox()).unassignConversation(form({ conversationId: c.conversationId })),
   set_automation_run_paused: async (c) => (await inbox()).setAutomationRunPaused(form({ conversationId: c.conversationId, runId: c.runId, pause: b(c.pause) })),
   start_conversation: async (c) => (await start()).startConversation(form({ contactId: c.contactId, templateName: c.templateName, language: c.language, preview: c.preview, params: c.params })),
+  send_attachment: async (c) => (await media()).sendAttachment(await fileForm("file", c, { conversationId: c.conversationId, caption: c.caption })),
+  post_internal_attachment: async (c) => (await internal()).postAttachmentMessage(await fileForm("files", c, { channelId: c.channelId, body: c.body, parentId: c.parentId, conversationId: c.conversationId })),
+  upload_member_photo: async (c) => (await teamPhoto()).uploadPhotoFor(await fileForm("photo", c, { email: c.email })),
+  upload_my_photo: async (c) => (await myPhoto()).uploadMyPhoto(await fileForm("photo", c, {})),
   send_contact_card: async (c) => (await media()).sendContactCard(form({ conversationId: c.conversationId, contactId: c.contactId })),
 
   // Contacts
@@ -131,7 +152,14 @@ export const BINDINGS: Record<string, Adapter> = {
   add_contact: async (c) => (await contacts()).addContact({}, form({ phone: c.phone, name: c.name, email: c.email })),
   set_contact_blocked: async (c) => (await contacts()).setContactBlocked(form({ contactId: c.contactId, blocked: b(c.blocked) })),
   set_contact_remarks: async (c) => (await contacts()).setContactRemarks(form({ contactId: c.contactId, remarks: c.remarks })),
-  update_contact_profile: async (c) => (await contacts()).updateContactProfile(form({ contactId: c.contactId, name: c.name, email: c.email })),
+  // The app's form always posts both boxes, and its action clears a blank one. A
+  // proposal carries only what it changes, so what it leaves out is posted as it
+  // is on file; otherwise a new phone number would silently wipe the name.
+  update_contact_profile: async (c) => {
+    const me = await (await import("@/lib/current-member")).getCurrentMember();
+    const now = me ? await getDb().query.contact.findFirst({ where: and(eq(contact.id, s(c.contactId)), eq(contact.companyId, me.companyId), bypassReadCache()), columns: { name: true, email: true } }) : null;
+    return (await contacts()).updateContactProfile(form({ contactId: c.contactId, name: "name" in c ? c.name : now?.name, email: "email" in c ? c.email : now?.email, phone: c.phone }));
+  },
   set_contact_starred: async (c) => (await contacts()).setContactStarred(form({ contactId: c.contactId, starred: b(c.starred) })),
   import_contacts_chunk: async (c) => (await contacts()).importContactsChunk({ rows: (c.rows ?? []) as never, tagName: s(c.tagName), final: c.final !== false }),
   bulk_tag_contacts: async (c) => (await contacts()).bulkTagContacts(list(c.ids), s(c.tagId)),

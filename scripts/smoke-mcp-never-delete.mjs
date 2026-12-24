@@ -35,8 +35,8 @@ const ALL_ON = { main: true, high: true, modules: Object.fromEntries(CAT.WRITE_M
 // catalogue gives. The removals that were opened on 2026-12-23, with a card
 // each, are checked in smoke-mcp-removal.mjs.
 const CLOSED = [
-  // A file goes with it, and a file never comes through a write proposal.
-  "upload_member_photo", "upload_my_photo", "set_channel_icon",
+  // Uploads attach_file does not cover (ai-file-rules.ts; the four it does are driven in smoke-mcp-db.mjs).
+  "set_channel_icon", "send_voice_note", "upload_business_photo", "submit_media_header_template", "set_template_header_file", "submit_carousel_template",
   // The connector's own access and switches: the red line.
   "remove_mcp_access", "disconnect_connection", "disconnect_person", "disconnect_my_app", "set_mcp_action_switch",
   // Sign-in and session.

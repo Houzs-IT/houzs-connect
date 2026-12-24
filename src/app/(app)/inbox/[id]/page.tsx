@@ -9,7 +9,7 @@ import { Thread, type ThreadItem } from "@/components/inbox/Thread";
 import { Composer } from "@/components/inbox/Composer";
 import { PendingSendsProvider } from "@/components/inbox/PendingSends";
 import { AiDrafts, type AiDraftView } from "@/components/inbox/AiDrafts";
-import { editable as draftEditable, listDrafts, mayApprove } from "@/lib/ai-drafts";
+import { approvalFileView, editable as draftEditable, listDrafts, mayApprove } from "@/lib/ai-drafts";
 import { ContactPanel, type FirstReply } from "@/components/inbox/ContactPanel";
 import { ConversationMenu } from "@/components/inbox/ConversationMenu";
 import { AssignButton, RemindButton, ResolveButton } from "@/components/inbox/HeaderActions";
@@ -135,6 +135,7 @@ export default async function ConversationPage({
     editable: draftEditable(d.actionId),
     decidedBy: d.decidedByName,
     note: d.note,
+    file: approvalFileView(d),
   }));
 
   // My own "Remind me" on this chat; a failure to read it must not take the thread down.

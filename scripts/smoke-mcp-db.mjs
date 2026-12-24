@@ -1204,6 +1204,17 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
     assert(added && added.name === "ZZTEST Added", `add_contact: the customer is there (${JSON.stringify(added)})`);
     await one("update_contact_profile", added.id, { name: "ZZTEST Added Renamed", email: "zzadded2@example.com" });
     assert((await sql.unsafe(`select name from connect.contact where id = '${added.id}'`))[0].name === "ZZTEST Added Renamed", "update_contact_profile: the name changed");
+    // Only the phone: the app's action clears a blank name or email, so what the proposal leaves out must survive.
+    let ph = await wcall(ownerTry.access_token, "propose_change", { action_id: "update_contact_profile", target: added.id, changes: { phone: "" } });
+    assert(ph.isError && /cannot be cleared/.test(ph.content[0].text), "a blank phone number is refused, not reported as done");
+    ph = await wcall(ownerTry.access_token, "propose_change", { action_id: "update_contact_profile", target: added.id, changes: { phone: "0065 9123 4567" } });
+    assert(ph.isError, "a 00 prefix, which the app would save as a wrong Malaysian number, is refused");
+    ph = await wcall(tok.access_token, "propose_change", { action_id: "update_contact_profile", target: id("c5"), changes: { phone: "60199000224" } });
+    assert(ph.isError && /Manage settings/.test(ph.content[0].text), `without Manage settings a new number is refused before the card (${ph.content[0].text})`);
+    const phCard = await one("update_contact_profile", added.id, { phone: "019-900 0223" });
+    assert(phCard.summary.includes("60199000223") && !phCard.summary.includes("019-900"), `the card shows the number that is saved (${phCard.summary})`);
+    const moved = (await sql.unsafe(`select name, email, phone from connect.contact where id = '${added.id}'`))[0];
+    assert(moved.phone === "60199000223" && moved.name === "ZZTEST Added Renamed" && moved.email === "zzadded2@example.com", `update_contact_profile: a new phone number leaves the name and email alone (${JSON.stringify(moved)})`);
     await one("set_contact_starred", added.id, { starred: true });
     assert(JSON.stringify((await sql.unsafe(`select attributes from connect.contact where id = '${added.id}'`))[0].attributes).includes("tar"), "set_contact_starred: the customer is starred");
     await one("set_contact_columns", undefined, { cols: ["name", "phone"] });
@@ -1331,6 +1342,112 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
   // My own notification choices (the account module).
   await one("set_notify_pref", undefined, { kind: "mention", channel: "email", on: true });
   assert(!(await gone("notification_pref", `member_id = '${owner.id}'`)) || !(await gone("notification_pref", `lower(email) = '${oemail}'`)), "set_notify_pref: the choice is saved");
+
+  // ── Files (owner 25 Dec 2026): attach_file holds one; an action then names it.
+  {
+    const JPG = Buffer.from("ffd8ffe000104a46494600010100000100010000" + "ffc0000b080100010001011100" + "ffda0008010100003f00" + "00" + "ffd9", "hex"); // 256 x 256
+    const EXIF = Buffer.concat([JPG.subarray(0, 2), Buffer.from("ffe100084578696600", "hex"), Buffer.from("00", "hex"), JPG.subarray(2)]);
+    const PDF = Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
+    const attach = (token, file_name, mime, buf) => wcall(token, "attach_file", { file_name, mime, base64: buf.toString("base64") });
+    let a = await attach(ownerTry.access_token, "zz.jpg", "image/jpeg", PDF);
+    assert(a.isError && /not a JPEG picture/.test(a.content[0].text), `a PDF called a JPEG is refused (${a.content[0].text})`);
+    a = await attach(ownerTry.access_token, "zz.exe", "application/x-msdownload", Buffer.from("MZ90"));
+    assert(a.isError, "a program is refused");
+    assert(await gone("mcp_ai_file", "true"), "a refused file is not held");
+    const jpg = J(await attach(ownerTry.access_token, "../zz photo", "image/jpeg", JPG));
+    assert(/^aif_/.test(jpg.fileId) && jpg.name === "zz photo.jpg", `the file is held under a clean name (${JSON.stringify(jpg)})`);
+    const pdf = J(await attach(ownerTry.access_token, "zz quote.pdf", "application/pdf", PDF));
+
+    // Someone else's file: refused at the proposal, by id.
+    const mine = J(await attach(tok.access_token, "agent.pdf", "application/pdf", PDF));
+    a = await wcall(ownerTry.access_token, "propose_change", { action_id: "send_attachment", target: id("v5"), changes: { fileId: mine.fileId } });
+    assert(a.isError && /not a file you attached/.test(a.content[0].text), "a colleague's file cannot be named");
+    // A file older than a day cannot start a proposal (its approval could outlive it).
+    await sql.unsafe(`update connect.mcp_ai_file set created_at = now() - interval '25 hours' where id = '${mine.fileId}'`);
+    a = await wcall(tok.access_token, "propose_change", { action_id: "send_attachment", target: id("v5"), changes: { fileId: mine.fileId } });
+    assert(a.isError && /last 24 hours/.test(a.content[0].text), "a day-old file has to be attached again");
+    a = await wcall(ownerTry.access_token, "propose_change", { action_id: "send_attachment", target: id("v5"), changes: { fileId: pdf.fileId, caption: "x".repeat(1025) } });
+    assert(a.isError && /too long/.test(a.content[0].text), "a caption the app would cut is refused, not shown whole and sent short");
+    a = await wcall(ownerTry.access_token, "propose_change", { action_id: "upload_my_photo", changes: { fileId: pdf.fileId } });
+    assert(a.isError && /must be a JPEG/.test(a.content[0].text), "a PDF is not a profile photo");
+
+    const exif = J(await attach(ownerTry.access_token, "gps.jpg", "image/jpeg", EXIF));
+    a = await wcall(ownerTry.access_token, "propose_change", { action_id: "upload_my_photo", changes: { fileId: exif.fileId } });
+    assert(a.isError && /hidden camera data/.test(a.content[0].text), `a photo that may say where it was taken is not a profile photo (${a.content[0].text})`);
+    // Bounds: one file over 5 MB, and more than one person may hold.
+    a = await attach(ownerTry.access_token, "big.pdf", "application/pdf", Buffer.concat([PDF, Buffer.alloc(5 * 1024 * 1024)]));
+    assert(a.isError && /too large/.test(a.content[0].text), "a file over 5 MB is refused");
+    await sql.unsafe(`insert into connect.mcp_ai_file (id, company_id, member_id, name, mime, size, data) values ('aif_full', '${id("co")}', '${owner.id}', 'x', 'application/pdf', ${200 * 1024 * 1024}, '')`);
+    a = await attach(ownerTry.access_token, "one more.pdf", "application/pdf", PDF);
+    assert(a.isError && /200 MB/.test(a.content[0].text), "past 200 MB on hold, one more is refused");
+    await sql.unsafe(`update connect.mcp_ai_file set created_at = now() - interval '51 hours' where id = 'aif_full'`);
+    a = await attach(ownerTry.access_token, "one more.pdf", "application/pdf", PDF);
+    assert(!a.isError && (await gone("mcp_ai_file", "id = 'aif_full'")), "a file past its time is dropped, and room is back");
+    const files = await import("../src/lib/mcp/ai-files.ts");
+    assert((await files.aiFileContent(appDb, id("co"), pdf.fileId)) !== null && (await files.aiFileContent(appDb, id("co2"), pdf.fileId)) === null, "another company cannot read the bytes");
+
+    // To the customer: a draft, and Meta is only ever called by the approval. Both Meta calls are stubbed.
+    const env = { WHATSAPP_MODE: "LIVE", WHATSAPP_TOKEN: "zztest-token", WHATSAPP_PHONE_NUMBER_ID: "zztest-number" };
+    const was = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+    const realFetch = globalThis.fetch;
+    const calls = [];
+    const wasStatus = (await sql.unsafe(`select status from connect.conversation where id = '${id("v5")}'`))[0].status;
+    try {
+      Object.assign(process.env, env);
+      await sql.unsafe(`update connect.channel set phone_number_id = 'zztest-number' where id = '${id("ch")}'`);
+      await sql.unsafe(`update connect.conversation set status = 'OPEN' where id = '${id("v5")}'`);
+      globalThis.fetch = async (u, init) => {
+        calls.push({ url: String(u), body: init.body });
+        if (String(u).endsWith("/zztest-number/media")) return new Response(JSON.stringify({ id: "zz-media-1" }));
+        if (String(u).endsWith("/zztest-number/messages")) return new Response(JSON.stringify({ messages: [{ id: `wamid.zz.${calls.length}` }] }));
+        throw new Error(`unstubbed network call: ${u}`);
+      };
+      const pr = J(await wcall(ownerTry.access_token, "propose_change", { action_id: "send_attachment", target: id("v5"), changes: { fileId: pdf.fileId, caption: "ZZTEST your quotation" } }));
+      assert(pr.summary.includes("zz quote.pdf (PDF, ") && pr.summary.includes("ZZTEST your quotation") && !pr.summary.includes(pdf.fileId), `the card names the file, not its id (${pr.summary})`);
+      const did = J(await wcall(ownerTry.access_token, "confirm_action", { confirmationId: pr.confirmationId })).draftId;
+      assert(did && calls.length === 0, "confirming in the chat sends nothing");
+      const listed = (await drafts.listDrafts(appDb, id("v5"))).find((d) => d.id === did);
+      assert(listed.preview.includes("File: zz quote.pdf (PDF, ") && listed.preview.includes("Caption: ZZTEST your quotation"), "the draft on the chat names the file and the caption");
+      assert(JSON.stringify(drafts.approvalFileView(listed)) === JSON.stringify({ src: `/api/ai-file/${did}`, image: false }), "and links the file itself");
+      const seen = await drafts.approvalFile(appDb, owner, did);
+      assert(seen && Buffer.from(seen.bytes).equals(PDF), "the approver opens the very bytes that would be sent");
+      const other = await findMember(id("b"));
+      assert((await drafts.mayApprove(appDb, other, id("v5"))) === false && (await drafts.approvalFile(appDb, other, did)) === null, "someone who may not approve it cannot open it");
+      const d = await approve(owner, did);
+      assert(d.ok, `approved and sent (${JSON.stringify(d)})`);
+      const up = calls[0].body.get("file");
+      assert(calls.length === 2 && calls[0].url.endsWith("/media") && up.type === "application/pdf" && Buffer.from(await up.arrayBuffer()).equals(PDF), "Meta's upload got the file");
+      const sent = JSON.parse(calls[1].body);
+      assert(sent.type === "document" && sent.document.id === "zz-media-1" && sent.document.caption === "ZZTEST your quotation" && sent.to === "60155555555", `Meta's send names that upload, this customer and the caption (${calls[1].body})`);
+      const m = (await sql.unsafe(`select type, status, wa_message_id, sent_by_member_id from connect.message where conversation_id = '${id("v5")}' and media_url = 'whatsapp-media:zz-media-1'`))[0];
+      assert(m?.type === "DOCUMENT" && m.wa_message_id === "wamid.zz.2" && m.sent_by_member_id === owner.id, "the chat log records it under the approver");
+      assert((await drafts.approvalFile(appDb, owner, did)) === null, "once decided, the preview address is closed");
+      await one("send_attachment", id("v5"), { fileId: jpg.fileId });
+      assert(JSON.parse(calls[3].body).type === "image", "a picture goes as a picture");
+    } finally {
+      globalThis.fetch = realFetch;
+      for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      await sql.unsafe(`update connect.channel set phone_number_id = null where id = '${id("ch")}'`);
+      await sql.unsafe(`update connect.conversation set status = '${wasStatus}' where id = '${id("v5")}'`);
+    }
+
+    // Inside the company: high risk, the proposer's own Approve, who alone may open the file.
+    await sql.unsafe(`insert into connect.internal_channel (id, company_id, name, created_by_member_id) values ('${id("icf")}', '${id("co")}', 'zztest-files', '${owner.id}')`);
+    await sql.unsafe(`insert into connect.internal_channel_member (channel_id, member_id, role) values ('${id("icf")}', '${owner.id}', 'admin')`);
+    const posted = await one("post_internal_attachment", id("icf"), { fileId: pdf.fileId, body: "ZZTEST the quote" });
+    assert(posted.summary.includes(`to: channel zztest-files, 1 people: ${owner.name} (Smoke Co`), `the card says who will read it (${posted.summary})`);
+    const at = (await sql.unsafe(`select name, mime, r2_key from connect.internal_attachment where channel_id = '${id("icf")}'`))[0];
+    assert(at?.name === "zz quote.pdf" && Buffer.from(bucketStore.get(at.r2_key).bytes).equals(PDF), "post_internal_attachment: the file is in the channel");
+    const ph = J(await wcall(ownerTry.access_token, "propose_change", { action_id: "upload_my_photo", changes: { fileId: jpg.fileId } }));
+    await wcall(ownerTry.access_token, "confirm_action", { confirmationId: ph.confirmationId });
+    const act = (await drafts.listMyActions(appDb, owner)).find((d) => d.confirmationId === ph.confirmationId);
+    assert(drafts.approvalFileView(act)?.image === true && (await drafts.approvalFile(appDb, owner, act.id)) !== null && (await drafts.approvalFile(appDb, agentA, act.id)) === null, "an action's file opens for its proposer only");
+    await one("upload_my_photo", undefined, { fileId: jpg.fileId });
+    assert((await sql.unsafe(`select data from connect.member_photo where email = '${owner.email.toLowerCase()}'`))[0]?.data === JPG.toString("base64"), "upload_my_photo: the photo is saved");
+    await one("upload_member_photo", agentB.email, { fileId: jpg.fileId });
+    assert(!(await gone("member_photo", `email = '${agentB.email.toLowerCase()}'`)), "upload_member_photo: the colleague's photo is saved");
+    await sql.unsafe(`delete from connect.member_photo where email in ('${owner.email.toLowerCase()}', '${agentB.email.toLowerCase()}')`);
+  }
 
   // A broadcast: one approved template to a hand-picked list. The riskiest
   // action open at all — it reaches customers — so it is driven here too.

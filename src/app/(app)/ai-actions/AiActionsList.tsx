@@ -9,6 +9,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { approveAiAction, rejectAiAction } from "@/app/(app)/inbox/ai-draft-actions";
+import { AiFilePreview, type AiFileView } from "@/components/AiFilePreview";
 import { primaryBtn, secondaryBtn } from "@/components/inbox/HeaderActions";
 
 export type AiActionView = {
@@ -29,6 +30,7 @@ export type AiActionView = {
   status: string;
   decidedBy: string | null;
   note: string | null;
+  file: AiFileView | null;
 };
 
 const LABEL: Record<string, string> = {
@@ -87,6 +89,7 @@ function Item({ it }: { it: AiActionView }) {
         </div>
       )}
       <pre className="mt-2 whitespace-pre-wrap break-words rounded-[8px] bg-[var(--color-surface-2)] p-2 text-[12.5px] text-[var(--color-ink)]">{it.summary}</pre>
+      {open && it.file && <AiFilePreview file={it.file} />}
       {it.before && (
         <details className="mt-2 text-[12.5px]">
           <summary className="cursor-pointer text-[var(--color-muted)]">The record when it was proposed</summary>

@@ -448,15 +448,16 @@ export async function channelInfo(companyId: string, channelId: string, meId: st
   };
 }
 
-export type ChannelMember = { id: string; name: string; dept: string | null; role: "admin" | "member"; state: "member" | "pending"; since: string };
+export type ChannelMember = { id: string; name: string; dept: string | null; company: string | null; role: "admin" | "member"; state: "member" | "pending"; since: string };
 
 /** Who is in a channel, and who asked to join: requests first, then admins, then by name. */
 export async function channelMembers(channelId: string): Promise<ChannelMember[]> {
-  const r = await rows<{ id: string; name: string; dept: string | null; role: string; state: string; since: string }>(sql`
-    select m.id, m.name, d.name as dept, x.role, x.state, coalesce(x.requested_at, x.joined_at) as since
+  const r = await rows<{ id: string; name: string; dept: string | null; company: string | null; role: string; state: string; since: string }>(sql`
+    select m.id, m.name, d.name as dept, co.name as company, x.role, x.state, coalesce(x.requested_at, x.joined_at) as since
     from connect.internal_channel_member x
     join connect.member m on m.id = x.member_id
     left join connect.department d on d.id = m.department_id
+    left join connect.company co on co.id = m.company_id
     where x.channel_id = ${channelId} and m.status = 'active'
     order by (x.state = 'pending') desc, (x.role = 'admin') desc, m.name
   `);
@@ -464,6 +465,7 @@ export async function channelMembers(channelId: string): Promise<ChannelMember[]
     id: x.id,
     name: x.name,
     dept: x.dept,
+    company: x.company,
     role: x.role === "admin" ? "admin" : "member",
     state: x.state === "pending" ? "pending" : "member",
     since: new Date(x.since).toISOString(),

@@ -66,7 +66,9 @@ import { BAD_PART, base64, filePart, PART_SCHEMA, partArg } from "./file-parts";
 import { addConversationLinks, buildDataGaps, CHAT_SUMMARY_MESSAGES, chatContentRefusal, PERIOD_SCHEMA, summariseCustomerChat } from "./round4";
 import { buildXlsx, XLSX_TYPE } from "./xlsx";
 import { ACTION_TTL_MS, CONFIRMATION_ID, howToTurnActionsOn, pgActionStore, readSwitches, switchRefusal, type Switches } from "./actions";
-import { confirmChange, listWriteActions, proposeChange, type CatalogDeps } from "./catalog-actions";
+import { confirmChange, listWriteActions, proposeChange, usableEntries, type CatalogDeps } from "./catalog-actions";
+import { AI_FILE_MAX_BYTES, AI_FILE_MIMES, checkAiFile } from "./ai-file-rules";
+import { aiFileContent, aiFileMeta, storeAiFile } from "./ai-files";
 import { catalogEntry, entryModules, WRITE_CATALOG, type WriteEntry } from "./write-catalog";
 import { planWrapper, WRAPPER_ACTION } from "./write-actions";
 import { connectExec } from "./write-exec";
@@ -122,7 +124,7 @@ Settings pages (/settings, /settings/templates, /settings/library, /settings/fil
 Each person may make ${RATE_LIMITS.perMinute} tool calls a minute and ${RATE_LIMITS.perDay} a day; over that a call says so — wait instead of retrying at once.`;
 
 /** The ACTIONS paragraph, for a connector whose actions ARE open. */
-const INSTRUCTIONS_ACTIONS = `ACTIONS (only while the admin switched them on; list_write_actions shows what this person can do): named tools for the common ones — propose_chat_reply and propose_send_template (messages to the customer: confirming only DRAFTS them; they are sent after the chat's agent or a supervisor approves them inside Houzs Connect), propose_conversation_assign, propose_unassign_conversation, propose_close_conversation, propose_reopen_conversation, propose_tag_conversation, propose_contact_note, propose_update_contact, propose_block_contact, propose_confirm_payment / propose_reject_payment / propose_record_payment (high risk), propose_resend_message — and propose_change {action_id, target, changes} for any other action in list_write_actions. They do NOTHING yet — they return a summary (before → after) and a confirmationId. Show the person that summary word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; if they say no or want changes, call cancel_action (and propose again). Never confirm on your own, never confirm something the person has not seen. A message to a customer (a reply, a template, a contact card, a resend, a drip enrolment) is never sent by confirm_action: it becomes a draft that the chat's agent or a supervisor approves, edits or rejects in Houzs Connect; tell the person exactly what confirm_action answers (who must approve). An action that REMOVES something (a delete, a merge, taking a tag off, taking someone out of a chat or channel, taking a person's access away) is offered where Houzs Connect has a page the connector can read first: the proposal reads that record and the card lists its own fields one by one, so the person sees exactly what goes before anything happens. Every removal is high risk, so it is never done from the chat: it waits for that person's own Approve inside Houzs Connect, and the worst of them (deleting a customer, merging customers, deleting a template at Meta, taking a person's access away) also ask them to type the record's own name or email there first. Where there is no page to read, the removal is not offered at all — say so and let them do it in Houzs Connect. Sign-ins, verification codes, PINs, API keys, webhooks and the AI Connector's own switches are never touched, whatever is asked. A HIGH-RISK action (cancels, money, people and access, campaigns, broadcasts, automations going live, templates) is never run from the chat: confirm_action stores it, and only the person's own click on Approve inside Houzs Connect (AI actions page, within 24 hours) runs it — there is no code or phrase to pass on. A confirmation is single use and expires after ${ACTION_TTL_MS / 60_000} minutes. There is no daily limit on the number of actions. The action runs as the person, through Houzs Connect's own code, so its own permission, company and state checks still apply (a typed reply only inside the 24-hour window, only chats this person can see).`;
+const INSTRUCTIONS_ACTIONS = `ACTIONS (only while the admin switched them on; list_write_actions shows what this person can do): named tools for the common ones — propose_chat_reply and propose_send_template (messages to the customer: confirming only DRAFTS them; they are sent after the chat's agent or a supervisor approves them inside Houzs Connect), propose_conversation_assign, propose_unassign_conversation, propose_close_conversation, propose_reopen_conversation, propose_tag_conversation, propose_contact_note, propose_update_contact, propose_block_contact, propose_confirm_payment / propose_reject_payment / propose_record_payment (high risk), propose_resend_message — and propose_change {action_id, target, changes} for any other action in list_write_actions. A picture or PDF the person gave you goes through attach_file first, which returns a fileId for propose_change (send_attachment and the other file actions). They do NOTHING yet — they return a summary (before → after) and a confirmationId. Show the person that summary word for word and ask them to confirm. Only call confirm_action after they explicitly say yes; if they say no or want changes, call cancel_action (and propose again). Never confirm on your own, never confirm something the person has not seen. A message to a customer (a reply, a template, a contact card, a resend, a drip enrolment) is never sent by confirm_action: it becomes a draft that the chat's agent or a supervisor approves, edits or rejects in Houzs Connect; tell the person exactly what confirm_action answers (who must approve). An action that REMOVES something (a delete, a merge, taking a tag off, taking someone out of a chat or channel, taking a person's access away) is offered where Houzs Connect has a page the connector can read first: the proposal reads that record and the card lists its own fields one by one, so the person sees exactly what goes before anything happens. Every removal is high risk, so it is never done from the chat: it waits for that person's own Approve inside Houzs Connect, and the worst of them (deleting a customer, merging customers, deleting a template at Meta, taking a person's access away) also ask them to type the record's own name or email there first. Where there is no page to read, the removal is not offered at all — say so and let them do it in Houzs Connect. Sign-ins, verification codes, PINs, API keys, webhooks and the AI Connector's own switches are never touched, whatever is asked. A HIGH-RISK action (cancels, money, people and access, campaigns, broadcasts, automations going live, templates) is never run from the chat: confirm_action stores it, and only the person's own click on Approve inside Houzs Connect (AI actions page, within 24 hours) runs it — there is no code or phrase to pass on. A confirmation is single use and expires after ${ACTION_TTL_MS / 60_000} minutes. There is no daily limit on the number of actions. The action runs as the person, through Houzs Connect's own code, so its own permission, company and state checks still apply (a typed reply only inside the 24-hour window, only chats this person can see).`;
 
 /**
  * What the connector says about actions while it cannot take any (peer review,
@@ -418,6 +420,23 @@ export const TOOLS: ToolDef[] = [
     annotations: WRITE_ANN(false),
   },
   {
+    name: "attach_file",
+    actionTool: true,
+    title: "Hand over a file for a proposal",
+    description: `The person gave you ONE picture (JPEG, PNG) or PDF, at most ${AI_FILE_MAX_BYTES / 1024 / 1024} MB, to use in Houzs Connect. This only holds it (use it within 24 hours) and returns a fileId: nothing is sent or saved anywhere. Then call propose_change with that fileId: send_attachment (to the customer of a chat), post_internal_attachment (internal chat), upload_my_photo or upload_member_photo (a plain square JPEG, at most 1024 x 1024 and 300 KB, without camera data). The person sees the file itself in Houzs Connect before they approve it.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        file_name: { type: "string", description: "The file's name, e.g. quotation.pdf" },
+        mime: { type: "string", enum: [...AI_FILE_MIMES] },
+        base64: { type: "string", description: "The file's content, base64 (a data: URL prefix is accepted)" },
+      },
+      required: ["file_name", "mime", "base64"],
+      additionalProperties: false,
+    },
+    annotations: WRITE_ANN(false),
+  },
+  {
     name: "propose_chat_reply",
     wrapper: WRAPPER_ACTION.propose_chat_reply,
     title: "Propose a reply to a customer (SENDS TO THE CUSTOMER after a yes)",
@@ -518,9 +537,9 @@ export const TOOLS: ToolDef[] = [
   {
     name: "propose_update_contact",
     wrapper: WRAPPER_ACTION.propose_update_contact,
-    title: "Propose changing a contact's name or email (needs a yes)",
-    description: `Change a contact's name and/or email (the Contacts page's edit). ${NEXT_STEP}`,
-    inputSchema: { type: "object", properties: { contact: { type: "string", description: "The contact's name, phone or id" }, name: { type: "string" }, email: { type: "string" } }, required: ["contact"], additionalProperties: false },
+    title: "Propose changing a contact's name, email or phone (needs a yes)",
+    description: `Change a contact's name, email and/or phone number (the Contacts page's edit). What is not given stays as it is. A new phone number is where every later message goes. ${NEXT_STEP}`,
+    inputSchema: { type: "object", properties: { contact: { type: "string", description: "The contact's name, phone or id" }, name: { type: "string" }, email: { type: "string" }, phone: { type: "string", description: "The new number, with its country code" } }, required: ["contact"], additionalProperties: false },
     annotations: WRAP_ANN(WRAPPER_ACTION.propose_update_contact),
   },
   {
@@ -696,6 +715,10 @@ export function catalogDeps(db: DB, id: Identity): CatalogDeps {
     read: readAs(db, id),
     can: (cap) => can(id.me, cap),
     run: async (e, changes, confirmationId) => (await import("./write-registry")).runBinding(e.id, changes, { memberId: id.me.id, confirmationId }),
+    file: async (fileId, withBytes) => {
+      const f = await aiFileMeta(db, id.me, fileId);
+      return f && withBytes ? aiFileContent(db, id.me.companyId, fileId) : f;
+    },
     draft: async (e, changes, confirmationId) => {
       const r = await createDraft(db, { actionId: e.id, tier: e.tier, changes, confirmationId, viaApp: await viaApp(db, id), drafter: { id: id.me.id, name: id.me.name, email: id.me.email, companyId: id.me.companyId } });
       return "error" in r ? r : { id: r.id, approver: r.approver, changes: r.changes };
@@ -1229,6 +1252,25 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
       status = 403;
       note = "no permission";
       target = name;
+    } else if (name === "attach_file") {
+      target = "attach_file";
+      const takes = (await usableEntries(catalogDeps(db, id), await readSwitches(db))).some((e) => e.file);
+      const f = takes ? checkAiFile(args) : ({ ok: false, error: "No action that takes a file is switched on for you. An admin turns them on in Settings → AI Connector.", status: 403 } as const);
+      if (f.ok) {
+        const held = await storeAiFile(db, id.me, f);
+        if (!held) {
+          status = 413;
+          note = "too much on hold";
+          result = text("You already have 200 MB of files on hold here. They are dropped two days after you gave them; use Houzs Connect itself for this one.", true);
+        } else {
+          note = `${held.mime}, ${held.size} bytes`;
+          result = asJson({ fileId: held.id, name: held.name, mime: held.mime, size: held.size, next: "Nothing has been sent or saved. Call propose_change with this fileId." });
+        }
+      } else {
+        status = f.status;
+        note = f.error.slice(0, 120);
+        result = text(f.error, true);
+      }
     } else if (def?.wrapper || name === "propose_change") {
       // Propose only: nothing is written to Connect here. A named tool turns the request into
       // ONE catalog action (write-actions.ts), then the same propose_change runs.
@@ -1506,6 +1548,8 @@ export const MAX_BATCH = 10;
 const json = (body: unknown, status = 200, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...CORS_HEADERS, ...extra } });
 
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
+
 /**
  * The whole POST /api/mcp exchange. `origin` is the public address
  * (core.originFor). `defer` runs bookkeeping after the response (the route
@@ -1520,6 +1564,8 @@ export async function handleMcpPost(db: DB, req: Request, origin: string, defer?
       "WWW-Authenticate": `Bearer realm="houzs-connect", resource_metadata="${origin}/.well-known/oauth-protected-resource/api/mcp"${token ? ', error="invalid_token"' : ""}`,
     });
   }
+  // One file of AI_FILE_MAX_BYTES as base64, and room for the message around it: more is refused unread.
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) return json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request too large: send one file of at most 5 MB at a time" } }, 413);
   let body: unknown;
   try {
     body = await req.json();
