@@ -40,24 +40,24 @@ function fakeHub(answer = () => ({ status: 201, body: { code: "CONNECT-0042", st
   return { calls, fetch };
 }
 
-/** A fake mcp_feedback table. */
+/** A fake mcp_feedback table (the real one, with its lock, is tested in smoke-mcp-db). */
 function fakeStore(recent = 0) {
   const rows = [];
   return {
     rows,
-    async countRecent(staffId) {
-      return recent + rows.filter((r) => r.staffId === staffId).length;
+    async reserve(row, perDay) {
+      const same = rows.find((x) => x.idempotencyKey === row.idempotencyKey && ["filed", "sending"].includes(x.status));
+      if (same) return same.status === "filed" ? { kind: "duplicate", hubTicketCode: same.hubTicketCode } : { kind: "busy" };
+      if (recent + rows.filter((x) => x.staffId === row.staffId && ["filed", "sending"].includes(x.status)).length >= perDay) return { kind: "limit" };
+      rows.push({ ...row });
+      return { kind: "ok" };
     },
-    async findFiled(key) {
-      const r = rows.find((x) => x.idempotencyKey === key && x.hubTicketCode);
-      return r ? { hubTicketCode: r.hubTicketCode } : null;
-    },
-    async insert(row) {
-      rows.push(row);
+    async finish(id, status, hubTicketCode) {
+      Object.assign(rows.find((x) => x.id === id), { status, hubTicketCode });
     },
     // What the database would recognise in the text.
     async findCustomerText(text, sentences) {
-      return { names: ["Wong Ah Kow", "Ali", "王小姐"].filter((x) => text.toLowerCase().includes(x.toLowerCase())), messages: sentences.filter((x) => x === "my sofa is torn and I want a refund") };
+      return { names: ["Wong Ah Kow", "Ali", "Siti", "王小姐", "Sales", "Today"].filter((x) => text.toLowerCase().includes(x.toLowerCase())), messages: sentences.filter((x) => ["my sofa is torn and I want a refund", "床坏了要退款"].includes(x)) };
     },
   };
 }
@@ -71,6 +71,7 @@ const deps = (over = {}) => ({
   now: NOW,
   mcpVersion: "1.0.0",
   newId: () => `mcpf_test_${++ids}`,
+  knownMetric: (id) => ["reply_sla", "inbox_overview"].includes(id),
   metricDefinition: (id) => (id === "reply_sla" ? "Minutes from a customer's message to our first reply; the target is 30." : null),
   ...over,
 });
@@ -127,9 +128,9 @@ const ARGS = { question: "What is my reply SLA today? Email me at boss@example.t
   const hub = fakeHub();
   const store = fakeStore();
   const d = deps({ fetch: hub.fetch, store });
-  await W.reportWrongAnswer(d, { ...ARGS, call_id: "mcpl_abc123" });
-  assert(hub.calls[0].body.idempotency_key === sha(`mcpl_abc123|${reporter.id}|2026-12-16`), "with call_id the key uses the call id");
-  const again = await W.reportWrongAnswer(d, { ...ARGS, call_id: "mcpl_abc123", question: "asked differently" });
+  await W.reportWrongAnswer(d, { ...ARGS, call_id: "mcpl_abc123def456" });
+  assert(hub.calls[0].body.idempotency_key === sha(`mcpl_abc123def456|${reporter.id}|2026-12-16`), "with call_id the key uses the call id");
+  const again = await W.reportWrongAnswer(d, { ...ARGS, call_id: "mcpl_abc123def456", question: "asked differently" });
   assert(again.ok && again.structured.duplicate === true && again.text.includes("CONNECT-0042"), "the same report again returns the ticket already filed");
   assert(hub.calls.length === 1 && store.rows.length === 1, "and calls the hub no second time");
 
@@ -188,7 +189,8 @@ const ARGS = { question: "What is my reply SLA today? Email me at boss@example.t
   assert(W.questionOf("how_to", { question: "How do I close a chat?" }) === "How do I close a chat?", "a how-to question is kept");
   for (const [tool, args] of [["search", { query: "Wong Ah Kow" }], ["explain_error", { text: "pasted" }], ["propose_chat_reply", { text: "Dear Ali" }], ["export_excel", { query: "Ali" }], ["connect_get", { q: "Ali" }]])
     assert(W.questionOf(tool, args) === "", `${tool}: its text is not kept`);
-  assert(W.scrubValue("RM 1,234,567.89") === "RM 1,234,567.89" && W.scrubValue("4111 1111 1111 1111") === "[number]", "a reported amount stays, a card number does not");
+  for (const v of ["RM 1,234,567.89", "12", "35%", "12 min", "-3.5", "0", "none", "没有"]) assert(W.reportedNumber(v) !== null, `${v} is a number`);
+  for (const v of ["4111 1111 1111 1111", "0123456789", "012-345 6789", "Unit 12", "12 (Wong Ah Kow)", "he wants his money back", ""]) assert(W.reportedNumber(v) === null, `${v} is not a reported number`);
 }
 
 // ── 6b. No customer's name or words reach the row or the ticket ──
@@ -201,9 +203,65 @@ const ARGS = { question: "What is my reply SLA today? Email me at boss@example.t
   ]) {
     const hub = fakeHub();
     const store = fakeStore();
-    const o = await W.reportWrongAnswer(deps({ fetch: hub.fetch, store }), { question, mcp_value: "12 (Wong Ah Kow)", staff_value: "9", note: question });
+    const o = await W.reportWrongAnswer(deps({ fetch: hub.fetch, store }), { question, mcp_value: "12", staff_value: "9", note: question });
     const all = JSON.stringify([store.rows, hub.calls.map((c) => c.body), o]);
     assert(o.ok && !/bed frame|床坏|torn|Wong|\bali\b|王小姐/i.test(all) && all.includes("Why 12 complaints?"), `customer text is out: ${all.slice(0, 500)}`);
+  }
+  // Each of these once kept a customer's words or name (review of #327).
+  for (const question of [
+    'Why 12? "ok" and then "my bed broke"',
+    "Why 12? Wong: my bed broke",
+    'Why 12? he said "my bed broke',
+    "Why 12? 床坏了要退款",
+    `Why 12? ${"word ".repeat(56)}Wong Ah Kow`,
+    "Why 12? call (012) 345.6789",
+    `${"a b c d e f g. ".repeat(20)} my sofa is torn and I want a refund`,
+  ]) {
+    const q = W.redactQuestion(await W.cleanQuestion(question, fakeStore().findCustomerText));
+    assert(!/bed broke|床坏|Wong A|torn|345/.test(q), `out: ${q}`);
+  }
+  // And these were wrongly taken out.
+  for (const question of ["Sales today by channel", "Chats from 2026-12-01 - 2026-12-15", "Chats from 2026-12-01 to 2026-12-15", "Filter: waiting for reply", "opens at 10:30", "the customer's chats aren't counted"]) {
+    const q = await W.cleanQuestion(question, fakeStore().findCustomerText);
+    assert(q === question, `kept: ${q}`);
+  }
+  // The answer must not tell whether a customer or a message exists: known and unknown names answer alike.
+  for (const v of ["Wong Ah Kow", "Nobody Known"]) {
+    const o = await W.reportWrongAnswer(deps({ hub: null }), { question: `chats of ${v}`, mcp_value: "4", staff_value: "6", note: v });
+    assert(o.status === 501 && !/customer\]|Wong|Nobody/.test(o.text), `same answer for ${v}`);
+    const bad = await W.reportWrongAnswer(deps(), { question: "x", mcp_value: `${v} 12`, staff_value: "6" });
+    assert(bad.status === 400, "refused whoever it names");
+  }
+  // metric_id and call_id: only what the connector itself knows.
+  {
+    const hub = fakeHub();
+    const store = fakeStore();
+    const o = await W.reportWrongAnswer(deps({ fetch: hub.fetch, store }), { ...ARGS, metric_id: "Wong_Ah_Kow_0123456789", call_id: "sk-live_abcdefghijklmnop" });
+    assert(o.ok && !/Wong_Ah|sk-live/.test(JSON.stringify([o, store.rows, hub.calls.map((c) => c.body)])) && o.metricIds === null, "an unknown metric or call id is dropped");
+  }
+  // Two different reports whose cleaned text is the same are two reports.
+  {
+    const hub = fakeHub();
+    const store = fakeStore();
+    const d = deps({ fetch: hub.fetch, store });
+    await W.reportWrongAnswer(d, { question: "chats of Ali", mcp_value: "4", staff_value: "6" });
+    await W.reportWrongAnswer(d, { question: "chats of Siti", mcp_value: "4", staff_value: "6" });
+    await W.reportWrongAnswer(d, { question: "chats of Siti", mcp_value: "5", staff_value: "6" });
+    assert(hub.calls.length === 3, `three reports, three tickets (${hub.calls.length})`);
+  }
+  // A ticket that exists is told as filed even when noting it here fails.
+  {
+    const warn = console.warn;
+    console.warn = () => {};
+    const o = await W.reportWrongAnswer(deps({ store: { ...fakeStore(), finish: async () => { throw new Error("db down"); } } }), ARGS);
+    console.warn = warn;
+    assert(o.ok && o.text.includes("CONNECT-0042"), "filed, although not noted");
+  }
+  // 100,000 characters answer at once (it took up to 23 s).
+  for (const ch of ["\n", '"', "a", "a:", "1 ", "“ "]) {
+    const t0 = Date.now();
+    await W.cleanQuestion(W.questionOf("how_to", { question: ch.repeat(100_000) }), fakeStore().findCustomerText);
+    assert(Date.now() - t0 < 500, `a long text is quick (${JSON.stringify(ch)}: ${Date.now() - t0} ms)`);
   }
   assert(W.dropFound("quality of Ali's chats", { names: ["Ali"], messages: [] }) === "quality of [customer]'s chats", "a name is a whole word");
   const hub = fakeHub();

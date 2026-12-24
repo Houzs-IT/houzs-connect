@@ -40,12 +40,10 @@ export const WRONG_ANSWER = {
 export const QUESTION_RETENTION_DAYS = 180;
 
 const QUESTION_MAX = 300;
-const VALUE_MAX = 120;
-const NOTE_MAX = 300;
 const ID_MAX = 80;
-const SAFE_ID = /^[A-Za-z0-9_.:\-]{1,80}$/;
 
-const DATE = /^\d{4}-\d{1,2}-\d{1,2}$/;
+/** One date or a range ("2026-12-01 - 2026-12-15"), not a phone number. */
+const isDates = (m: string): boolean => m.trim().split(/\s+(?:-\s+)?/).every((x) => /^(?:19|20)\d{2}-\d{1,2}(?:-\d{1,2})?$|^\d{1,2}$/.test(x)) && /^(?:19|20)\d{2}-/.test(m.trim());
 const YEAR = /^(?:19|20)\d{2}$/;
 
 /**
@@ -58,21 +56,7 @@ export function scrubSecrets(input: unknown, max = QUESTION_MAX): string {
   return scrubTokens(input)
     .replace(/\b\d{6}-\d{2}-\d{4}\b/g, "[ic]")
     .replace(/\b[A-Za-z]\d{7,8}\b/g, "[id]")
-    .replace(/\+?\d[\d\s-]{5,}\d/g, (m) => (DATE.test(m.trim()) ? m : "[number]"))
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, max);
-}
-
-/**
- * A reported number (mcp_value / staff_value): the digits stay (they are the
- * point of the report), but tokens, emails, IC numbers and any run of 12+
- * digits (a card or bank account, never an amount) are scrubbed.
- */
-export function scrubValue(input: unknown, max = VALUE_MAX): string {
-  return scrubTokens(input)
-    .replace(/\b\d{6}-\d{2}-\d{4}\b/g, "[ic]")
-    .replace(/\d(?:[\s-]?\d){11,}/g, "[number]")
+    .replace(/\+?\(?\d[\d\s().-]{5,}\d/g, (m) => (isDates(m) || (m.match(/\d/g) ?? []).length < 7 ? m : "[number]"))
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, max);
@@ -101,6 +85,9 @@ export function redactQuestion(input: unknown): string {
     .slice(0, QUESTION_MAX);
 }
 
+/** Longest free text looked at; everything below runs on at most this much. */
+const TEXT_MAX = 2000;
+
 /**
  * The tools whose text is a question about using the app. Only these are logged:
  * a search text is mostly a customer's name, and a pasted text or a reply can be
@@ -108,37 +95,81 @@ export function redactQuestion(input: unknown): string {
  */
 const QUESTION_ARG: Record<string, string> = { how_to: "question", glossary: "term", where_is: "thing", module_overview: "module" };
 
-/** The logged question of a tool call, redacted; "" for every other tool. */
+/** The raw question of a tool call, "" for every other tool. store.logCalls cleans it (cleanQuestion) before it is kept. */
 export function questionOf(tool: string, args: Record<string, unknown>): string {
   const v = QUESTION_ARG[tool] ? args[QUESTION_ARG[tool]] : null;
-  return typeof v === "string" ? redactQuestion(dropQuotes(v)) : "";
+  return typeof v === "string" ? v.slice(0, TEXT_MAX) : "";
 }
 
-/** Quoted passages, "> " lines and chat lines ("Ali: hello") out: that is where a customer's words get pasted. */
+export type CustomerText = { names: string[]; messages: string[] };
+/** What the database recognises in a text (store.findCustomerText). */
+export type FindCustomerText = (text: string, sentences: string[]) => Promise<CustomerText>;
+
+/** A question as it may be kept or sent: quotes, customers' names and messages, secrets and personal numbers out. */
+export async function cleanQuestion(input: unknown, find: FindCustomerText): Promise<string> {
+  const t = dropQuotes(String(typeof input === "string" ? input : "").normalize("NFKC").slice(0, TEXT_MAX));
+  if (!t.trim()) return "";
+  const parts = sentences(t);
+  return scrubSecrets(dropFound(t, await find(t, parts)));
+}
+
+/** Labels that may stand before a colon; anything else there reads as "Wong: my bed broke". */
+const LABEL = /^(?:page|screen|filter|filters|date|dates|period|range|status|field|column|figure|metric|tab|menu|dashboard|inbox|report|channel|from|to|note|question|time)$/i;
+
+/**
+ * Where a customer's words get pasted, out: from the first quote mark to the
+ * last one (to the end when it is never closed), "> " lines, and what follows a
+ * name and a colon.
+ */
 export function dropQuotes(input: string): string {
-  return input
-    .normalize("NFKC")
-    .replace(/^\s*>.*$/gm, "[quoted]")
-    .replace(/["“”„«»「『][^"“”„«»」』]{3,}["“”„«»」』]/g, "[quoted]")
-    .replace(/(^|[\s(,:])['‘][^'‘’]{3,}['’](?=$|[\s),.?!:;])/g, "$1[quoted]")
-    .replace(/^\s*(?:\[[^\]]*\]\s*)?[^:\n]{1,40}:[ \t]+\S.*$/gm, (line, at: number, all: string) => (/\n/.test(all.trim()) ? "[quoted]" : line));
+  let out = input.replace(/^[ \t]*>[^\n]*/gm, "[quoted]");
+  const open = out.search(/["“”„«»「」『』‘]|(?:^|[\s(,:])'/);
+  if (open >= 0) {
+    const last = Math.max(...["\"", "”", "“", "»", "」", "』", "’", "'"].map((c) => out.lastIndexOf(c)));
+    out = `${out.slice(0, open)} [quoted] ${last > open + 1 ? out.slice(last + 1) : ""}`;
+  }
+  return out
+    .split("\n")
+    .map((line) => {
+      const at = line.search(/[:：](?!\d|\/\/)/);
+      if (at <= 0) return line;
+      const word = line.slice(0, at).trim().split(/[\s,;.!?]+/).pop() ?? "";
+      return LABEL.test(word) ? line : `${line.slice(0, at).slice(0, -word.length || undefined)}[quoted]`;
+    })
+    .join("\n");
 }
 
-/** The pieces of a text long enough to be somebody's message, for CustomerText.find. */
+/** The pieces of a text long enough to be somebody's message, for FindCustomerText. */
 export function sentences(input: string): string[] {
-  return [...new Set(input.split(/[\n.!?。！？;；|]+/).map((x) => x.trim()).filter((x) => x.length >= 12))].slice(0, 12);
+  const long = (x: string) => x.length >= 12 || (x.match(/\p{Script=Han}/gu) ?? []).length >= 5;
+  return [...new Set(input.split(/[\n.!?。！？;；|,，]+/).map((x) => x.trim()).filter(long))].slice(0, 40);
 }
+
+/** Ordinary words that are also some contact's saved name ("Sales", "Today"): left alone. */
+const COMMON = new Set("sales today service delivery customer customers admin test office shop showroom driver order orders payment payments chat chats reply replies open closed waiting new old week month total the and for not how why what when who my me you no yes".split(" "));
 
 /** Customers' names and messages found in a text, out. */
-export function dropFound(input: string, found: { names: string[]; messages: string[] }): string {
+export function dropFound(input: string, found: CustomerText): string {
   let out = input;
   for (const m of [...found.messages].sort((a, b) => b.length - a.length)) out = out.split(m).join("[customer message]");
-  for (const n of [...found.names].map((x) => x.trim()).filter((x) => x.length >= 2).sort((a, b) => b.length - a.length)) {
+  const names = found.names.map((x) => x.normalize("NFKC").trim()).filter((x) => x.length >= 2 && !COMMON.has(x.toLowerCase()));
+  for (const n of names.sort((a, b) => b.length - a.length)) {
     const esc = n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     // A name in letters is a whole word ("Ali", not "quality"); Chinese has no spaces to go by.
     out = out.replace(new RegExp(/\p{Script=Han}/u.test(n) ? esc : `(?<![\\p{L}\\p{N}])${esc}(?![\\p{L}\\p{N}])`, "giu"), "[customer]");
   }
   return out;
+}
+
+/**
+ * A reported number: digits with RM, % or a unit, or "none". Anything else is
+ * refused, so a name, a phone number or somebody's words cannot come in this way.
+ */
+export function reportedNumber(input: unknown): string | null {
+  const v = String(typeof input === "string" || typeof input === "number" ? input : "").normalize("NFKC").replace(/\s+/g, " ").trim();
+  if (/^(?:none|nil|zero|blank|empty|kosong|tiada|没有|无|空)$/i.test(v)) return v.toLowerCase();
+  const m = /^(?:rm|myr)?\s?-?(\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.\d{1,4})?\s?(?:%|s|sec|seconds?|m|min|mins|minutes?|h|hrs?|hours?|d|days?|chats?|messages?|customers?|contacts?|orders?|payments?)?$/i.exec(v);
+  return m && !/^0\d/.test(m[1]) ? v : null;
 }
 
 /** The kind of failure a call ended in, for mcp_calls.error_class; null when it answered. */
@@ -190,17 +221,19 @@ export type FeedbackRow = {
   staffId: string;
   idempotencyKey: string;
   hubTicketCode: string | null;
-  status: "filed" | "hub_not_configured" | "hub_failed";
+  status: "sending" | "filed" | "hub_not_configured" | "hub_failed";
   questionRedacted: string;
 };
+export type Reservation = { kind: "ok" } | { kind: "duplicate"; hubTicketCode: string } | { kind: "busy" } | { kind: "limit" };
 export type FeedbackStore = {
-  /** Reports this person filed (any status) in the last 24 hours. */
-  countRecent(staffId: string): Promise<number>;
-  /** An earlier report with this key that reached the hub. */
-  findFiled(key: string): Promise<{ hubTicketCode: string } | null>;
-  insert(row: FeedbackRow): Promise<void>;
-  /** Which customers' names, and which of these sentences from customers' chats, are in this text. */
-  findCustomerText(text: string, sentences: string[]): Promise<{ names: string[]; messages: string[] }>;
+  /**
+   * Write the row as "sending", unless this report was already filed, is being
+   * filed, or the person has filed `perDay` in 24 hours. One person at a time, so
+   * parallel calls cannot pass the limit together.
+   */
+  reserve(row: FeedbackRow, perDay: number): Promise<Reservation>;
+  finish(id: string, status: FeedbackRow["status"], hubTicketCode: string | null): Promise<void>;
+  findCustomerText: FindCustomerText;
 };
 export type WrongAnswerDeps = {
   reporter: Reporter;
@@ -212,6 +245,8 @@ export type WrongAnswerDeps = {
   newId: () => string;
   /** The metric's definition text, when this system has one for the id. */
   metricDefinition?: (id: string) => string | null;
+  /** A figure or tool this connector knows by that name; any other metric_id is dropped, never kept. */
+  knownMetric: (id: string) => boolean;
 };
 export type WrongAnswerOutcome = {
   ok: boolean;
@@ -304,7 +339,7 @@ export const WRONG_ANSWER_TOOL = {
     properties: {
       question: { type: "string", description: "What was counted: the figure, page and dates. Never a customer's name, phone number or message; those are taken out" },
       call_id: { type: "string", description: "The id of the tool call that gave the number, if known" },
-      metric_id: { type: "string", description: "The metric or figure name, e.g. the field the number came from, if known" },
+      metric_id: { type: "string", description: "The tool the number came from (e.g. inbox_overview) or its glossary term, if known" },
       mcp_value: { type: "string", description: "The number the AI gave" },
       staff_value: { type: "string", description: "The number the staff member sees in the app" },
       note: { type: "string", description: "Where the staff member sees their number (page, filter, date range), optional" },
@@ -327,62 +362,54 @@ const fail = (status: number, text: string, note: string, questionRedacted = "",
 
 /** Run report_wrong_answer for the signed-in person. Never throws on a hub failure. */
 export async function reportWrongAnswer(deps: WrongAnswerDeps, args: Record<string, unknown>): Promise<WrongAnswerOutcome> {
-  // Nothing a customer wrote, and no customer's name, is kept or sent: quotes go, then whatever the database recognises.
-  const raw = [str(args.question, 2000), str(args.mcp_value, VALUE_MAX), str(args.staff_value, VALUE_MAX), str(args.note, NOTE_MAX)].map(dropQuotes);
-  const found = raw.some(Boolean) ? await deps.store.findCustomerText(raw.join("\n"), sentences(raw.join("\n"))) : { names: [], messages: [] };
-  const [q0, mcp0, staff0, note0] = raw.map((x) => dropFound(x, found));
-  const question = scrubSecrets(q0);
-  const mcpValue = scrubValue(mcp0);
-  const staffValue = scrubValue(staff0);
-  const note = scrubSecrets(note0, NOTE_MAX);
+  // Everything that decides the answer is read from what was typed, never from
+  // what the database recognised in it, so the answer cannot tell anybody
+  // whether a customer or a message exists.
+  const mcpValue = reportedNumber(args.mcp_value);
+  const staffValue = reportedNumber(args.staff_value);
+  const rawQuestion = str(args.question, TEXT_MAX);
+  const rawNote = str(args.note, TEXT_MAX);
   const rawCall = str(args.call_id, ID_MAX);
   const rawMetric = str(args.metric_id, ID_MAX);
-  const callId = SAFE_ID.test(rawCall) ? rawCall : null;
-  const metricId = SAFE_ID.test(rawMetric) ? rawMetric : null;
-  const questionRedacted = redactQuestion(question);
+  const callId = /^mcpl_[A-Za-z0-9_-]{10,40}$/.test(rawCall) ? rawCall : null;
+  const metricId = rawMetric && deps.knownMetric(rawMetric) ? rawMetric : null;
   const metricIds = metricId ? [metricId] : null;
-  if (!question || !mcpValue || !staffValue) {
-    return fail(400, "Give the question, the AI's number (mcp_value) and the number the staff member sees (staff_value).", "missing fields", questionRedacted, metricIds);
+  if (!rawQuestion || !str(args.mcp_value, 1) || !str(args.staff_value, 1)) {
+    return fail(400, "Give the question, the AI's number (mcp_value) and the number the staff member sees (staff_value).", "missing fields", "", metricIds);
   }
-  if (![mcpValue, staffValue].every((v) => /\d/.test(v) || /^(none|nil|zero|blank|empty|kosong|tiada|没有|无|空)$/i.test(v))) {
-    return fail(400, "mcp_value and staff_value are the two numbers that disagree, as numbers (or \"none\").", "not a number", questionRedacted, metricIds);
+  if (!mcpValue || !staffValue) {
+    return fail(400, 'mcp_value and staff_value are the two numbers that disagree: digits, with RM, % or a unit if there is one (RM 1,200.50, 35, 12 min), or "none".', "not a number", "", metricIds);
   }
 
   const me = deps.reporter;
-  const key = await idempotencyKey(callId ?? question, me.id, deps.now);
-  const earlier = await deps.store.findFiled(key);
-  if (earlier) {
+  const question = (await cleanQuestion(rawQuestion, deps.store.findCustomerText)) || "[not kept: it was a customer's text]";
+  const note = await cleanQuestion(rawNote, deps.store.findCustomerText);
+  const questionRedacted = redactQuestion(question);
+  const key = await idempotencyKey(callId ?? `${rawQuestion}|${rawMetric}|${mcpValue}|${staffValue}`, me.id, deps.now);
+  const id = deps.newId();
+  const held = await deps.store.reserve(
+    { id, callId, kind: "wrong_number", metricId, mcpValue, staffValue, staffId: me.id, idempotencyKey: key, hubTicketCode: null, status: "sending", questionRedacted },
+    WRONG_ANSWER.perDay,
+  );
+  if (held.kind === "duplicate") {
     return {
       ok: true,
       status: 200,
-      text: `Already reported today as IT ticket ${earlier.hubTicketCode}. Nothing new was filed.`,
-      structured: { ticket: earlier.hubTicketCode, duplicate: true },
+      text: `Already reported today as IT ticket ${held.hubTicketCode}. Nothing new was filed.`,
+      structured: { ticket: held.hubTicketCode, duplicate: true },
       note: "duplicate",
-      target: `${WRONG_ANSWER_TOOL.name} ${earlier.hubTicketCode}`,
+      target: `${WRONG_ANSWER_TOOL.name} ${held.hubTicketCode}`,
       questionRedacted,
       metricIds,
     };
   }
-  if ((await deps.store.countRecent(me.id)) >= WRONG_ANSWER.perDay) {
+  if (held.kind === "busy") return fail(409, "This report is being filed right now. Ask again in a minute to get its ticket number.", "in progress", questionRedacted, metricIds);
+  if (held.kind === "limit") {
     return fail(429, `You have filed ${WRONG_ANSWER.perDay} wrong-answer reports in the last 24 hours, the limit. Tell IT directly, or try again tomorrow.`, "rate limited", questionRedacted, metricIds);
   }
 
-  const row = (status: FeedbackRow["status"], hubTicketCode: string | null): FeedbackRow => ({
-    id: deps.newId(),
-    callId,
-    kind: "wrong_number",
-    metricId,
-    mcpValue,
-    staffValue,
-    staffId: me.id,
-    idempotencyKey: key,
-    hubTicketCode,
-    status,
-    questionRedacted,
-  });
-
   if (!deps.hub) {
-    await deps.store.insert(row("hub_not_configured", null));
+    await deps.store.finish(id, "hub_not_configured", null);
     return fail(
       501,
       `Not filed: IT must set the hub key (IT_HUB_API_KEY) for ${WRONG_ANSWER.systemName} before wrong-answer reports can reach IT Support. The attempt was logged. Until then, tell IT directly: the question, the AI's number (${mcpValue}) and the number you see (${staffValue}).`,
@@ -405,10 +432,11 @@ export async function reportWrongAnswer(deps: WrongAnswerDeps, args: Record<stri
     console.warn("[mcp] report_wrong_answer: hub unreachable:", scrubSecrets(e instanceof Error ? e.message : String(e), 200));
   }
   if (!code) {
-    await deps.store.insert(row("hub_failed", null));
+    await deps.store.finish(id, "hub_failed", null);
     return fail(502, "IT Support could not be reached, so the report was not filed. Try again in a few minutes (the same report will not be filed twice).", `hub failed${hubStatus ? ` ${hubStatus}` : ""}`, questionRedacted, metricIds);
   }
-  await deps.store.insert(row("filed", code));
+  // The ticket exists: a failed note of it here must not be told as a failed report.
+  await deps.store.finish(id, "filed", code).catch((e) => console.warn(`[mcp] report_wrong_answer: ${code} filed, not noted:`, scrubSecrets(e instanceof Error ? e.message : String(e), 200)));
   return {
     ok: true,
     status: 200,
