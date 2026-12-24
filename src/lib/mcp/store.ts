@@ -282,17 +282,17 @@ export type McpCallRow = { tokenId: string; memberId: string; email: string; com
  * so the AI app's answer no longer waits for the log write. Never throws.
  */
 /**
- * Tool calls this person (email) made in the last minute and the last 24 hours,
+ * Tool calls this person (email) made in the last minute,
  * for the rate limit (server.ts callTool). Refused calls (status 429) do not
  * count, so waiting always frees the limit. Uses mcp_calls_email_idx (email, created_at).
  */
-export async function countRecentCalls(db: DB, email: string): Promise<{ minute: number; day: number }> {
+export async function countRecentCalls(db: DB, email: string): Promise<{ minute: number }> {
   const r = await rows(db, sql`
-    select count(*) filter (where created_at > now() - interval '1 minute') as minute, count(*) as day
+    select count(*) as minute
     from connect.mcp_calls
-    where email = ${email.toLowerCase()} and created_at > now() - interval '1 day' and (status is null or status <> 429)
+    where email = ${email.toLowerCase()} and created_at > now() - interval '1 minute' and (status is null or status <> 429)
   `);
-  return { minute: Number(r[0]?.minute ?? 0), day: Number(r[0]?.day ?? 0) };
+  return { minute: Number(r[0]?.minute ?? 0) };
 }
 
 export async function logCalls(db: DB, calls: McpCallRow[]): Promise<void> {
