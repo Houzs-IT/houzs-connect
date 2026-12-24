@@ -73,7 +73,7 @@ export function RecordPayment() {
         <span className="text-[16px] leading-none">+</span>
         <span className="hidden md:inline">{L.record}</span>
       </button>
-      <ActionDialog open={open} title={L.record} subtitle={L.recordSub} onClose={() => setOpen(false)}>
+      <ActionDialog fit open={open} title={L.record} subtitle={L.recordSub} onClose={() => setOpen(false)}>
         <div className="flex flex-col gap-3">
           <div>
             <span className={label}>{L.customer}</span>
