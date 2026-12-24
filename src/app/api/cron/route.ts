@@ -12,6 +12,8 @@ import { originFor } from "@/lib/mcp/core";
 import { runProactiveTick } from "@/lib/mcp/proactive-run";
 import { sweepErpOrg } from "@/lib/sync/erp-org-run";
 import { sweepOtherErpDirectories } from "@/lib/sync/other-erp-run";
+import { purgeOldQuestions } from "@/lib/mcp/store";
+import { QUESTION_RETENTION_DAYS } from "@/lib/mcp/wrong-answer";
 import { sweepPendingPaymentPushes } from "@/lib/sync/erp-payments";
 import { withEgressCaller } from "@houzs-it/egress-tracking";
 
@@ -118,6 +120,13 @@ export async function POST(req: NextRequest) {
     });
   } catch (e) {
     errors.aiFiles = e instanceof Error ? e.message : String(e);
+  }
+
+  // AI Connector call log (phase 2): the redacted question text is kept QUESTION_RETENTION_DAYS (180) days.
+  try {
+    summary.mcpQuestionsCleared = await purgeOldQuestions(getDb(), QUESTION_RETENTION_DAYS);
+  } catch (e) {
+    errors.mcpQuestions = e instanceof Error ? e.message : String(e);
   }
 
   const hadError = Object.keys(errors).length > 0;

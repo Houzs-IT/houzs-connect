@@ -158,6 +158,12 @@ jobs:
       - name: AI Connector get_document smoke test (pure, no DB)
         run: node scripts/smoke-mcp-get-document.mjs
 
+      # Phase 2 (owner 2026-12-16): report_wrong_answer against a fake hub (fields,
+      # headers, idempotency key), 20 a day, "IT must set the hub key", hub
+      # failures, the redacted question and no secret or number in the call log.
+      - name: AI Connector wrong-answer report smoke test (pure, no DB, no network)
+        run: node scripts/smoke-mcp-wrong-answer.mjs
+
       # AI Connector end to end against the real Postgres: OAuth → token → MCP
       # tools, own visibility + modules, blocked paths, refresh, disconnect, leak check.
       - name: AI Connector smoke test (real Postgres)
