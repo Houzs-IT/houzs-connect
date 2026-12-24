@@ -740,6 +740,16 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
   await say("IN", "ZZTEST please tell Limzz I called");
   let pk = await wcall(tok.access_token, "propose_close_conversation", { query: "Limzz" });
   assert(pk.isError && /none was picked/.test(pk.content[0].text) && pk.content[0].text.includes(v5) && pk.content[0].text.includes("60155555555") && !pk.content[0].text.includes("I called"), `a name in a message is asked about, not picked (${pk.content[0].text.slice(0, 300)})`);
+  // Nor does an order number whose digits happen to be in a stranger's phone.
+  await sql.unsafe(`insert into connect.contact (id, company_id, name, phone) values ('${id("czd")}', '${id("co")}', 'ZZTEST Digits', '60187654999')`);
+  await sql.unsafe(`insert into connect.conversation (id, channel_id, contact_id, assigned_agent_id) select '${id("vzd")}', channel_id, '${id("czd")}', assigned_agent_id from connect.conversation where id = '${v5}'`);
+  await say("IN", "ZZTEST about my order SO-87654");
+  pk = await wcall(tok.access_token, "propose_close_conversation", { query: "SO-87654" });
+  assert(pk.isError && /none was picked/.test(pk.content[0].text) && pk.content[0].text.includes(v5) && !pk.content[0].text.includes("ZZTEST Digits"), `an order number never picks a stranger by phone digits (${pk.content[0].text.slice(0, 300)})`);
+  pk = J(await wcall(tok.access_token, "propose_close_conversation", { query: "+60 18-765 4999" }));
+  assert(pk.summary.startsWith("Customer: ZZTEST Digits (60187654999)\n"), "a phone number still picks its customer");
+  await sql.unsafe(`delete from connect.conversation where id = '${id("vzd")}'`);
+  await sql.unsafe(`delete from connect.contact where id = '${id("czd")}'`);
   // Two customers of one name are told apart by phone.
   const wa = await import("../src/lib/mcp/write-actions.ts");
   const twins = await wa.conversationAsPerson({ modules: ["inbox"], read: async () => ({ status: 200, body: { conversations: [{ id: "cvA", customer: "ZZTEST Tan", phone: "60111", status: "OPEN" }, { id: "cvB", customer: "ZZTEST Tan", phone: "60122", status: "OPEN" }, { id: "cvC", customer: "60133", phone: "60133", status: "OPEN" }] } }) }, { query: "ZZTEST Tan" });
