@@ -23,6 +23,7 @@ const RETRY_MS = 10 * 60_000;
 
 // ── AUDIT_DDL, sorted by what each statement installs (its text is migration 0030 / 0032 / 0040 word for word) ──
 const having = (text: string) => AUDIT_DDL.filter((s) => s.includes(text));
+const defining = (fnName: string) => AUDIT_DDL.filter((s) => s.startsWith(`CREATE OR REPLACE FUNCTION "connect"."${fnName}"(`));
 const TABLE = having(`CREATE TABLE IF NOT EXISTS "connect"."audit_trail"`);
 const INDEXES = AUDIT_DDL.flatMap((stmt) => {
   const name = /^CREATE INDEX IF NOT EXISTS "(\w+)"/.exec(stmt)?.[1];
@@ -30,12 +31,12 @@ const INDEXES = AUDIT_DDL.flatMap((stmt) => {
 });
 /** audit_row, what it calls, and the version stamp: replaced together or not at all. */
 const ROW_FUNCTIONS = [
-  ...having(`FUNCTION "connect"."audit_secret_key"(k text)`),
-  ...having(`FUNCTION "connect"."audit_mask"(j jsonb)`),
-  ...having(`FUNCTION "connect"."audit_row"() RETURNS`),
+  ...defining("audit_secret_key"),
+  ...defining("audit_mask"),
+  ...defining("audit_row"),
   ...having(`COMMENT ON FUNCTION`),
 ];
-const GUARD_FUNCTION = having(`FUNCTION "connect"."audit_append_only"() RETURNS`);
+const GUARD_FUNCTION = defining("audit_append_only");
 const GUARD_TRIGGERS = having(`CREATE TRIGGER "audit_trail_append_only"`);
 const ROW_TRIGGERS = having(`CREATE TRIGGER "audit_trail_row"`);
 const DROP_STRAY = having(`DROP TRIGGER IF EXISTS "audit_trail_row"`);
