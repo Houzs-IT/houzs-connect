@@ -13,6 +13,7 @@ import { approveWords, audienceGap, audienceLabel, packAudience, sendBlocker, un
 import { applyParams, resolveSendParams } from "@/lib/automation/vars";
 import { contactIdsInScope } from "@/lib/contact-scope";
 import { tagCompanyId } from "@/lib/tag-scope";
+import { waDigits } from "@/lib/contact-edit-guard";
 import { redactSecrets } from "./core";
 import { listDiff } from "./list-diff";
 import { templateSource } from "./real-template";
@@ -21,7 +22,14 @@ type Obj = Record<string, unknown>;
 const s = (v: unknown): string => (v === undefined || v === null ? "" : String(v));
 const flat = (v: unknown) => s(v).replace(/\s+/g, " ").trim();
 
-export type GroupCounts = { matched: number; recipients: number; blocked: number; optedOut: number };
+export type GroupCounts = { matched: number; recipients: number; blocked: number; optedOut: number; who?: string };
+
+/** A short mark of exactly which people, so the same number of other people is noticed. */
+function whoMark(ids: string[]): string {
+  let h = 2166136261;
+  for (const ch of [...ids].sort().join(",")) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
+  return h.toString(36);
+}
 export type GroupCard = { lines: string[]; warnings: string[]; counts: GroupCounts | null } | { error: string };
 
 const NAMES = 8;
@@ -41,7 +49,7 @@ export async function audienceNow(db: DB, companyId: string, spec: CampaignSpec,
   const out = [r.blocked ? `${r.blocked} blocked` : "", r.optedOut ? `${r.optedOut} with marketing messages switched off` : ""].filter(Boolean).join(" and ");
   // A hand-picked list keeps people with marketing off (audience.ts), so they are counted here to be said.
   const off = spec.audience.kind === "ids" ? r.recipients.filter((c) => !c.marketingOptIn).length : 0;
-  const counts: GroupCounts = { matched: r.matched, recipients: r.recipients.length, blocked: r.blocked, optedOut: r.optedOut };
+  const counts: GroupCounts = { matched: r.matched, recipients: r.recipients.length, blocked: r.blocked, optedOut: r.optedOut, who: whoMark(r.recipients.map((c) => c.id)) };
   return { counts, recipients: r.recipients, off, past, words: `${audienceLabel(packAudience(spec))}: ${people(counts.recipients)} would get it${out ? ` (${out} left out)` : ""}${past ? `. It is half sent: ${people(past)} of this list ${past === 1 ? "was" : "were"} already written to and will not get it again` : ""}` };
 }
 
@@ -109,11 +117,17 @@ export async function groupCard(db: DB, me: { id: string; role: string; companyI
     case "send_campaign_test": {
       const num = await numberLine(db, me.companyId, c.channelId);
       if ("error" in num) return num;
-      if (actionId === "send_campaign_test") return { lines: [num.line], warnings: [], counts: null };
+      if (actionId === "send_campaign_test") {
+        const to = waDigits(s(c.phone));
+        const who = to ? await db.query.contact.findFirst({ where: and(eq(contact.companyId, me.companyId), eq(contact.phone, to)), columns: { name: true } }) : null;
+        return { lines: [`Goes to: ${who ? flat(who.name) || "a contact with no name" : "a number that is not in Contacts"} (${to})`, num.line], warnings: [], counts: null };
+      }
       const gap = audienceGap((c.spec as Obj | undefined)?.audience);
       if (gap) return { error: gap };
       const spec = unpackSpec({ spec: c.spec })!;
       const aud = await audienceNow(db, me.companyId, spec);
+      if (c.scheduleAt && !(new Date(s(c.scheduleAt)).getTime() > Date.now())) return { error: `The send time ${whenWords(new Date(s(c.scheduleAt)))} has already passed. Propose it again with a later time.` };
+      if (actionId === "prepare_campaign_send" && !aud.counts.recipients) return { error: aud.counts.matched ? "Everyone this audience matches is blocked or has marketing messages switched off, so nothing was saved." : "This audience matches nobody, so nothing was saved." };
       const at = c.scheduleAt ? whenWords(new Date(s(c.scheduleAt))) : null;
       const old = c.id ? await saved(c.id) : null;
       return {
@@ -165,7 +179,7 @@ export async function groupCard(db: DB, me: { id: string; role: string; companyI
       };
     }
     case "save_automation_graph": {
-      const a = await db.query.automation.findFirst({ where: and(eq(automation.id, s(c.automationId)), eq(automation.companyId, me.companyId)), columns: { graph: true } });
+      const a = await db.query.automation.findFirst({ where: and(eq(automation.id, s(c.automationId)), eq(automation.companyId, me.companyId)), columns: { graph: true, name: true } });
       if (!a) return null; // the read refuses it already
       const now = (a.graph ?? {}) as Obj;
       // The AI reads this flow without its credential-shaped fields: saved back, they would be gone.
@@ -175,7 +189,9 @@ export async function groupCard(db: DB, me: { id: string; role: string; companyI
       if ((links(now)?.length ?? 0) > 0 && !links(c.graph)) return { error: "Give the whole flow, graph.edges too (/automations/:id returns both): without them the links between the steps would be lost." };
       const id = (x: Obj) => s(x.id);
       const steps = (g: unknown) => (Array.isArray((g as Obj | null)?.nodes) ? ((g as Obj).nodes as Obj[]) : []);
-      return { lines: listDiff("Step", steps(now), steps(c.graph), id).concat(listDiff("Link", links(now) ?? [], links(c.graph) ?? [], (x) => `${s(x.from)} → ${s(x.to)}${x.branch ? ` (${s(x.branch)})` : ""}`)), warnings: [], counts: null };
+      const ids = steps(c.graph).map((x) => s(x?.id));
+      if (ids.some((x, i) => !x || ids.indexOf(x) !== i)) return { error: "Every step in graph.nodes needs its own id: one is missing or used twice." };
+      return { lines: [`Automation: ${flat(a.name)}`].concat(listDiff("Step", steps(now), steps(c.graph), id).concat(listDiff("Link", links(now) ?? [], links(c.graph) ?? [], (x) => `${s(x.from)} → ${s(x.to)}${x.branch ? ` (${s(x.branch)})` : ""}`))), warnings: [], counts: null };
     }
     default:
       return null;
@@ -189,7 +205,8 @@ export async function audienceChange(db: DB, me: { id: string; role: string; com
   const now = await groupCard(db, me, actionId, changes);
   if (!now) return null;
   if ("error" in now) return `This can no longer run: ${now.error}`;
-  if (!now.counts || now.counts.recipients === then.recipients) return null;
+  if (!now.counts) return null;
+  if (now.counts.recipients === then.recipients) return then.who && now.counts.who && then.who !== now.counts.who ? `The audience changed since this was proposed: still ${people(then.recipients)}, but not all the same ones. Check the names in Houzs Connect.` : null;
   return `The audience changed since this was proposed: ${people(then.recipients)} then, ${people(now.counts.recipients)} now. Approve reaches the ${now.counts.recipients}.`;
 }
 

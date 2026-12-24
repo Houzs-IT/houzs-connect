@@ -128,8 +128,8 @@ export const approveWords = (row: { scheduleAt: Date | null; status: string }): 
 export function audienceGap(aud: unknown): string | null {
   const a = (aud ?? {}) as Partial<AudienceSpec>;
   if (a.kind === "all") return null;
-  if (a.kind === "tag") return a.tag?.trim() ? null : "Say which tag the audience has (spec.audience.tag, the tag's name).";
-  if (a.kind === "attribute") return a.attrKey?.trim() ? null : "Say which contact field the audience is picked by (spec.audience.attrKey).";
+  if (a.kind === "tag") return typeof a.tag === "string" && a.tag.trim() ? null : "Say which tag the audience has (spec.audience.tag, the tag's name).";
+  if (a.kind === "attribute") return typeof a.attrKey === "string" && a.attrKey.trim() ? null : "Say which contact field the audience is picked by (spec.audience.attrKey).";
   if (a.kind === "ids") return a.contactIds?.length ? null : "Give the contacts (spec.audience.contactIds).";
   return 'Say who gets it: spec.audience { kind: "all" }, { kind: "tag", tag }, { kind: "attribute", attrKey, attrValue } or { kind: "ids", contactIds }.';
 }
@@ -345,6 +345,8 @@ export interface SendResult {
   startedAt?: string;
   /** Another send holds this campaign right now (send.ts lease) — not a failure. */
   busy?: boolean;
+  /** Stopped by an error partway: the figures are not known. */
+  unknown?: boolean;
   error?: string;
 }
 

@@ -777,9 +777,10 @@ export function beforeView(path: string, body: unknown): Record<string, unknown>
     return rest;
   }
   if (/^\/payments\/[^/]+$/.test(path)) {
-    const { slipText: _t, ...rest } = b;
+    // The reason the ERP gives moves with every try of the background send: nobody edited the payment.
+    const { slipText: _t, erp, ...rest } = b;
     void _t;
-    return rest;
+    return erp && typeof erp === "object" ? { ...rest, erp: { ...(erp as Record<string, unknown>), reason: undefined } } : rest;
   }
   return b;
 }

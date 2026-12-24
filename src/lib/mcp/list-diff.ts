@@ -8,8 +8,20 @@ const POSITION = new Set(["x", "y"]);
 
 /** What was added, removed and changed between two lists, one line each (where a step sits on the canvas is not a change). */
 export function listDiff(word: string, was: Obj[], will: Obj[], key: (x: Obj) => string): string[] {
-  const a = new Map(was.map((x) => [key(x), x]));
-  const b = new Map(will.map((x) => [key(x), x]));
+  // Two with one key are two lines, never one hiding the other.
+  const byKey = (list: Obj[]) => {
+    const m = new Map<string, Obj>();
+    for (const x of list) {
+      if (!x || typeof x !== "object") continue;
+      const k = key(x) || "(no id)";
+      let at = k;
+      for (let i = 2; m.has(at); i++) at = `${k} (${i})`;
+      m.set(at, x);
+    }
+    return m;
+  };
+  const a = byKey(was);
+  const b = byKey(will);
   const say = (x: Obj) => JSON.stringify(sorted(Object.fromEntries(Object.entries(x).filter(([k]) => !POSITION.has(k) && k !== "id" && k !== "from" && k !== "to" && k !== "branch"))));
   const label = (k: string, x: Obj) => `${word} ${k}${x.type ? ` (${s(x.type)})` : ""}`;
   const out: string[] = [];

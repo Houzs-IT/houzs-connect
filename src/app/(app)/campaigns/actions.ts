@@ -645,9 +645,17 @@ export async function sendBroadcast(input: {
   // how many remain; the cap is a safety belt, not an expected limit.
   let last: SendResult = { ok: true, sent: 0, failed: 0, recipients: 0, remaining: 0 };
   for (let i = 0; i < 1000; i++) {
-    const next = await sendCampaignNow({ campaignId: saved.id, confirm: "SEND" });
+    let next: SendResult;
+    try {
+      next = await sendCampaignNow({ campaignId: saved.id, confirm: "SEND" });
+    } catch (err) {
+      // Some of this chunk may be out: no figure is claimed, and nobody is told to try again.
+      // The database's own error quotes the message and the customer: only its kind is logged.
+      console.error("[broadcast] stopped by an error:", err instanceof Error ? err.name : "unknown");
+      return { ...last, ok: false, unknown: true, error: `Stopped by an error after at least ${last.sent ?? 0} sent; more may have gone out. Do not send it again. Open "Broadcast ${stamp}" on the Campaigns page to see who got it.` };
+    }
     // Stopped partway: say how many already got it, so nobody sends to them again.
-    if (!next.ok) return last.sent || last.failed ? { ...last, ok: false, error: `Stopped after ${last.sent ?? 0} sent and ${last.failed ?? 0} failed, with ${last.remaining ?? 0} still to go: ${next.error ?? "unknown reason"} Do not send it again; the rest go out by themselves` } : next;
+    if (!next.ok) return last.sent || last.failed ? { ...last, ok: false, error: `Stopped after ${last.sent ?? 0} sent and ${last.failed ?? 0} failed, with ${last.remaining ?? 0} still to go: ${next.error ?? "unknown reason"} Do not send it again; the rest are tried again automatically, so look at the campaign to see whether they went` } : next;
     last = next;
     if (!last.remaining || last.remaining <= 0) break;
   }
