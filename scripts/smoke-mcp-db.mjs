@@ -1449,6 +1449,246 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
     await sql.unsafe(`delete from connect.member_photo where email in ('${owner.email.toLowerCase()}', '${agentB.email.toLowerCase()}')`);
   }
 
+  // ── Meta and the IT Hub, against stubs of their request and response shapes ──
+  // Proves what Connect sends and how it reads the answer, yes or no. Whether the
+  // LIVE Meta or IT Hub accepts it stays UNKNOWN (smoke-mcp-wiring.mjs says so).
+  {
+    const env = { WHATSAPP_MODE: "LIVE", WHATSAPP_TOKEN: "zztest-token", WHATSAPP_PHONE_NUMBER_ID: "zz-active", WHATSAPP_WABA_ID: "zz-waba" };
+    const was = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+    const cfEnv = globalThis[Symbol.for("__cloudflare-context__")].env;
+    const realFetch = globalThis.fetch;
+    const META = "https://graph.facebook.com/v23.0"; // numbers and profile
+    const TPL = "https://graph.facebook.com/v21.0"; // templates
+    const HUB = "https://hub.zztest.invalid";
+    const calls = [];
+    let refuse = false; // true, or a test on the body
+    let partName = "";
+    let profile = { about: "ZZTEST about", address: "ZZTEST address", description: "ZZTEST words", email: "zz@example.com", websites: ["https://zz.example.com"], vertical: "RETAIL" };
+    let tpls = [
+      { id: "zz-t1", name: "zztest_edit", language: "en", category: "UTILITY", status: "APPROVED", components: [{ type: "HEADER", format: "TEXT", text: "ZZ header" }, { type: "BODY", text: "ZZ old body {{1}}", example: { body_text: [["ZZ Ali"]] } }, { type: "FOOTER", text: "ZZ footer" }, { type: "BUTTONS", buttons: [{ type: "QUICK_REPLY", text: "ZZ yes" }] }] },
+      { id: "zz-t2", name: "zztest_gone", language: "en", category: "UTILITY", status: "APPROVED", components: [{ type: "BODY", text: "ZZ going" }] },
+      { id: "zz-t3", name: "zztest_photo", language: "en", category: "UTILITY", status: "APPROVED", components: [{ type: "HEADER", format: "IMAGE" }, { type: "BODY", text: "ZZ photo body" }] },
+    ];
+    const number = { id: "zz-n1", display_phone_number: "+60 10-000 0009", verified_name: "ZZTEST Number", status: "CONNECTED" };
+    const ok = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
+    const stub = async (u, init = {}) => {
+      const url = String(u);
+      const method = init.method ?? "GET";
+      const headers = new Headers(init.headers);
+      const body = typeof init.body === "string" ? JSON.parse(init.body) : init.body instanceof FormData ? Object.fromEntries(init.body) : null;
+      if (method !== "GET") calls.push({ url, method, body, reporter: headers.get("X-Reporter-Id") });
+      if (url.startsWith(META) || url.startsWith(TPL)) {
+        assert(headers.get("authorization") === "Bearer zztest-token", "Meta is called with the token from the settings");
+        if (method !== "GET" && (typeof refuse === "function" ? refuse(body) : refuse)) return ok({ error: { message: "(#100) Invalid parameter", error_user_msg: "ZZTEST Meta says no", code: 100 } }, 400);
+        const path = url.slice(META.length).split("?")[0];
+        if (path === "/zz-waba/phone_numbers") return method === "GET" ? ok({ data: [number] }) : ok({ id: "zz-n2" });
+        if (path === "/zz-n1/deregister") return ok({ success: true });
+        if (path === "/zz-n1/whatsapp_business_profile") {
+          if (method === "GET") return ok({ data: [profile] });
+          const { messaging_product, ...rest } = body;
+          assert(messaging_product === "whatsapp", "a profile write names the product");
+          profile = { ...profile, ...rest };
+          return ok({ success: true });
+        }
+        if (path === "/zz-n1") return method === "GET" ? ok(number) : ok({ success: true });
+        if (path === "/zz-waba/message_templates") {
+          if (method === "GET") return ok({ data: tpls });
+          if (method === "DELETE") {
+            tpls = tpls.filter((x) => x.name !== new URL(url).searchParams.get("name"));
+            return ok({ success: true });
+          }
+          return ok({ id: `zz-new-${calls.length}`, status: "PENDING", category: body.category });
+        }
+        if (path === "/zz-t1" && method === "POST") return ok({ success: true });
+      }
+      if (url.startsWith(`${HUB}/api/v1/sys/tickets`)) {
+        assert(headers.get("authorization") === "Bearer zztest-hub-key", "the IT Hub is called with its own key");
+        if (refuse) return ok({ error: "ZZTEST hub says no" }, 409);
+        return ok(url.endsWith("/tickets") ? { code: "ZZ-1", status: "Open" } : { ok: true }, url.endsWith("/confirm") ? 200 : 201);
+      }
+      throw new Error(`unstubbed network call: ${method} ${url}`);
+    };
+    // Propose, confirm, approve: what the person is told at the end, yes or no.
+    const run = async (actionId, target, changes, typed) => {
+      const p = await wcall(ownerTry.access_token, "propose_change", { action_id: actionId, target, changes });
+      assert(!p.isError, `${actionId}: proposed (${p.content[0].text.slice(0, 260)})`);
+      const n0 = calls.length;
+      const c = await wcall(ownerTry.access_token, "confirm_action", { confirmationId: J(p).confirmationId });
+      if (cat.catalogEntry(actionId).tier === "normal") return { ok: !c.isError, text: c.content[0].text, card: J(p).summary };
+      assert(calls.length === n0, `${actionId}: a yes in the chat sends nothing out`);
+      const r = await drafts.decideAction(appDb, owner, (await sql.unsafe(`select id from connect.mcp_ai_approvals where confirmation_id = '${J(p).confirmationId}'`))[0].id, "approve", inApp(owner, ownerIdentity.modules), typed);
+      return { ok: r.ok, text: r.ok ? r.message : r.error, card: J(p).summary };
+    };
+    const last = () => calls[calls.length - 1];
+    const cat = await import("../src/lib/mcp/write-catalog.ts");
+    const draft = { name: "ZZTEST New One", language: "en", category: "UTILITY", body: "Hello {{1}}", examples: ["Ali"] };
+    const payload = { ...draft, name: "zztest_bound", buttons: ["ZZ ok"], bindings: [{ index: 1, source: "builtin", key: "full_name" }] };
+    // action, target, changes, what Meta or the hub must receive, typed confirmation
+    const PLAN = [
+      ["add_phone_number", undefined, { cc: "+60", phoneNumber: "011-1000 0008", verifiedName: "ZZTEST New" }, (c) => c.url === `${META}/zz-waba/phone_numbers` && c.body.cc === "60" && c.body.phone_number === "1110000008" && c.body.verified_name === "ZZTEST New"],
+      ["release_number_cloud_api", "zz-n1", {}, (c) => c.url === `${META}/zz-n1/deregister` && c.method === "POST"],
+      ["submit_display_name", "zz-n1", { name: "ZZTEST Renamed" }, (c) => c.url === `${META}/zz-n1` && c.body.new_display_name === "ZZTEST Renamed"],
+      ["save_business_profile", "zz-n1", { description: "ZZTEST new words" }, (c) => c.url === `${META}/zz-n1/whatsapp_business_profile` && c.body.description === "ZZTEST new words"],
+      ["submit_template", undefined, { draft }, (c) => c.url === `${TPL}/zz-waba/message_templates` && c.body.name === "zztest_new_one" && c.body.components[0].example.body_text[0][0] === "Ali"],
+      ["submit_template_with_binding", undefined, { payload }, (c) => c.body.name === "zztest_bound" && c.body.components.some((x) => x.type === "BUTTONS" && x.buttons[0].text === "ZZ ok")],
+      ["edit_template", "zz-t1", { body: "ZZ new body {{1}}" }, (c) => c.url === `${TPL}/zz-t1` && c.body.components.find((x) => x.type === "BODY").text === "ZZ new body {{1}}"],
+      ["submit_starter_templates", undefined, {}, (c) => c.url === `${TPL}/zz-waba/message_templates` && c.method === "POST"],
+      ["remove_template", "zztest_gone", {}, (c) => c.method === "DELETE" && c.url === `${TPL}/zz-waba/message_templates?name=zztest_gone`, "zztest_gone"],
+      ["it_support_create_ticket", undefined, { title: "ZZTEST printer", description: "ZZTEST it jams", type: "bug", priority: "low" }, (c) => c.url === `${HUB}/api/v1/sys/tickets` && c.body.title === "ZZTEST printer" && c.body.reporter_email === owner.email && c.reporter === owner.email.toLowerCase()],
+      ["it_support_reply_ticket", "ZZ-1", { body: "ZZTEST still jams" }, (c) => c.url === `${HUB}/api/v1/sys/tickets/ZZ-1/replies` && c.body.body === "ZZTEST still jams"],
+      ["it_support_confirm_fixed", "ZZ-1", {}, (c) => c.url === `${HUB}/api/v1/sys/tickets/ZZ-1/confirm` && c.method === "POST"],
+    ];
+    try {
+      Object.assign(process.env, env);
+      Object.assign(cfEnv, { IT_HUB_URL: HUB, IT_HUB_API_KEY: "zztest-hub-key" });
+      globalThis.fetch = stub;
+      await actions.setSwitch(appDb, "mcp.write.it_support", true, owner.id);
+      const wrong = [];
+      const { saveTemplateBinding, loadTemplateBindings, bindingKey } = await import("../src/lib/whatsapp/templateBindings.ts");
+      const kept = [{ index: 1, source: "builtin", key: "full_name" }];
+      await saveTemplateBinding(owner.companyId, "zztest_edit", "en", kept);
+      const cards = {};
+      for (const [actionId, target, changes, sent, typed] of PLAN) {
+        // Refused first: the person must be told so, in the other side's own words.
+        refuse = true;
+        const no = await run(actionId, target, changes, typed);
+        if (no.ok || !/says no/.test(no.text)) wrong.push(`${actionId}: a refusal was told as ${no.ok ? "DONE" : "failed"}: ${no.text.slice(0, 160)}`);
+        refuse = false;
+        const before = calls.length;
+        const yes = await run(actionId, target, changes, typed);
+        if (calls.length === before) wrong.push(`${actionId}: said ${yes.ok ? "done" : "no"}, but nothing was sent`);
+        cards[actionId] = yes.card;
+        if (!yes.ok) wrong.push(`${actionId}: accepted, but told as failed: ${yes.text.slice(0, 160)}`);
+        if (!sent(last())) wrong.push(`${actionId}: sent the wrong thing: ${JSON.stringify(last())}`);
+      }
+      // What a change leaves out stays as it is.
+      if (profile.about !== "ZZTEST about" || profile.email !== "zz@example.com" || profile.websites.length !== 1) wrong.push(`save_business_profile wiped what was not mentioned: ${JSON.stringify(profile)}`);
+      const edit = calls.filter((c) => c.url === `${TPL}/zz-t1`).pop();
+      const kinds = edit ? edit.body.components.map((x) => x.type).sort().join() : "";
+      if (kinds !== "BODY,BUTTONS,FOOTER,HEADER") wrong.push(`edit_template dropped parts that were not mentioned: ${kinds}`);
+      const map = (await loadTemplateBindings(owner.companyId)).get(bindingKey("zztest_edit", "en"))?.bindings ?? [];
+      if (map.length !== 1 || map[0].key !== "full_name") wrong.push(`edit_template wiped which field fills {{1}}: ${JSON.stringify(map)}`);
+      if (JSON.stringify(edit?.body.components.find((x) => x.type === "BODY").example) !== '{"body_text":[["ZZ Ali"]]}') wrong.push("edit_template did not send Meta's own samples again");
+      const saved = (await loadTemplateBindings(owner.companyId)).get(bindingKey("zztest_bound", "en"))?.bindings ?? [];
+      if (saved[0]?.key !== "full_name") wrong.push(`submit_template_with_binding did not save the mapping: ${JSON.stringify(saved)}`);
+      // One of the set refused, the rest accepted: said as partly done.
+      refuse = (body) => body?.name === partName;
+      const starter = JSON.parse((await wcall(ownerTry.access_token, "connect_get", { path: "/settings/templates/new" })).content[0].text).starterSet;
+      partName = starter[0].name;
+      const part = await run("submit_starter_templates", undefined, {});
+      if (part.ok || !/Partly done \(\d+ of \d+\)/.test(part.text) || !part.text.includes(partName)) wrong.push(`one refused of the starter set: ${part.text.slice(0, 200)}`);
+      refuse = false;
+      // What the person approving reads: which number, and each value before and after.
+      const card = (a, re) => { if (!re.test(cards[a] ?? "")) wrong.push(`${a}: the card does not say ${re}:\n${cards[a]}`); };
+      card("release_number_cloud_api", /number: \+60 10-000 0009, "ZZTEST Number", chats go to no company/);
+      card("release_number_cloud_api", /CONNECTED"? → released/);
+      card("submit_display_name", /name: "ZZTEST Number" → "ZZTEST Renamed"/);
+      card("save_business_profile", /description: "ZZTEST words" → "ZZTEST new words"/);
+      card("submit_template", /- name: "zztest_new_one"[\s\S]*- body: "Hello \{\{1\}\}"/);
+      card("submit_starter_templates", /\(en[^)]*, UTILITY\): "[\s\S]*buttons: /);
+      // The two whose answer is read back rather than sent.
+      const sync = await run("sync_templates", undefined, {});
+      if (!sync.ok) wrong.push(`sync_templates: told as failed: ${sync.text.slice(0, 160)}`);
+      const as = await run("assign_number_to_company", "zz-n1", { target: { companyId: id("co") } });
+      const row = (await sql.unsafe(`select company_id from connect.channel where phone_number_id = 'zz-n1'`))[0];
+      if (!as.ok || row?.company_id !== id("co")) wrong.push(`assign_number_to_company: ${as.text} ${JSON.stringify(row)}`);
+      if (!/company: \(?[^→]* → /.test(as.card) || !as.card.includes((await sql.unsafe(`select name from connect.company where id = '${id("co")}'`))[0].name)) wrong.push(`assign_number_to_company: the card does not name the company: ${as.card}`);
+      const nums = JSON.parse((await wcall(ownerTry.access_token, "connect_get", { path: "/settings/numbers" })).content[0].text);
+      if (!nums.numbers.some((x) => x.phoneId === "zz-n1")) wrong.push("the numbers page does not give the AI the id the number actions take");
+      assert(wrong.length === 0, `Meta and IT Hub actions:\n  ${wrong.join("\n  ")}`);
+      const ed = J(await wcall(ownerTry.access_token, "propose_change", { action_id: "edit_template", target: "zz-t1", changes: { body: "ZZ new body {{1}}", footer: "" } }));
+      assert(/body: "ZZ old body \{\{1\}\}" → "ZZ new body \{\{1\}\}"/.test(ed.summary) && /footer: "?ZZ footer"? → /.test(ed.summary) && !/header:/.test(ed.summary), `edit_template's card shows each part before and after (${ed.summary})`);
+      const ph = await wcall(ownerTry.access_token, "propose_change", { action_id: "edit_template", target: "zz-t3", changes: { body: "ZZ" } });
+      assert(ph.isError && /picture, video or file/.test(ph.content[0].text), `editing a template with a picture on top is refused: it would lose the picture (${ph.content[0].text})`);
+      // The action itself refuses too: it is reachable without the edit screen.
+      const { runAsMember } = await import("../src/lib/acting-member.ts");
+      const { editTemplateAction } = await import("../src/app/(app)/templates/actions.ts");
+      const n1 = calls.length;
+      const direct = await runAsMember({ memberId: owner.id, via: "ai_connector", confirmationId: "zz", actionId: "edit_template" }, () => editTemplateAction({ templateId: "zz-t3", templateName: "zztest_photo", language: "en", status: "APPROVED", body: "ZZ", examples: [], buttons: [], bindings: [] }));
+      assert(!direct.ok && calls.length === n1, "editTemplateAction refuses a template whose picture an edit would delete, and Meta is not called");
+      for (const [changes, re] of [
+        [{ draft: { ...draft, buttons: ["a", "b", "c", "d"] } }, /at most 3 buttons/],
+        [{ draft: { ...draft, buttons: [{ type: "URL", text: "Go" }] } }, /quick-reply/],
+        [{ draft: { ...draft, body: "" } }, /body/],
+        [{ draft: { ...draft, kind: "carousel" } }, /made in Houzs Connect/],
+      ]) {
+        const no = await wcall(ownerTry.access_token, "propose_change", { action_id: "submit_template", changes });
+        assert(no.isError && re.test(no.content[0].text), `a template Meta would get differently from the card is not proposed (${no.content[0].text.slice(0, 200)})`);
+      }
+      const row1 = { index: 1, source: "builtin", key: "full_name" };
+      for (const [action_id, target, changes, re] of [
+        ["submit_template", undefined, { draft: { ...draft, buttons: [{ text: "Go", url: "https://zz.example.com" }] } }, /quick-reply/],
+        ["submit_template", undefined, { draft: { ...draft, kind: "call_permission", buttons: ["a"] } }, /no buttons/],
+        ["submit_template", undefined, { draft: { ...draft, components: [] } }, /has no components/],
+        ["submit_template", undefined, { draft: { ...draft, bindings: [row1] } }, /submit_template_with_binding/],
+        ["submit_template", undefined, { draft: { ...draft, examples: [{ v: 1 }] } }, /examples must/],
+        ["submit_template", undefined, { draft: { ...draft, examples: [] } }, /give examples/],
+        ["save_business_profile", "zz-n1", { websites: [{ url: "https://new.example.com" }] }, /websites must/],
+        ["save_business_profile", "zz-n1", { vertical: "" }, /category/],
+        ["save_business_profile", "zz-n1", { about: "" }, /about line/],
+        ["edit_template", "zz-t1", { bindings: [{ index: 1, key: "full_name", builtIn: true }] }, /bindings must/],
+        ["edit_template", "zz-t1", { bindings: [{ index: 1, source: ["literal"], value: "AI TEXT" }] }, /fixed text/],
+        ["edit_template", "zz-t1", { body: "Now {{1}} and {{2}}" }, /give examples/],
+        ["save_template_binding", "zztest_edit", { language: "en", bindings: [{ index: 1, source: "contact", key: "full_name" }] }, /bindings must/],
+        ["assign_number_to_company", "zz-n1", { target: { companyId: "zz-nobody" } }, /companyId/],
+      ]) {
+        const no = await wcall(ownerTry.access_token, "propose_change", { action_id, target, changes });
+        assert(no.isError && re.test(no.content[0].text), `${action_id} ${JSON.stringify(changes)} is refused before a card is made (${no.content[0].text.slice(0, 200)})`);
+      }
+      // Another company's admin: no read and no proposal on this company's number or template.
+      const co2 = id("co2n");
+      await sql.unsafe(`insert into connect.company (id, name, slug, code) values ('${co2}', 'ZZTEST Other', '${co2}', 'HOOKKA')`);
+      await sql.unsafe(`insert into connect.member (id, company_id, name, email, role) values ('${id("adm2")}', '${co2}', 'ZZTEST Admin Two', '${tag}-adm2@example.com', 'ADMIN')`);
+      await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ('${co2}', '${tag}-adm2@example.com', 'settings', true)`);
+      const adm2 = await findMember(id("adm2"));
+      const as2 = { memberId: adm2.id, via: "ai_connector", confirmationId: "zz", actionId: "zz" };
+      const { ENDPOINTS } = await import("../src/lib/mcp/reads.ts");
+      const readAs = async (path) => {
+        const ep = ENDPOINTS.find((x) => x.path === path);
+        try {
+          return { ok: true, v: await ep.run({ db: appDb, me: adm2, modules: ["settings"], memo: new Map() }, { id: "zz-n1" }, {}) };
+        } catch (e) {
+          return { ok: false, e: e.message };
+        }
+      };
+      const r1 = await readAs("/settings/numbers/:id");
+      assert(!r1.ok && /not assigned to your company/.test(r1.e), `another company's admin cannot read this number (${JSON.stringify(r1).slice(0, 200)})`);
+      const r2 = await readAs("/settings/numbers");
+      assert(r2.ok && !JSON.stringify(r2.v).includes("zz-n1"), "nor is it on their numbers list");
+      const { releaseFromCloudApi } = await import("../src/app/(app)/settings/(center)/numbers/actions.ts");
+      const { submitDisplayName, saveBusinessProfile } = await import("../src/app/(app)/settings/(center)/numbers/profile-actions.ts");
+      const n2 = calls.length;
+      for (const [what, fn] of [
+        ["release", () => releaseFromCloudApi("zz-n1")],
+        ["rename", () => submitDisplayName("zz-n1", "ZZTEST Taken")],
+        ["profile", () => saveBusinessProfile("zz-n1", { about: "x", address: "", description: "", email: "", websites: [], vertical: "" })],
+      ]) {
+        const no = await runAsMember(as2, fn);
+        assert(!no.ok && /not assigned to your company/.test(no.error), `another company's admin cannot ${what} this number, for that reason (${no.error})`);
+      }
+      assert(calls.length === n2, "and Meta was asked for no change");
+      // The Conts set comes with a field mapping: one changed by hand stays, the others are filled.
+      await sql.unsafe(`update connect.company set slug = 'the-conts' where id = '${co2}'`);
+      const { starterSetForSlug } = await import("../src/app/(app)/templates/starterTemplates.ts");
+      const { submitStarterSet: startSet } = await import("../src/app/(app)/templates/actions.ts");
+      const [mineT, otherT] = starterSetForSlug("the-conts").filter((t) => t.bindings?.length);
+      const mine = [{ index: 1, source: "builtin", key: "phone" }];
+      await saveTemplateBinding(co2, mineT.name, mineT.language, mine);
+      const setRan = await inRequest(() => runAsMember(as2, () => startSet()));
+      assert(setRan.length > 0, "the starter set ran");
+      const after2 = await loadTemplateBindings(co2);
+      assert(after2.get(bindingKey(mineT.name, mineT.language))?.bindings[0]?.key === "phone", "a mapping changed by hand is not overwritten by the starter set");
+      assert(after2.get(bindingKey(otherT.name, otherT.language))?.bindings.length === otherT.bindings.length, "a template with no mapping yet gets the set's own");
+    } finally {
+      globalThis.fetch = realFetch;
+      await actions.setSwitch(appDb, "mcp.write.it_support", false, owner.id);
+      delete cfEnv.IT_HUB_URL;
+      delete cfEnv.IT_HUB_API_KEY;
+      for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      await sql.unsafe(`delete from connect.channel where phone_number_id = 'zz-n1'`);
+    }
+  }
+
   // A broadcast: one approved template to a hand-picked list. The riskiest
   // action open at all — it reaches customers — so it is driven here too.
   {

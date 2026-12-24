@@ -144,17 +144,17 @@ const DRIVEN_BY_OLDER_SECTIONS = {
 };
 
 /**
- * The actions that CANNOT be driven on this machine, and why. Each one's real
- * work happens on someone else's server, so a local run would prove nothing
- * and a stub would prove less than nothing. They are wired and offered; whether
- * they WORK is UNKNOWN until someone runs them against the real service.
- * Keep this list exact: an action that leaves it must be driven in
- * scripts/smoke-mcp-db.mjs, and an action that joins it must say why here.
+ * The actions whose real work happens on someone else's server. smoke-mcp-db.mjs
+ * drives each one against a STUB of that server ("Meta and the IT Hub, against
+ * stubs"): what Connect sends, and how it reads a yes and a no, are proven. What
+ * the live service answers is not, and stays UNKNOWN until someone runs them for
+ * real. Keep this list exact: an action that joins it must say why here and be
+ * in that section.
  */
-const CANNOT_BE_DRIVEN_LOCALLY = {
+const LIVE_HALF_UNKNOWN = {
   add_phone_number: "Meta Graph API: registers a number on the WABA",
   release_number_cloud_api: "Meta Graph API: releases a number from the Cloud API",
-  assign_number_to_company: "Meta Graph API: moves a number between WABAs",
+  assign_number_to_company: "Meta Graph API: reads the number, then files its chats under a company",
   save_business_profile: "Meta Graph API: writes the business profile",
   submit_display_name: "Meta Graph API: submits a display name for review",
   submit_template: "Meta Graph API: submits a template for review",
@@ -162,7 +162,7 @@ const CANNOT_BE_DRIVEN_LOCALLY = {
   edit_template: "Meta Graph API: edits an approved template",
   remove_template: "Meta Graph API: deletes a template from the WABA",
   submit_starter_templates: "Meta Graph API: submits the starter templates",
-  sync_templates: "Meta Graph API: pulls the template list",
+  sync_templates: "refreshes the page; Meta is asked by the next read",
   it_support_create_ticket: "the IT Hub over the network (api/it-support → hubFetch)",
   it_support_reply_ticket: "the IT Hub over the network (api/it-support → hubFetch)",
   it_support_confirm_fixed: "the IT Hub over the network (api/it-support → hubFetch)",
@@ -175,14 +175,17 @@ for (const [id, needle] of Object.entries(DRIVEN_BY_OLDER_SECTIONS)) {
 }
 for (const id of driven) assert(cat.catalogEntry(id), `${id} is driven end to end and is still in the catalogue`);
 
+const stubbed = dbSmoke.slice(dbSmoke.indexOf("── Meta and the IT Hub, against stubs"), dbSmoke.indexOf("// A broadcast: one approved template"));
+assert(stubbed.length > 1000, "smoke-mcp-db still has its Meta and IT Hub section");
 // The two sets together must be every opened action: no action may be quietly
 // neither driven nor declared undrivable.
 const opened = cat.WRITE_CATALOG.filter((e) => e.tier !== "excluded").map((e) => e.id);
-for (const id of Object.keys(CANNOT_BE_DRIVEN_LOCALLY)) {
-  assert(cat.catalogEntry(id), `${id} is declared undrivable and is still in the catalogue`);
-  assert(!driven.has(id), `${id} is declared undrivable, so nothing claims to drive it`);
+for (const id of Object.keys(LIVE_HALF_UNKNOWN)) {
+  assert(cat.catalogEntry(id), `${id} works on another server and is still in the catalogue`);
+  assert(!driven.has(id), `${id} works on another server, so nothing claims it was driven for real`);
+  assert(new RegExp(`\\["${id}",|\\brun\\("${id}"`).test(stubbed), `${id} is driven against the stub in smoke-mcp-db.mjs`);
 }
-const unaccounted = opened.filter((id) => !driven.has(id) && !(id in CANNOT_BE_DRIVEN_LOCALLY));
+const unaccounted = opened.filter((id) => !driven.has(id) && !(id in LIVE_HALF_UNKNOWN));
 assert(
   unaccounted.length === 0,
   `every opened action is either driven end to end or says why it cannot be (not accounted for: ${unaccounted.join(", ")})`
@@ -212,6 +215,6 @@ console.log(
     `${[...rows.values()].reduce((a, r) => a + r.wired, 0)} wired to real code, ${driven.size} named in an end-to-end run`
 );
 console.log(
-  `${Object.keys(CANNOT_BE_DRIVEN_LOCALLY).length} cannot be run here and are UNKNOWN until someone runs them for real:`
+  `${Object.keys(LIVE_HALF_UNKNOWN).length} are proven against a stub only; the live half is UNKNOWN until someone runs them for real:`
 );
-for (const [id, why] of Object.entries(CANNOT_BE_DRIVEN_LOCALLY)) console.log(`  ${id.padEnd(30)}${why}`);
+for (const [id, why] of Object.entries(LIVE_HALF_UNKNOWN)) console.log(`  ${id.padEnd(30)}${why}`);

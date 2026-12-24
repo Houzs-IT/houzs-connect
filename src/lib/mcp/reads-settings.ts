@@ -55,7 +55,12 @@ import { bindingKey, loadTemplateBindings } from "@/lib/whatsapp/templateBinding
 import { SHARED_OWNER, templateOwner, visibleOwners, type TemplateOwner } from "@/lib/whatsapp/templateCompany";
 import { headerKey, storedHeaders } from "@/lib/whatsapp/templateMedia";
 import { loadTemplateOwnerOverrides } from "@/lib/whatsapp/templateOwnerStore";
-import { editBlockedReason, listTemplates, templateConfig, type RemoteTemplate, type TemplateStatus } from "@/lib/whatsapp/templates";
+import { editBlock, listTemplates, templateConfig, type RemoteTemplate } from "@/lib/whatsapp/templates";
+import { starterSetForSlug } from "@/app/(app)/templates/starterTemplates";
+import { channelForNumber, loadRoutingTable, senderIdForChannel } from "@/lib/whatsapp/channels";
+import { mayManageWaba, numberRefusal } from "@/lib/whatsapp/number-scope";
+import { getNumber, listNumbers, wabaConfig } from "@/lib/whatsapp/numbers";
+import { getBusinessProfile } from "@/lib/whatsapp/profile";
 import { intParam, strParam } from "./core";
 import { ReadError } from "./read-error";
 import { customerLabel } from "./reads-internal";
@@ -134,7 +139,8 @@ async function templateViews(ctx: ReadCtx, list: ScopedTemplate[]) {
       buttons: x.buttons,
       rejectedReason: x.rejectedReason ?? null,
       bindings: bindings.get(bindingKey(x.name, x.language))?.bindings ?? [],
-      editBlocked: editBlockedReason(x.status as TemplateStatus),
+      examples: x.examples ?? [],
+      editBlocked: editBlock(x),
       headerFile: f ? { fileId: templateHeaderFileId(x.id, f.id), name: f.fileName, format: f.format } : null,
     };
   });
@@ -347,7 +353,7 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
   {
     path: "/settings/numbers",
     module: "settings",
-    description: "Settings → Numbers for this company: the WhatsApp numbers its chats use (name, phone, default, live or demo). Owners / admins only, as on the page; Meta's live health is on the page itself.",
+    description: "Settings → Numbers for this company: the WhatsApp numbers its chats use (name, phone, default, live or demo), each with its phoneId for /settings/numbers/:id and the number actions. A Super Admin also gets every number on the shared WhatsApp account (onAccount). Owners / admins only, as on the page.",
     async run(ctx) {
       adminOnly(ctx);
       const rows = await ctx.db
@@ -355,7 +361,46 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
         .from(channel)
         .where(eq(channel.companyId, ctx.me.companyId))
         .orderBy(desc(channel.isDefault), asc(channel.displayName));
-      return { numbers: rows.map((r) => ({ id: r.id, name: r.name, phone: r.phone, isDefault: r.isDefault, mode: r.mode, provider: r.provider, onMeta: !!r.metaNumber })) };
+      const routing = await loadRoutingTable(ctx.db);
+      const numbers = rows.map((r) => ({ id: r.id, name: r.name, phone: r.phone, isDefault: r.isDefault, mode: r.mode, provider: r.provider, onMeta: !!r.metaNumber, phoneId: senderIdForChannel(routing, r.id) }));
+      const cfg = mayManageWaba(ctx.me) ? wabaConfig() : null;
+      if (!cfg) return { numbers };
+      const all = await listNumbers(cfg);
+      return { numbers, ...(all.ok ? { onAccount: all.data.map((n) => ({ phoneId: n.id, number: n.displayPhoneNumber, name: n.verifiedName, status: n.connection })) } : { metaError: all.error }) };
+    },
+  },
+  {
+    path: "/settings/numbers/:id",
+    module: "settings",
+    description: "One WhatsApp number as Meta holds it now (id = its phoneId from /settings/numbers): the number, display name, status, the company its chats go to, and its public business profile. Owners / admins of that company; a Super Admin sees every number and the companies one can be moved to.",
+    async run(ctx, p) {
+      adminOnly(ctx);
+      const hit = channelForNumber(await loadRoutingTable(ctx.db), p.id);
+      const no = numberRefusal(ctx.me, hit?.channel.companyId ?? null); // the page's own rule (CN-04)
+      if (no) throw new ReadError(403, no);
+      const cfg = wabaConfig();
+      if (!cfg) throw new ReadError(409, "WhatsApp is not connected, so this number cannot be read.");
+      const [n, profile, companies] = await Promise.all([
+        getNumber(cfg, p.id),
+        getBusinessProfile(cfg, p.id),
+        ctx.db.select({ id: company.id, name: company.name }).from(company).where(eq(company.active, true)).orderBy(asc(company.name)),
+      ]);
+      if (!n.ok) throw new ReadError(409, `Meta did not return this number: ${n.error}`);
+      // Never shown as empty: an empty box and an unread one lead to different changes.
+      if (!profile.ok) throw new ReadError(409, `Meta did not return this number's profile: ${profile.error}`);
+      const { profilePictureUrl: _url, ...words } = profile.data; // a signed link that changes on every read
+      void _url;
+      return {
+        phoneId: n.data.id,
+        number: n.data.displayPhoneNumber,
+        name: n.data.verifiedName,
+        nameInReview: n.data.newDisplayName,
+        status: n.data.connection,
+        sendsFromHere: n.data.isActive,
+        company: hit ? (companies.find((c) => c.id === hit.channel.companyId)?.name ?? "an inactive company") : null,
+        ...words,
+        ...(mayManageWaba(ctx.me) ? { companies } : {}),
+      };
     },
   },
   {
@@ -487,9 +532,14 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
   {
     path: "/settings/templates/new",
     module: "settings",
-    description: "Settings → Templates → New: what a new template can use (the contact fields a {{n}} can be filled from). Submit one with propose_change submit_template.",
+    description: "Settings → Templates → New: what a new template can use (the contact fields a {{n}} can be filled from), and this company's starter set with the wording of each and whether Meta already has it. Submit one with propose_change submit_template.",
     async run(ctx) {
-      return { fields: await fieldOptions(ctx), categories: ["UTILITY", "MARKETING"], next: "propose_change {action_id: \"submit_template\"} (high tier: it goes to Meta)." };
+      const co = await ctx.db.query.company.findFirst({ columns: { slug: true }, where: eq(company.id, ctx.me.companyId) });
+      const cfg = templateConfig();
+      const have = cfg ? await listTemplates(cfg) : null;
+      const names = have?.ok ? new Set(have.templates.map((t) => t.name)) : null;
+      const starterSet = starterSetForSlug(co?.slug, await brandForCompanyId(ctx.me.companyId)).map((t) => ({ name: t.name, language: t.language, category: t.category, header: t.header ?? null, body: t.body, footer: t.footer ?? null, buttons: (t.buttons ?? []).map((x) => x.text), examples: t.examples ?? [], bindings: t.bindings ?? [], atMeta: names ? names.has(t.name) : null }));
+      return { starterSet, fields: await fieldOptions(ctx), categories: ["UTILITY", "MARKETING"], next: "propose_change {action_id: \"submit_template\"} (high tier: it goes to Meta)." };
     },
   },
   {
