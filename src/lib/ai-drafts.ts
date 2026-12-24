@@ -35,6 +35,7 @@ import type { CurrentMember } from "@/lib/current-member";
 import { moodScanAllowed } from "@/lib/mcp/round3";
 import { DRAFTED_ACTIONS, draftPreview, editable } from "@/lib/ai-draft-rules";
 import { sameTemplate, withRealTemplates } from "@/lib/mcp/real-template";
+import { blockedWords } from "@/lib/mcp/refs";
 import { optOutWords } from "@/lib/mcp/group-card";
 import { readSwitches, switchRefusal } from "@/lib/mcp/actions";
 import { hasMcpAccess } from "@/lib/mcp/store";
@@ -283,10 +284,11 @@ export async function checkDraft(db: DB, a: { actionId: string; changes: Record<
   const c = await db.query.conversation.findFirst({
     where: and(eq(conversation.id, convId), bypassReadCache()),
     columns: { id: true, status: true, assignedAgentId: true, contactId: true },
-    with: { contact: { columns: { companyId: true } }, assignedAgent: { columns: { name: true } } },
+    with: { contact: { columns: { companyId: true, blocked: true, name: true, phone: true } }, assignedAgent: { columns: { name: true } } },
   });
   if (!c || c.contact.companyId !== a.drafter.companyId) return { error: "That conversation is not in this company." };
   if (c.status === "CLOSED") return { error: closedChat(convId) };
+  if (c.contact.blocked) return { error: blockedWords(c.contact.name?.trim() || c.contact.phone) };
   // In full: the connector refuses a proposal with a value too large to show (catalog-actions unshowable).
   const real = await realDraft(db, a.drafter, a.actionId, a.changes);
   if ("error" in real) return { error: real.error };
@@ -467,6 +469,8 @@ export async function decideDraft(
     return { ok: true, message: "AI draft rejected. Nothing was sent.", conversationId: convId };
   }
 
+  // Sent, rejected or expired already: said first. "Not sent yet" about a message that went out invites a second one.
+  if (d.status !== "PENDING") return { ok: false, error: stateText(await currentStatus(db, d.id)), conversationId: convId };
   const text = editedText == null ? null : String(editedText).trim();
   if (text !== null && !editable(d.actionId)) return { ok: false, error: "Only a plain reply can be edited; reject this one and send your own.", conversationId: convId };
   if (text !== null && !text) return { ok: false, error: "The edited reply is empty.", conversationId: convId };

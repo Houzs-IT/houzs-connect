@@ -67,6 +67,9 @@ import { describeFile, fileRefusal, type AiFileMeta } from "./ai-file-rules";
 import { approveWords, readSchedule, whenWords } from "@/app/(app)/campaigns/spec";
 import { parseAmount } from "@/lib/amount";
 import type { GroupCard } from "./group-card";
+import type { Refs } from "./refs";
+import { withSendReceipt } from "@/lib/whatsapp/send-receipt";
+import { NO_ANSWER } from "@/lib/whatsapp/window";
 import { listDiff } from "./list-diff";
 import { NO_PHONE_CHANGE, waDigits } from "@/lib/contact-edit-guard";
 import { PHOTO_UPLOAD_MAX_BYTES } from "@/lib/member-photo-limits";
@@ -112,6 +115,8 @@ export type CatalogDeps = {
   queue?: (e: WriteEntry, changes: Changes, confirmationId: string, summary: string, before: Obj | null, beforeFp: string | null) => Promise<{ id: string; twin?: string | null } | { error: string }>;
   /** Why this message to a customer could not go out now, or null (ai-drafts.ts checkDraft). */
   draftCheck?: (e: WriteEntry, changes: Changes) => Promise<string | null>;
+  /** The other records the action names, found in the person's company, by name (refs.ts). */
+  refs?: (e: WriteEntry, changes: Changes) => Promise<Refs>;
   /** Who and what an action on many people reaches (group-card.ts). */
   group?: (e: WriteEntry, changes: Changes) => Promise<GroupCard | null>;
   /** Name, type and size of a file this person gave (ai-files.ts). Absent, an action that takes a file is refused. */
@@ -453,6 +458,9 @@ async function templateHint(deps: Pick<CatalogDeps, "read" | "modules">, changes
 
 const CAMPAIGN_SAVE = new Set(["save_campaign", "prepare_campaign_send"]);
 
+/** What a campaign's message has; anything else would be dropped without a word (v and templateBody come back from the read). */
+const SPEC_KEYS = new Set(["v", "templateName", "templateLang", "templateBody", "bindings", "audience"]);
+
 /**
  * A campaign save as the whole campaign: what was not given is filled from the
  * saved one (the app's own save overwrites everything), and the send time is
@@ -461,6 +469,8 @@ const CAMPAIGN_SAVE = new Set(["save_campaign", "prepare_campaign_send"]);
 export async function campaignSave(read: CatalogDeps["read"], e: WriteEntry, given: Changes): Promise<string | null> {
   if (!CAMPAIGN_SAVE.has(e.id)) return null;
   const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v);
+  const odd = isObj(given.spec) ? Object.keys(given.spec).filter((k) => !SPEC_KEYS.has(k)) : [];
+  if (odd.length) return `spec takes templateName, templateLang, bindings and audience, not ${odd.join(", ")}.`;
   if (s(given.id)) {
     if (!["name", "channelId", "spec", "scheduleAt", "requiresApproval"].some((k) => given[k] !== undefined)) return "Say what to change: name, channelId, spec, scheduleAt or requiresApproval.";
     if (given.name !== undefined && !s(given.name).trim()) return "A campaign's name cannot be blank.";
@@ -656,6 +666,9 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   if (noRecord) return fail(noRecord, 403);
   const readRefusal = await readDeleteRefusal(deps, e, changes, b.view);
   if (readRefusal) return fail(readRefusal, 403);
+  const refs = await deps.refs?.(e, changes);
+  if (refs && "error" in refs) return fail(`Not proposed: ${refs.error}`, 409);
+  if (refs) labels = { ...refs.labels, ...labels };
   // The AI's own template text is not shown next to the real one (re-review of #266).
   if (e.id === "resend_message") {
     // The card shows the message's words: only to someone who may open that chat (the log hides them from others).
@@ -718,6 +731,13 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   const id = await deps.store.create({ tokenId: deps.tokenId, memberId: deps.me.id, email: deps.me.email, kind: e.id, payload, summary });
   return { ok: true, text: "", status: 200, target, confirmationId: id, summary, tier: e.tier, structured: { before: b.view, changes, warnings } };
 }
+
+/** startConversation's own short codes, in words. */
+const START_REFUSED: Record<string, string> = {
+  forbidden: 'Not done — this customer was not found in this company, or your role does not have "Reply to customers".',
+  blocked: "Not done — this customer is blocked in Houzs Connect — unblock them on the Contacts page first.",
+  no_channel: "Not done — this company has no WhatsApp number to send from.",
+};
 
 /** An error partway: never "not done, try again", which would send twice. */
 const UNKNOWN_END =
@@ -927,7 +947,7 @@ export async function runApproved(
   }
 
   const since = await deps.clock();
-  const outcome = await deps.run(e, changes, cid);
+  const { value: outcome, sends } = await withSendReceipt(() => deps.run(e, changes, cid));
   // The record after, as the person (a delete: gone when the read now refuses it).
   const a = b.path ? await readBefore(deps, e, changes) : null;
   const afterView = a && a.ok ? a.view : null;
@@ -946,6 +966,13 @@ export async function runApproved(
   const r = interpretOutcome(e, outcome, wrote);
   const real = outcome.kind === "returned" && (r.ok || e.id === "send_broadcast" || e.id === "prepare_campaign_send") ? campaignResult(e, outcome.value, afterView, changes) : null;
   if (real) Object.assign(r, { ok: real.ok, status: real.ok ? 200 : 409, text: real.text });
+  // The app says only "not_sent": what WhatsApp answered is on the receipt, and no answer is not a no.
+  if (e.id === "start_conversation" && !r.ok && outcome.kind === "returned") {
+    const no = sends.find((x) => x.ok === false);
+    if (sends.some((x) => x.ok === null)) r.text = NO_ANSWER;
+    else if (no) r.text = `Not sent: WhatsApp did not take it: ${no.reason ?? "no reason given."}`;
+    else r.text = START_REFUSED[s((outcome.value as Obj | null)?.error)] ?? r.text;
+  }
   const erp = r.ok ? erpNote(e, changes, b.view, "after") : null;
   if (erp) r.text = `${r.text} ${erp}`;
   const after: unknown = !r.ok ? null : e.effect === "delete" ? { deleted: true } : (afterView ?? changes);

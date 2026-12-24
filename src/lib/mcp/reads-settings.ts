@@ -164,15 +164,16 @@ async function companyFiles(ctx: ReadCtx, q: Record<string, unknown>) {
   const type = strParam(q.type, 20);
   const want = (FILE_TYPES as readonly string[]).includes(type) ? [type] : type === "receipts" ? [] : [...FILE_TYPES];
   const term = strParam(q.q, 60).replace(/[%_\\]/g, "");
-  const digits = term.replace(/\D/g, "");
+  // Loaded lazily: reads.ts lists this module.
+  const { chatScopeWhere, phoneDigits } = await import("./reads");
+  const digits = phoneDigits(term);
   const who = term
     ? sql`(${contact.name} ilike ${`%${term}%`} ${digits.length >= 3 ? sql`or ${contact.phone} like ${`%${digits}%`}` : sql``})`
     : undefined;
   const limit = intParam(q.limit, 60, 1, 120);
   // Chat files are chat content: the connector's chat-words scope (supervisors
   // their inbox, everyone else their own and their team's chats), stricter than
-  // the page's company-wide list. Loaded lazily: reads.ts lists this module.
-  const { chatScopeWhere } = await import("./reads");
+  // the page's company-wide list.
   const scope = ctx.modules.includes("inbox") ? await chatScopeWhere(ctx) : null;
   const msgs =
     want.length && scope !== null
