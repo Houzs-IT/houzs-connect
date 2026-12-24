@@ -553,7 +553,7 @@ export const ERRORS: ErrorEntry[] = [
   },
   {
     id: "ai-group-send",
-    match: ["This campaign is waiting for a manager", "This campaign is already approved", "is not waiting for approval", "Only a manager or above can approve", "has no stored message", "is blocked or has marketing messages switched off", "audience matches nobody", "Everyone on this list is blocked", "has already passed. Propose it again with a later time", "already. Duplicate it to send again"],
+    match: ["This campaign is waiting for a manager", "This campaign is already approved", "is not waiting for approval", "Only a manager or above can approve", "has no stored message", "is blocked or has marketing messages switched off", "audience matches nobody", "so there is nobody left to send to", "Everyone on this list is blocked", "has already passed. Propose it again with a later time", "already. Duplicate it to send again"],
     module: "AI Connector",
     meaning: "The campaign or broadcast cannot go out like this.",
     cause: "It is not approved yet, was sent already, its time has passed, or nobody on the list can get it.",

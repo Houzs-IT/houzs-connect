@@ -531,6 +531,29 @@ for (const e of ENTRIES) {
         }, { silent: false });
       }
     }
+    // ── A campaign that stopped partway: only the ones not yet written to are counted, and only they get it ──
+    if (e.id === "send_campaign_now") {
+      const half = async (ids) => {
+        const x = await start();
+        await sql.unsafe(`update connect.campaign set status = 'sending', stats = jsonb_build_object('sent', 1, 'doneIds', '${JSON.stringify(ids(x.f))}'::jsonb) where id = '${x.f.cpD}'`);
+        return propose(deps, e, x.args);
+      };
+      await run("half sent", async (say) => {
+        const p = await half((f) => [f.c]);
+        if (!p.ok) return `not proposed: ${p.text}`;
+        if (!/\b1 person would get it\. It is half sent: 1 person of this list/.test(p.summary)) return `the card counts the ones already written to: ${p.summary.slice(0, 400)}`;
+        await confirm(deps, p.confirmationId);
+        const was = outside;
+        const a = await approve(me, p.confirmationId);
+        say(a.message ?? a.error);
+        return outside - was === 1 ? null : `the card said 1 person, WhatsApp was called ${outside - was} times`;
+      }, { silent: false });
+      await run("half sent, nobody left", async (say) => {
+        const p = await half((f) => [f.c, f.other]);
+        say(p.text ?? "");
+        return !p.ok && /nobody left to send to/.test(p.text) ? null : "offered with nobody left";
+      });
+    }
     // ── A group action where one of the people cannot be reached ──
     if (Object.values(e.body).some((t) => t.startsWith("ids"))) {
       const k = Object.keys(e.body).find((x) => e.body[x].startsWith("ids"));
