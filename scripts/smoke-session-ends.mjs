@@ -181,7 +181,7 @@ try {
   const sentCount = async () => (await client`select count(*)::int as c from connect.message where conversation_id = ${id("cv")}`)[0].c;
   assert((await signedIn(await auth.signSession(id("b"), SECRET))) === id("b"), "signed in as the agent");
   let r = await resendMessage(id("ms"));
-  assert(!r.ok && (await sentCount()) === 1, `an agent without System Logs sends nothing (${r.error})`);
+  assert(!r.ok && /System Logs/.test(r.error) && (await sentCount()) === 1, `an agent without System Logs sends nothing (${r.error})`);
   await client`insert into connect.module_access (company_id, email, module, allowed) values (${id("houzs")}, ${mail("b")}, 'logs', true)`;
   r = await resendMessage(id("ms"));
   assert(!r.ok && !/System Logs/.test(r.error) && (await sentCount()) === 1, `with System Logs but the chat not theirs: nothing (${r.error})`);
