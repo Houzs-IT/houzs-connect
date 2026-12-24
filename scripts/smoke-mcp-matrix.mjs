@@ -83,10 +83,16 @@ await sql.unsafe(`
     ${[...Object.entries(ROLES), ["mate", "AGENT"], ["boss", "SUPER_ADMIN"]].map(([k, r]) => `('${tag}_${k}', '${CO}', 'ZZTEST ${k}', '${tag}-${k}@example.com', '${r}')`).join(", ")},
     ('${tag}_foreign', '${CX}', 'ZZTEST foreign', '${tag}-foreign@example.com', 'AGENT');`);
 await sql.unsafe(`insert into connect.department (id, company_id, name) values ('${tag}_dx', '${CX}', 'ZZTEST theirs')`);
+// The switches belong to one company once that change (#336) is in; before it, to the whole system.
+const PER_COMPANY = (await sql.unsafe("select to_regclass('connect.mcp_action_switch') is not null as is"))[0].is;
+const setOne = (k, on) =>
+  PER_COMPANY
+    ? sql.unsafe(`insert into connect.mcp_action_switch (company_id, key, enabled) values ('${CO}', ${q(k)}, ${on}) on conflict (company_id, key) do update set enabled = ${on}`)
+    : sql.unsafe(`insert into connect.mcp_settings (key, enabled) values (${q(k)}, ${on}) on conflict (key) do update set enabled = ${on}`);
 const setAllSwitches = async (on) => {
-  for (const k of actions.SWITCH_KEYS) await sql.unsafe(`insert into connect.mcp_settings (key, enabled) values (${q(k)}, ${on}) on conflict (key) do update set enabled = ${on}`);
+  for (const k of actions.SWITCH_KEYS) await setOne(k, on);
 };
-const switchesWere = await sql.unsafe("select key, enabled from connect.mcp_settings");
+const switchesWere = PER_COMPANY ? [] : await sql.unsafe("select key, enabled from connect.mcp_settings");
 await setAllSwitches(true);
 const memberOf = (k) => appDb.query.member.findFirst({ where: eq(schema.member.id, `${tag}_${k}`), with: { department: true } });
 const people = Object.fromEntries(await Promise.all([...Object.keys(ROLES), "mate", "boss"].map(async (k) => [k, await memberOf(k)])));
@@ -314,7 +320,7 @@ for (const e of ENTRIES) {
   for (const role of Object.keys(ROLES)) {
     const me = people[role];
     const deps = depsFor(me);
-    const usable = (await ca.usableEntries(deps, await actions.readSwitches(appDb), e.module)).some((x) => x.id === e.id);
+    const usable = (await ca.usableEntries(deps, await actions.readSwitches(appDb, CO), e.module)).some((x) => x.id === e.id);
     const start = async (text = "ZZTEST sofa on Monday") => {
       const f = await fixture(CO, CH, me.id);
       if (e.file) await giveFile(f, me);
@@ -362,11 +368,11 @@ for (const e of ENTRIES) {
       const { args, w } = await start();
       const p = await propose(deps, e, args);
       if (!p.ok) return `not proposed: ${p.text}`;
-      await sql.unsafe(`update connect.mcp_settings set enabled = false where key = '${actions.moduleSwitchKey(e.module)}'`);
+      await setOne(actions.moduleSwitchKey(e.module), false);
       try {
         return await refused(await confirm(deps, p.confirmationId), w, say, /switched off/);
       } finally {
-        await sql.unsafe(`update connect.mcp_settings set enabled = true where key = '${actions.moduleSwitchKey(e.module)}'`);
+        await setOne(actions.moduleSwitchKey(e.module), true);
       }
     });
     await run("page taken away", async (say) => {
@@ -726,7 +732,7 @@ for (const [tool, args] of Object.entries(BY_NAME)) {
     const me = people[role];
     const deps = depsFor(me);
     const e = cat.catalogEntry(writes.WRAPPER_ACTION[tool]);
-    if (!(await ca.usableEntries(deps, await actions.readSwitches(appDb), e.module)).some((x) => x.id === e.id)) continue;
+    if (!(await ca.usableEntries(deps, await actions.readSwitches(appDb, CO), e.module)).some((x) => x.id === e.id)) continue;
     const say = async (q, f) => {
       const plan = await inRequest(() => writes.planWrapper({ me: { id: me.id, name: me.name, email: me.email, companyId: CO }, modules: modulesOf(me), read: deps.read, exec: connectExec(appDb, me) }, tool, args(q, f)));
       return plan.ok ? inRequest(() => ca.proposeChange(deps, plan.actionId, undefined, plan.changes, plan.labels, plan.warnings)) : { ok: false, text: plan.error };
@@ -859,7 +865,8 @@ await kase("own tag, shared list", "admin", { id: "set_contact_tag" }, async () 
 }
 
 // ── Leave nothing behind ──
-await sql.unsafe("delete from connect.mcp_settings");
+if (PER_COMPANY) await sql.unsafe(`delete from connect.mcp_action_switch where company_id = '${CO}'`);
+else await sql.unsafe("delete from connect.mcp_settings");
 for (const r of switchesWere) await sql.unsafe(`insert into connect.mcp_settings (key, enabled) values (${q(r.key)}, ${r.enabled})`);
 await sql.end();
 
