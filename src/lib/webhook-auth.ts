@@ -27,6 +27,11 @@ async function sameSecret(a: string, b: string): Promise<boolean> {
   return diff === 0;
 }
 
+/** A shared secret sent by the caller against the Worker's own. An unset secret matches nothing. */
+export async function sharedSecretMatches(given: string | null | undefined, secret: string | null | undefined): Promise<boolean> {
+  return !!secret && !!given && (await sameSecret(given, secret));
+}
+
 /** The key the caller presented, from `x-connect-key` or `Authorization: Bearer`. */
 export function presentedKey(headers: Headers): string | null {
   const direct = headers.get("x-connect-key")?.trim();

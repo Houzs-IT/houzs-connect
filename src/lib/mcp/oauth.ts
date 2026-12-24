@@ -22,6 +22,7 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 import { member } from "@/db/schema";
 import { bypassReadCache } from "@/db/fresh";
+import { erpAccountAllows } from "@/lib/session-ends";
 import { isAccessRemoved } from "@/lib/team-access";
 
 const json = (body: unknown, status = 200) =>
@@ -230,6 +231,7 @@ export async function handleToken(db: DB, req: Request): Promise<Response> {
   if (!clientId || isInternalClient(clientId) || !(await getClient(db, clientId))) return err("invalid_client", "Unknown client", 401);
 
   let memberId: string;
+  let connectedAt = Date.now();
   let issued: { accessToken: string; refreshToken: string; expiresIn: number; tokenId: string };
   if (f.grant_type === "authorization_code") {
     if (!f.code || !f.code_verifier) return err("invalid_request", "code and code_verifier are required");
@@ -247,19 +249,22 @@ export async function handleToken(db: DB, req: Request): Promise<Response> {
     const r = await refreshTokens(db, f.refresh_token, clientId);
     if (!r) return err("invalid_grant", "Refresh token is invalid, revoked or expired");
     memberId = r.memberId;
+    connectedAt = r.connectedAt;
     issued = r;
   } else {
     return err("unsupported_grant_type", "Use authorization_code or refresh_token");
   }
-  if (!(await liveMember(db, memberId))) return err("invalid_grant", "This account may not use the AI connector");
+  if (!(await liveMember(db, memberId, connectedAt))) return err("invalid_grant", "This account may not use the AI connector");
   return json({ access_token: issued.accessToken, token_type: "Bearer", expires_in: issued.expiresIn, refresh_token: issued.refreshToken, scope: "connect.read" });
 }
 
 /** The member a code / refresh token belongs to, if they may still connect. */
-async function liveMember(db: DB, memberId: string): Promise<{ id: string; email: string } | null> {
+async function liveMember(db: DB, memberId: string, connectedAt = Date.now()): Promise<{ id: string; email: string } | null> {
   const m = await db.query.member.findFirst({ where: and(eq(member.id, memberId), bypassReadCache()), columns: { id: true, email: true, role: true, active: true } });
   if (!m || !m.active) return null;
   if (await isAccessRemoved(db, m.email)) return null;
+  // Connected before their ERP password changed, or the ERP account is off: connect again.
+  if (!(await erpAccountAllows(db, m.id, connectedAt))) return null;
   if (!(await hasMcpAccess(db, m.email, m.role))) return null;
   return { id: m.id, email: m.email };
 }

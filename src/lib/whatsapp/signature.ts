@@ -41,14 +41,12 @@ export async function signatureState(
 }
 
 /**
- * Whether an unverified delivery must be refused.
- *
- * Enforcement ARMS ITSELF on the first delivery that verifies. Until then a
- * failing signature is let through and flagged: a secret pasted wrong would
- * otherwise reject every real customer message, silently, from the moment it
- * was set. Once one real delivery has proven the secret right, anything that
- * does not verify is refused. A LIVE Worker with no secret refuses everything.
+ * Whether a delivery must be refused: always, unless it verified (or the check is
+ * off, which only DEMO without a secret is). It never depends on what arrived
+ * before. A secret pasted wrong therefore refuses every delivery: System Logs
+ * shows `rejected:signature-invalid`, and Meta sends them again for a while, so
+ * correct the secret at once.
  */
-export function mustRefuse(state: SignatureState, armed: boolean): boolean {
-  return state === "unconfigured" || (armed && (state === "invalid" || state === "absent"));
+export function mustRefuse(state: SignatureState): boolean {
+  return state !== "valid" && state !== "off";
 }

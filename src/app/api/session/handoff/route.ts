@@ -1,6 +1,6 @@
 // GET /api/session/handoff?t=<pass>&next=/inbox — arriving on another
 // company's address after switching company (CONNECT-0003, app/company-actions.ts).
-// The pass (lib/erp-auth.ts signHandoff) lives one minute and names one member
+// The pass (lib/erp-auth.ts signHandoff) lives one minute, works once and names one member
 // row; this signs that row in on THIS address and goes on to the page. A bad,
 // stale or removed pass lands on the sign-in page instead.
 
@@ -11,6 +11,7 @@ import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
 import { handoffIssuedAt, SESSION_COOKIE, signSession, verifyHandoff } from "@/lib/erp-auth";
 import { sessionStillValidFor } from "@/lib/member-login";
+import { erpAccountAllows, spendToken } from "@/lib/session-ends";
 import { isAccessRemoved } from "@/lib/team-access";
 import { memberActor, recordAuditEvent } from "@/lib/audit-trail";
 
@@ -29,6 +30,13 @@ export async function GET(req: NextRequest) {
   // A pass signed before this row's sign-in rule changed (lib/member-login.ts) is spent.
   const pass = req.nextUrl.searchParams.get("t") ?? "";
   if (!(await sessionStillValidFor(db, m.id, handoffIssuedAt(pass)))) return NextResponse.redirect(login);
+  if (!(await erpAccountAllows(db, m.id, handoffIssuedAt(pass)))) return NextResponse.redirect(login);
+  // One use: the address (with the pass in it) stays in browser history.
+  const first = await spendToken(db, pass, Date.now() + 5 * 60_000).catch((e) => {
+    console.error("[handoff] the pass could not be marked used: refused", e);
+    return false;
+  });
+  if (!first) return NextResponse.redirect(login);
   await recordAuditEvent(db, {
     table: "auth",
     recordId: m.id,

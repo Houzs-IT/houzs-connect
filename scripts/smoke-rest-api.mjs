@@ -190,6 +190,19 @@ async function main() {
   const pol = rest.restPolicy(" hooks.example.com, bad host ,x");
   assert(pol.allowedHosts.includes("hooks.example.com") && pol.allowedHosts.includes("erp.houzscentury.com") && !pol.allowedHosts.includes("x") && !pol.allowedHosts.includes("bad host"), "REST_API_ALLOWED_HOSTS adds clean host names only");
 
+  // Google Apps Script: anyone can publish one, so only a script listed with its full path is reachable.
+  const why = (u, p, from) => rest.restUrlRefusal(new URL(u), p, from && new URL(from));
+  const mine = "https://script.google.com/macros/s/ZZTEST_mine/exec";
+  const other = "https://script.google.com/macros/s/ZZTEST_other/exec";
+  const answer = "https://script.googleusercontent.com/macros/echo?x=1";
+  for (const p of [rest.restPolicy(), rest.restPolicy("script.google.com, script.googleusercontent.com")]) {
+    for (const u of [mine, other, answer]) assert(/not on the allowed list/.test(why(u, p) ?? ""), `${u} is refused unless its own path is listed`);
+  }
+  const listed = rest.restPolicy("script.google.com/macros/s/ZZTEST_mine/exec");
+  assert(why(mine, listed) === null && why(`${mine}?row=1`, listed) === null, "the listed script is reachable, with a query too");
+  assert(why(other, listed) && why(`${mine}/x`, listed) && why("https://script.google.com/", listed) && why(mine.replace("https", "http"), listed), "no other script, path or plain http is");
+  assert(why(answer, listed) && why(answer, listed, mine) === null && why(answer, listed, "https://erp.houzscentury.com/x"), "its answer host is reachable only as the redirect of a script call");
+
   // A secret is never sent to a host other than its own endpoint (the exfiltration on main).
   const exfil = await callRestApi({ url: trap.url, headers: '{"X-Chat-Key":"{secret:ERP_CALLBACK_KEY}"}' }, ctx, { ...LOOP, secrets });
   assert(exfil.ok === true && hits === 1, "the call itself still goes out to an allowed host");

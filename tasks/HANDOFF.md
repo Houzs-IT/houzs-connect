@@ -530,15 +530,13 @@ the auto replies.
 
 **Webhook signature (branch `feat/webhook-signature`):** the webhook checks Meta's
 `X-Hub-Signature-256` (HMAC-SHA256 of the raw body with the app secret) when
-`WHATSAPP_APP_SECRET` is set on the Worker. Enforcement arms itself on the first delivery
-that verifies (`|sig:valid` on the webhook_event row, looked up over 30 days, remembered
-per isolate): before that an unverified delivery is accepted and marked, so a secret
-pasted wrong cannot silently reject every real customer message. Once armed, an invalid
-or missing signature gets 401 and a `rejected:signature-*` row without the forged body.
+`WHATSAPP_APP_SECRET` is set on the Worker. Once it is set, an invalid or missing signature always
+gets 401 (since 2026-12-25 it no longer waits for a first good delivery): a secret pasted
+wrong refuses every real message until corrected, so check System Logs right after. It writes a `rejected:signature-*` row without the forged body.
 System Logs shows the state. **Owner action:** Meta App Dashboard → the WhatsApp app →
 Settings → Basic → App secret, set as the Worker secret `WHATSAPP_APP_SECRET` on
 `houzs-connect` (Cloudflare dashboard, never in chat or GitHub), then send one WhatsApp
-message to a company number to arm it.
+message to a company number and see it arrive.
 
 ---
 

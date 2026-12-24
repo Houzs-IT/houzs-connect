@@ -6,6 +6,7 @@ import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
 import { SESSION_COOKIE, sessionIssuedAt, verifySession } from "@/lib/erp-auth";
 import { sessionStillValidFor } from "@/lib/member-login";
+import { erpAccountAllows, isTokenSpent } from "@/lib/session-ends";
 import { isAccessRemoved } from "@/lib/team-access";
 import { actAs, memberActor } from "@/lib/audit-trail";
 import { actingMember, type ActingMember } from "@/lib/acting-member";
@@ -33,6 +34,8 @@ const sessionMember = cache(async () => {
   if (!memberId) return null;
 
   const db = getDb();
+  // Signed out: this session is over wherever a copy of it is.
+  if (await isTokenSpent(db, token)) return null;
   const m = await db.query.member.findFirst({
     where: eq(member.id, memberId),
     with: { department: true },
@@ -43,6 +46,8 @@ const sessionMember = cache(async () => {
   // login_system marker, lib/member-login.ts): signed out.
   // Fails closed: a cut-off that cannot be read ends the session.
   if (!(await sessionStillValidFor(db, m.id, sessionIssuedAt(token)))) return null;
+  // The ERP account behind it: still active, password not changed since (lib/session-ends.ts).
+  if (!(await erpAccountAllows(db, m.id, sessionIssuedAt(token)))) return null;
   // Access removed on the Team page: signed out everywhere, not just at the next sign-in.
   if (await isAccessRemoved(db, m.email)) return null;
   // Audit trail: every write of this request is stamped with this person.
@@ -63,6 +68,8 @@ async function actingAs(a: ActingMember) {
   });
   if (!m || !m.active) return null;
   if (await isAccessRemoved(db, m.email)) return null;
+  // The ERP account behind them must be active now (the token or session that confirmed was checked when it was used).
+  if (!(await erpAccountAllows(db, m.id, Date.now()))) return null;
   // Audit trail: the person, through the connector.
   await actAs(db, memberActor(m, a.via));
   return m;

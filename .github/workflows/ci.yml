@@ -241,6 +241,11 @@ jobs:
       - name: Houzs sign-in marker smoke test (real Postgres)
         run: node scripts/smoke-member-login.mjs
 
+      # Signing out, a changed ERP password and a disabled ERP account end the
+      # session and the AI Connector connection; a company-switch pass works once.
+      - name: Session ends smoke test (real Postgres)
+        run: node scripts/smoke-session-ends.mjs
+
       # Security audit 2026-12-15 CN-05: changing or deleting a template on the
       # shared WABA needs "Manage settings" and the template to be the person's
       # company's; shared templates are a Super Admin's.

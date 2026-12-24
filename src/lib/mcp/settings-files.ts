@@ -3,8 +3,8 @@
 // server.ts get_file ONLY for a ref on the owner's freshly re-read list
 // (get-document.ts openFileOwner). That re-read is what scopes both kinds to the
 // person's company. The photo load also checks the company again, as
-// app/api/member-photo/[id] does; the header load does not, and
-// app/api/template-media/[id] checks only sign-in, so a header is served only
+// app/api/member-photo/[id] does; the header load does not (the
+// page's own app/api/template-media/[id] does), so a header is served only
 // because the person's own /settings/templates/:id read listed it.
 
 import { and, eq } from "drizzle-orm";

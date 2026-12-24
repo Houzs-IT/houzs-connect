@@ -316,6 +316,13 @@
       "when": 1794560000000,
       "tag": "0044_mcp_action_switch",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1794660000000,
+      "tag": "0045_session_ends",
+      "breakpoints": true
     }
   ]
 }

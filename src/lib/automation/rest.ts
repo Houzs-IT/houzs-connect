@@ -73,27 +73,38 @@ export function secretAllowedFor(name: RestHeaderSecret, url: URL): boolean {
 
 /**
  * The hosts a call_rest_api node may reach (CN-02: it was an open SSRF from the
- * Worker). The ERP, and Google Apps Script (the migrated Seampify flows' sheet
- * writes, which answer with a redirect to script.googleusercontent.com). More
- * can be added per Worker with the REST_API_ALLOWED_HOSTS var (comma-separated
- * host names); a private or internal address is refused even when listed.
+ * Worker). The ERP. More can be added per Worker with the
+ * REST_API_ALLOWED_HOSTS var, comma-separated: a host name, or a host with the
+ * exact path. A private or internal address is refused even when listed.
  */
-export const REST_ALLOWED_HOSTS = ["erp.houzscentury.com", "script.google.com", "script.googleusercontent.com"] as const;
+export const REST_ALLOWED_HOSTS = ["erp.houzscentury.com"] as const;
+
+/**
+ * Google Apps Script: anyone can publish a script on this host, so the host name
+ * alone says nothing. Only a script listed with its full path is reachable, and
+ * the host it answers from only as the redirect of such a call.
+ */
+const SCRIPT_HOST = "script.google.com";
+const SCRIPT_ANSWER_HOST = "script.googleusercontent.com";
 
 export interface RestPolicy {
   /** Exact host names (lower case) a call may reach. */
   allowedHosts: readonly string[];
+  /** Exact addresses (`host/path`, https) a call may reach on a host that is not listed whole. */
+  allowedUrls?: readonly string[];
   /** Tests only (loopback servers): let private addresses through when listed. Never set by the engine. */
   allowPrivate?: boolean;
 }
 
 /** The Worker's policy: the built-in hosts plus REST_API_ALLOWED_HOSTS. */
 export function restPolicy(extraHosts?: string | null): RestPolicy {
-  const extra = (extraHosts ?? "")
-    .split(",")
-    .map((h) => h.trim().toLowerCase())
-    .filter((h) => /^[a-z0-9.-]+$/.test(h) && h.includes("."));
-  return { allowedHosts: [...new Set([...REST_ALLOWED_HOSTS, ...extra])] };
+  const entries = (extraHosts ?? "").split(",").map((h) => h.trim());
+  const hosts = entries.map((h) => h.toLowerCase()).filter((h) => /^[a-z0-9.-]+$/.test(h) && h.includes(".") && h !== SCRIPT_HOST && h !== SCRIPT_ANSWER_HOST);
+  const allowedUrls = entries.flatMap((h) => {
+    const m = /^([A-Za-z0-9.-]+\.[A-Za-z0-9-]+)(\/[A-Za-z0-9._~/-]+)$/.exec(h);
+    return m ? [m[1].toLowerCase() + m[2]] : [];
+  });
+  return { allowedHosts: [...new Set([...REST_ALLOWED_HOSTS, ...hosts])], allowedUrls };
 }
 
 function ipv4Private(ip: string): boolean {
@@ -125,12 +136,16 @@ export function isPrivateHost(hostname: string): boolean {
   return /\.(localhost|local|internal|intranet|lan|home|corp|arpa)$/.test(h);
 }
 
-/** Why a URL may not be requested under `policy`, or null. */
-export function restUrlRefusal(url: URL, policy: RestPolicy): string | null {
+/** Why a URL may not be requested under `policy`, or null. `from`: the (allowed) address that redirected here. */
+export function restUrlRefusal(url: URL, policy: RestPolicy, from?: URL): string | null {
   if (url.protocol !== "http:" && url.protocol !== "https:") return `unsupported protocol ${url.protocol}`;
   if (url.username || url.password) return "credentials in the url are not allowed";
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
-  if (!policy.allowedHosts.includes(host)) return `host ${host} is not on the allowed list`;
+  const listed =
+    policy.allowedHosts.includes(host) ||
+    (url.protocol === "https:" && !url.port && !!policy.allowedUrls?.includes(host + url.pathname)) ||
+    (url.protocol === "https:" && host === SCRIPT_ANSWER_HOST && from?.hostname.toLowerCase() === SCRIPT_HOST);
+  if (!listed) return `host ${host} is not on the allowed list${host === SCRIPT_HOST ? " (a script needs its own full address there)" : ""}`;
   if (isPrivateHost(host) && !policy.allowPrivate) return `host ${host} is a private or internal address`;
   return null;
 }
@@ -353,7 +368,7 @@ export async function callRestApi(
         } catch {
           return fail("redirect to an invalid url");
         }
-        const why = restUrlRefusal(next, policy);
+        const why = restUrlRefusal(next, policy, hopUrl);
         if (why) return fail(`redirect refused: ${why}`);
         // 303, and 301/302 after a POST, continue as a GET without the body (what fetch does).
         if (res.status === 303 || ((res.status === 301 || res.status === 302) && hopMethod !== "GET" && hopMethod !== "HEAD")) {

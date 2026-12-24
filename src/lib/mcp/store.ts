@@ -185,7 +185,7 @@ export async function issueTokens(db: DB, member: { id: string; email: string },
 }
 
 /** Rotate: the old refresh token (and access token) stop working the moment a new pair is issued. */
-export async function refreshTokens(db: DB, refreshToken: string, clientId: string): Promise<(IssuedTokens & { memberId: string }) | null> {
+export async function refreshTokens(db: DB, refreshToken: string, clientId: string): Promise<(IssuedTokens & { memberId: string; connectedAt: number }) | null> {
   if (!refreshToken.startsWith(MCP_REFRESH_PREFIX)) return null;
   const accessToken = MCP_TOKEN_PREFIX + randomToken(32);
   const newRefresh = MCP_REFRESH_PREFIX + randomToken(32);
@@ -195,15 +195,17 @@ export async function refreshTokens(db: DB, refreshToken: string, clientId: stri
       refresh_hash = ${await sha256Hex(newRefresh)}, refresh_expires_at = now() + make_interval(secs => ${REFRESH_TTL_MS / 1000})
     where refresh_hash = ${await sha256Hex(refreshToken)} and client_id = ${clientId}
       and revoked_at is null and refresh_expires_at > now()
-    returning id, member_id
+    returning id, member_id, created_at
   `))[0];
   if (!r) return null;
-  return { accessToken, refreshToken: newRefresh, expiresIn: Math.floor(ACCESS_TTL_MS / 1000), tokenId: s(r, "id"), memberId: s(r, "member_id") };
+  return { accessToken, refreshToken: newRefresh, expiresIn: Math.floor(ACCESS_TTL_MS / 1000), tokenId: s(r, "id"), memberId: s(r, "member_id"), connectedAt: new Date(r.created_at as string | Date).getTime() };
 }
 
 export type McpTokenRow = { tokenId: string; memberId: string; clientId: string };
 
 export type McpTokenCheck = McpTokenRow & {
+  /** When the person connected the app (a refresh keeps it). */
+  connectedAt: number;
   /** The member row behind the token is active. */
   active: boolean;
   /** Connect access removed on the Team page (connect.access_removed). */
@@ -232,9 +234,9 @@ export async function checkAccessToken(db: DB, token: string): Promise<McpTokenC
     with t as (
       update connect.mcp_tokens set last_used_at = now()
       where access_hash = ${await sha256Hex(token)} and revoked_at is null and access_expires_at > now()
-      returning id, member_id, client_id
+      returning id, member_id, client_id, created_at
     )
-    select t.id, t.member_id, t.client_id,
+    select t.id, t.member_id, t.client_id, t.created_at,
       coalesce(m.active, false) as active,
       exists (select 1 from connect.access_removed ar where ar.email = lower(m.email)) as removed,
       exists (select 1 from connect.mcp_access a where a.email = lower(m.email)) as approved,
@@ -250,6 +252,7 @@ export async function checkAccessToken(db: DB, token: string): Promise<McpTokenC
     tokenId: s(r, "id"),
     memberId: s(r, "member_id"),
     clientId: s(r, "client_id"),
+    connectedAt: new Date(r.created_at as string | Date).getTime(),
     active: r.active === true,
     removed: r.removed === true,
     approved: r.approved === true,

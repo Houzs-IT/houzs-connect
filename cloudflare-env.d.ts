@@ -57,9 +57,9 @@ interface CloudflareEnv {
   // `{secret:ERP_CALLBACK_KEY}` (see src/lib/automation/rest.ts); never an
   // attribute, never in a body.
   ERP_CALLBACK_KEY?: string;
-  // Extra hosts a call_rest_api node may reach, comma-separated, beyond the
-  // built-in erp.houzscentury.com, script.google.com and
-  // script.googleusercontent.com (src/lib/automation/rest.ts). A private or
+  // What a call_rest_api node may reach beyond the built-in erp.houzscentury.com,
+  // comma-separated: a host name, or a host with the exact path. A Google Apps
+  // Script always needs its full path (src/lib/automation/rest.ts). A private or
   // internal address is refused even when listed.
   REST_API_ALLOWED_HOSTS?: string;
 
