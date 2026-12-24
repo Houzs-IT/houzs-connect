@@ -20,7 +20,7 @@
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { ensureSessionEnds } from "@/db/ensure-session-ends";
-import { SESSION_TTL_MS } from "@/lib/erp-auth";
+import { SESSION_TTL_MS, verifySession } from "@/lib/erp-auth";
 import { asLoginSystem, rowSystem } from "@/lib/login-erp";
 import { pgCode } from "@/lib/member-login";
 
@@ -48,12 +48,13 @@ export async function spendToken(db: DB, token: string, expiresAtMs: number, gra
 }
 
 /**
- * End the session that a company switch just replaced, or signing out later would
- * leave a copy of it working. A minute's grace: requests of the page being left
- * still carry it. `token` must be the verified session of this request.
+ * End the session that a new one is about to replace in this browser (a company
+ * switch, arriving from another address, signing in again), or signing out later
+ * would leave a copy of it working. A minute's grace: requests of the page being
+ * left still carry it. Only a session this app signed is written down.
  */
-export async function retireSession(db: DB, token: string | undefined): Promise<void> {
-  if (!token) return;
+export async function retireSession(db: DB, token: string | undefined, secret: string): Promise<void> {
+  if (!token || !(await verifySession(token, secret))) return;
   await spendToken(db, token, Date.now() + SESSION_TTL_MS, 60_000).catch((e) => console.error("[session] the replaced session could not be ended", pgCode(e)));
 }
 

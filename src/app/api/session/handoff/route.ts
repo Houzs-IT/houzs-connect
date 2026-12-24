@@ -11,7 +11,7 @@ import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
 import { handoffIssuedAt, SESSION_COOKIE, signSession, verifyHandoff } from "@/lib/erp-auth";
 import { sessionStillValidFor } from "@/lib/member-login";
-import { erpAccountAllows, spendToken } from "@/lib/session-ends";
+import { erpAccountAllows, retireSession, spendToken } from "@/lib/session-ends";
 import { isAccessRemoved } from "@/lib/team-access";
 import { memberActor, recordAuditEvent } from "@/lib/audit-trail";
 
@@ -48,6 +48,7 @@ export async function GET(req: NextRequest) {
   // Only a page of this app, never another site.
   const next = req.nextUrl.searchParams.get("next") ?? "";
   const res = NextResponse.redirect(new URL(/^\/[a-z-]+$/.test(next) ? next : "/inbox", here));
+  await retireSession(db, req.cookies.get(SESSION_COOKIE)?.value, secret);
   res.cookies.set(SESSION_COOKIE, await signSession(m.id, secret), {
     httpOnly: true,
     secure: true,

@@ -50,7 +50,7 @@ export async function openConversationInScope(conversationId: string, search: st
   if (!scope || !secret) redirect("/inbox");
 
   const jar = await cookies();
-  await retireSession(db, jar.get(SESSION_COOKIE)?.value);
+  await retireSession(db, jar.get(SESSION_COOKIE)?.value, secret);
   jar.set(SESSION_COOKIE, await signSession(scope.memberId, secret), SESSION_COOKIE_OPTIONS);
   redirect(target);
 }

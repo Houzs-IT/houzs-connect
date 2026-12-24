@@ -52,7 +52,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   if (!scope || !secret) return go("/inbox");
 
   const res = go(target);
-  await retireSession(db, req.cookies.get(SESSION_COOKIE)?.value);
+  await retireSession(db, req.cookies.get(SESSION_COOKIE)?.value, secret);
   res.cookies.set(SESSION_COOKIE, await signSession(scope.memberId, secret), SESSION_COOKIE_OPTIONS);
   return res;
 }

@@ -128,21 +128,34 @@ try {
   // ── a session replaced by a company switch ends too ──
   const { retireSession } = ends;
   const old = await auth.signSession(id("b"), SECRET);
-  await retireSession(db, old);
+  await retireSession(db, old, SECRET);
   assert((await signedIn(old)) === id("b"), "for a minute the page being left still works");
   await client`update connect.session_revoked set revoked_at = revoked_at - interval '61 seconds' where revoked_at > now()`;
   assert((await signedIn(old)) === null, "then the replaced session is over");
   const old2 = await auth.signSession(id("b"), SECRET);
   await sleep(2);
-  await retireSession(db, old2);
+  await retireSession(db, old2, SECRET);
   jar.clear();
   jar.set(auth.SESSION_COOKIE, old2);
   await logout().catch(() => {});
   assert((await signedIn(old2)) === null, "signing out does not wait for that minute");
-  for (const f of ["src/app/company-actions.ts", "src/app/(app)/inbox/actions.ts", "src/app/(app)/inbox/open/[id]/route.ts"]) {
+  for (const f of ["src/app/company-actions.ts", "src/app/(app)/inbox/actions.ts", "src/app/(app)/inbox/open/[id]/route.ts", "src/app/login/actions.ts", "src/app/api/session/handoff/route.ts"]) {
     const t = readFileSync(resolve(root, f), "utf8");
     assert((t.match(/await signSession\(/g) ?? []).length === (t.match(/await retireSession\(/g) ?? []).length, `${f}: every session it signs ends the one it replaces`);
   }
+
+  // Arriving from another company's address over a session already there.
+  const minuteOn = () => client`update connect.session_revoked set revoked_at = revoked_at - interval '61 seconds' where revoked_at > now()`;
+  const old3 = await auth.signSession(id("b"), SECRET);
+  await sleep(2);
+  const over = await handoff.GET(new NextRequest(`http://zz.localhost/api/session/handoff?t=${encodeURIComponent(await auth.signHandoff(id("b"), SECRET))}&next=/inbox`, { headers: { cookie: `${auth.SESSION_COOKIE}=${old3}` } }));
+  await minuteOn();
+  assert((await signedIn(over.cookies.get(auth.SESSION_COOKIE).value)) === id("b") && (await signedIn(old3)) === null, "arriving from another address ends the session it replaces, not the new one");
+  // A cookie this app never signed writes nothing.
+  const rowsNow = async () => Number((await client`select count(*)::int as n from connect.session_revoked`)[0].n);
+  const n0 = await rowsNow();
+  await retireSession(db, `${id("b")}.${Date.now() + 1e6}.bad`, SECRET);
+  assert((await rowsNow()) === n0, "a cookie this app did not sign is not written down");
 
   // ── a company-switch pass works once ──
   const pass = await auth.signHandoff(id("a"), SECRET);
@@ -197,6 +210,17 @@ try {
   await client`update public.users set password_hash = 'hash-9' where lower(email) = ${mail("a")}`;
   const tok3 = await store.issueTokens(db, { id: id("a"), email: mail("a") }, id("app"));
   assert((await server.mcpIdentity(db, tok3.accessToken))?.me.id === id("a"), "a connection made right after a change, noticed there first, stands");
+  // Signing in again over a session already there.
+  const under = await auth.signSession(id("b"), SECRET);
+  jar.clear();
+  jar.set(auth.SESSION_COOKIE, under);
+  const f2 = new FormData();
+  f2.set("email", mail("b"));
+  f2.set("password", "ZZTEST-new-1");
+  await login({}, f2).catch(() => {});
+  const again = jar.get(auth.SESSION_COOKIE);
+  await client`update connect.session_revoked set revoked_at = revoked_at - interval '61 seconds' where revoked_at > now()`;
+  assert(again !== under && (await signedIn(again)) === id("b") && (await signedIn(under)) === null, "signing in again ends the session it replaces");
   // A code from before the change is not redeemed after it.
   const codeBefore = await store.createCode(db, { clientId: id("app"), memberId: id("a"), redirectUri: "https://zztest.invalid/cb", codeChallenge: await core.pkceS256("v".repeat(50)) });
   await sleep(5);

@@ -13,7 +13,7 @@ import { brandForCompany, brandForHost, companyOrigin, pickLoginRow } from "@/li
 import { askErp, configuredErps, OTHER_ERPS, type OtherErp } from "@/lib/erp-logins";
 import { loginOrder, noCompanyFor, rowsForSystem, type LoginSystem } from "@/lib/login-erp";
 import { memberLogins } from "@/lib/member-login";
-import { erpAccountState, spendToken } from "@/lib/session-ends";
+import { erpAccountState, retireSession, spendToken } from "@/lib/session-ends";
 import { MCP_RETURN_COOKIE } from "@/lib/mcp/core";
 import { actAs, recordAuditEvent } from "@/lib/audit-trail";
 import { getCurrentMember } from "@/lib/current-member";
@@ -261,6 +261,7 @@ export async function login(
 
   const token = await signSession(m.id, secret);
   const jar = await cookies();
+  await retireSession(db, jar.get(SESSION_COOKIE)?.value, secret);
   jar.set(SESSION_COOKIE, token, SESSION_COOKIE_OPTIONS);
   // Signed in to approve an AI app (AI Connector, api/mcp/oauth/authorize): back to its Allow page.
   const mcpReturn = jar.get(MCP_RETURN_COOKIE)?.value ?? "";

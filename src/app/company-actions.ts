@@ -20,7 +20,7 @@ import { memberLogins } from "@/lib/member-login";
  *  a company sign in the same way. */
 async function setSessionCookie(memberId: string, secret: string) {
   const jar = await cookies();
-  await retireSession(getDb(), jar.get(SESSION_COOKIE)?.value);
+  await retireSession(getDb(), jar.get(SESSION_COOKIE)?.value, secret);
   jar.set(SESSION_COOKIE, await signSession(memberId, secret), SESSION_COOKIE_OPTIONS);
 }
 
