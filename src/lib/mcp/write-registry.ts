@@ -74,7 +74,11 @@ export const BINDINGS: Record<string, Adapter> = {
   // ── removals (owner 2026-12-23): each has a removal card and the person's own
   // Approve inside Houzs Connect; the action itself is the app's own, unchanged.
   remove_chat_member: async (c) => (await inbox()).removeChatMember(form({ conversationId: c.conversationId, memberId: c.memberId })),
-  set_chat_reminder: async (c) => (await inbox()).setChatReminder(form({ conversationId: c.conversationId, choice: c.choice })),
+  // A useActionState action: previous state first, and a refusal comes back as { failed: true }.
+  set_chat_reminder: async (c) => {
+    const r = await (await inbox()).setChatReminder({ failed: false, saved: 0 }, form({ conversationId: c.conversationId, choice: c.choice }));
+    return r.failed ? { ok: false, error: "the reminder could not be saved: check the time, and that you can open this chat" } : { ok: true };
+  },
   delete_contact: async (c) => (await contacts()).deleteContact(form({ id: c.contactId })),
   merge_contacts: async (c) => (await contacts()).mergeContacts(form({ keepId: c.keepId, mergeId: c.mergeId })),
   delete_tag_everywhere: async (c) => (await tags()).deleteTagEverywhere(s(c.tagId)),

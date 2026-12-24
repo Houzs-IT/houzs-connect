@@ -25,6 +25,7 @@ import {
   checkAttachment,
   classifyAttachment,
   formatBytes,
+  isPastedText,
   MAX_CAPTION_CHARS,
   MAX_DOCUMENT_BYTES,
   MAX_IMAGE_BYTES,
@@ -232,7 +233,7 @@ export function Composer({
   const boxHeight = useSyncExternalStore(subscribeBoxHeight, readBoxHeight, serverBoxHeight);
   // Attachment + contact-card state. `busy` covers both — only one panel is
   // ever open, and both hold the operator until Meta answers.
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
   const [caption, setCaption] = useState("");
   const [contacts, setContacts] = useState<ContactOption[]>([]);
   const [contactQuery, setContactQuery] = useState("");
@@ -296,17 +297,6 @@ export function Composer({
       // Capture may already be gone (e.g. pointercancel) — nothing to release.
     }
   }
-  // Thumbnail of a picked image. The URL is made inside the effect, so
-  // StrictMode's double run never leaves the <img> on a revoked URL.
-  const thumbRef = useRef<HTMLImageElement>(null);
-  const fileMime = file ? resolveMimeType(file.name, file.type) : "";
-  const isImage = classifyAttachment(fileMime) === "IMAGE";
-  useEffect(() => {
-    if (!file || !isImage || !thumbRef.current) return;
-    const url = URL.createObjectURL(file);
-    thumbRef.current.src = url;
-    return () => URL.revokeObjectURL(url);
-  }, [file, isImage]);
   useEffect(() => {
     const onReply = (e: Event) => {
       if (!canReply) return;
@@ -364,54 +354,86 @@ export function Composer({
 
   function openAttachment() {
     setError(null);
-    setFile(null);
+    setFiles([]);
     setCaption("");
     fileRef.current?.click();
   }
 
   /**
-   * Check the file HERE, before a byte moves. Meta answers an unsupported or
+   * Check the files HERE, before a byte moves. Meta answers an unsupported or
    * oversized upload with "(#100) Invalid parameter", which tells the operator
    * nothing; the server re-runs the identical check because this one is only a
-   * courtesy.
+   * courtesy. A refused file is named; the rest are still offered.
    */
+  function stageFiles(incoming: File[], keep: File[]) {
+    let problem: string | null = null;
+    const good = incoming.filter((f) => {
+      const check = checkAttachment({ name: f.name, type: resolveMimeType(f.name, f.type), size: f.size });
+      if (!check.ok) problem ??= check.error;
+      return check.ok;
+    });
+    setPanel("attach");
+    setFiles([...keep, ...good]);
+    setError(problem);
+    setSendError(null);
+  }
+
   function onFilePicked(e: React.ChangeEvent<HTMLInputElement>) {
     const picked = e.target.files?.[0] ?? null;
     // Clear the input so picking the SAME file again still fires onChange.
     e.target.value = "";
     if (!picked) return;
     setCaption("");
-    setPanel("attach");
-    const check = checkAttachment({
-      name: picked.name,
-      type: resolveMimeType(picked.name, picked.type),
-      size: picked.size,
-    });
-    if (!check.ok) {
-      setFile(null);
-      setError(check.error);
-      return;
-    }
-    setError(null);
-    setFile(picked);
+    stageFiles([picked], []);
   }
 
-  async function submitAttachment() {
-    if (!file || busy) return;
-    setBusy(true);
-    setError(null);
-    const fd = new FormData();
-    fd.set("conversationId", conversationId);
-    fd.set("caption", caption);
-    fd.set("file", file);
-    const res = await sendAttachment(fd);
-    setBusy(false);
-    if (!res.ok) {
-      setError(res.error ?? "The attachment could not be sent.");
+  /**
+   * Ctrl+V of a screenshot or copied files opens the same review panel as the
+   * paperclip: nothing goes to the customer until Send. Pasting again while the
+   * panel is open adds to it.
+   */
+  function onPaste(e: React.ClipboardEvent) {
+    const pasted = Array.from(e.clipboardData.files);
+    if (!pasted.length || isPastedText(e.clipboardData)) return;
+    e.preventDefault();
+    if (busy) return;
+    if (note) {
+      setSendError(s.notePasteFile);
       return;
     }
-    setFile(null);
-    setCaption("");
+    const adding = panel === "attach";
+    if (!adding) setCaption("");
+    stageFiles(pasted, adding ? files : []);
+  }
+
+  /** WhatsApp carries one file per message, so several go out one after another. */
+  async function submitAttachment() {
+    if (!files.length || busy) return;
+    setBusy(true);
+    setError(null);
+    for (const [i, file] of files.entries()) {
+      const fd = new FormData();
+      fd.set("conversationId", conversationId);
+      // The caption belongs to the first file only.
+      fd.set("caption", i === 0 ? caption : "");
+      fd.set("file", file);
+      let res: { ok: boolean; error?: string };
+      try {
+        res = await sendAttachment(fd);
+      } catch (e) {
+        unstable_rethrow(e); // a redirect (signed out) is Next's to handle
+        res = { ok: false };
+      }
+      if (!res.ok) {
+        // What already went out has left the list, so Send again repeats nothing.
+        setBusy(false);
+        setError(res.error ?? "The attachment could not be sent.");
+        return;
+      }
+      setFiles(files.slice(i + 1));
+      setCaption("");
+    }
+    setBusy(false);
     setPanel(null);
   }
 
@@ -692,7 +714,7 @@ export function Composer({
     : quickReplies;
 
   return (
-    <div className="relative shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3 pb-3.5 pt-2.5 md:px-4">
+    <div onPaste={onPaste} className="relative shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3 pb-3.5 pt-2.5 md:px-4">
       {/* ── Quick replies ── */}
       {panel === "quick" && (
         <Panel title="Quick replies" onClose={() => setPanel(null)}>
@@ -870,46 +892,78 @@ export function Composer({
           title="Send an attachment"
           onClose={() => {
             setPanel(null);
-            setFile(null);
+            setFiles([]);
             setError(null);
           }}
         >
-          {file ? (
+          {files.length ? (
             <div className="px-1 pb-1">
-              {isImage && (
+              {files.length === 1 && isImageFile(files[0]) && (
                 <button
                   type="button"
-                  onClick={() => openPreview(file)}
+                  onClick={() => openPreview(files[0])}
                   title="Open full size"
                   className="mb-2 block w-full overflow-hidden rounded-lg bg-[var(--color-surface-2)]"
                 >
-                  {/* eslint-disable-next-line @next/next/no-img-element -- local blob URL, next/image cannot load it */}
-                  <img ref={thumbRef} alt={`Preview of ${file.name}`} className="mx-auto max-h-48 object-contain" />
+                  <FileThumb file={files[0]} className="mx-auto max-h-32 object-contain" />
                 </button>
               )}
-              <div className="mb-2 flex items-center gap-2 rounded-lg bg-[var(--color-surface-2)] px-2.5 py-2">
-                <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--color-ink)]">
-                  {file.name}
-                </span>
-                <span className="flex-none text-[11px] text-[var(--color-faint)]">
-                  {file.name.includes(".") && `${file.name.split(".").pop()!.toUpperCase()} · `}
-                  {formatBytes(file.size)}
-                </span>
-                {(fileMime === "application/pdf" || fileMime === "text/plain") && (
-                  <button
-                    type="button"
-                    onClick={() => openPreview(file)}
-                    className="flex-none text-[11.5px] font-medium text-[var(--color-accent)] hover:underline"
-                  >
-                    Preview
-                  </button>
-                )}
+              <div className="mb-2 flex max-h-36 flex-col gap-1.5 overflow-y-auto">
+                {files.map((file, i) => {
+                  const mime = resolveMimeType(file.name, file.type);
+                  return (
+                    <div key={i} className="flex items-center gap-2 rounded-lg bg-[var(--color-surface-2)] px-2.5 py-2">
+                      {files.length > 1 && isImageFile(file) && (
+                        <button type="button" onClick={() => openPreview(file)} title="Open full size" className="flex-none">
+                          <FileThumb file={file} className="h-9 w-9 rounded object-cover" />
+                        </button>
+                      )}
+                      <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--color-ink)]">
+                        {file.name}
+                      </span>
+                      <span className="flex-none text-[11px] text-[var(--color-faint)]">
+                        {file.name.includes(".") && `${file.name.split(".").pop()!.toUpperCase()} · `}
+                        {formatBytes(file.size)}
+                      </span>
+                      {(mime === "application/pdf" || mime === "text/plain") && (
+                        <button
+                          type="button"
+                          onClick={() => openPreview(file)}
+                          className="flex-none text-[11.5px] font-medium text-[var(--color-accent)] hover:underline"
+                        >
+                          Preview
+                        </button>
+                      )}
+                      {files.length > 1 && (
+                        <button
+                          type="button"
+                          aria-label={`Remove ${file.name}`}
+                          title="Remove"
+                          disabled={busy}
+                          onClick={() => setFiles(files.filter((_, n) => n !== i))}
+                          className="flex-none px-1 text-[16px] leading-none text-[var(--color-faint)] hover:text-[var(--color-ink)] disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
               <input
                 value={caption}
                 onChange={(e) => setCaption(e.target.value)}
+                // After a paste, type a caption and press Enter: no mouse needed.
+                autoFocus={!isPhone}
+                onKeyDown={(e) => {
+                  // An Enter that picks a Chinese IME candidate is not a send.
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void submitAttachment();
+                  }
+                }}
                 maxLength={MAX_CAPTION_CHARS}
-                placeholder="Caption (optional)"
+                placeholder={files.length > 1 ? "Caption for the first file (optional)" : "Caption (optional)"}
                 className="mb-2 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2.5 py-1.5 text-[12.5px] outline-none focus:border-[var(--color-accent)]"
               />
               {error && <Problem>{error}</Problem>}
@@ -926,7 +980,7 @@ export function Composer({
                 <button
                   type="button"
                   onClick={() => {
-                    setFile(null);
+                    setFiles([]);
                     setCaption("");
                     setError(null);
                   }}
@@ -942,7 +996,7 @@ export function Composer({
                   title={busy ? "Waiting for WhatsApp to accept the upload." : undefined}
                   className="flex-1 rounded-lg bg-[var(--color-accent)] px-3 py-1.5 text-[12.5px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  {busy ? "Uploading to WhatsApp…" : "Send attachment"}
+                  {busy ? "Uploading to WhatsApp…" : files.length > 1 ? `Send ${files.length} attachments` : "Send attachment"}
                 </button>
               </div>
             </div>
@@ -1384,6 +1438,25 @@ function Problem({ children }: { children: React.ReactNode }) {
     </p>
   );
 }
+
+function isImageFile(f: File): boolean {
+  return classifyAttachment(resolveMimeType(f.name, f.type)) === "IMAGE";
+}
+
+/** Thumbnail of a local image. The URL is made inside the effect, so
+ *  StrictMode's double run never leaves the <img> on a revoked URL. */
+function FileThumb({ file, className }: { file: File; className: string }) {
+  const ref = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    if (!ref.current) return;
+    const url = URL.createObjectURL(file);
+    ref.current.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  // eslint-disable-next-line @next/next/no-img-element -- local blob URL, next/image cannot load it
+  return <img ref={ref} alt={`Preview of ${file.name}`} className={className} />;
+}
+
 
 /** One toolbar control; `showText` adds the label beside the icon. */
 function Tool({
