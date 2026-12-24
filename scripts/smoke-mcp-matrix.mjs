@@ -640,6 +640,7 @@ for (const e of ENTRIES) {
             if (/send_broadcast|send_campaign_now/.test(e.id)) return (how === "silent" ? /1 sent, 0 failed, 1 not known/ : /1 sent, 1 failed/).test(t) ? null : `one of two in trouble, and it says: ${t}`;
             if (a.ok) return `called sent: ${t}`;
             if (how === "silent" && !/may have|check|did not answer|unknown|not known/i.test(t)) return `no answer, and it says: ${t}`;
+            if (how === "silent" && /was not sent|^not sent/i.test(t)) return `no answer, and it also says it was not sent: ${t}`;
             return null;
           } finally {
             [whatsapp, trouble] = [null, ""];

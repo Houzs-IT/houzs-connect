@@ -284,9 +284,9 @@ export const ERRORS: ErrorEntry[] = [
     id: "start-conversation-failed",
     match: ["Could not start the conversation:"],
     module: "Service",
-    meaning: "The new conversation's template was not sent. The word after the colon is the reason: blocked (contact blocked), no_channel (no WhatsApp number for the company), not_sent (WhatsApp refused it), forbidden (contact not in your company), missing (no customer or template).",
+    meaning: "The new conversation's template was not sent. The word after the colon is the reason: blocked (contact blocked), no_channel (no WhatsApp number for the company), not_sent (WhatsApp refused it, or the contact is blocked), forbidden (contact not in your company), missing (no customer or template).",
     cause: "See the reason word.",
-    fix: "blocked → unblock on Contacts; no_channel → ask the admin to set up the number; not_sent → check the template is approved and the number is valid; forbidden → switch to the contact's company.",
+    fix: "blocked → unblock on Contacts; no_channel → ask the admin to set up the number; not_sent → check the template is approved and the number is valid; forbidden → switch to the contact's company. If the message says instead that WhatsApp did not answer, do not send it again: ask the customer first whether they got it.",
     source: "app/(app)/inbox/conversation-actions.ts startConversation",
   },
   {

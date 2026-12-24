@@ -74,7 +74,7 @@ export function NewConversation() {
     const res = await startConversation(fd);
     setBusy(false);
     if (!res.ok) {
-      setError(fmt(s.startFailed, { e: res.error }));
+      setError(res.unknown ? res.error : fmt(s.startFailed, { e: res.error }));
       return;
     }
     setOpen(false);
