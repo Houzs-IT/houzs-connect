@@ -565,11 +565,11 @@ export function buildChatReview(
 
 // ── D4 data_gaps ────────────────────────────────────────────────────────────
 
-export type GapPart = { ok: true; value: unknown } | { ok: false; message: string };
+export type GapPart = { ok: true; value: unknown } | { ok: false; message: string; notRead?: boolean };
 
 /** data_gaps: contacts with no name / no or malformed phone, and not-closed conversations with no one assigned. */
 export function buildDataGaps(parts: { contacts: GapPart; overview: GapPart; unassigned: GapPart }) {
-  const section = <T,>(p: GapPart, f: (v: unknown) => T): T | { unavailable: string } => (p.ok ? f(p.value) : { unavailable: p.message });
+  const section = <T,>(p: GapPart, f: (v: unknown) => T): T | { unavailable: string; notRead?: true } => (p.ok ? f(p.value) : { unavailable: p.message, ...(p.notRead ? { notRead: true as const } : {}) });
   return {
     contacts: section(parts.contacts, (v) => v),
     conversations: section(parts.overview, (v) => {

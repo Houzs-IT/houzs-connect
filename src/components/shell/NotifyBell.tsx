@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ReadFailed } from "@/components/ReadFailed";
 import { useEffect, useRef, useState } from "react";
 import { recentNotices } from "@/app/notify-actions";
 import { clockTime } from "@/lib/format";
@@ -26,6 +27,7 @@ function readSeen(): string {
 export function NotifyBell() {
   const { t } = useShell();
   const [open, setOpen] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [items, setItems] = useState<Notice[] | null>(null);
   const [unseen, setUnseen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -37,8 +39,11 @@ export function NotifyBell() {
       // A tab nobody is looking at does not ask; it catches up when shown.
       if (document.visibilityState === "hidden") return;
       last = Date.now();
-      const list = await recentNotices().catch(() => []);
+      const got = await recentNotices().catch(() => null);
       if (!alive) return;
+      setFailed(!got || got.unread);
+      const list = got?.items;
+      if (!list || (got.unread && !list.length)) return; // keep what was there: a failed read is not an empty day
       setItems(list);
       setUnseen(list.length > 0 && list[0].at > readSeen());
     };
@@ -98,14 +103,15 @@ export function NotifyBell() {
       {open && (
         <div
           role="menu"
-          className="absolute right-0 z-40 mt-1 w-[320px] overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-[var(--shadow-popover)]"
+          className="absolute right-0 z-40 mt-1 w-[320px] max-md:-right-[46px] overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-[var(--shadow-popover)]"
         >
           <div className="border-b border-[var(--color-border-subtle)] px-3.5 py-2.5 text-[12px] font-semibold text-[var(--color-ink)]">
             {t.shell.notifications}
           </div>
           <div className="max-h-[360px] overflow-y-auto">
+            {failed && !!items?.length && <ReadFailed text={t.set.notRead} />}
             {!items || items.length === 0 ? (
-              <div className="px-3.5 py-6 text-center text-[12.5px] text-[var(--color-faint)]">{t.shell.noNotices}</div>
+              <div className="px-3.5 py-6 text-center text-[12.5px] text-[var(--color-faint)]">{failed ? t.set.notRead : t.shell.noNotices}</div>
             ) : (
               items.map((n, i) => (
                 <Link

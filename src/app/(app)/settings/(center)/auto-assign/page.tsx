@@ -7,6 +7,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { ensureAutoAssignTable } from "@/db/ensure-auto-assign";
 import { autoAssign, department } from "@/db/schema";
+import { ReadFailed } from "@/components/ReadFailed";
 import { PageChrome } from "@/components/PageChrome";
 import { getCurrentMember } from "@/lib/current-member";
 import { companyPresence } from "@/lib/presence";
@@ -27,7 +28,7 @@ export default async function AutoAssignPage() {
   const [row, presence, depts] = await Promise.all([
     db.query.autoAssign
       .findFirst({ where: and(eq(autoAssign.companyId, me.companyId), bypassReadCache()) })
-      .catch(() => undefined),
+      .catch(() => "unread" as const),
     companyPresence(me.companyId).catch(() => []),
     db.query.department
       .findMany({
@@ -35,7 +36,7 @@ export default async function AutoAssignPage() {
         columns: { id: true, name: true },
         orderBy: asc(department.name),
       })
-      .catch(() => []),
+      .catch(() => "unread" as const),
   ]);
   const t = await getDict();
 
@@ -43,7 +44,8 @@ export default async function AutoAssignPage() {
     <PageChrome section="settings" page="autoAssign">
       <div className="max-w-[760px] p-4 md:p-6">
         <SettingsHead title={t.set.autoAssign} sub={t.set.aaSub} />
-        <AutoAssignForm
+        {/* No form on a failed read: saving it would write "off" over the real setting. */}
+        {row === "unread" || depts === "unread" ? <ReadFailed text={t.set.notRead} /> : <AutoAssignForm
           enabled={!!row?.enabled}
           departmentId={row?.departmentId ?? null}
           departments={depts}
@@ -51,7 +53,7 @@ export default async function AutoAssignPage() {
           online={presence.filter((p) => p.online).length}
           total={presence.length}
           lastSaved={row ? { at: row.updatedAt.toISOString(), by: row.updatedBy } : null}
-        />
+        />}
       </div>
     </PageChrome>
   );

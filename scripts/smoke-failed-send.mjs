@@ -35,7 +35,7 @@ await migrate(db, { migrationsFolder: resolve(projectRoot, "src/db/migrations"),
 
 const { getDb } = await import("../src/db/client.ts");
 const { recordFailure } = await import("../src/lib/whatsapp/failed-status.ts");
-const { campaignErrors } = await import("../src/lib/campaign-messages.ts");
+const { campaignCounts, campaignErrors, campaignMessages } = await import("../src/lib/campaign-messages.ts");
 const { noticesSince, clearFailureCache } = await import("../src/lib/notifications.ts");
 
 const CO = "smoke-fail-co", A = "smoke-fail-a", B = "smoke-fail-b";
@@ -92,6 +92,27 @@ try {
     `the campaign summary shows Meta's reason (got ${JSON.stringify(summary)})`
   );
   assert(summary.some((r) => r.reason === "Refused by WhatsApp when sending"), "a send refused outright is grouped as such");
+
+  // A read that fails is not an empty answer: the bell and the campaign page say so.
+  const quiet = console.warn;
+  console.warn = () => {};
+  const threw = (p) => p.then(() => false, () => true);
+  await client`alter table connect.contact rename to zz_contact`;
+  clearFailureCache();
+  let bell = false;
+  await noticesSince({ id: A, companyId: CO }, new Date(now - 86_400_000), { approver: false, all: true, onUnread: () => (bell = true) });
+  const [list, totals] = [await threw(campaignMessages("smoke-fail-camp")), await campaignCounts(["smoke-fail-camp"])];
+  const alerts = await failed(A, false, false);
+  await client`alter table connect.zz_contact rename to contact`;
+  console.warn = quiet;
+  assert(bell && alerts.length === 0, "the bell learns the read failed; the browser alerts stay quiet");
+  assert(list, "a campaign's messages that cannot be read are not 'none'");
+  assert(totals.get("smoke-fail-camp")?.total === 2, "the campaign's totals");
+  assert((await noticesSince({ id: A, companyId: CO }, new Date(now - 86_400_000), { approver: false, all: true, onUnread: () => assert(false, "nothing is unread now") })).some((x) => x.kind === "failedSend"), "the failed read was not kept: the next one shows the message again");
+  await client`alter table connect.message rename to zz_message`;
+  const noTotals = await threw(campaignCounts(["smoke-fail-camp"]));
+  await client`alter table connect.zz_message rename to message`;
+  assert(noTotals, "a campaign's totals that cannot be read are not 0");
 } finally {
   await cleanup();
   await client.end();

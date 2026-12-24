@@ -4,6 +4,7 @@ import { PageChrome } from "@/components/PageChrome";
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
 import { listMyActions } from "@/lib/ai-drafts";
+import { errorForLog } from "@/lib/safe-error";
 import { AiActionsList } from "./AiActionsList";
 import { aiActionViews, changedAudiences } from "./views";
 
@@ -19,8 +20,11 @@ export const dynamic = "force-dynamic";
 export default async function AiActionsPage() {
   const me = await getCurrentMember();
   if (!me) notFound();
-  const items = await listMyActions(getDb(), me).catch(() => []);
-  const views = aiActionViews(items, await changedAudiences(getDb(), me, items));
+  const items = await listMyActions(getDb(), me).catch((e) => {
+    console.error("[ai-actions] the list could not be read", errorForLog(e));
+    return null;
+  });
+  const views = items && aiActionViews(items, await changedAudiences(getDb(), me, items));
   return (
     <PageChrome section="settings" crumbs={["AI actions"]}>
       <div className="flex max-w-[1000px] flex-col gap-4 p-4 md:p-6">

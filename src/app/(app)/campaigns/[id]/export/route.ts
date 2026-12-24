@@ -18,7 +18,9 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     where: and(eq(campaign.id, id), eq(campaign.companyId, me.companyId)),
   });
   if (!row) return new Response("Not found", { status: 404 });
-  const msgs = await campaignMessages(row.id, 100_000);
+  const msgs = await campaignMessages(row.id, 100_000).catch(() => null);
+  // Never a file with only its header: it reads as "nobody was messaged".
+  if (!msgs) return new Response("The messages could not be read just now. Nothing was downloaded. Try again in a minute.", { status: 503 });
 
   const cell = (v: unknown) => {
     const t = v == null ? "" : String(v);

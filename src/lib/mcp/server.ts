@@ -1021,7 +1021,7 @@ async function dataGaps(db: DB, id: Identity, origin: string): Promise<unknown> 
 /** One read of a composite answer as a brief part: refused / failed reads become one plain line. */
 function briefPart(r: ReadOutcome, what: string): BriefPart {
   if (!r.result.isError) return { ok: true, value: r.body };
-  return { ok: false, message: r.status === 403 ? `You do not have access to ${what} in Houzs Connect.` : firstText(r.result).slice(0, 200) };
+  return r.status === 403 ? { ok: false, message: `You do not have access to ${what} in Houzs Connect.` } : { ok: false, message: firstText(r.result).slice(0, 200), notRead: true };
 }
 
 async function dailyBrief(db: DB, id: Identity, origin: string): Promise<unknown> {

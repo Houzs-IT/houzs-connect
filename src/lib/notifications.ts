@@ -67,7 +67,7 @@ export function clearFailureCache(): void {
 export async function noticesSince(
   me: { id: string; companyId: string },
   since: Date,
-  opts: { approver: boolean; all?: boolean }
+  opts: { approver: boolean; all?: boolean; /** Called when one kind could not be read; the rest still come back. */ onUnread?: () => void }
 ): Promise<Notice[]> {
   const db = getDb();
   const loaded = await loadPrefs(me.id);
@@ -77,18 +77,20 @@ export async function noticesSince(
     : loaded;
   const out: Notice[] = [];
   // A background read must never sit on the database: give up after 5 seconds
-  // and show nothing this time. SET LOCAL, so it ends with the transaction and
+  // and (browser alerts) show nothing this time. SET LOCAL, so it ends with the transaction and
   // never reaches another request through the pool.
-  const q = async <T,>(s: ReturnType<typeof sql>) =>
-    (await db
-      .transaction(async (tx) => {
-        await tx.execute(sql`set local statement_timeout = '5s'`);
-        return tx.execute(s);
-      })
-      .catch((e) => {
-        console.warn("NOTICE_QUERY_SKIPPED", (e as Error).message.slice(0, 200));
-        return [];
-      })) as unknown as T[];
+  const read = async <T,>(s: ReturnType<typeof sql>) =>
+    (await db.transaction(async (tx) => {
+      await tx.execute(sql`set local statement_timeout = '5s'`);
+      return tx.execute(s);
+    })) as unknown as T[];
+  // Skipped, but never silently: the bell says part of the day could not be read.
+  const skip = (e: unknown): never[] => {
+    console.warn("NOTICE_QUERY_SKIPPED", (e as Error).message.slice(0, 200));
+    opts.onUnread?.();
+    return [];
+  };
+  const q = <T,>(s: ReturnType<typeof sql>): Promise<T[]> => read<T>(s).catch(skip);
 
   if (prefs.newMessage.browser) {
     const rows = await q<{ conversation_id: string; name: string | null; phone: string; body: string | null; created_at: string }>(sql`
@@ -176,7 +178,7 @@ export async function noticesSince(
     if (opts.all) {
       // The bell (the last day, every open tab): one read for everyone, kept a
       // minute in this isolate, then narrowed to the person here.
-      rows = (await recentFailures(() => q<FailedRow>(sql`${select} order by at desc limit 500`)))
+      rows = (await recentFailures(() => read<FailedRow>(sql`${select} order by at desc limit 500`)).catch(skip))
         .filter(
           (r) =>
             r.sent_by_member_id === me.id ||

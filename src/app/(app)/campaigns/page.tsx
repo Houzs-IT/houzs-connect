@@ -111,7 +111,7 @@ export default async function CampaignsPage({
   ]);
 
   const tagBy = new Map(tagCounts.map((r) => [r.name, r]));
-  const counts = await campaignCounts(rows.map((r) => r.id));
+  const counts = await campaignCounts(rows.map((r) => r.id)).catch(() => null);
 
   type Row = (typeof rows)[number] & { s: CampStatus; waiting: boolean };
   const all: Row[] = rows.map((r) => {
@@ -185,12 +185,13 @@ export default async function CampaignsPage({
   const tableRows: DataRow[] = shown.map((r, i) => {
     const stats = (r.stats as CampaignStats | null) ?? {};
     const aud = audienceOf(r);
-    const c = counts.get(r.id);
+    const c = counts?.get(r.id);
     const sentState = r.s === "sent" || r.s === "sending" || r.s === "failed";
     const editable = r.s === "draft" || r.s === "scheduled" || r.s === "due";
     const href = editable ? `/campaigns/new?edit=${r.id}` : `/campaigns/${r.id}`;
     const at = sentState ? stats.startedAt : r.scheduleAt;
-    const sentN = !sentState ? null : c && c.sent > 0 ? c.sent : (stats.sent ?? 0);
+    const unread = sentState && !counts;
+    const sentN = !sentState || unread ? null : c && c.sent > 0 ? c.sent : (stats.sent ?? 0);
     return {
       id: r.id,
       search: r.templateName ?? undefined,
@@ -204,7 +205,7 @@ export default async function CampaignsPage({
       text: {
         campaign: r.name,
         audience: aud.label,
-        result: sentN == null ? L.notSent : fmt(L.nSent, { n: sentN }),
+        result: unread ? "?" : sentN == null ? L.notSent : fmt(L.nSent, { n: sentN }),
         when: whenLabel(at) || null,
         status: L[r.s],
       },
@@ -245,6 +246,8 @@ export default async function CampaignsPage({
         ),
         result: !sentState ? (
           <span className="text-[12px] text-[var(--color-faint)]">{L.notSent}</span>
+        ) : unread ? (
+          <span className="text-[12px] text-[var(--color-danger)]" title={t.set.notRead}>{t.set.iUnknown}</span>
         ) : c && c.sent > 0 ? (
           <ResultBar sent={c.sent} read={c.read} replied={c.replied} total={Math.max(c.total, 1)} L={L} />
         ) : (stats.sent ?? 0) > 0 ? (

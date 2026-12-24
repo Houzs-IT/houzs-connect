@@ -2590,6 +2590,18 @@ assert(live[0].n === 0, "the leak-check token is revoked afterwards");
   // Preview: built as the person, not sent.
   const pv = await pr.previewBrief(appDb, { memberId: id("a"), email: agentA.email, name: agentA.name, company: "Smoke Co" }, ORIGIN, true);
   assert(pv.ok && pv.html.includes("Monday: data to clean up") && outbox.length === 2, "preview built as the person, with the data gaps, nothing sent");
+  // Neither Contacts nor Service: Monday's clean-up lists are simply not theirs, never "could not be read".
+  {
+    const where = `company_id = '${id("co")}' and email = '${agentA.email}' and module in ('contacts', 'inbox')`;
+    const kept = await sql.unsafe(`select module, allowed from connect.module_access where ${where}`);
+    await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) select '${id("co")}', '${agentA.email}', m, false from unnest(array['contacts', 'inbox']) m on conflict (company_id, email, module) do update set allowed = false`);
+    server.clearAnswerCache();
+    const none = await pr.previewBrief(appDb, { memberId: id("a"), email: agentA.email, name: agentA.name, company: "Smoke Co" }, ORIGIN, true);
+    await sql.unsafe(`delete from connect.module_access where ${where}`);
+    for (const k of kept) await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ('${id("co")}', '${agentA.email}', '${k.module}', ${k.allowed})`);
+    server.clearAnswerCache();
+    assert(none.ok && !/not read|Could not be read|clean up/i.test(none.subject + none.html), `no access on a Monday is not 'not read' (${none.subject ?? none.message})`);
+  }
   // Test brief: rate-limited to one per 10 minutes.
   const me = { memberId: id("a"), email: agentA.email, name: agentA.name, company: "Smoke Co" };
   const tb1 = await pr.sendTestBrief(appDb, MAIL_ON, me, ORIGIN, fakeSend);
@@ -2603,6 +2615,26 @@ assert(live[0].n === 0, "the leak-check token is revoked afterwards");
   await sql.unsafe(`delete from connect.mcp_access where email = '${tag}-b@example.com'`);
   assert(!(await ps.activeSubscribers(appDb)).some((s) => s.memberId === id("b")), "access removed → no longer a subscriber");
   await store.grantAccess(appDb, `${tag}-b@example.com`, owner.id);
+
+  // A list that cannot be read: tried again on the next ticks; the third and last brief goes out saying so.
+  {
+    const quiet = console.error;
+    console.error = () => {};
+    await sql.unsafe("alter table connect.contact rename to zz_contact");
+    const ticks = [];
+    try {
+      for (const m of [62, 64, 66]) {
+        await ageCalls();
+        server.clearAnswerCache();
+        ticks.push(await pr.runProactiveTick(appDb, MAIL_ON, ORIGIN, new Date(at.getTime() + m * 60_000), fakeSend));
+      }
+    } finally {
+      await sql.unsafe("alter table connect.zz_contact rename to contact");
+      console.error = quiet;
+    }
+    const got = outbox.filter((m) => m.to === `${tag}-b@example.com`);
+    assert(ticks.map((t) => t.briefsSent).join() === "0,0,1" && got.length === 1 && got[0].subject.includes("some lists not read") && !got[0].html.includes("nothing needs a look"), `an unread list is retried, then said (${JSON.stringify(ticks)} ${got[0]?.subject})`);
+  }
 
   // Unsubscribe link: brief and alerts off.
   const ut = await ps.unsubscribeToken(appDb, id("a"));

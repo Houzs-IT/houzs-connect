@@ -204,6 +204,42 @@ try {
   assert(!t.isError && /enabled/.test(t.content[0].text) && !/has no read for this record/.test(t.content[0].text), `save_auto_assign shows its before (${t.content[0].text.slice(0, 300)})`);
   const aaAfter = (await sql.unsafe(`select count(*)::int as n from connect.auto_assign where company_id = '${id("co")}'`))[0].n;
   assert(aaAfter === aaBefore, "a proposal writes nothing");
+  // A setting or list that cannot be read is said to be unread, never shown as off, default or empty.
+  const broken = async (table, column, fn) => {
+    const quiet = console.error;
+    await sql.unsafe(`alter table connect.${table} rename column ${column} to zz_hidden`);
+    console.error = () => {};
+    try {
+      await fn();
+    } finally {
+      console.error = quiet;
+      await sql.unsafe(`alter table connect.${table} rename column zz_hidden to ${column}`);
+    }
+  };
+  const unread = /could not read that just now/i;
+  await broken("auto_assign", "enabled", async () => {
+    await refused("adm", "/settings/auto-assign", unread, "auto-assign that cannot be read is not 'off'");
+    const p = await call(T.adm, "propose_change", { action_id: "save_auto_assign", changes: { enabled: true } });
+    assert(p.isError && !/confirmationId/.test(p.content[0].text), `no card with a made-up before (${p.content[0].text.slice(0, 200)})`);
+  });
+  await broken("auto_reply", "welcome_text", () => refused("adm", "/settings/auto-replies", unread, "auto replies that cannot be read are not the defaults"));
+  await broken("mcp_ai_approvals", "preview", () => refused("a", "/ai-actions", unread, "approvals that cannot be read are not 'none'"));
+  await broken("driver_event", "created_at", () => refused("adm", "/settings/integrations", unread, "an event list that cannot be read is not 'never'"));
+  await ok("adm", "/settings/auto-assign");
+  // The same on screen.
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { AiActionsList } = await import("../src/app/(app)/ai-actions/AiActionsList.tsx");
+  const { AiDrafts } = await import("../src/components/inbox/AiDrafts.tsx");
+  const list = (items) => renderToStaticMarkup(createElement(AiActionsList, { items }));
+  assert(/could not be read/.test(list(null)) && !/Nothing is waiting/.test(list(null)) && /Nothing is waiting/.test(list([])), "the Approve page tells unread from empty");
+  const chat = (drafts) => renderToStaticMarkup(createElement(AiDrafts, { drafts, canDecide: true }));
+  assert(/Could not check/.test(chat(null)) && chat([]) === "", "so does a chat with AI replies");
+  const { readFileSync } = await import("node:fs");
+  for (const f of ["ai-actions/page.tsx", "settings/(center)/ai-connector/page.tsx", "settings/(center)/auto-assign/page.tsx", "settings/(center)/auto-replies/page.tsx", "settings/(center)/developers/page.tsx", "settings/(center)/team/page.tsx", "settings/(center)/integrations/page.tsx", "settings/(center)/SettingsMenu.tsx"]) {
+    const left = readFileSync(resolve(root, "src/app/(app)", f), "utf8").split("\n").filter((l) => /\.catch\(\(\) => (\[\]|0|undefined)\)/.test(l) && !/companyPresence/.test(l));
+    assert(!left.length, `${f}: a failed read is not turned into empty, zero or off (${left.join(" | ").trim()})`);
+  }
   t = await call(T.a, "propose_change", { action_id: "set_channel_muted", target: id("ch1"), changes: { id: id("ch1"), muted: true } });
   assert(!t.isError && /muted/.test(t.content[0].text), `set_channel_muted shows the channel before (${t.content[0].text.slice(0, 300)})`);
   t = await call(T.a, "propose_change", { action_id: "update_channel", target: id("chx"), changes: { id: id("chx"), name: "zz-taken" } });

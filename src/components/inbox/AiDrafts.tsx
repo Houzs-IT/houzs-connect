@@ -13,6 +13,7 @@ import { useRouter } from "next/navigation";
 import { approveAiDraft, rejectAiDraft } from "@/app/(app)/inbox/ai-draft-actions";
 import { NO_ANSWER } from "@/lib/whatsapp/window";
 import type { NewerMessage } from "@/lib/ai-drafts";
+import { ReadFailed } from "@/components/ReadFailed";
 import { AiFilePreview, type AiFileView } from "@/components/AiFilePreview";
 import { primaryBtn, secondaryBtn } from "@/components/inbox/HeaderActions";
 
@@ -43,7 +44,8 @@ const STATUS_LABEL: Record<AiDraftView["status"], string> = {
 
 const when = (iso: string) => new Date(iso).toLocaleString("en-MY", { timeZone: "Asia/Kuala_Lumpur", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
-export function AiDrafts({ drafts, canDecide }: { drafts: AiDraftView[]; canDecide: boolean }) {
+export function AiDrafts({ drafts, canDecide }: { drafts: AiDraftView[] | null; canDecide: boolean }) {
+  if (!drafts) return <div className="px-4 py-3"><ReadFailed text="Could not check whether an AI reply is waiting for approval on this chat. Reload the page in a minute." /></div>;
   if (!drafts.length) return null;
   return (
     <div className="border-t border-[var(--color-border)] bg-[var(--color-surface-2)] px-4 py-3" data-testid="ai-drafts">

@@ -119,12 +119,12 @@ export default async function ConversationPage({
 
   // Replies the AI connector drafted for this chat: shown until a person decides
   // (owner rule: an AI reply is sent only after approval here). A failure to read
-  // them must not take the thread down; with none listed nothing can be sent anyway.
+  // them must not take the thread down: the thread says it could not check.
   const [drafts, canDecideDrafts] = await Promise.all([
-    listDrafts(db, convo.id).catch(() => []),
+    listDrafts(db, convo.id).catch(() => null),
     mayApprove(db, me, convo.id).catch(() => false),
   ]);
-  const draftViews: AiDraftView[] = drafts.map((d) => ({
+  const draftViews: AiDraftView[] | null = drafts && drafts.map((d) => ({
     id: d.id,
     status: d.status,
     text: d.sentText ?? d.preview,

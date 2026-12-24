@@ -385,13 +385,16 @@ const unavailable = (v: unknown): string | null => {
 };
 
 /** daily_brief's answer (as the person) -> email sections. Phone numbers are masked; failed-message rows are counted, never listed. */
-export function briefSections(brief: Obj): { sections: Section[]; noAccess: string[]; items: number } {
+export function briefSections(brief: Obj): { sections: Section[]; noAccess: string[]; unread: string[]; items: number } {
   const sections: Section[] = [];
   const noAccess: string[] = [];
+  // Lists that could not be read just now: named, never counted as nothing.
+  const unread: string[] = [];
+  const missing = (v: unknown, title: string) => (obj(v).notRead === true ? unread.push(title) : noAccess.push(unavailable(v) as string));
   let items = 0;
 
   const mine = brief.myConversations;
-  if (unavailable(mine)) noAccess.push(unavailable(mine) as string);
+  if (unavailable(mine)) missing(mine, "Your chats waiting for your reply");
   else if (mine) {
     const m = obj(mine);
     const top = arr(m.top);
@@ -406,7 +409,7 @@ export function briefSections(brief: Obj): { sections: Section[]; noAccess: stri
   }
 
   const inbox = brief.inbox;
-  if (unavailable(inbox)) noAccess.push(unavailable(inbox) as string);
+  if (unavailable(inbox)) missing(inbox, "Customers waiting for a reply");
   else if (inbox) {
     const i = obj(inbox);
     const top = arr(i.longestWaiting);
@@ -421,7 +424,7 @@ export function briefSections(brief: Obj): { sections: Section[]; noAccess: stri
   }
 
   const pay = brief.paymentsToCheck;
-  if (unavailable(pay)) noAccess.push(unavailable(pay) as string);
+  if (unavailable(pay)) missing(pay, "Payments to check");
   else if (pay) {
     const p = obj(pay);
     const top = arr(p.top);
@@ -435,13 +438,13 @@ export function briefSections(brief: Obj): { sections: Section[]; noAccess: stri
   }
 
   const failed = brief.failedMessages;
-  if (unavailable(failed)) noAccess.push(unavailable(failed) as string);
+  if (unavailable(failed)) missing(failed, "Messages that failed to send (24 h)");
   else if (failed) {
     const f = obj(failed);
     items += num(f.failedLast24h);
     sections.push({ title: "Messages that failed to send (24 h)", count: num(f.failedLast24h), note: "See System Logs for the details.", lines: [], more: 0 });
   }
-  return { sections, noAccess, items };
+  return { sections, noAccess, unread, items };
 }
 
 /** data_gaps' answer -> email sections (D4). Counts, and unassigned chats with masked labels. */
@@ -483,16 +486,23 @@ export type BriefEmailInputs = {
 };
 
 /** D1: the morning brief email. Clean English HTML + a plain-text part. */
-export function buildBriefEmail(x: BriefEmailInputs): { subject: string; html: string; text: string; items: number } {
-  const { sections, noAccess, items } = briefSections(x.brief);
+export function buildBriefEmail(x: BriefEmailInputs): { subject: string; html: string; text: string; items: number; unread: string[] } {
+  const { sections, noAccess, unread, items } = briefSections(x.brief);
+  // Monday's clean-up lists, the same way.
+  if (x.gaps && obj(x.gaps.contacts).notRead === true) unread.push("Contacts to clean up");
+  if (x.gaps && obj(x.gaps.conversations).notRead === true) unread.push("Chats with no one assigned");
+  const unreadLine = unread.length ? `Could not be read this morning, so please check in Houzs Connect: ${unread.join("; ")}.` : "";
   const gaps = x.gaps ? gapSections(x.gaps) : [];
   const first = (x.name || "").trim().split(/\s+/)[0] || "there";
   const dayWords = new Date(`${x.date}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-  const subject = `${x.test ? "[Test] " : ""}Your Houzs Connect morning brief — ${items} item${items === 1 ? "" : "s"} · ${x.date}`;
-  const intro = `Good morning, ${escapeHtml(first)}. ${escapeHtml(dayWords)}${x.company ? ` · ${escapeHtml(x.company)}` : ""}: ${items ? `<b>${items}</b> item${items === 1 ? "" : "s"} need${items === 1 ? "s" : ""} a look.` : "nothing needs a look right now."}`;
+  const subject = `${x.test ? "[Test] " : ""}Your Houzs Connect morning brief — ${items} item${items === 1 ? "" : "s"}${unread.length ? ", some lists not read" : ""} · ${x.date}`;
+  const intro = `Good morning, ${escapeHtml(first)}. ${escapeHtml(dayWords)}${x.company ? ` · ${escapeHtml(x.company)}` : ""}: ${items ? `<b>${items}</b> item${items === 1 ? "" : "s"} need${items === 1 ? "s" : ""} a look.` : unread.length ? "some lists could not be read, so this is not the whole picture." : "nothing needs a look right now."}`;
   let body = sections.length
     ? sections.map(sectionHtml).join("\n")
-    : `<tr><td style="padding:14px 20px;border-top:1px solid #ECEEF2;font-size:14px;color:#4E5560">There is nothing in your brief: your Houzs Connect access does not cover any of its lists.</td></tr>`;
+    : unread.length
+      ? ""
+      : `<tr><td style="padding:14px 20px;border-top:1px solid #ECEEF2;font-size:14px;color:#4E5560">There is nothing in your brief: your Houzs Connect access does not cover any of its lists.</td></tr>`;
+  if (unreadLine) body = `<tr><td style="padding:14px 20px;border-top:1px solid #ECEEF2;font-size:14px;color:#B42318">${escapeHtml(unreadLine)}</td></tr>\n${body}`;
   if (noAccess.length) body += `\n<tr><td style="padding:10px 20px;border-top:1px solid #ECEEF2;font-size:12px;color:#6B6B66">${noAccess.map(escapeHtml).join(" ")}</td></tr>`;
   if (gaps.length) {
     body += `\n<tr><td style="padding:18px 20px 4px 20px;border-top:2px solid #E2E5EA"><h2 style="margin:0;font-size:17px;color:#1B1E24">Monday: data to clean up</h2><p style="margin:4px 0 0 0;font-size:13px;color:#4E5560">Gaps in what you can see, so the inbox and reports stay right.</p></td></tr>\n${gaps.map(sectionHtml).join("\n")}`;
@@ -501,6 +511,7 @@ export function buildBriefEmail(x: BriefEmailInputs): { subject: string; html: s
   const html = shell(`${x.test ? "[Test] " : ""}Morning brief`, intro, body, footer);
   const text = [
     `Good morning, ${first}. ${dayWords}${x.company ? ` · ${x.company}` : ""}: ${items} item(s) need a look.`,
+    unreadLine ? `\n${unreadLine}` : "",
     "",
     sectionsText(sections),
     noAccess.length ? `\n${noAccess.join(" ")}` : "",
@@ -509,7 +520,7 @@ export function buildBriefEmail(x: BriefEmailInputs): { subject: string; html: s
     safeLink(x.settingsUrl) ? `Change the time or what you get: ${safeLink(x.settingsUrl)}` : "",
     safeLink(x.unsubscribeUrl) ? `Unsubscribe: ${safeLink(x.unsubscribeUrl)}` : "",
   ].join("\n");
-  return { subject, html, text, items };
+  return { subject, html, text, items, unread };
 }
 
 const ALERT_TITLES: Record<AlertKind, string> = {

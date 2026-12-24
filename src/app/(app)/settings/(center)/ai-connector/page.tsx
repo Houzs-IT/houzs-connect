@@ -46,9 +46,9 @@ export default async function AiConnectorPage() {
   // Round 4d: my morning brief + urgent alerts (opt-in, off by default).
   const brief = await myBriefSettings(db, getCloudflareContext().env, me, mine.allowed);
   // Round 2 A: high-risk actions proposed through the connector wait for this person's click on /ai-actions.
-  const waiting = mine.allowed ? await pendingActionCount(db, me).catch(() => 0) : 0;
-  const myActions = overview ? await listMyActions(db, me).catch(() => []) : [];
-  const approvals = overview ? aiActionViews(myActions, await changedAudiences(db, me, myActions)).filter((x) => x.status === "PENDING") : [];
+  const waiting = mine.allowed ? await pendingActionCount(db, me).catch(() => null) : 0;
+  const myActions = overview ? await listMyActions(db, me).catch(() => null) : [];
+  const approvals = !myActions ? null : overview ? aiActionViews(myActions, await changedAudiences(db, me, myActions)).filter((x) => x.status === "PENDING") : [];
   const switchState = overview ? [overview.actions.switches.main, ...overview.actions.list.map((x) => x.enabled)].map((on) => (on ? 1 : 0)).join("") : "";
   return (
     <PageChrome section="settings" crumbs={["AI Connector"]}>
@@ -60,7 +60,7 @@ export default async function AiConnectorPage() {
         {overview && (
           <>
             <AiActionSwitches a={overview.actions} />
-            <Section testId="ai-section-approvals" title={`AI actions waiting for your approval${approvals.length ? ` (${approvals.length})` : ""}`} sub="High-risk actions you proposed through Claude or ChatGPT run only when you click Approve. Not approved within 24 hours, they expire and never run. Replies to customers wait on the chat itself.">
+            <Section testId="ai-section-approvals" title={`AI actions waiting for your approval${approvals?.length ? ` (${approvals.length})` : ""}`} sub="High-risk actions you proposed through Claude or ChatGPT run only when you click Approve. Not approved within 24 hours, they expire and never run. Replies to customers wait on the chat itself.">
               <div className="px-4 py-3 sm:px-5">
                 <AiActionsList items={approvals} />
               </div>
@@ -70,7 +70,7 @@ export default async function AiConnectorPage() {
         )}
         {!overview && mine.allowed && (
           <Link href="/ai-actions" className="self-start text-[13.5px] font-semibold text-[var(--color-ink)] underline">
-            AI actions waiting for your approval ({waiting})
+            AI actions waiting for your approval ({waiting ?? "could not be counted just now, open to check"})
           </Link>
         )}
         <AiConnectorClient connectorUrl={`${origin}/api/mcp`} me={{ name: me.name, email: me.email }} mine={mine} overview={overview} />

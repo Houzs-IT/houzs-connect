@@ -1,3 +1,4 @@
+import { pgCode } from "@/lib/member-login";
 import { sql } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
 import { applyOnce } from "@/db/ensure-once";
@@ -110,8 +111,8 @@ export async function campaignCounts(ids: string[]): Promise<Map<string, Campaig
         avgReplySec: r.avg_reply == null ? null : Number(r.avg_reply),
       });
     }
-  } catch {
-    // Column not there yet (before migration 0011).
+  } catch (e) {
+    if (pgCode(e) !== "42703") throw e; // the column is not there before migration 0011
   }
   return out;
 }
@@ -165,8 +166,9 @@ export async function campaignMessages(campaignId: string, limit = 500): Promise
       replied: !!r.replied,
       waMessageId: r.wa_message_id,
     }));
-  } catch {
-    return [];
+  } catch (e) {
+    if (pgCode(e) === "42703") return []; // before migration 0011: nothing is linked yet
+    throw e; // not read is not "none"
   }
 }
 
@@ -189,7 +191,8 @@ export async function campaignErrors(campaignId: string): Promise<CampaignErrorR
       order by 3 desc
     `)) as unknown as { reason: string; code: string | null; n: number }[];
     return rows.map((r) => ({ reason: r.reason, code: r.code, count: r.n }));
-  } catch {
-    return [];
+  } catch (e) {
+    if (pgCode(e) === "42703") return []; // before migration 0011: nothing is linked yet
+    throw e; // not read is not "none"
   }
 }

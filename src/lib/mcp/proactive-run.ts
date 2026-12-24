@@ -110,16 +110,19 @@ async function toolAs(db: DB, id: Identity, name: string, origin: string): Promi
   return v ? { ok: true, value: v } : { ok: false, message: "the answer could not be read" };
 }
 
-export type BuiltBrief = { ok: true; subject: string; html: string; text: string; items: number } | { ok: false; message: string };
+export type BuiltBrief = { ok: true; subject: string; html: string; text: string; items: number; unread: string[] } | { ok: false; message: string };
 
 /** The brief AS THE PERSON: daily_brief (+ data_gaps on Monday / on request). */
 export async function buildBriefAs(db: DB, p: Person, id: Identity, origin: string, now: MytNow, opts: { withGaps: boolean; test?: boolean }): Promise<BuiltBrief> {
   const b = await toolAs(db, id, "daily_brief", origin);
   if (!b.ok) return { ok: false, message: `daily_brief: ${b.message}` };
   let gaps: Obj | null = null;
-  if (opts.withGaps) {
+  // Neither module: data_gaps is not theirs to read, so there is no clean-up section (and nothing "unread").
+  if (opts.withGaps && (id.modules.includes("contacts") || id.modules.includes("inbox"))) {
     const g = await toolAs(db, id, "data_gaps", origin);
-    gaps = g.ok ? g.value : null; // no access to any of its lists -> no gaps section
+    // Each list says itself when the person has no access; an answer that failed was not read.
+    const gone = { unavailable: "not read", notRead: true };
+    gaps = g.ok ? g.value : { contacts: gone, conversations: gone };
   }
   const mail = buildBriefEmail({
     brief: b.value,
@@ -174,6 +177,8 @@ async function runPerson(db: DB, send: Sender, s: Subscriber, now: MytNow, origi
             try {
               const built = await buildBriefAs(db, p, id, origin, now, { withGaps });
               if (!built.ok) throw new Error(built.message);
+              // A list that could not be read: try again on the next tick; the last try sends what there is, and says so.
+              if (built.unread.length && attempt !== BRIEF_TRIES[BRIEF_TRIES.length - 1]) throw new Error(`not read: ${built.unread.join("; ")}`);
               const sent = await send({ to: s.email, subject: built.subject, html: built.html, text: built.text });
               if (!sent.ok) throw new Error(sent.error);
               await logSend(db, { memberId: s.memberId, email: s.email, kind: "brief", day: now.day, items: built.items, providerId: sent.id, status: "sent", note: withGaps ? "with data gaps" : "" });

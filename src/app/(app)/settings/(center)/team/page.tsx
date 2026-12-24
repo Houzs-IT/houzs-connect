@@ -3,6 +3,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
+import { ReadFailed } from "@/components/ReadFailed";
 import { PageChrome } from "@/components/PageChrome";
 import { getCurrentMember } from "@/lib/current-member";
 import { getDict } from "@/lib/i18n/server";
@@ -28,13 +29,15 @@ export default async function TeamPage() {
     fetchTeam(),
     can(me, "approveDept"),
     can(me, "approveFinal"),
-    openRequests(me.companyId).catch(() => []),
+    openRequests(me.companyId).catch(() => null),
     getDb().query.member.findFirst({ columns: { id: true }, where: sql`${member.role}::text = 'SUPER_ADMIN'` }),
   ]);
   // The first Super Admin can be named by an owner or admin; after that only a Super Admin can.
   const canSuper = me.role === "SUPER_ADMIN" || (!supers && isAdminRole(me.role));
   const block =
-    (canDept || canFinal) && requests.length > 0 ? (
+    (canDept || canFinal) && !requests ? (
+      <ReadFailed text={L.notRead} />
+    ) : (canDept || canFinal) && requests && requests.length > 0 ? (
       <AccessRequests requests={requests} companies={view.companies} canDept={canDept} canFinal={canFinal} />
     ) : null;
 

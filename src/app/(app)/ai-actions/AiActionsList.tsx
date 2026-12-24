@@ -9,6 +9,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { approveAiAction, rejectAiAction } from "@/app/(app)/inbox/ai-draft-actions";
+import { ReadFailed } from "@/components/ReadFailed";
 import { AiFilePreview, type AiFileView } from "@/components/AiFilePreview";
 import { primaryBtn, secondaryBtn } from "@/components/inbox/HeaderActions";
 
@@ -46,7 +47,9 @@ const LABEL: Record<string, string> = {
 
 const when = (iso: string) => new Date(iso).toLocaleString("en-MY", { timeZone: "Asia/Kuala_Lumpur", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
-export function AiActionsList({ items }: { items: AiActionView[] }) {
+export function AiActionsList({ items }: { items: AiActionView[] | null }) {
+  // null = the list could not be read, which is not the same as nothing waiting.
+  if (!items) return <ReadFailed text="The actions waiting for your approval could not be read just now, so there may be some. Reload the page in a minute." />;
   if (!items.length) return <p className="text-[13.5px] text-[var(--color-muted)]">Nothing is waiting for your approval.</p>;
   return (
     <div className="flex flex-col gap-3">
