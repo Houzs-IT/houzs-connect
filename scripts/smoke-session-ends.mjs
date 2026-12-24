@@ -265,7 +265,7 @@ try {
   const { resendMessage } = require("../src/app/(app)/logs/actions.ts");
   await client.unsafe(`insert into connect.contact (id, company_id, name, phone) values ('${id("ct")}', '${id("houzs")}', 'ZZTEST Customer', '+600000000')`);
   await client.unsafe(`insert into connect.channel (id, company_id, display_name, phone) values ('${id("ch")}', '${id("houzs")}', 'ZZTEST line', '+600000001')`);
-  await client.unsafe(`insert into connect.conversation (id, channel_id, contact_id, assigned_agent_id) values ('${id("cv")}', '${id("ch")}', '${id("ct")}', '${id("a")}')`);
+  await client.unsafe(`insert into connect.conversation (id, channel_id, contact_id, assigned_agent_id, window_expires_at) values ('${id("cv")}', '${id("ch")}', '${id("ct")}', '${id("a")}', now() + interval '5 hours')`);
   await client.unsafe(`insert into connect.message (id, conversation_id, direction, type, body, status) values ('${id("ms")}', '${id("cv")}', 'OUT', 'TEXT', 'ZZTEST', 'FAILED')`);
   const sentCount = async () => (await client`select count(*)::int as c from connect.message where conversation_id = ${id("cv")}`)[0].c;
   assert((await signedIn(await auth.signSession(id("b"), SECRET))) === id("b"), "signed in as the agent");
