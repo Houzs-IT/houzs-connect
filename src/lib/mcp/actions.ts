@@ -88,7 +88,7 @@ export const MODULE_CHANGES: Record<WriteModule, string> = {
   campaigns: "Campaigns: create, approve, test, send, cancel, delete.",
   broadcast: "A template sent now to a hand-picked list of contacts.",
   drip: "Drip campaigns: create, edit steps, make live or pause, enrol a customer, delete.",
-  payments: "Payments: record, correct, confirm onto the ERP Sales Order, reject, reopen.",
+  payments: "Payments: record, correct, confirm (then sent to the ERP), reject, reopen.",
   logs: "Send a failed outgoing message again.",
   settings: "Forms, templates, quick replies, fields, tags, auto replies, numbers, people, roles and access.",
   account: "Each person's own photo and notification choices.",

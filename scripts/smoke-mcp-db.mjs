@@ -1490,9 +1490,63 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
   {
     const before = (await sql.unsafe(`select count(*)::int as n from connect.payment where contact_id = '${id("c5")}'`))[0].n;
     const rc = await one("record_payment", id("c5"), { amount: "99.00", method: "Cash", referenceNo: "ZZTESTCASH", orderRef: "ZZTEST-SO-2" });
+    assert(/It will not reach the ERP, because it has no slip image/.test(rc.summary) && /amount: RM 99\.00/.test(rc.summary), `a payment recorded by hand is not promised to the ERP (${rc.summary.slice(0, 600)})`);
     assert(rc.summary.startsWith("Customer: ZZTEST Chan (60155555555)\n"), `a payment recorded by hand names the customer (${rc.summary.slice(0, 200)})`);
     const after = (await sql.unsafe(`select count(*)::int as n from connect.payment where contact_id = '${id("c5")}'`))[0].n;
     assert(after === before + 1 && (await sql.unsafe(`select status from connect.payment where reference_no = 'ZZTESTCASH'`))[0], `record_payment: a payment is recorded (${before} → ${after})`);
+  }
+  // Drill, 25 Dec: amounts as typed, fields not given, and what the ERP really did.
+  {
+    const { parseAmount } = await import("../src/lib/amount.ts");
+    for (const [typed, want] of [["RM. 500", 500], ["RM 1,200.50", 1200.5], ["myr500", 500], ["1200", 1200], ["0.5", 0.5], ["１２", 12], ["", null]]) assert(parseAmount(typed).amount === want, `${typed} is ${want}`);
+    for (const typed of ["1.5k", "-500", "1.200,50", "12.345", "1,2,3", "500 or 600", "RM", ".500", "five"]) assert(!parseAmount(typed).ok, `${typed} is refused`);
+    const prop = async (action_id, target, changes) => wcall(ownerTry.access_token, "propose_change", { action_id, target, changes });
+    const slip = async (nm, more = {}) => {
+      const v = { amount: 250, status: "PENDING", reference_no: "ZZR", method: "Cash", order_ref: "ZZSO", ...more };
+      await sql.unsafe(`insert into connect.payment (id, contact_id, amount, status, reference_no, method, order_ref, receipt_media_url) values ('${id(nm)}', '${id("c5")}', ${v.amount}, '${v.status}', '${v.reference_no}', '${v.method}', ${v.order_ref ? `'${v.order_ref}'` : "null"}, ${v.media ? `'${v.media}'` : "null"})`);
+      return id(nm);
+    };
+    const row = async (pid) => (await sql.unsafe(`select amount::float8 as amount, reference_no, method, order_ref from connect.payment where id = '${pid}'`))[0];
+    const px = await slip("px1");
+    card = await one("update_payment_fields", px, { amount: "RM. 1,200" });
+    assert(card.summary.includes("- amount: RM 250.00 → RM 1,200.00") && !/referenceNo|orderRef|method/.test(card.summary.split("Changes:")[1]), `the card shows the figure that is saved, and only what changes (${card.summary.slice(0, 500)})`);
+    let now = await row(px);
+    assert(now.amount === 1200 && now.reference_no === "ZZR" && now.method === "Cash" && now.order_ref === "ZZSO", `fields that were not given keep their value (${JSON.stringify(now)})`);
+    card = await one("update_payment_fields", px, { orderRef: "" });
+    now = await row(px);
+    assert(/orderRef: "ZZSO" → \(empty\)/.test(card.summary) && now.order_ref === null && now.amount === 1200, `a blank clears that field only, and the card says it (${JSON.stringify(now)})`);
+    for (const bad of [{ amount: "1.5k" }, { amount: "" }, { amount: "0" }, {}]) {
+      const no = await prop("update_payment_fields", px, bad);
+      assert(no.isError && /not a clear amount|cannot be blank|Say what to change/.test(no.content[0].text), `refused: ${JSON.stringify(bad)} (${no.content[0].text.slice(0, 160)})`);
+    }
+    // The app's own form sends the four fields; the same strict reader there.
+    const { updatePaymentFields, recordPayment } = await import("../src/app/(app)/payments/actions.ts");
+    const { runAsMember: as } = await import("../src/lib/acting-member.ts");
+    const asOwner = (fn) => inRequest(() => as({ memberId: owner.id, via: "ai_connector", confirmationId: "zz", actionId: "zz" }, fn));
+    let u = await asOwner(() => updatePaymentFields(px, { amount: "-500", referenceNo: "", method: "", orderRef: "" }));
+    assert(!u.ok && (await row(px)).amount === 1200, "the form refuses -500 too");
+    u = await asOwner(() => updatePaymentFields(px, { amount: "", referenceNo: "A", method: "", orderRef: "B" }));
+    now = await row(px);
+    assert(u.ok && now.amount === null && now.method === null && now.reference_no === "A", "and still saves blanks as before");
+    u = await asOwner(() => recordPayment({ contactId: id("c5"), amount: "1.5k", method: "", referenceNo: "", orderRef: "", confirmed: false }));
+    assert(!u.ok, "a payment of 1.5k is not recorded as 1.50");
+    // Confirming never promises the ERP has it.
+    const noOrder = await slip("px2", { order_ref: "" });
+    card = await one("review_payment", noOrder, { status: "VERIFIED" });
+    assert(/ERP: Confirmed in Connect only: the ERP does not take it, because it has no order number and no slip image/.test(card.summary), `the card says the ERP will not take it (${card.summary.slice(0, 700)})`);
+    const full = await slip("px3", { media: "/api/media/123456789" });
+    card = await one("review_payment", full, { status: "VERIFIED" });
+    assert(/can still refuse it/.test(card.summary) && !/pushed onto|pushes it/.test(card.summary), "a complete one is said to be sent, not received");
+    const getPay = async (path, query) => J(await call(ownerTry.access_token, "connect_get", { path, ...(query ? { query } : {}) }));
+    let seen = JSON.stringify(await getPay(`/payments/${full}`));
+    assert(/NOT in the ERP yet: still being sent/.test(seen), `the read says it is not there yet (${seen.slice(0, 500)})`);
+    await sql.unsafe(`update connect.payment set erp_sync = '{"status":"BLOCKED","attempts":1,"lastAttemptAt":"x","reason":"ZZ why"}'::jsonb where id = '${full}'`);
+    seen = JSON.stringify(await getPay(`/payments/${full}`));
+    assert(/NOT in the ERP: refused/.test(seen) && /ZZ why/.test(seen), "a refused one gives the ERP's reason");
+    await sql.unsafe(`update connect.payment set erp_sync = '{"status":"SYNCED","attempts":1,"lastAttemptAt":"x","soNo":"ZZ-SO-9"}'::jsonb where id = '${full}'`);
+    seen = JSON.stringify(await getPay("/payments", { erp: "missing" }));
+    assert(seen.includes(noOrder) && !seen.includes(full) && !seen.includes(px), "erp=missing lists confirmed payments the ERP does not have, and only those");
+    assert(/ZZ-SO-9/.test(JSON.stringify(await getPay(`/payments/${full}`))), "one that arrived gives its Sales Order");
   }
   await sql.unsafe(`delete from connect.payment where contact_id = '${id("c5")}'`);
 

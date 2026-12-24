@@ -28,6 +28,8 @@ import type { Changes } from "./write-catalog";
 type Adapter = (c: Changes) => Promise<unknown>;
 
 const s = (v: unknown): string => (v === undefined || v === null ? "" : String(v));
+/** A field that was not given stays undefined (the record keeps its value); a blank one is "" (it is cleared). */
+const given = (v: unknown): string | undefined => (v === undefined ? undefined : s(v));
 const b = (v: unknown): boolean => v === true;
 const list = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => String(x)) : []);
 /** A form action's FormData: booleans as "1" / "0" (the actions test === "1"), missing keys left out. */
@@ -231,7 +233,7 @@ export const BINDINGS: Record<string, Adapter> = {
   resend_message: async (c) => (await logs()).resendMessage(s(c.messageId)),
 
   // Payments
-  update_payment_fields: async (c) => (await pay()).updatePaymentFields(s(c.paymentId), { amount: s(c.amount), referenceNo: s(c.referenceNo), method: s(c.method), orderRef: s(c.orderRef) }),
+  update_payment_fields: async (c) => (await pay()).updatePaymentFields(s(c.paymentId), { amount: given(c.amount), referenceNo: given(c.referenceNo), method: given(c.method), orderRef: given(c.orderRef) }),
   review_payment: async (c) => (await pay()).reviewPayment(s(c.paymentId), s(c.status) as "VERIFIED" | "REJECTED" | "PENDING"),
   record_payment: async (c) =>
     (await pay()).recordPayment({ contactId: s(c.contactId), amount: s(c.amount), method: s(c.method), referenceNo: s(c.referenceNo), orderRef: s(c.orderRef), confirmed: b(c.confirmed) }),

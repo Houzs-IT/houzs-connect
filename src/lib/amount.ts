@@ -1,0 +1,13 @@
+/**
+ * An amount of money as staff write it, or why it cannot be read. One reader for
+ * every place a payment's amount is typed: "RM 1,200.50", "MYR 500", "RM. 500"
+ * and "500" are clear. "1.5k", "-500", "1.200,50" and "12.345" are not, and are
+ * refused rather than saved as another figure. Blank is null (no amount yet).
+ */
+export function parseAmount(input: unknown): { ok: true; amount: number | null } | { ok: false; error: string } {
+  const t = String(typeof input === "string" || typeof input === "number" ? input : "").normalize("NFKC").trim();
+  if (!t) return { ok: true, amount: null };
+  const m = /^(?:(?:rm|myr)\.?\s*)?(\d{1,3}(?:,\d{3})+|\d{1,9})(\.\d{1,2})?$/i.exec(t);
+  if (!m) return { ok: false, error: `"${t.slice(0, 40)}" is not a clear amount. Write it in full, for example 1200.50 or RM 1,200.50.` };
+  return { ok: true, amount: Number(m[1].replace(/,/g, "") + (m[2] ?? "")) };
+}

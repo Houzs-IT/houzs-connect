@@ -18,6 +18,7 @@
 // Nothing here imports a "use server" module (scripts/smoke-mcp.mjs checks the
 // import list), so no server action is reachable from a connector token.
 
+import type { ErpSyncState } from "@/lib/sync/erp-payments-core";
 import { and, asc, count, desc, eq, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import {
@@ -202,6 +203,20 @@ function conversationMatch(term: string, customerOnly = false): SQL | undefined 
       ${digits.length >= 3 ? sql`or c.phone like ${`%${digits}%`}` : sql``}))`,
     customerOnly ? undefined : sql`exists (select 1 from connect.message m where m.conversation_id = ${conversation.id} and m.body ilike ${like(term)})`
   );
+}
+
+/** The ERP push state. Read through to_jsonb, so it is null rather than an error before that column exists. */
+const erpSync = sql`(to_jsonb("payment")->'erp_sync')`;
+
+/** Whether a payment reached the ERP, in words (the Payments page shows the same). */
+function erpView(status: string, sync: ErpSyncState | null): { state: string; reason: string | null; salesOrder: string | null } {
+  const ref = sync?.soNo || sync?.erpPaymentRef || null;
+  if (sync?.status === "SYNCED") {
+    return sync.erpStatus === "needs_manual" ? { state: "in the ERP, but someone must finish it there", reason: sync.reason ?? null, salesOrder: ref } : { state: "in the ERP", reason: null, salesOrder: ref };
+  }
+  if (status !== "VERIFIED") return { state: "not sent (only a confirmed payment is sent)", reason: null, salesOrder: null };
+  if (sync?.status === "BLOCKED") return { state: "NOT in the ERP: refused, and it is not tried again by itself", reason: sync.reason ?? null, salesOrder: null };
+  return { state: "NOT in the ERP yet: still being sent", reason: sync?.reason ?? null, salesOrder: null };
 }
 
 /** An ISO time query value as a Date, or null. */
@@ -765,8 +780,8 @@ export const ENDPOINTS: Endpoint[] = [
     path: "/payments",
     module: "payments",
     cap: "payments",
-    description: "Payment slips customers sent in chat, newest first, with counts by status.",
-    params: { status: "PENDING | VERIFIED | REJECTED", q: "customer name, phone, order or reference number", limit: "1-100 (default 20)", offset: "for paging" },
+    description: "Payment slips customers sent in chat, newest first, with counts by status and whether each confirmed one reached the ERP (erp: state, reason, Sales Order).",
+    params: { status: "PENDING | VERIFIED | REJECTED", erp: "missing = only confirmed payments the ERP does not have yet", q: "customer name, phone, order or reference number", limit: "1-100 (default 20)", offset: "for paging" },
     async run({ db, me }, _p, q) {
       const mine = eq(contact.companyId, me.companyId);
       const st = strParam(q.status).toUpperCase();
@@ -775,6 +790,7 @@ export const ENDPOINTS: Endpoint[] = [
       const filter = and(
         mine,
         ["PENDING", "VERIFIED", "REJECTED"].includes(st) ? sql`${payment.status} = ${st}` : undefined,
+        strParam(q.erp) === "missing" ? sql`${payment.status} = 'VERIFIED' and coalesce(${erpSync}->>'status', '') <> 'SYNCED'` : undefined,
         term
           ? or(
               ilike(contact.name, like(term)),
@@ -804,6 +820,7 @@ export const ENDPOINTS: Endpoint[] = [
             status: payment.status,
             createdAt: payment.createdAt,
             conversationId: payment.conversationId,
+            sync: sql<ErpSyncState | null>`${erpSync}`,
           })
           .from(payment)
           .innerJoin(contact, eq(contact.id, payment.contactId))
@@ -812,14 +829,14 @@ export const ENDPOINTS: Endpoint[] = [
           .limit(intParam(q.limit, 20, 1, 100))
           .offset(intParam(q.offset, 0, 0, 100_000)),
       ]);
-      return { countsByStatus: Object.fromEntries(counts.map((c) => [c.status, c.n])), payments: rows };
+      return { countsByStatus: Object.fromEntries(counts.map((c) => [c.status, c.n])), payments: rows.map(({ sync, ...r }) => ({ ...r, erp: erpView(r.status, sync) })) };
     },
   },
   {
     path: "/payments/:id",
     module: "payments",
     cap: "payments",
-    description: "One payment slip: customer, amount, method, reference and order numbers, status, the text read off the slip, and whether the slip image is kept.",
+    description: "One payment slip: customer, amount, method, reference and order numbers, status, whether it reached the ERP (erp: state, reason, Sales Order), the text read off the slip, and whether the slip image is kept.",
     async run({ db, me }, p) {
       const r = await db
         .select({
@@ -837,6 +854,7 @@ export const ENDPOINTS: Endpoint[] = [
           conversationId: payment.conversationId,
           receiptMediaUrl: payment.receiptMediaUrl,
           slipText: payment.ocrRawText,
+          sync: sql<ErpSyncState | null>`${erpSync}`,
         })
         .from(payment)
         .innerJoin(contact, eq(contact.id, payment.contactId))
@@ -844,8 +862,8 @@ export const ENDPOINTS: Endpoint[] = [
         .limit(1);
       const row = r[0];
       if (!row) throw new ReadError(404, "Payment not found in this company.");
-      const { receiptMediaUrl, ...rest } = row;
-      return { ...rest, customer: displayName(row.customer, row.phone), slipImage: mediaIdOf(receiptMediaUrl) !== null };
+      const { receiptMediaUrl, sync, ...rest } = row;
+      return { ...rest, erp: erpView(row.status, sync), customer: displayName(row.customer, row.phone), slipImage: mediaIdOf(receiptMediaUrl) !== null };
     },
   },
   // ── Campaigns / automations / drips ──
