@@ -19,7 +19,7 @@ export const AUDITED_TABLES = [
   "company", "member", "department", "team", "team_member", "channel",
   "contact", "contact_field", "contact_tag", "tag",
   "conversation", "conversation_member", "conversation_tag", "note",
-  "payment", "campaign", "drip_campaign", "drip_step",
+  "payment", "campaign", "drip_campaign", "drip_step", "drip_enrollment",
   "automation", "automation_version", "auto_reply", "auto_assign",
   "template_binding", "template_owner", "template_media", "quick_reply", "form",
   "role_permission", "role_override", "module_access", "access_request", "access_removed",

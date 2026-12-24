@@ -898,7 +898,7 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
 {
   // The switches this section needs, put back as they were afterwards: the
   // tests that follow rely on the ones the earlier sections left on.
-  const OPENED_MODULES = ["contacts", "settings", "inbox", "internal", "automations", "campaigns", "drip", "account"];
+  const OPENED_MODULES = ["contacts", "settings", "inbox", "internal", "automations", "campaigns", "drip", "account", "payments", "broadcast", "logs"];
   const switchesBefore = (await actions.readSwitches(appDb)).modules;
   for (const m of OPENED_MODULES) await actions.setSwitch(appDb, `mcp.write.${m}`, true, owner.id);
   const oemail = owner.email.toLowerCase();
@@ -926,9 +926,14 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
     assert(typeof card.summary === "string" && card.summary.length > 0 && card.confirmationId, `${actionId}: the proposal returns a card`);
     const c = await wcall(ownerTry.access_token, "confirm_action", { confirmationId: card.confirmationId });
     assert(!c.isError, `${actionId}: confirmed (${c.content[0].text.slice(0, 220)})`);
-    if (J(c).pendingApproval === true) {
-      const aid = (await sql.unsafe(`select id from connect.mcp_ai_approvals where confirmation_id = '${card.confirmationId}'`))[0].id;
-      const r = await drafts.decideAction(appDb, owner, aid, "approve", inApp(owner, ownerIdentity.modules), typed);
+    if (J(c).pendingApproval === true || J(c).drafted === true) {
+      // A message to a customer becomes a DRAFT the chat's agent or a
+      // supervisor approves (decideDraft); everything else waits as an AI
+      // action for the proposer's own Approve (decideAction).
+      const did = J(c).draftId;
+      const r = did
+        ? await approve(owner, did)
+        : await drafts.decideAction(appDb, owner, (await sql.unsafe(`select id from connect.mcp_ai_approvals where confirmation_id = '${card.confirmationId}'`))[0].id, "approve", inApp(owner, ownerIdentity.modules), typed);
       assert(r.ok, `${actionId}: approved in Houzs Connect and run (${JSON.stringify(r)})`);
     }
     await clearCap();
@@ -1006,6 +1011,8 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
     await sql.unsafe(`insert into connect.internal_channel (id, company_id, name, created_by_member_id) values ('${id(k)}', '${id("co")}', '${nm}', '${owner.id}')`);
     await sql.unsafe(`insert into connect.internal_channel_member (channel_id, member_id, role) values ('${id(k)}', '${owner.id}', 'admin'), ('${id(k)}', '${id("b")}', 'member')`);
   }
+  await one("post_internal_message", id("ica"), { body: "ZZTEST a post in the staff channel" });
+  assert(!(await gone("internal_message", `channel_id = '${id("ica")}'`)), "post_internal_message: the post is in the channel");
   await one("remove_channel_member", id("icb"), { memberId: id("b") });
   assert(await gone("internal_channel_member", `channel_id = '${id("icb")}' and member_id = '${id("b")}'`), "remove_channel_member: out of the channel");
   await one("leave_channel", id("icb"));
@@ -1025,10 +1032,10 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
   // to be OFF has to leave a row saying so. The card says "off"; before 24 Dec
   // the handler was sent the value straight and turned it back ON.
   await one("toggle_module_access", zz, { module: "contacts", on: false });
-  assert((await sql.unsafe(`select allowed from connect.module_access where company_id = '${id("co")}' and email = '${zz}' and module = 'contacts'`))[0]?.allowed === false, "toggle_module_access: the module is off for that person");
+  assert((await sql.unsafe(`select allowed from connect.module_access where company_id = '${id("co")}' and email = '${zz}' and module = 'contacts'`))[0]?.allowed === false, "toggle_module_access: the module is off for that person — if you have just changed access/actions.ts toggleModule to take the state the caller WANTS, delete the `!` in write-registry.ts toggle_module_access");
   // …and asking for it back ON drops the exception again (the other direction).
   await one("toggle_module_access", zz, { module: "contacts", on: true });
-  assert(await gone("module_access", `company_id = '${id("co")}' and email = '${zz}' and module = 'contacts'`), "toggle_module_access the other way: the module is back to what the role gives");
+  assert(await gone("module_access", `company_id = '${id("co")}' and email = '${zz}' and module = 'contacts'`), "toggle_module_access the other way: the module is back to what the role gives — same note as above: the adapter inverts `on`, so the handler and the adapter move together or not at all");
   await one("toggle_module_access", zz, { module: "contacts", on: false });
   await one("reset_module_access", zz);
   assert(await gone("module_access", `company_id = '${id("co")}' and email = '${zz}'`), "reset_module_access: the per-person exceptions are dropped");
@@ -1062,6 +1069,286 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
   assert((await sql.unsafe(`select contact_id from connect.conversation where id = '${id("vdup")}'`))[0]?.contact_id === id("c5"), "merge_contacts: its chat moved to the customer that stays");
   await sql.unsafe(`delete from connect.message where conversation_id = '${id("vdup")}'`);
   await sql.unsafe(`delete from connect.conversation where id = '${id("vdup")}'`);
+
+  // Internal chat, and the settings whose work stays inside Houzs Connect.
+  // Everything to do with WhatsApp numbers and templates reaches Meta's Graph
+  // API over the network, so it is NOT driven here and stays UNKNOWN; this is
+  // the rest (peer review, 24 Dec).
+  {
+    await one("create_channel", undefined, { name: "ZZTEST Open Channel", topic: "ZZTEST topic", access: "open", memberIds: [id("b")] });
+    const chOpen = (await sql.unsafe(`select id from connect.internal_channel where company_id = '${id("co")}' and name like 'zztest-open-channel%'`))[0];
+    assert(chOpen, "create_channel: the channel exists");
+    await one("update_channel", chOpen.id, { name: "ZZTEST Open Channel 2", topic: "ZZTEST topic 2", access: "open" });
+    assert(/zztest-open-channel-2/.test((await sql.unsafe(`select name from connect.internal_channel where id = '${chOpen.id}'`))[0].name), "update_channel: renamed");
+    await one("set_channel_permissions", chOpen.id, { edit: "admins", post: "all", add: "admins", approval: false });
+    assert((await sql.unsafe(`select perm_edit from connect.internal_channel where id = '${chOpen.id}'`))[0].perm_edit === "admins", "set_channel_permissions: who may edit is set");
+    await one("add_channel_members", chOpen.id, { memberIds: [id("a")] });
+    assert(!(await gone("internal_channel_member", `channel_id = '${chOpen.id}' and member_id = '${id("a")}'`)), "add_channel_members: the colleague is in");
+    await one("set_channel_role", chOpen.id, { memberId: id("b"), role: "admin" });
+    assert((await sql.unsafe(`select role from connect.internal_channel_member where channel_id = '${chOpen.id}' and member_id = '${id("b")}'`))[0].role === "admin", "set_channel_role: the colleague is an admin of it");
+    await one("set_channel_muted", chOpen.id, { muted: true });
+    assert((await sql.unsafe(`select muted from connect.internal_channel_member where channel_id = '${chOpen.id}' and member_id = '${owner.id}'`))[0]?.muted === true, "set_channel_muted: muted for this person only");
+    await one("mark_channel_read", chOpen.id);
+    await one("open_dm", undefined, { otherId: id("b") });
+    assert(!(await gone("internal_channel", `company_id = '${id("co")}' and kind = 'dm'`)), "open_dm: a direct message exists");
+
+    // Joining: an open channel this person is not in, then one that approves.
+    await sql.unsafe(`insert into connect.internal_channel (id, company_id, name, created_by_member_id, access) values ('${id("icj")}', '${id("co")}', 'ZZTEST Joinable', '${id("b")}', 'open'), ('${id("ick")}', '${id("co")}', 'ZZTEST Approval', '${id("b")}', 'approval')`);
+    await sql.unsafe(`insert into connect.internal_channel_member (channel_id, member_id, role) values ('${id("icj")}', '${id("b")}', 'admin'), ('${id("ick")}', '${id("b")}', 'admin')`);
+    await one("join_channel", id("icj"));
+    assert(!(await gone("internal_channel_member", `channel_id = '${id("icj")}' and member_id = '${owner.id}' and state = 'member'`)), "join_channel: the person is in");
+    // An admin joins even a channel that asks for approval (the handler's own
+    // rule), so the waiting-request path is driven with a colleague's row.
+    await one("join_channel", id("ick"));
+    assert(!(await gone("internal_channel_member", `channel_id = '${id("ick")}' and member_id = '${owner.id}' and state = 'member'`)), "join_channel on an approval channel: an admin is let straight in");
+    await sql.unsafe(`update connect.internal_channel_member set state = 'pending', requested_at = now() where channel_id = '${id("ick")}' and member_id = '${owner.id}'`);
+    await one("cancel_join_request", id("ick"));
+    assert(await gone("internal_channel_member", `channel_id = '${id("ick")}' and member_id = '${owner.id}'`), "cancel_join_request: the request is withdrawn");
+    await sql.unsafe(`insert into connect.internal_channel_member (channel_id, member_id, role, state, requested_at) values ('${id("ick")}', '${id("a")}', 'member', 'pending', now())`);
+    await sql.unsafe(`insert into connect.internal_channel_member (channel_id, member_id, role) values ('${id("ick")}', '${owner.id}', 'admin')`);
+    await one("decide_join_request", id("ick"), { memberId: id("a"), approve: true });
+    assert((await sql.unsafe(`select state from connect.internal_channel_member where channel_id = '${id("ick")}' and member_id = '${id("a")}'`))[0].state === "member", "decide_join_request: the colleague is let in");
+    for (const c0 of await sql.unsafe(`select id from connect.internal_channel where company_id = '${id("co")}' and (name like 'zztest%' or name like 'ZZTEST %' or kind = 'dm')`)) {
+      await sql.unsafe(`delete from connect.internal_message where channel_id = '${c0.id}'`).catch(() => {});
+      await sql.unsafe(`delete from connect.internal_channel_event where channel_id = '${c0.id}'`).catch(() => {});
+      await sql.unsafe(`delete from connect.internal_channel_member where channel_id = '${c0.id}'`);
+      await sql.unsafe(`delete from connect.internal_channel where id = '${c0.id}'`);
+    }
+
+    // Settings that stay inside Houzs Connect: forms, the library, the two
+    // automatic replies, and a template's variable mapping.
+    await one("create_form", undefined, { name: "ZZTEST New Form" });
+    const fm = (await sql.unsafe(`select id from connect.form where company_id = '${id("co")}' and name = 'ZZTEST New Form'`))[0];
+    assert(fm, "create_form: the form exists");
+    await one("update_form", fm.id, { name: "ZZTEST New Form 2", fields: [{ type: "text", label: "ZZTEST question", name: "zz_q", required: false }] });
+    assert((await sql.unsafe(`select name from connect.form where id = '${fm.id}'`))[0].name === "ZZTEST New Form 2", "update_form: renamed");
+    await one("set_form_status", fm.id, { published: true });
+    await one("duplicate_form", fm.id);
+    assert((await sql.unsafe(`select count(*)::int as n from connect.form where company_id = '${id("co")}' and name like 'ZZTEST New Form%'`))[0].n === 2, "duplicate_form: there are two");
+    await sql.unsafe(`delete from connect.form where company_id = '${id("co")}' and name like 'ZZTEST New Form%'`);
+    await one("add_quick_reply", undefined, { shortcut: "zzadded", body: "ZZTEST added canned words" });
+    assert(!(await gone("quick_reply", `company_id = '${id("co")}' and shortcut = 'zzadded'`)), "add_quick_reply: it is in the library");
+    await sql.unsafe(`delete from connect.quick_reply where company_id = '${id("co")}' and shortcut = 'zzadded'`);
+    await one("add_contact_field", undefined, { name: "ZZTEST Added Field", key: "zztest_added", type: "TEXT" });
+    assert(!(await gone("contact_field", `company_id = '${id("co")}' and key = 'zztest_added'`)), "add_contact_field: the field is there");
+    await sql.unsafe(`delete from connect.contact_field where company_id = '${id("co")}' and key = 'zztest_added'`);
+    await one("add_tag", undefined, { name: "ZZTEST Library Tag", color: "#16695f" });
+    assert(!(await gone("tag", `company_id = '${id("co")}' and name = 'ZZTEST Library Tag'`)), "add_tag: the tag is there");
+    await sql.unsafe(`delete from connect.tag where company_id = '${id("co")}' and name = 'ZZTEST Library Tag'`);
+    await one("save_auto_assign", undefined, { enabled: true, departmentId: id("d2") });
+    assert((await sql.unsafe(`select enabled from connect.auto_assign where company_id = '${id("co")}'`))[0]?.enabled === true, "save_auto_assign: automatic assignment is on");
+    await one("save_auto_assign", undefined, { enabled: false });
+    await one("save_auto_replies", undefined, { settings: { welcomeEnabled: true, welcomeText: "ZZTEST welcome", awayEnabled: false, awayText: "", timezone: "Asia/Kuala_Lumpur", hours: {}, welcomeAfterHours: 24, awayRepeatHours: 4 } });
+    assert((await sql.unsafe(`select welcome_text from connect.auto_reply where company_id = '${id("co")}'`))[0]?.welcome_text === "ZZTEST welcome", `save_auto_replies: the welcome message is saved (${JSON.stringify(await sql.unsafe(`select welcome_enabled, welcome_text from connect.auto_reply where company_id = '${id("co")}'`))})`);
+    await one("save_template_binding", "zztest_delivery", { language: "en", bindings: [{ index: 1, source: "builtin", key: "full_name" }, { index: 2, source: "builtin", key: "phone" }] });
+    assert(!(await gone("template_binding", `company_id = '${id("co")}' and template_name = 'zztest_delivery'`)), "save_template_binding: the mapping is saved");
+    await one("set_template_owner", "zztest_delivery", { owner: "HOUZS" });
+    assert((await sql.unsafe(`select owner from connect.template_owner where template_name = 'zztest_delivery'`))[0]?.owner === "HOUZS", "set_template_owner: the template belongs to that brand");
+    await sql.unsafe(`delete from connect.template_owner where template_name = 'zztest_delivery'`);
+    await sql.unsafe(`delete from connect.template_binding where company_id = '${id("co")}' and template_name = 'zztest_delivery'`);
+  }
+
+  // The inbox and contacts switches — the two the owner is most likely to turn
+  // on first, so the most worth proving (peer review, 24 Dec).
+  {
+    const convRow = async () => (await sql.unsafe(`select status, assigned_agent_id, unread_count from connect.conversation where id = '${id("v5")}'`))[0];
+    await sql.unsafe(`update connect.conversation set status = 'OPEN', assigned_agent_id = '${id("a")}' where id = '${id("v5")}'`);
+    await one("unassign_conversation", id("v5"));
+    assert((await convRow()).assigned_agent_id === null, "unassign_conversation: nobody has the chat");
+    // Marking a chat unread moves only conversation.unread_count, a column the
+    // audit trigger ignores on purpose, so the connector cannot read the change
+    // back. It must say that, not "refused" (write-catalog.ts `unlogged`).
+    {
+      const u = await wcall(ownerTry.access_token, "propose_change", { action_id: "mark_conversation_unread", target: id("v5") });
+      const uc = await wcall(ownerTry.access_token, "confirm_action", { confirmationId: J(u).confirmationId });
+      assert(!uc.isError && /cannot confirm it either way/.test(uc.content[0].text), `mark_conversation_unread: the connector says it cannot confirm it, not that it was refused (${uc.content[0].text.slice(0, 220)})`);
+      assert((await sql.unsafe(`select unread_count from connect.conversation where id = '${id("v5")}'`))[0].unread_count >= 1, "…and the chat really is unread");
+      await clearCap();
+    }
+    await one("push_conversation_to_queue", id("v5"));
+    await one("add_chat_member", id("v5"), { memberId: id("b") });
+    assert(!(await gone("conversation_member", `conversation_id = '${id("v5")}' and member_id = '${id("b")}'`)), "add_chat_member: the colleague is on the chat");
+    await sql.unsafe(`delete from connect.conversation_member where conversation_id = '${id("v5")}'`);
+    await one("set_contact_marketing_opt_in", id("v5"), { optIn: false });
+    assert((await sql.unsafe(`select marketing_opt_in from connect.contact where id = '${id("c5")}'`))[0].marketing_opt_in === false, "set_contact_marketing_opt_in: the customer is out of marketing");
+    // Put it back: the campaign and broadcast sections below send to this
+    // customer, and a customer out of marketing is rightly refused.
+    await one("set_contact_marketing_opt_in", id("v5"), { optIn: true });
+    assert((await sql.unsafe(`select marketing_opt_in from connect.contact where id = '${id("c5")}'`))[0].marketing_opt_in === true, "set_contact_marketing_opt_in the other way: the customer is back in");
+    await one("send_contact_card", id("v5"), { contactId: id("c1") });
+    // A first message to a customer who has no chat yet: a template only, and
+    // it becomes a draft like any other message leaving the company.
+    await one("start_conversation", id("c2"), { templateName: "zztest_delivery", language: "en", preview: "ZZTEST delivery for Two (60122222222)", params: "Two\n60122222222" });
+    // Pausing the automation that is messaging this customer. automation_run is
+    // the automation's own ledger and is not in the change history, so the
+    // connector says it cannot confirm it (write-catalog.ts `unlogged`).
+    await sql.unsafe(`insert into connect.automation (id, company_id, channel_id, name, trigger_type) values ('${id("au1")}', '${id("co")}', '${id("ch")}', 'zztest-run-holder', 'message_received')`);
+    await sql.unsafe(`insert into connect.automation_run (id, automation_id, contact_id, status, cursor_node_id) values ('${id("ar1")}', '${id("au1")}', '${id("c5")}', 'waiting', 'n1')`);
+    {
+      assert(!(await gone("automation_run", `id = '${id("ar1")}'`)), "a waiting automation run exists to pause");
+      const pr = await wcall(ownerTry.access_token, "propose_change", { action_id: "set_automation_run_paused", target: id("v5"), changes: { runId: id("ar1"), pause: true } });
+      const pcf = await wcall(ownerTry.access_token, "confirm_action", { confirmationId: J(pr).confirmationId });
+      const par = await drafts.decideAction(appDb, owner, (await sql.unsafe(`select id from connect.mcp_ai_approvals where confirmation_id = '${J(pr).confirmationId}'`))[0].id, "approve", inApp(owner, ownerIdentity.modules), null);
+      assert(par.ok && /cannot confirm it either way/.test(par.message), `set_automation_run_paused: the connector says it cannot confirm it, not that it was refused (${JSON.stringify(par)})`);
+      assert(!pcf.isError, "…and the approval card went up");
+      assert((await sql.unsafe(`select status from connect.automation_run where id = '${id("ar1")}'`))[0].status === "paused", "…and the automation really did stop messaging this customer");
+      await clearCap();
+      await sql.unsafe(`delete from connect.automation_run where id = '${id("ar1")}'`);
+      await sql.unsafe(`delete from connect.automation where id = '${id("au1")}'`);
+    }
+    await sql.unsafe(`update connect.conversation set status = 'CLOSED' where id = '${id("v5")}'`);
+
+    // Contacts: a customer added, edited, starred, imported, tagged and
+    // blocked in bulk, and the tag list itself.
+    await one("add_contact", undefined, { phone: "60199000222", name: "ZZTEST Added", email: "zzadded@example.com" });
+    const added = (await sql.unsafe(`select id, name from connect.contact where company_id = '${id("co")}' and phone = '60199000222'`))[0];
+    assert(added && added.name === "ZZTEST Added", `add_contact: the customer is there (${JSON.stringify(added)})`);
+    await one("update_contact_profile", added.id, { name: "ZZTEST Added Renamed", email: "zzadded2@example.com" });
+    assert((await sql.unsafe(`select name from connect.contact where id = '${added.id}'`))[0].name === "ZZTEST Added Renamed", "update_contact_profile: the name changed");
+    await one("set_contact_starred", added.id, { starred: true });
+    assert(JSON.stringify((await sql.unsafe(`select attributes from connect.contact where id = '${added.id}'`))[0].attributes).includes("tar"), "set_contact_starred: the customer is starred");
+    await one("set_contact_columns", undefined, { cols: ["name", "phone"] });
+    await one("create_tag", undefined, { name: "ZZTEST Bulk Tag", color: "#16695f" });
+    const bulkTag = (await sql.unsafe(`select id from connect.tag where company_id = '${id("co")}' and name = 'ZZTEST Bulk Tag'`))[0];
+    assert(bulkTag, "create_tag: the tag is in the list");
+    await one("update_tag", bulkTag.id, { name: "ZZTEST Bulk Tag Renamed", color: "#884422" });
+    assert((await sql.unsafe(`select name from connect.tag where id = '${bulkTag.id}'`))[0].name === "ZZTEST Bulk Tag Renamed", "update_tag: the tag is renamed");
+    await one("bulk_tag_contacts", undefined, { ids: [added.id], tagId: bulkTag.id });
+    assert(!(await gone("contact_tag", `contact_id = '${added.id}' and tag_id = '${bulkTag.id}'`)), "bulk_tag_contacts: the tag is on the customer");
+    await one("bulk_block_contacts", undefined, { ids: [added.id], blocked: true });
+    assert((await sql.unsafe(`select blocked from connect.contact where id = '${added.id}'`))[0].blocked === true, "bulk_block_contacts: the customer is blocked");
+    await one("import_contacts_chunk", undefined, { rows: [{ phone: "60199000333", name: "ZZTEST Imported" }], tagName: "ZZTEST Imported Tag", final: true });
+    assert(!(await gone("contact", `company_id = '${id("co")}' and phone = '60199000333'`)), "import_contacts_chunk: the imported customer is there");
+    await sql.unsafe(`delete from connect.contact_tag where contact_id in (select id from connect.contact where company_id = '${id("co")}' and phone in ('60199000222', '60199000333'))`);
+    await sql.unsafe(`delete from connect.tag where company_id = '${id("co")}' and name like 'ZZTEST %Tag%'`);
+    await sql.unsafe(`delete from connect.conversation where contact_id in (select id from connect.contact where company_id = '${id("co")}' and phone in ('60199000222', '60199000333'))`);
+    await sql.unsafe(`delete from connect.contact where company_id = '${id("co")}' and phone in ('60199000222', '60199000333')`);
+  }
+
+  // Campaigns, automations and drips: the three switches that reach customers
+  // on their own, driven here so the owner can be told they are built rather
+  // than only offered (peer review, 24 Dec).
+  {
+    const spec = (contactIds) => ({
+      v: 1,
+      templateName: "zztest_delivery",
+      templateLang: "en",
+      templateBody: "ZZTEST delivery for {{1}} ({{2}})",
+      bindings: [{ index: 1, source: "builtin", key: "full_name" }, { index: 2, source: "builtin", key: "phone" }],
+      audience: { kind: "ids", contactIds },
+    });
+    const campaignRow = async (cid) => (await sql.unsafe(`select name, status, requires_approval, approved_by_member_id, schedule_at from connect.campaign where id = '${cid}'`))[0];
+    const campaignsNamed = async (nm) => (await sql.unsafe(`select id from connect.campaign where company_id = '${id("co")}' and name = '${nm}'`));
+
+    // A campaign saved, approved, unscheduled, duplicated, test-sent and sent.
+    await one("save_campaign", undefined, { name: "ZZTEST Campaign", channelId: id("ch"), spec: spec([id("c5")]), requiresApproval: true, scheduleAt: "2027-01-05T10:00" });
+    const saved = await campaignsNamed("ZZTEST Campaign");
+    assert(saved.length === 1, `save_campaign: the campaign exists (${JSON.stringify(saved)})`);
+    const cmp = saved[0].id;
+    assert((await campaignRow(cmp)).requires_approval === true && (await campaignRow(cmp)).schedule_at, "save_campaign: it is scheduled and needs approval");
+    await one("approve_campaign", cmp);
+    assert((await campaignRow(cmp)).approved_by_member_id === owner.id, "approve_campaign: approved by the person who pressed Approve");
+    await one("unschedule_campaign", cmp);
+    assert(!(await campaignRow(cmp)).schedule_at, "unschedule_campaign: the schedule is off");
+    await one("duplicate_campaign", cmp);
+    assert((await sql.unsafe(`select count(*)::int as n from connect.campaign where company_id = '${id("co")}' and name like 'ZZTEST Campaign%'`))[0].n === 2, "duplicate_campaign: there are two");
+    await one("send_campaign_test", undefined, { spec: spec([id("c5")]), channelId: id("ch"), phone: "60155555555" });
+    await one("prepare_campaign_send", undefined, { id: cmp, name: "ZZTEST Campaign", channelId: id("ch"), spec: spec([id("c5")]) });
+    await one("send_campaign_now", cmp);
+    assert(/sen|done|complete/i.test(String((await campaignRow(cmp)).status)), `send_campaign_now: the campaign is marked sent (${(await campaignRow(cmp)).status})`);
+    for (const row of await sql.unsafe(`select id from connect.conversation where contact_id = '${id("c5")}' and id <> '${id("v5")}'`)) {
+      await sql.unsafe(`delete from connect.message where conversation_id = '${row.id}'`);
+      await sql.unsafe(`delete from connect.conversation where id = '${row.id}'`);
+    }
+    await sql.unsafe(`delete from connect.campaign where company_id = '${id("co")}' and name like 'ZZTEST Campaign%'`);
+
+    // An automation created, renamed, its flow saved, switched on, a version
+    // restored, duplicated, test-run.
+    await one("create_automation", undefined, { name: "ZZTEST Auto", triggerType: "message_received", description: "ZZTEST" });
+    const autos0 = await sql.unsafe(`select id from connect.automation where company_id = '${id("co")}' and name = 'ZZTEST Auto'`);
+    assert(autos0.length === 1, `create_automation: the automation exists (${JSON.stringify(autos0)})`);
+    const au = autos0[0].id;
+    await one("rename_automation", au, { name: "ZZTEST Auto Renamed", description: "ZZTEST renamed" });
+    assert((await sql.unsafe(`select name from connect.automation where id = '${au}'`))[0].name === "ZZTEST Auto Renamed", "rename_automation: the name changed");
+    await one("save_automation_graph", au, { graph: { nodes: [{ id: "n1", type: "send_message", x: 0, y: 0, text: "ZZTEST hello" }], edges: [] } });
+    assert((await sql.unsafe(`select graph from connect.automation where id = '${au}'`))[0].graph, "save_automation_graph: the flow is saved");
+    const versions = await sql.unsafe(`select id from connect.automation_version where automation_id = '${au}' order by id`);
+    if (versions.length) {
+      await one("restore_automation_version", au, { versionId: versions[0].id });
+      assert((await sql.unsafe(`select version from connect.automation where id = '${au}'`))[0].version >= 1, "restore_automation_version: a saved version is put back");
+    }
+    await one("set_automation_enabled", au, { enabled: true });
+    assert((await sql.unsafe(`select enabled from connect.automation where id = '${au}'`))[0].enabled === true, "set_automation_enabled: the automation is live");
+    await one("set_automation_enabled", au, { enabled: false });
+    await one("test_run_automation", au);
+    await one("duplicate_automation", au);
+    assert((await sql.unsafe(`select count(*)::int as n from connect.automation where company_id = '${id("co")}' and name like 'ZZTEST Auto%'`))[0].n === 2, "duplicate_automation: there are two");
+    await sql.unsafe(`delete from connect.automation_run where automation_id in (select id from connect.automation where company_id = '${id("co")}' and name like 'ZZTEST Auto%')`).catch(() => {});
+    await sql.unsafe(`delete from connect.automation_version where automation_id in (select id from connect.automation where company_id = '${id("co")}' and name like 'ZZTEST Auto%')`).catch(() => {});
+    await sql.unsafe(`delete from connect.automation where company_id = '${id("co")}' and name like 'ZZTEST Auto%'`);
+
+    // A drip created, its steps saved, made live, a customer enrolled.
+    await one("create_drip", undefined, { name: "ZZTEST Drip Flow" });
+    const drips0 = await sql.unsafe(`select id from connect.drip_campaign where company_id = '${id("co")}' and name = 'ZZTEST Drip Flow'`);
+    assert(drips0.length === 1, `create_drip: the drip exists (${JSON.stringify(drips0)})`);
+    const dp = drips0[0].id;
+    await one("save_drip", dp, { name: "ZZTEST Drip Flow", steps: [{ afterUnit: "days", afterAmount: 1, templateName: "zztest_delivery", templateLang: "en", templateBody: "ZZTEST delivery for {{1}} ({{2}})", removeAfterReplied: true }] });
+    assert((await sql.unsafe(`select count(*)::int as n from connect.drip_step where drip_id = '${dp}'`))[0].n === 1, "save_drip: the step is saved");
+    await one("set_drip_status", dp, { live: true });
+    assert(/live|active/i.test(String((await sql.unsafe(`select status from connect.drip_campaign where id = '${dp}'`))[0].status)), `set_drip_status: the drip is live (${(await sql.unsafe(`select status from connect.drip_campaign where id = '${dp}'`))[0].status})`);
+    // Enrolling is a reply path, so the chat has to be open; the tests below
+    // expect it closed again, so it is put back.
+    await sql.unsafe(`update connect.conversation set status = 'OPEN' where id = '${id("v5")}'`);
+    await one("enroll_conversation_in_drip", id("v5"), { dripId: dp });
+    await sql.unsafe(`update connect.conversation set status = 'CLOSED' where id = '${id("v5")}'`);
+    assert((await sql.unsafe(`select count(*)::int as n from connect.drip_enrollment where drip_id = '${dp}'`))[0].n === 1, "enroll_conversation_in_drip: the customer is enrolled");
+    await sql.unsafe(`delete from connect.drip_enrollment where drip_id = '${dp}'`);
+    await sql.unsafe(`delete from connect.drip_step where drip_id = '${dp}'`);
+    await sql.unsafe(`delete from connect.drip_campaign where id = '${dp}'`);
+  }
+
+  // Money, the one module where nothing had ever been run (peer review,
+  // 24 Dec): a payment slip reviewed, corrected, and a payment recorded by
+  // hand. Each one is high risk, so each waits for the proposer's own Approve.
+  await sql.unsafe(`insert into connect.payment (id, contact_id, amount, status, reference_no) values ('${id("py1")}', '${id("c5")}', 250, 'PENDING', 'ZZTESTREF1'), ('${id("py2")}', '${id("c5")}', 360, 'PENDING', 'ZZTESTREF2'), ('${id("py3")}', '${id("c5")}', 70, 'PENDING', 'ZZTESTREF3')`);
+  card = await one("review_payment", id("py1"), { status: "VERIFIED" });
+  assert(/PENDING/.test(card.summary) && /VERIFIED/.test(card.summary), `review_payment's card shows the slip going PENDING → VERIFIED (${card.summary.slice(0, 300)})`);
+  assert((await sql.unsafe(`select status from connect.payment where id = '${id("py1")}'`))[0].status === "VERIFIED", "review_payment: the slip is verified");
+  await one("set_payment_status", id("py2"), { status: "REJECTED" });
+  assert((await sql.unsafe(`select status from connect.payment where id = '${id("py2")}'`))[0].status === "REJECTED", "set_payment_status: the slip is rejected");
+  await one("update_payment_fields", id("py3"), { amount: "75.50", referenceNo: "ZZTESTREF3B", method: "Bank Transfer", orderRef: "ZZTEST-SO-1" });
+  {
+    const py3 = (await sql.unsafe(`select amount::text, reference_no from connect.payment where id = '${id("py3")}'`))[0];
+    assert(Number(py3.amount) === 75.5 && py3.reference_no === "ZZTESTREF3B", `update_payment_fields: the amount and reference are corrected (${JSON.stringify(py3)})`);
+  }
+  {
+    const before = (await sql.unsafe(`select count(*)::int as n from connect.payment where contact_id = '${id("c5")}'`))[0].n;
+    await one("record_payment", id("c5"), { amount: "99.00", method: "Cash", referenceNo: "ZZTESTCASH", orderRef: "ZZTEST-SO-2" });
+    const after = (await sql.unsafe(`select count(*)::int as n from connect.payment where contact_id = '${id("c5")}'`))[0].n;
+    assert(after === before + 1 && (await sql.unsafe(`select status from connect.payment where reference_no = 'ZZTESTCASH'`))[0], `record_payment: a payment is recorded (${before} → ${after})`);
+  }
+  await sql.unsafe(`delete from connect.payment where contact_id = '${id("c5")}'`);
+
+  // My own notification choices (the account module).
+  await one("set_notify_pref", undefined, { kind: "mention", channel: "email", on: true });
+  assert(!(await gone("notification_pref", `member_id = '${owner.id}'`)) || !(await gone("notification_pref", `lower(email) = '${oemail}'`)), "set_notify_pref: the choice is saved");
+
+  // A broadcast: one approved template to a hand-picked list. The riskiest
+  // action open at all — it reaches customers — so it is driven here too.
+  {
+    const sentBefore = await outCount(id("v5"));
+    const b = await one("send_broadcast", undefined, { contactIds: [id("c5")], templateName: "zztest_delivery", templateLang: "en", templateBody: "ZZTEST delivery for {{1}} ({{2}})", bindings: [{ index: 1, source: "builtin", key: "full_name" }, { index: 2, source: "builtin", key: "phone" }] });
+    assert(/zztest_delivery/.test(b.summary) || /1 contact/.test(b.summary), `the broadcast card names the template and the list (${b.summary.slice(0, 220)})`);
+    const broadcastConvs = await sql.unsafe(`select id from connect.conversation where contact_id = '${id("c5")}' and id <> '${id("v5")}'`);
+    assert(broadcastConvs.length === 1 || (await outCount(id("v5"))) > sentBefore, `send_broadcast reached the send path (a chat of its own, or ${sentBefore} → ${await outCount(id("v5"))} in this one)`);
+    // Put the world back: the broadcast opens a chat of its own for each
+    // recipient, and the reads further down count the chats of this customer.
+    for (const bc of broadcastConvs) {
+      await sql.unsafe(`delete from connect.message where conversation_id = '${bc.id}'`);
+      await sql.unsafe(`delete from connect.conversation where id = '${bc.id}'`);
+    }
+  }
+
   await sql.unsafe(`delete from connect.member where id = '${id("mz")}'`);
   for (const m of OPENED_MODULES) await actions.setSwitch(appDb, `mcp.write.${m}`, switchesBefore[m] === true, owner.id);
   await clearCap();

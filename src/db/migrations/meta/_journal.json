@@ -288,6 +288,13 @@
       "when": 1794200000000,
       "tag": "0040_audit_chat_reminder",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1794290000000,
+      "tag": "0041_audit_drip_enrollment",
+      "breakpoints": true
     }
   ]
 }

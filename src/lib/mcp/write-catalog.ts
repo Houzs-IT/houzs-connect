@@ -87,6 +87,21 @@ export type WriteEntry = {
    * stageDisclosure), or the person approves a hidden removal.
    */
   stageTag?: string;
+  /**
+   * The change this action makes is NOT in the change history, so the
+   * connector cannot tell a success from a refusal by reading it back
+   * (peer review, 24 Dec 2026). Either the column it moves is one the audit
+   * trigger ignores on purpose (IGNORED_COLUMNS: counters and clocks that
+   * move on their own, e.g. conversation.unread_count), or the handler writes
+   * a ledger that is its own log. Without this flag such an action answered
+   * "Nothing was changed — Houzs Connect refused it" every single time, while
+   * doing exactly what was asked. With it the answer says plainly that the
+   * connector cannot confirm it, and neither claims nor denies success.
+   * NOT a way round a missing audit trigger: if the table simply is not
+   * audited and the write belongs in the change history, audit the table
+   * (see migration 0040) instead of setting this.
+   */
+  unlogged?: true;
   /** List keys that may not be empty: an empty list replaces (deletes) every existing row (owner rule: never through the connector). */
   nonEmpty?: string[];
   /**
@@ -207,7 +222,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(INBOX, "openConversationInScope", "open_conversation_in_scope", "inbox", "Open a chat of another company of the unified inbox (switches the session).", SESSION),
   no(INBOX, "fetchConversations", "fetch_conversations", "inbox", "The inbox rail's next page.", READ_ONLY),
   no(INBOX, "searchConversations", "search_conversations", "inbox", "Search the inbox rail.", READ_ONLY),
-  act(INBOX, "markConversationUnread", "mark_conversation_unread", "inbox", "normal", "update", "Mark a conversation unread.", "Signed in; conversation visible to the person.", CONVO, CONVO_READ),
+  act(INBOX, "markConversationUnread", "mark_conversation_unread", "inbox", "normal", "update", "Mark a conversation unread.", "Signed in; conversation visible to the person.", CONVO, { ...CONVO_READ, unlogged: true }),
   // Review of #266: it sends the customer a read receipt at WhatsApp, which is a
   // message outside the company; nothing an AI needs to do, so not offered.
   // Opened and then closed again (owner 2026-12-23): the action does reach
@@ -222,7 +237,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(INBOX, "addChatMember", "add_chat_member", "inbox", "normal", "update", "Add a colleague as a member of a conversation (they can see and follow it).", "Signed in; conversation visible to the person; the colleague in the same company.", { ...CONVO, memberId: "id!" }, CONVO_READ),
   act(INBOX, "removeChatMember", "remove_chat_member", "inbox", "high", "update", "Take a colleague off a conversation's members (they may lose sight of it).", "Signed in; conversation visible to the person.", { ...CONVO, memberId: "id!" }, { ...CONVO_READ, removal: { what: "the colleague from this chat's members — they may lose sight of it", part: "The chat itself, and every message in it, stays in Houzs Connect", undo: "add them to the chat again in Houzs Connect" } }),
   act(INBOX, "unassignConversation", "unassign_conversation", "inbox", "normal", "update", "Unassign a conversation (no person, no department).", "Signed in; conversation visible to the person; \"Assign chats\".", CONVO, CONVO_READ),
-  act(INBOX, "setAutomationRunPaused", "set_automation_run_paused", "inbox", "high", "update", "Pause or resume an automation running on a conversation.", "Signed in; conversation visible to the person; the run on that conversation.", { ...CONVO, runId: "id!", pause: "bool!" }, CONVO_READ),
+  act(INBOX, "setAutomationRunPaused", "set_automation_run_paused", "inbox", "high", "update", "Pause or resume an automation running on a conversation.", "Signed in; conversation visible to the person; the run on that conversation.", { ...CONVO, runId: "id!", pause: "bool!" }, { ...CONVO_READ, unlogged: true }),
   act(INBOX, "setChatReminder", "set_chat_reminder", "inbox", "normal", "update", "Set or clear my own \"Remind me\" on a conversation (in an hour, tomorrow 09:00, in three days, a date and time, or clear).", "Signed in; conversation visible to the person.", { ...CONVO, choice: "str!" }, CONVO_READ),
   act(START, "startConversation", "start_conversation", "inbox", "high", "send", "Start a conversation with a contact by sending an approved template (one message to one customer).", "\"Reply to customers\"; the contact in the person's company and not blocked.", { contactId: "id!", templateName: "str!", language: "str", preview: "text", params: "text" }, { target: "contactId", read: "/contacts/:contactId", modules: ["inbox"], caps: ["reply"], openWorld: true }),
   no(MEDIA, "sendAttachment", "send_attachment", "inbox", "Send a file to the customer.", UPLOAD),
