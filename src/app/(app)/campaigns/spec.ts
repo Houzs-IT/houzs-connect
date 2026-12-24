@@ -341,6 +341,8 @@ export interface SendResult {
   recipients?: number;
   /** Recipients still unsent after this chunk. The caller loops while > 0. */
   remaining?: number;
+  /** When its first batch went out: decides whether the rest still goes by itself (goesOnByItself). */
+  startedAt?: string;
   /** Another send holds this campaign right now (send.ts lease) — not a failure. */
   busy?: boolean;
   error?: string;
@@ -376,4 +378,13 @@ export function sendBlocker(spec: CampaignSpec): string | null {
     return "This template's text could not be read from WhatsApp. Refresh the template list.";
   }
   return null;
+}
+
+/** The scheduler goes on with a half-sent campaign only this long after it started (lib/automation/sweeper.ts). */
+export const RESUME_WITHIN_HOURS = 6;
+
+/** Will the scheduler still pick this half-sent campaign up? Ten minutes are kept back for its next round. Not known = no. */
+export function goesOnByItself(startedAt: string | null | undefined, now = Date.now()): boolean {
+  const at = startedAt ? new Date(startedAt).getTime() : NaN;
+  return now - at < RESUME_WITHIN_HOURS * 3_600_000 - 10 * 60_000;
 }

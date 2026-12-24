@@ -246,5 +246,5 @@ export async function sendCampaignChunk(
 
   revalidatePath("/campaigns");
   revalidatePath("/inbox");
-  return { ok: true, sent, failed, recipients: resolved.recipients.length, remaining };
+  return { ok: true, sent, failed, recipients: resolved.recipients.length, remaining, startedAt };
 }

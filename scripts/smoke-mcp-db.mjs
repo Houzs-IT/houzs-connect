@@ -1445,8 +1445,15 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
       assert(S.whenWords(new Date("2027-01-05T02:00:00Z")) === "Tue, 5 Jan 2027, 10:00 am Malaysia time", `in words (${S.whenWords(new Date("2027-01-05T02:00:00Z"))})`);
       // The results, in numbers.
       const res = (aid, v, after = null) => campaignResult(catalogEntry(aid), v, after);
-      let r = res("send_campaign_now", { ok: true, sent: 18, failed: 2, recipients: 800, remaining: 780 });
+      const ago = (h) => new Date(Date.now() - h * 3_600_000).toISOString();
+      let r = res("send_campaign_now", { ok: true, sent: 18, failed: 2, recipients: 800, remaining: 780, startedAt: ago(0) });
       assert(r.ok && /Started, not finished: 18 sent, 2 failed, 780 still going out/.test(r.text), `the first batch is not "done" (${r.text})`);
+      // The scheduler leaves one that started over 6 hours ago alone: never say the rest goes by itself.
+      for (const startedAt of [ago(5.9), ago(6.1), ago(48), undefined]) {
+        r = res("send_campaign_now", { ok: true, sent: 18, failed: 2, recipients: 800, remaining: 780, startedAt });
+        assert(r.ok && /780 not written to yet/.test(r.text) && /does NOT go out by itself/.test(r.text) && !/do not send it again/.test(r.text), `an old campaign's rest waits for a person (${startedAt}: ${r.text})`);
+      }
+      assert(/still going out by themselves/.test(res("send_campaign_now", { ok: true, sent: 1, failed: 0, recipients: 9, remaining: 8, startedAt: ago(5) }).text), "one from 5 hours ago does go on");
       r = res("send_campaign_now", { ok: true, sent: 0, failed: 20, recipients: 20, remaining: 0 });
       assert(!r.ok && /Not sent: nobody got it/.test(r.text), `all failed is not "done" (${r.text})`);
       r = res("send_broadcast", { ok: false, sent: 20, failed: 0, remaining: 5, error: "Stopped after 20 sent" });
@@ -1501,6 +1508,18 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
       assert(stored.before.audienceWhenProposed.recipients === 1, "the count is kept with the proposal");
       assert((await audienceChange(appDb, owner, "send_campaign_now", stored.changes, stored.before)) === null, "no change, no warning");
       assert(/changed since this was proposed: 5 people then, 1 person now/.test(await audienceChange(appDb, owner, "send_campaign_now", stored.changes, { audienceWhenProposed: { recipients: 5 } })), "an audience that moved is said on the Approve page");
+      // Half sent, days ago: the card counts who is left, and the send says when it started.
+      await sql.unsafe(`insert into connect.contact (id, company_id, name, phone, marketing_opt_in) values ('${id("half")}', '${id("co")}', 'ZZTEST Half', '60177777001', true)`);
+      const old = ago(48);
+      await one("save_campaign", undefined, { name: "ZZTEST Campaign H", spec: spec([id("c5"), id("half")]) });
+      const dh = (await campaignsNamed("ZZTEST Campaign H"))[0].id;
+      await sql.unsafe(`update connect.campaign set status = 'sending', stats = '${JSON.stringify({ sent: 1, startedAt: old, doneIds: [id("half")] })}'::jsonb where id = '${dh}'`);
+      c1 = J(await prop("send_campaign_now", dh, {}));
+      assert(/1 person would get it\. It is half sent: 1 person of this list was already written to/.test(c1.summary) && !c1.summary.includes("60177777001"), `a half-sent one counts only who is left (${c1.summary.slice(0, 600)})`);
+      const { sendCampaignChunk } = await import("../src/app/(app)/campaigns/send.ts");
+      const chunk = await inRequest(() => sendCampaignChunk(appDb, id("co"), dh));
+      assert(chunk.ok && chunk.startedAt === old, `a later batch still says when the campaign started (${JSON.stringify(chunk)})`);
+      await sql.unsafe(`delete from connect.campaign where id = '${dh}'`);
       await one("send_campaign_now", d1);
       assert(/^(Finished: 1 sent, 0 failed|Not sent: nobody got it)/.test(await note("send_campaign_now")), `the result gives numbers (${await note("send_campaign_now")})`);
       await no("send_campaign_now", d1, {}, /already\. Duplicate it/);
