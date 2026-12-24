@@ -13,7 +13,7 @@ import { brandForCompany, brandForHost, companyOrigin, pickLoginRow } from "@/li
 import { askErp, configuredErps, OTHER_ERPS, type OtherErp } from "@/lib/erp-logins";
 import { loginOrder, noCompanyFor, rowsForSystem, type LoginSystem } from "@/lib/login-erp";
 import { memberLogins } from "@/lib/member-login";
-import { erpAccountAllows, spendToken } from "@/lib/session-ends";
+import { erpAccountState, spendToken } from "@/lib/session-ends";
 import { MCP_RETURN_COOKIE } from "@/lib/mcp/core";
 import { actAs, recordAuditEvent } from "@/lib/audit-trail";
 import { getCurrentMember } from "@/lib/current-member";
@@ -221,8 +221,10 @@ export async function login(
   }
   // Notices a password changed since the last visit BEFORE the new session is signed,
   // so the sessions from before it end and this one stands (lib/session-ends.ts).
-  if (!(await erpAccountAllows(db, m.id, Date.now()))) {
-    await signInRefused(db, email, "ERP account not active, or it could not be checked", verifiedBy);
+  const account = await erpAccountState(db, m.id, "now");
+  if (account !== "ok") {
+    // Not a wrong password when it only could not be read: that must not count towards the lock-out.
+    if (account === "ended") await signInRefused(db, email, "ERP account not active", verifiedBy);
     return { error: "Your ERP account could not be checked. Try again in a moment, or ask an admin." };
   }
   await actAs(db, { kind: "member", memberId: m.id, name: who.name, email, companyId: m.companyId, via: "web" });

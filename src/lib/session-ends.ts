@@ -20,8 +20,9 @@
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { ensureSessionEnds } from "@/db/ensure-session-ends";
+import { SESSION_TTL_MS } from "@/lib/erp-auth";
 import { asLoginSystem, rowSystem } from "@/lib/login-erp";
-import { ensureMemberLoginColumns, pgCode } from "@/lib/member-login";
+import { pgCode } from "@/lib/member-login";
 
 const rowsOf = async <T,>(db: DB, q: ReturnType<typeof sql>) => (await db.execute(q)) as unknown as T[];
 
@@ -30,24 +31,37 @@ async function tokenHash(token: string): Promise<string> {
   return Array.from(d, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Spend a token: true when this call spent it, false when it already was. Throws when it cannot be written. */
-export async function spendToken(db: DB, token: string, expiresAtMs: number): Promise<boolean> {
+/**
+ * Spend a token: true when this call spent it, false when it already was. Throws
+ * when it cannot be written. `graceMs`: it still counts that long (retireSession).
+ */
+export async function spendToken(db: DB, token: string, expiresAtMs: number, graceMs = 0): Promise<boolean> {
   await ensureSessionEnds(db);
-  const r = await rowsOf<{ token_hash: string }>(db, sql`
-    insert into "connect"."session_revoked" (token_hash, expires_at)
-    values (${await tokenHash(token)}, ${new Date(expiresAtMs).toISOString()}::timestamptz)
-    on conflict (token_hash) do nothing
-    returning token_hash
+  const r = await rowsOf<{ fresh: boolean }>(db, sql`
+    insert into "connect"."session_revoked" as t (token_hash, expires_at, revoked_at)
+    values (${await tokenHash(token)}, ${new Date(expiresAtMs).toISOString()}::timestamptz, now() + make_interval(secs => ${graceMs / 1000}))
+    on conflict (token_hash) do update set revoked_at = least(t.revoked_at, excluded.revoked_at)
+    returning (xmax = 0) as fresh
   `);
   await db.execute(sql`delete from "connect"."session_revoked" where expires_at < now() - interval '1 day'`).catch(() => undefined);
-  return r.length > 0;
+  return r[0]?.fresh === true;
 }
 
-/** Was this session signed out? No table yet = nobody has been; any other failure = yes (fail closed). */
+/**
+ * End the session that a company switch just replaced, or signing out later would
+ * leave a copy of it working. A minute's grace: requests of the page being left
+ * still carry it. `token` must be the verified session of this request.
+ */
+export async function retireSession(db: DB, token: string | undefined): Promise<void> {
+  if (!token) return;
+  await spendToken(db, token, Date.now() + SESSION_TTL_MS, 60_000).catch((e) => console.error("[session] the replaced session could not be ended", pgCode(e)));
+}
+
+/** Was this session ended? No table yet = nobody's has been; any other failure = yes (fail closed). */
 export async function isTokenSpent(db: DB, token: string): Promise<boolean> {
   try {
     // now(): never answered from Hyperdrive's read cache.
-    const r = await rowsOf<{ one: number }>(db, sql`select 1 as one from "connect"."session_revoked" where token_hash = ${await tokenHash(token)} and now() is not null`);
+    const r = await rowsOf<{ one: number }>(db, sql`select 1 as one from "connect"."session_revoked" where token_hash = ${await tokenHash(token)} and revoked_at <= now()`);
     return r.length > 0;
   } catch (e) {
     if (pgCode(e) === "42P01") return false;
@@ -71,14 +85,24 @@ type AccountRow = {
  * Does the Houzs ERP account behind this member row still allow what was issued
  * at `issuedAtMs` (a session, a pass, an AI Connector connection)? Always yes for
  * a row another ERP signs in. The account is found the way sign-in finds it: by
- * email, then by the ERP id the row was synced from. One query; fails closed.
+ * email, then by the ERP id the row was synced from. One query. "now": only whether
+ * the account is in order at this moment (a password just checked, a code just
+ * redeemed); it still notes a changed password, which ends what came before.
  */
-export async function erpAccountAllows(db: DB, memberId: string, issuedAtMs: number | null): Promise<boolean> {
+export type IssuedAt = number | null | "now";
+
+/** erpAccountState for a yes / no question: fails closed. */
+export async function erpAccountAllows(db: DB, memberId: string, issuedAt: IssuedAt): Promise<boolean> {
+  return (await erpAccountState(db, memberId, issuedAt)) === "ok";
+}
+
+/** "unknown" = it could not be read right now. */
+export async function erpAccountState(db: DB, memberId: string, issuedAt: IssuedAt): Promise<"ok" | "ended" | "unknown"> {
   try {
-    await Promise.all([ensureSessionEnds(db), ensureMemberLoginColumns(db)]);
+    await ensureSessionEnds(db);
     const r = (
       await rowsOf<AccountRow>(db, sql`
-        select m.login_system, c.code, c.name, u.id as erp_id, u.status, u.mark, k.mark as known, k.changed_at
+        select to_jsonb(m) ->> 'login_system' as login_system, c.code, c.name, u.id as erp_id, u.status, u.mark, k.mark as known, k.changed_at
         from "connect"."member" m
         join "connect"."company" c on c.id = m.company_id
         left join lateral (
@@ -92,9 +116,9 @@ export async function erpAccountAllows(db: DB, memberId: string, issuedAtMs: num
         where m.id = ${memberId} and now() is not null
       `)
     )[0];
-    if (!r) return false;
-    if (rowSystem({ loginSystem: asLoginSystem(r.login_system), companyCode: r.code, companyName: r.name }) !== "houzs") return true;
-    if (r.erp_id == null || !r.mark || r.status !== "active") return false;
+    if (!r) return "ended";
+    if (rowSystem({ loginSystem: asLoginSystem(r.login_system), companyCode: r.code, companyName: r.name }) !== "houzs") return "ok";
+    if (r.erp_id == null || !r.mark || r.status !== "active") return "ended";
     let changedAt = r.changed_at ? new Date(r.changed_at).getTime() : null;
     if (r.known !== r.mark) {
       // First sight of this account: remember it, nothing changed. Otherwise its
@@ -108,11 +132,12 @@ export async function erpAccountAllows(db: DB, memberId: string, issuedAtMs: num
         where k.mark is distinct from excluded.mark
       `);
     }
-    return changedAt === null || (issuedAtMs !== null && issuedAtMs > changedAt);
+    if (issuedAt === "now" || changedAt === null) return "ok";
+    return issuedAt !== null && issuedAt > changedAt ? "ok" : "ended";
   } catch (e) {
     // A database with no ERP directory at all (local, CI): nobody signs in through it either.
-    if (pgCode(e) === "42P01") return true;
+    if (pgCode(e) === "42P01") return "ok";
     console.error("[session] the ERP account could not be checked: refused", pgCode(e));
-    return false;
+    return "unknown";
   }
 }

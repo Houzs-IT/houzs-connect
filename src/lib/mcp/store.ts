@@ -5,6 +5,7 @@
 // read cache (src/db/fresh.ts): a Disconnect counts on the very next call.
 // Tokens and codes are stored as SHA-256 hashes only.
 
+import { erpAccountState } from "@/lib/session-ends";
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { ensureMcpTables } from "@/db/ensure-mcp";
@@ -157,14 +158,14 @@ export async function createCode(db: DB, a: { clientId: string; memberId: string
 }
 
 /** Single use: the UPDATE claims the code; a replay finds used_at set and fails. */
-export async function consumeCode(db: DB, code: string): Promise<{ clientId: string; memberId: string; redirectUri: string; codeChallenge: string } | null> {
+export async function consumeCode(db: DB, code: string): Promise<{ clientId: string; memberId: string; redirectUri: string; codeChallenge: string; issuedAt: number } | null> {
   const r = (await rows(db, sql`
     update connect.mcp_oauth_codes set used_at = now()
     where code_hash = ${await sha256Hex(code)} and used_at is null and expires_at > now()
-    returning client_id, member_id, redirect_uri, code_challenge
+    returning client_id, member_id, redirect_uri, code_challenge, expires_at
   `))[0];
   if (!r) return null;
-  return { clientId: s(r, "client_id"), memberId: s(r, "member_id"), redirectUri: s(r, "redirect_uri"), codeChallenge: s(r, "code_challenge") };
+  return { clientId: s(r, "client_id"), memberId: s(r, "member_id"), redirectUri: s(r, "redirect_uri"), codeChallenge: s(r, "code_challenge"), issuedAt: new Date(r.expires_at as string | Date).getTime() - CODE_TTL_MS };
 }
 
 // ── tokens ────────────────────────────────────────────────────────────────
@@ -175,17 +176,30 @@ export async function issueTokens(db: DB, member: { id: string; email: string },
   const accessToken = MCP_TOKEN_PREFIX + randomToken(32);
   const refreshToken = MCP_REFRESH_PREFIX + randomToken(32);
   const tokenId = `mcpt_${randomToken(12)}`;
+  // Notes an ERP password changed since the last visit first, so it ends the older connections and not this one.
+  await erpAccountState(db, member.id, "now");
   await db.execute(sql`
-    insert into connect.mcp_tokens (id, member_id, email, client_id, access_hash, access_expires_at, refresh_hash, refresh_expires_at)
+    insert into connect.mcp_tokens (id, member_id, email, client_id, access_hash, access_expires_at, refresh_hash, refresh_expires_at, created_at)
     values (${tokenId}, ${member.id}, ${member.email.toLowerCase()}, ${clientId},
       ${await sha256Hex(accessToken)}, now() + make_interval(secs => ${ACCESS_TTL_MS / 1000}),
-      ${await sha256Hex(refreshToken)}, now() + make_interval(secs => ${REFRESH_TTL_MS / 1000}))
+      ${await sha256Hex(refreshToken)}, now() + make_interval(secs => ${REFRESH_TTL_MS / 1000}),
+      ${new Date().toISOString()}::timestamptz)
   `);
   return { accessToken, refreshToken, expiresIn: Math.floor(ACCESS_TTL_MS / 1000), tokenId };
 }
 
+/** Whose connection a refresh token belongs to, without using it up. */
+export async function refreshTokenOwner(db: DB, refreshToken: string, clientId: string): Promise<{ memberId: string; connectedAt: number } | null> {
+  if (!refreshToken.startsWith(MCP_REFRESH_PREFIX)) return null;
+  const r = (await rows(db, sql`
+    select member_id, created_at from connect.mcp_tokens
+    where refresh_hash = ${await sha256Hex(refreshToken)} and client_id = ${clientId} and revoked_at is null and refresh_expires_at > now()
+  `))[0];
+  return r ? { memberId: s(r, "member_id"), connectedAt: new Date(r.created_at as string | Date).getTime() } : null;
+}
+
 /** Rotate: the old refresh token (and access token) stop working the moment a new pair is issued. */
-export async function refreshTokens(db: DB, refreshToken: string, clientId: string): Promise<(IssuedTokens & { memberId: string; connectedAt: number }) | null> {
+export async function refreshTokens(db: DB, refreshToken: string, clientId: string): Promise<(IssuedTokens & { memberId: string }) | null> {
   if (!refreshToken.startsWith(MCP_REFRESH_PREFIX)) return null;
   const accessToken = MCP_TOKEN_PREFIX + randomToken(32);
   const newRefresh = MCP_REFRESH_PREFIX + randomToken(32);
@@ -195,10 +209,10 @@ export async function refreshTokens(db: DB, refreshToken: string, clientId: stri
       refresh_hash = ${await sha256Hex(newRefresh)}, refresh_expires_at = now() + make_interval(secs => ${REFRESH_TTL_MS / 1000})
     where refresh_hash = ${await sha256Hex(refreshToken)} and client_id = ${clientId}
       and revoked_at is null and refresh_expires_at > now()
-    returning id, member_id, created_at
+    returning id, member_id
   `))[0];
   if (!r) return null;
-  return { accessToken, refreshToken: newRefresh, expiresIn: Math.floor(ACCESS_TTL_MS / 1000), tokenId: s(r, "id"), memberId: s(r, "member_id"), connectedAt: new Date(r.created_at as string | Date).getTime() };
+  return { accessToken, refreshToken: newRefresh, expiresIn: Math.floor(ACCESS_TTL_MS / 1000), tokenId: s(r, "id"), memberId: s(r, "member_id") };
 }
 
 export type McpTokenRow = { tokenId: string; memberId: string; clientId: string };

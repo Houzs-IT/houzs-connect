@@ -57,7 +57,7 @@ const { STAFF_TABLES_DDL } = require("../src/lib/staging-logins.ts");
 const auth = require("../src/lib/erp-auth.ts");
 const ends = require("../src/lib/session-ends.ts");
 const { getCurrentMember } = require("../src/lib/current-member.ts");
-const { logout } = require("../src/app/login/actions.ts");
+const { login, logout } = require("../src/app/login/actions.ts");
 const handoff = require("../src/app/api/session/handoff/route.ts");
 const store = require("../src/lib/mcp/store.ts");
 const server = require("../src/lib/mcp/server.ts");
@@ -125,6 +125,25 @@ try {
   const [{ now }] = await client`select count(*)::int as now from connect.session_revoked`;
   assert(now === was, "a cookie Connect did not sign writes nothing");
 
+  // ── a session replaced by a company switch ends too ──
+  const { retireSession } = ends;
+  const old = await auth.signSession(id("b"), SECRET);
+  await retireSession(db, old);
+  assert((await signedIn(old)) === id("b"), "for a minute the page being left still works");
+  await client`update connect.session_revoked set revoked_at = revoked_at - interval '61 seconds' where revoked_at > now()`;
+  assert((await signedIn(old)) === null, "then the replaced session is over");
+  const old2 = await auth.signSession(id("b"), SECRET);
+  await sleep(2);
+  await retireSession(db, old2);
+  jar.clear();
+  jar.set(auth.SESSION_COOKIE, old2);
+  await logout().catch(() => {});
+  assert((await signedIn(old2)) === null, "signing out does not wait for that minute");
+  for (const f of ["src/app/company-actions.ts", "src/app/(app)/inbox/actions.ts", "src/app/(app)/inbox/open/[id]/route.ts"]) {
+    const t = readFileSync(resolve(root, f), "utf8");
+    assert((t.match(/await signSession\(/g) ?? []).length === (t.match(/await retireSession\(/g) ?? []).length, `${f}: every session it signs ends the one it replaces`);
+  }
+
   // ── a company-switch pass works once ──
   const pass = await auth.signHandoff(id("a"), SECRET);
   assert((await arrive(pass)) === "/inbox", "the pass signs the person in");
@@ -155,11 +174,69 @@ try {
   assert((await server.mcpIdentity(db, tok2.accessToken))?.me.id === id("a") && (await refresh(tok2.refreshToken)).status === 200, "and so does connecting the AI app again");
   assert((await signedIn(await auth.signSession(id("b"), SECRET))) === id("b"), "a colleague is not touched");
 
+  // ── the sign-in that follows a password change is the first to notice it ──
+  const { hashStaffPassword } = require("../src/lib/staging-logins.ts");
+  const enter = async (password) => {
+    jar.clear();
+    const f = new FormData();
+    f.set("email", mail("b"));
+    f.set("password", password);
+    const r = await login({}, f).catch((e) => e);
+    return r.to ?? r;
+  };
+  const beforeChange = await auth.signSession(id("b"), SECRET);
+  const tokB = await store.issueTokens(db, { id: id("b"), email: mail("b") }, id("app"));
+  await sleep(5);
+  await client`update public.users set password_hash = ${await hashStaffPassword("ZZTEST-new-1")} where lower(email) = ${mail("b")}`;
+  assert((await enter("ZZTEST-new-1")) === "/inbox", "the first try with the new password gets in");
+  const fresh = jar.get(auth.SESSION_COOKIE);
+  assert((await signedIn(fresh)) === id("b") && (await signedIn(beforeChange)) === null, "the new session stands, the one from before ends");
+  await client`insert into connect.mcp_access (email) values (${mail("b")}) on conflict do nothing`.catch(() => {});
+  assert((await server.mcpIdentity(db, tokB.accessToken)) === null, "so does the AI connection from before");
+  await sleep(5);
+  await client`update public.users set password_hash = 'hash-9' where lower(email) = ${mail("a")}`;
+  const tok3 = await store.issueTokens(db, { id: id("a"), email: mail("a") }, id("app"));
+  assert((await server.mcpIdentity(db, tok3.accessToken))?.me.id === id("a"), "a connection made right after a change, noticed there first, stands");
+  // A code from before the change is not redeemed after it.
+  const codeBefore = await store.createCode(db, { clientId: id("app"), memberId: id("a"), redirectUri: "https://zztest.invalid/cb", codeChallenge: await core.pkceS256("v".repeat(50)) });
+  await sleep(5);
+  await client`update public.users set password_hash = 'hash-10' where lower(email) = ${mail("a")}`;
+  const redeem = await oauth.handleToken(db, new Request("http://zz.localhost/api/mcp/oauth/token", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_type: "authorization_code", client_id: id("app"), code: codeBefore, code_verifier: "v".repeat(50) }) }));
+  assert(redeem.status === 400, "an AI sign-in code from before the change is refused");
+
+  // ── a database hiccup does not lose an AI connection ──
+  const tok4 = await store.issueTokens(db, { id: id("a"), email: mail("a") }, id("app"));
+  await client`alter table connect.erp_account_mark rename to erp_account_mark_x`;
+  const hushed = console.error;
+  console.error = () => {};
+  // 42P01 reads as "no directory", so the hiccup is a column that cannot be read.
+  await client`create view connect.erp_account_mark as select erp_user_id, mark, (1 / (erp_user_id - erp_user_id))::text as changed_at from connect.erp_account_mark_x`;
+  const tried = await refresh(tok4.refreshToken);
+  console.error = hushed;
+  await client`drop view connect.erp_account_mark`;
+  await client`alter table connect.erp_account_mark_x rename to erp_account_mark`;
+  assert(tried.status === 503, `try again, not "connect again" (${tried.status})`);
+  assert((await refresh(tok4.refreshToken)).status === 200, "and the same token still renews");
+
+  // ── the first requests after a deploy create the tables together ──
+  await client`drop table connect.session_revoked`;
+  await client`drop table connect.erp_account_mark`;
+  const cold = await Promise.all(Array.from({ length: 12 }, async () => {
+    const p = require.resolve("../src/db/ensure-session-ends.ts");
+    delete require.cache[p];
+    return require(p).ensureSessionEnds(db).then(() => "ok", (e) => e.cause?.code ?? e.code ?? String(e));
+  }));
+  assert(cold.every((c) => c === "ok"), `twelve at once, none fails (${cold})`);
+  const after2 = await auth.signSession(id("a"), SECRET);
+  assert((await signedIn(after2)) === id("a"), "and sessions work");
+
   // ── the ERP account itself ──
+  const tok5 = await store.issueTokens(db, { id: id("a"), email: mail("a") }, id("app"));
+  assert((await server.mcpIdentity(db, tok5.accessToken)) !== null, "connected");
   await client`update public.users set status = 'disabled' where lower(email) = ${mail("a")}`;
-  assert((await signedIn(after)) === null && (await server.mcpIdentity(db, tok2.accessToken)) === null, "a disabled ERP account ends the session and the AI connection at once");
+  assert((await signedIn(after2)) === null && (await server.mcpIdentity(db, tok5.accessToken)) === null, "a disabled ERP account ends the session and the AI connection at once");
   await client`update public.users set status = 'active' where lower(email) = ${mail("a")}`;
-  assert((await signedIn(after)) === id("a"), "enabled again, nothing was lost");
+  assert((await signedIn(after2)) === id("a"), "enabled again, nothing was lost");
   assert((await signedIn(await auth.signSession(id("none"), SECRET))) === null, "no ERP account behind a Houzs row: no session");
   assert((await signedIn(await auth.signSession(id("hk"), SECRET))) === id("hk"), "a Hookka row is not judged by the Houzs directory");
   assert(!(await ends.erpAccountAllows(db, id("nobody"), Date.now())), "an unknown member is refused");
@@ -185,6 +262,11 @@ try {
   await client`insert into connect.module_access (company_id, email, module, allowed) values (${id("houzs")}, ${mail("b")}, 'logs', true)`;
   r = await resendMessage(id("ms"));
   assert(!r.ok && !/System Logs/.test(r.error) && (await sentCount()) === 1, `with System Logs but the chat not theirs: nothing (${r.error})`);
+
+  jar.clear();
+  jar.set(auth.SESSION_COOKIE, await auth.signSession(id("a"), SECRET));
+  r = await resendMessage(id("ms"));
+  assert(r.ok && (await sentCount()) === 2, `who may reply still can (${JSON.stringify(r)})`);
 
   // ── a template's file ──
   const { templateFileVisible } = require("../src/app/api/template-media/[id]/scope.ts");

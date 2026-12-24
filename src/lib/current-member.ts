@@ -69,7 +69,7 @@ async function actingAs(a: ActingMember) {
   if (!m || !m.active) return null;
   if (await isAccessRemoved(db, m.email)) return null;
   // The ERP account behind them must be active now (the token or session that confirmed was checked when it was used).
-  if (!(await erpAccountAllows(db, m.id, Date.now()))) return null;
+  if (!(await erpAccountAllows(db, m.id, "now"))) return null;
   // Audit trail: the person, through the connector.
   await actAs(db, memberActor(m, a.via));
   return m;

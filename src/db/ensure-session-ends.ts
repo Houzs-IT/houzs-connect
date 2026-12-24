@@ -19,12 +19,28 @@ export const SESSION_ENDS_DDL: string[] = [
 )`,
 ];
 
+/** Another isolate creating the same table at the same moment: Postgres reports it even with IF NOT EXISTS. */
+const RACED = new Set(["23505", "42710", "42P07"]);
+
+async function create(d: DB, stmt: string): Promise<void> {
+  for (let i = 0; ; i++) {
+    try {
+      await d.execute(sql.raw(stmt));
+      return;
+    } catch (e) {
+      const x = e as { code?: string; cause?: { code?: string } };
+      if (i >= 4 || !RACED.has(x.code ?? x.cause?.code ?? "")) throw e;
+      await new Promise((r) => setTimeout(r, 20 * (i + 1)));
+    }
+  }
+}
+
 let ensured: Promise<void> | null = null;
 
 export async function ensureSessionEnds(db: DB): Promise<void> {
   if (!ensured) {
     ensured = applyOnce(db, "session-ends", async (d) => {
-      for (const stmt of SESSION_ENDS_DDL) await d.execute(sql.raw(stmt));
+      for (const stmt of SESSION_ENDS_DDL) await create(d, stmt);
     }).catch((e) => {
       ensured = null; // never cache a failure
       throw e;
