@@ -227,6 +227,18 @@ try {
     return require(p).ensureSessionEnds(db).then(() => "ok", (e) => e.cause?.code ?? e.code ?? String(e));
   }));
   assert(cold.every((c) => c === "ok"), `twelve at once, none fails (${cold})`);
+  // Postgres reports the clash to the slower one even with IF NOT EXISTS: it tries again.
+  let clashes = 0;
+  const clashing = new Proxy(db, {
+    get: (t, k) => k !== "execute" ? t[k] : async (q) => {
+      if (/CREATE TABLE IF NOT EXISTS "connect"."session_revoked"/.test(JSON.stringify(q.queryChunks)?.replace(/\\"/g, '"') ?? "") && clashes++ === 0) throw Object.assign(new Error("clash"), { cause: { code: "23505" } });
+      return t.execute(q);
+    },
+  });
+  const p2 = require.resolve("../src/db/ensure-session-ends.ts");
+  delete require.cache[p2];
+  await require(p2).ensureSessionEnds(clashing);
+  assert(clashes === 2, `a clash is tried again (${clashes})`);
   const after2 = await auth.signSession(id("a"), SECRET);
   assert((await signedIn(after2)) === id("a"), "and sessions work");
 
