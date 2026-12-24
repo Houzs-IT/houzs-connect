@@ -606,7 +606,12 @@ assert(offenders.length === 0, `no "use server" module is reachable from the con
 // scripts/smoke-mcp-write-catalog.mjs pins that the registry is the only module that loads one.
 const registrySrc = readFileSync(resolve(root, "src/lib/mcp/write-registry.ts"), "utf8");
 assert(!/^import\s+(?!type\b)[^;]*from\s+["']@\/app\//m.test(registrySrc), "the write registry imports no app module statically");
-const senders = [...seen].map((f) => f.slice(root.length + 1).split(String.fromCharCode(92)).join("/")).filter((f) => /campaigns\/(send|audience|actions)|broadcast|drip-campaigns|contacts\/(csv|actions)/.test(f));
+const senders = [...seen].map((f) => f.slice(root.length + 1).split(String.fromCharCode(92)).join("/")).filter((f) => /campaigns\/(send|actions)|broadcast|drip-campaigns|contacts\/(csv|actions)/.test(f));
+// The cards count an audience with the app's own resolver (audience.ts, review.ts): both only read, and that is pinned here.
+for (const f of ["audience", "review"]) {
+  const src = readFileSync(resolve(root, `src/app/(app)/campaigns/${f}.ts`), "utf8");
+  assert(!/sendOutbound|transport|\.(insert|update|delete)\(|\.execute\(|["']use server["'];/.test(src.replace(/\/\/.*|\/\*[\s\S]*?\*\//g, "")), `campaigns/${f}.ts only reads`);
+}
 assert(senders.length === 0, `no campaign / broadcast / import module reachable: ${senders.join(", ")}`);
 // The app's own auth never accepts a connector token.
 for (const f of ["src/lib/current-member.ts", "src/lib/api-keys.ts"]) {

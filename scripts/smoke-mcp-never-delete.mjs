@@ -183,7 +183,7 @@ for (const id of CLOSED) {
   assert(CAT.keepCountRefusal(drip, { dripId: "d1", name: "ZZTEST", steps: steps(4) }, { id: "d1", stepCount: 3 }) === null, "…more is fine");
   assert(CAT.keepCountRefusal(drip, { dripId: "d1", name: "ZZTEST", steps: steps(4) }, { id: "d1" }) !== null, "…no count on file: refused (fail closed)");
 
-  const dripRead = (stepCount) => async () => ({ status: 200, body: { dripCampaigns: [{ id: "d1", name: "ZZTEST", status: "DRAFT", stepCount }] }, message: "" });
+  const dripRead = (stepCount) => async () => ({ status: 200, body: { id: "d1", name: "ZZTEST", status: "DRAFT", stepCount }, message: "" });
   const a = fakeDeps();
   a.deps.read = dripRead(3);
   const p = await K.proposeChange(a.deps, "save_drip", "d1", { dripId: "d1", name: "ZZTEST", steps: steps(1) });

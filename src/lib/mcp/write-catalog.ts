@@ -282,21 +282,21 @@ export const WRITE_CATALOG: WriteEntry[] = [
   // ── Campaigns and broadcasts (mass sends: all high) ──
   no(CAMP, "listCampaignTemplates", "list_campaign_templates", "campaigns", "Templates for the campaign wizard.", READ_ONLY),
   no(CAMP, "countAudience", "count_audience", "campaigns", "Count a campaign's audience.", READ_ONLY),
-  act(CAMP, "saveCampaign", "save_campaign", "campaigns", "high", "update", "Create or save a campaign (audience, template, schedule).", "\"Campaigns\"; campaign in the person's company; a sent campaign cannot change.", { id: "id", name: "str!", channelId: "id!", spec: "obj!", scheduleAt: "str", requiresApproval: "bool" }, { caps: ["campaigns"] }),
-  act(CAMP, "deleteCampaign", "delete_campaign", "campaigns", "high", "delete", "Delete a campaign.", "\"Campaigns\"; campaign in the person's company.", { campaignId: "id!" }, { target: "campaignId", read: "/campaigns[campaigns]", caps: ["campaigns"], removal: { what: "the campaign and its send history", undo: "none" } }),
-  act(CAMP, "duplicateCampaign", "duplicate_campaign", "campaigns", "high", "create", "Copy a campaign as a new draft.", "\"Campaigns\"; campaign in the person's company.", { id: "id!" }, { target: "id", read: "/campaigns[campaigns]", caps: ["campaigns"] }),
-  act(CAMP, "approveCampaign", "approve_campaign", "campaigns", "high", "send", "Approve a campaign so it is scheduled to send.", "\"Campaigns\"; campaign in the person's company.", { id: "id!" }, { target: "id", read: "/campaigns[campaigns]", caps: ["campaigns"], openWorld: true }),
-  act(CAMP, "unscheduleCampaign", "unschedule_campaign", "campaigns", "high", "update", "Cancel a scheduled campaign (back to draft).", "\"Campaigns\"; campaign in the person's company.", { id: "id!" }, { target: "id", read: "/campaigns[campaigns]", caps: ["campaigns"] }),
+  act(CAMP, "saveCampaign", "save_campaign", "campaigns", "high", "update", "Create a campaign, or change a saved one (give its id and only what changes: name, channelId, spec, scheduleAt, requiresApproval). It sends nothing by itself; with a scheduleAt it goes out then. scheduleAt is Malaysia time, e.g. 2026-12-26T09:00; \"\" takes the send time off. channelId comes from /campaigns/numbers.", "\"Campaigns\"; campaign in the person's company; a sent campaign cannot change.", { id: "id", name: "str", channelId: "id", spec: "obj", scheduleAt: "str", requiresApproval: "bool" }, { target: "id", read: "/campaigns/:id", caps: ["campaigns"] }),
+  act(CAMP, "deleteCampaign", "delete_campaign", "campaigns", "high", "delete", "Delete a campaign.", "\"Campaigns\"; campaign in the person's company.", { campaignId: "id!" }, { target: "campaignId", read: "/campaigns/:campaignId", caps: ["campaigns"], removal: { what: "the campaign and its send history", undo: "none" } }),
+  act(CAMP, "duplicateCampaign", "duplicate_campaign", "campaigns", "high", "create", "Copy a campaign as a new draft.", "\"Campaigns\"; campaign in the person's company.", { id: "id!" }, { target: "id", read: "/campaigns/:id", caps: ["campaigns"] }),
+  act(CAMP, "approveCampaign", "approve_campaign", "campaigns", "high", "send", "Mark a campaign that needs approval as approved. It then goes out at its send time; with no send time, nothing goes out.", "\"Campaigns\"; campaign in the person's company.", { id: "id!" }, { target: "id", read: "/campaigns/:id", caps: ["campaigns"], openWorld: true }),
+  act(CAMP, "unscheduleCampaign", "unschedule_campaign", "campaigns", "high", "update", "Cancel a scheduled campaign (back to draft).", "\"Campaigns\"; campaign in the person's company.", { id: "id!" }, { target: "id", read: "/campaigns/:id", caps: ["campaigns"] }),
   act(CAMP, "sendTestMessage", "send_campaign_test", "campaigns", "high", "send", "Send a campaign's message once to one test phone number.", "\"Campaigns\"; an approved template; the number not blocked.", { spec: "obj!", channelId: "id!", phone: "str!" }, { caps: ["campaigns"], openWorld: true }),
-  act(CAMP, "prepareSend", "prepare_campaign_send", "campaigns", "high", "update", "Save a campaign and get its send preview (who gets it).", "\"Campaigns\".", { id: "id", name: "str!", channelId: "id!", spec: "obj!", scheduleAt: "str", requiresApproval: "bool" }, { caps: ["campaigns"] }),
+  act(CAMP, "prepareSend", "prepare_campaign_send", "campaigns", "high", "update", "Save a campaign and get its send preview (who gets it).", "\"Campaigns\".", { id: "id", name: "str", channelId: "id", spec: "obj", scheduleAt: "str", requiresApproval: "bool" }, { target: "id", read: "/campaigns/:id", caps: ["campaigns"] }),
   no(CAMP, "prepareSavedSend", "prepare_saved_campaign_send", "campaigns", "A saved campaign's send preview.", READ_ONLY),
-  act(CAMP, "sendCampaignNow", "send_campaign_now", "campaigns", "high", "send", "Send a saved campaign to its whole audience now.", "\"Campaigns\"; campaign in the person's company, not sent before (claimed once).", { campaignId: "id!" }, { target: "campaignId", read: "/campaigns[campaigns]", caps: ["campaigns"], openWorld: true }),
+  act(CAMP, "sendCampaignNow", "send_campaign_now", "campaigns", "high", "send", "Send a saved campaign to its whole audience now (the first 20 at once, the rest by itself over the next minutes).", "\"Campaigns\"; campaign in the person's company, not sent before (claimed once).", { campaignId: "id!" }, { target: "campaignId", read: "/campaigns/:campaignId", caps: ["campaigns"], openWorld: true }),
   no(CAMP, "listBroadcastContacts", "list_broadcast_contacts", "broadcast", "Contacts for the broadcast picker.", READ_ONLY),
   act(CAMP, "sendBroadcast", "send_broadcast", "broadcast", "high", "send", "Send an approved template to a hand-picked list of contacts now.", "\"Campaigns\"; contacts in the person's company.", { contactIds: "ids!", templateName: "str!", templateLang: "str!", templateBody: "text!", bindings: "arr" }, { caps: ["campaigns"], openWorld: true }),
 
   // ── Drip campaigns (timed sequences: all high) ──
   act(DRIP, "createDrip", "create_drip", "drip", "high", "create", "Create a drip campaign.", "\"Campaigns\".", { name: "str!" }, { caps: ["campaigns"], successRedirect: "^/drip-campaigns\\?d=[A-Za-z0-9_-]+$" }),
-  act(DRIP, "saveDrip", "save_drip", "drip", "high", "update", "Save a drip campaign's name and steps (never fewer steps than are on file: the rest would be deleted).", "\"Campaigns\"; drip in the person's company.", { dripId: "id!", name: "str!", steps: "arr!" }, { target: "dripId", read: "/drip-campaigns[dripCampaigns]", caps: ["campaigns"], nonEmpty: ["steps"], keepCount: { field: "steps", onFile: "stepCount" } }),
+  act(DRIP, "saveDrip", "save_drip", "drip", "high", "update", "Save a drip campaign's name and steps (never fewer steps than are on file: the rest would be deleted).", "\"Campaigns\"; drip in the person's company.", { dripId: "id!", name: "str!", steps: "arr!" }, { target: "dripId", read: "/drip-campaigns/:dripId", caps: ["campaigns"], nonEmpty: ["steps"], keepCount: { field: "steps", onFile: "stepCount" } }),
   act(DRIP, "setDripStatus", "set_drip_status", "drip", "high", "send", "Make a drip campaign live or pause it.", "\"Campaigns\"; drip in the person's company.", { dripId: "id!", live: "bool!" }, { target: "dripId", read: "/drip-campaigns[dripCampaigns]", caps: ["campaigns"], openWorld: true }),
   act(DRIP, "deleteDrip", "delete_drip", "drip", "high", "delete", "Delete a drip campaign.", "\"Campaigns\"; drip in the person's company.", { dripId: "id!" }, { target: "dripId", read: "/drip-campaigns[dripCampaigns]", caps: ["campaigns"], removal: { what: "the drip campaign, all of its steps, and every customer enrolled in it (their remaining timed messages stop)", undo: "none" } }),
 
@@ -766,8 +766,15 @@ export function beforeView(path: string, body: unknown): Record<string, unknown>
     return rest;
   }
   if (/^\/automations\/[^/]+$/.test(path)) {
-    const { steps, ...rest } = b;
+    const { steps, graph: _g, ...rest } = b;
+    void _g;
     return { ...rest, steps: Array.isArray(steps) ? steps.length : 0 };
+  }
+  if (/^\/campaigns\/[^/]+$/.test(path)) {
+    // Who it reaches moves with every new contact; the card says it on its own line.
+    const { reachesNow: _r, ...rest } = b;
+    void _r;
+    return rest;
   }
   if (/^\/payments\/[^/]+$/.test(path)) {
     const { slipText: _t, ...rest } = b;

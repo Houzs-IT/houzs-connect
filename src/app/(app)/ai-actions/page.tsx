@@ -5,7 +5,7 @@ import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
 import { listMyActions } from "@/lib/ai-drafts";
 import { AiActionsList } from "./AiActionsList";
-import { aiActionViews } from "./views";
+import { aiActionViews, changedAudiences } from "./views";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +20,7 @@ export default async function AiActionsPage() {
   const me = await getCurrentMember();
   if (!me) notFound();
   const items = await listMyActions(getDb(), me).catch(() => []);
-  const views = aiActionViews(items);
+  const views = aiActionViews(items, await changedAudiences(getDb(), me, items));
   return (
     <PageChrome section="settings" crumbs={["AI actions"]}>
       <div className="flex max-w-[1000px] flex-col gap-4 p-4 md:p-6">

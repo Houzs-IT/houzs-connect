@@ -6,7 +6,7 @@
 // template, with the variable count checked. Applied when the draft or approval
 // is created AND again when it runs, so what is sent is what Meta has then.
 
-import { approvedTemplateBody, approvedTemplateLanguages, countPlaceholders } from "@/lib/whatsapp/templates";
+import { approvedTemplateBody, approvedTemplateCategory, approvedTemplateLanguages, countPlaceholders } from "@/lib/whatsapp/templates";
 import { applyParams } from "@/lib/automation/vars";
 
 type Obj = Record<string, unknown>;
@@ -21,9 +21,11 @@ const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.i
 export const templateSource: {
   body: (name: string, language: string) => Promise<string | null>;
   languages: (name: string) => Promise<string[]>;
+  category?: (name: string) => Promise<string | null>;
 } = {
   body: (name, language) => approvedTemplateBody(name, language),
   languages: (name) => approvedTemplateLanguages(name),
+  category: (name) => approvedTemplateCategory(name),
 };
 
 /** Catalog actions whose changes carry a template's text. Pinned by scripts/smoke-mcp-write-catalog.mjs. */

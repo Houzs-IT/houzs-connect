@@ -1,10 +1,24 @@
 import { approvalFileView, type Draft } from "@/lib/ai-drafts";
 import { catalogEntry } from "@/lib/mcp/write-catalog";
 import { isRemoval, STAGE_REMOVAL_MARK, typedConfirmation } from "@/lib/mcp/removal";
+import { audienceChange } from "@/lib/mcp/group-card";
+import type { DB } from "@/db/client";
+import type { CurrentMember } from "@/lib/current-member";
 import type { AiActionView } from "./AiActionsList";
 
+/** Waiting group actions whose audience is no longer what the card says. */
+export async function changedAudiences(db: DB, me: CurrentMember, items: Draft[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const d of items) {
+    if (d.status !== "PENDING") continue;
+    const w = await audienceChange(db, me, d.actionId, d.changes, d.before).catch(() => null);
+    if (w) out.set(d.id, w);
+  }
+  return out;
+}
+
 /** The approval list's rows (/ai-actions, and section 3 of Settings → AI Connector). */
-export function aiActionViews(items: Draft[]): AiActionView[] {
+export function aiActionViews(items: Draft[], changed: Map<string, string> = new Map()): AiActionView[] {
   return items.map((d) => {
   const e = catalogEntry(d.actionId);
   // A removal that cannot be undone asks the person to type the record's own
@@ -28,6 +42,7 @@ export function aiActionViews(items: Draft[]): AiActionView[] {
   return ({
     id: d.id,
     removes,
+    changed: changed.get(d.id) ?? null,
     typedField: typed?.field ?? null,
     typedValue: typed?.value ?? null,
     action: catalogEntry(d.actionId)?.summary ?? d.actionId,

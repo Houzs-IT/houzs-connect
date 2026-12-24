@@ -10,7 +10,7 @@ import { originFor } from "@/lib/mcp/core";
 import { myBriefSettings } from "@/lib/mcp/proactive-run";
 import { listMyActions, pendingActionCount } from "@/lib/ai-drafts";
 import { AiActionsList } from "@/app/(app)/ai-actions/AiActionsList";
-import { aiActionViews } from "@/app/(app)/ai-actions/views";
+import { aiActionViews, changedAudiences } from "@/app/(app)/ai-actions/views";
 import { SettingsHead } from "../ui";
 import { AiConnectorClient } from "./AiConnectorClient";
 import { BriefSettings } from "./BriefSettings";
@@ -47,7 +47,8 @@ export default async function AiConnectorPage() {
   const brief = await myBriefSettings(db, getCloudflareContext().env, me, mine.allowed);
   // Round 2 A: high-risk actions proposed through the connector wait for this person's click on /ai-actions.
   const waiting = mine.allowed ? await pendingActionCount(db, me).catch(() => 0) : 0;
-  const approvals = overview ? aiActionViews(await listMyActions(db, me).catch(() => [])).filter((x) => x.status === "PENDING") : [];
+  const myActions = overview ? await listMyActions(db, me).catch(() => []) : [];
+  const approvals = overview ? aiActionViews(myActions, await changedAudiences(db, me, myActions)).filter((x) => x.status === "PENDING") : [];
   const switchState = overview ? [overview.actions.switches.main, ...overview.actions.list.map((x) => x.enabled)].map((on) => (on ? 1 : 0)).join("") : "";
   return (
     <PageChrome section="settings" crumbs={["AI Connector"]}>

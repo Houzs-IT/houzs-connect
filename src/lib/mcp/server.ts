@@ -41,6 +41,7 @@ import { can } from "@/lib/permissions";
 import { ALL_PAGES_MAX_ROWS, joinedReply, pageShape, readAllPages } from "./all-pages";
 import { CORS_HEADERS, appLabel, classifyPath, fitReply, isBlockedPath, isExactPath, isMcpAdminRole, MAX_RESULT_CHARS, MCP_PROTOCOL_VERSIONS, MCP_BLOCKED_PREFIXES, redactSecrets } from "./core";
 import { createDraft, findTwin, queueAction } from "@/lib/ai-drafts";
+import { groupCard, optOutCard } from "./group-card";
 import { conversationDoc, contactDoc, markQuoted, parseFetchId, PROMPTS, promptText, QUOTED_KEY, recordUrl } from "./quick";
 import { loadSettingsFile } from "./settings-files";
 import { ENDPOINTS, ReadError, companyName, documentCandidates, endpointOpenTo, findEndpoint, moduleCatalog, searchRecords, type McpMember, type ReadCtx } from "./reads";
@@ -729,6 +730,7 @@ export function catalogDeps(db: DB, id: Identity): CatalogDeps {
       return m && m.direction === "OUT" && m.conversation.contact.companyId === id.me.companyId ? { conversationId: m.conversationId, type: m.type, body: m.body ?? "" } : null;
     },
     twin: (e, changes) => findTwin(db, id.me, e.id, changes),
+    group: async (e, changes) => (await optOutCard(db, id.me, e.id, changes)) ?? groupCard(db, id.me, e.id, changes),
     draft: async (e, changes, confirmationId) => {
       const r = await createDraft(db, { actionId: e.id, tier: e.tier, changes, confirmationId, viaApp: await viaApp(db, id), drafter: { id: id.me.id, name: id.me.name, email: id.me.email, companyId: id.me.companyId } });
       return "error" in r ? r : { id: r.id, approver: r.approver, changes: r.changes, twin: r.twin };

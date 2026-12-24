@@ -303,7 +303,7 @@ export async function listTemplates(
 // N times. A failed list is kept as empty for the same window: the sends fall
 // back to their stored preview instead of each waiting on Meta again.
 const BODY_TTL_MS = 5 * 60 * 1000;
-let approvedBodies: { at: number; byKey: Map<string, string> } | null = null;
+let approvedBodies: { at: number; byKey: Map<string, string>; categories: Map<string, string> } | null = null;
 
 /** The approved body of one template, or null when it cannot be read (not
  *  connected, Meta refused the list, template not approved). Never throws. */
@@ -315,6 +315,12 @@ export async function approvedTemplateBody(name: string, language: string): Prom
 export async function approvedTemplateLanguages(name: string): Promise<string[]> {
   const m = await approvedBodyMap();
   return m ? [...m.keys()].filter((k) => k.startsWith(`${name}|`)).map((k) => k.slice(name.length + 1)) : [];
+}
+
+/** MARKETING / UTILITY / AUTHENTICATION of an approved template, or null when it cannot be read. */
+export async function approvedTemplateCategory(name: string): Promise<string | null> {
+  await approvedBodyMap();
+  return approvedBodies?.categories.get(name) ?? null;
 }
 
 async function approvedBodyMap(): Promise<Map<string, string> | null> {
@@ -329,6 +335,7 @@ async function approvedBodyMap(): Promise<Map<string, string> | null> {
     approvedBodies = {
       at: Date.now(),
       byKey: new Map(res.templates.filter((t) => t.status === "APPROVED" && t.body).map((t) => [`${t.name}|${t.language}`, t.body])),
+      categories: new Map(res.templates.filter((t) => t.status === "APPROVED").map((t) => [t.name, String(t.category ?? "")])),
     };
   }
   return approvedBodies.byKey;
