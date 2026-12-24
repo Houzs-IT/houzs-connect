@@ -399,7 +399,7 @@ assert(cat.catalogEntry("mark_conversation_read")?.tier === "excluded", "mark_co
 // reproducible in a test, so the statement's shape is pinned here; smoke-mcp-db races it for real.
 {
   const src = readFileSync(resolve(root, "src/lib/mcp/actions.ts"), "utf8");
-  const consume = src.slice(src.indexOf("async consume("), src.indexOf("async finish("));
+  const consume = src.slice(src.indexOf("async consume("), src.indexOf("async outcome("));
   assert(/update connect\.mcp_pending_actions set used_at = now\(\)\s+where [^`]*used_at is null and cancelled_at is null and expires_at > now\(\)\s+returning/.test(consume), "the claim is one UPDATE that requires the row to be unused");
   assert((consume.match(/sql`/g) ?? []).length === 1 && !/mcp_daily_cap/.test(consume), "the claim is a single statement and counts no cap");
 }

@@ -24,6 +24,7 @@
 //
 // Pure, or I/O through `WrapperDeps`.
 
+import { windowOpen } from "@/lib/whatsapp/window";
 import type { Module } from "@/lib/module-access";
 import type { Changes } from "./write-catalog";
 
@@ -81,11 +82,7 @@ export type WrapperPlan =
 const myDate = (now: number) => new Date(now + 8 * 3600_000).toISOString().slice(0, 10);
 
 /** Is the 24-hour customer-service window open at `now`? (the composer's own test) */
-export function windowOpen(windowExpiresAt: string | null, now: number): boolean {
-  if (!windowExpiresAt) return false;
-  const t = new Date(windowExpiresAt).getTime();
-  return Number.isFinite(t) && t > now;
-}
+export { windowOpen };
 
 /** Pick one row by exact email, exact name, or the only name containing the text (case-insensitive). */
 export function pickByName<T extends { name: string; email?: string }>(list: T[], raw: string): { ok: true; item: T } | { ok: false; error: string } {

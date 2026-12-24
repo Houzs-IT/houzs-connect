@@ -1,3 +1,4 @@
+import { beginSend } from "./send-receipt";
 import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
 import { conversation, message } from "@/db/schema";
@@ -174,6 +175,8 @@ export async function sendOutbound(
             : (opts.payload ?? (opts.template ? { kind: "template", template: opts.template } : null)),
     })
     .returning();
+  const receipt = beginSend(msg.id);
+  let row = msg;
   await db
     .update(conversation)
     .set(opts.clearUnread ? { lastMessageAt: new Date(), unreadCount: 0 } : { lastMessageAt: new Date() })
@@ -185,10 +188,13 @@ export async function sendOutbound(
     // customer wrote to — never the default sender of another company.
     const from = await senderForChannel(db, convo.channelId);
     if (!from) {
-      await db
+      receipt.ok = false;
+      receipt.reason = UNASSIGNED_SENDER;
+      [row = msg] = await db
         .update(message)
         .set({ status: "FAILED", interactivePayload: { kind: "send_error", reason: UNASSIGNED_SENDER } })
-        .where(eq(message.id, msg.id));
+        .where(eq(message.id, msg.id))
+        .returning();
     }
     if (from) {
       // Meta's refusal text lands here instead of only in console.error. Losing
@@ -227,7 +233,10 @@ export async function sendOutbound(
       // No id back means Meta refused it (bad template, closed window, bad
       // number). The row must say so — a message that reads SENT in the inbox
       // while the customer got nothing is worse than no message at all.
-      await db
+      const reason = outcome.error ?? "Meta refused the message and gave no reason.";
+      receipt.ok = !!waId;
+      receipt.reason = waId ? null : reason;
+      [row = msg] = await db
         .update(message)
         .set(
           waId
@@ -239,16 +248,18 @@ export async function sendOutbound(
                 // column and a migration on the hot send path.
                 interactivePayload: {
                   kind: "send_error",
-                  reason: outcome.error ?? "Meta refused the message and gave no reason.",
+                  reason,
                   ...(opts.template ? { template: opts.template } : {}),
                   ...(replyTo ? { replyTo } : {}),
                 },
               }
         )
-        .where(eq(message.id, msg.id));
+        .where(eq(message.id, msg.id))
+        .returning();
     }
-  }
-  return msg;
+  } else receipt.ok = true;
+  // The row as it ended up: a caller must not read "SENT" off one Meta refused.
+  return row;
 }
 
 /** An image or document already uploaded to Meta, ready to be sent. */
@@ -309,28 +320,34 @@ export async function sendOutboundMedia(
       },
     })
     .returning();
+  const receipt = beginSend(msg.id);
+  const ended = (error: string | null) => {
+    receipt.ok = !error;
+    receipt.reason = error;
+    return error ? { ok: false, error } : { ok: true };
+  };
   // An operator replying clears the unread badge, same as a typed reply does.
   await db
     .update(conversation)
     .set({ lastMessageAt: new Date(), unreadCount: 0 })
     .where(eq(conversation.id, conversationId));
 
-  if (!isLive()) return { ok: true };
+  if (!isLive()) return ended(null);
   const convo = await db.query.conversation.findFirst({
     where: eq(conversation.id, conversationId),
     with: { contact: true },
   });
-  if (!convo) return { ok: true };
+  if (!convo) return ended(null);
 
   // Same number the attachment was uploaded under (media-actions.ts), which is
   // the number this conversation lives on.
   const from = await senderForChannel(db, convo.channelId);
   if (!from) {
     await db.update(message).set({ status: "FAILED" }).where(eq(message.id, msg.id));
-    return { ok: false, error: UNASSIGNED_SENDER };
+    return ended(UNASSIGNED_SENDER);
   }
   const cfg = mediaConfig(from);
-  if (!cfg) return { ok: true };
+  if (!cfg) return ended(null);
 
   const res = await sendMediaMessage(cfg, convo.contact.phone, m.kind, m.mediaId, {
     fileName: m.fileName,
@@ -340,7 +357,7 @@ export async function sendOutboundMedia(
     .update(message)
     .set(res.ok ? { waMessageId: res.data } : { status: "FAILED" })
     .where(eq(message.id, msg.id));
-  return res.ok ? { ok: true } : { ok: false, error: res.error };
+  return ended(res.ok ? null : res.error);
 }
 
 /**
@@ -372,32 +389,38 @@ export async function sendOutboundContacts(
       interactivePayload: { kind: "contacts", contacts: cards },
     })
     .returning();
+  const receipt = beginSend(msg.id);
+  const ended = (error: string | null) => {
+    receipt.ok = !error;
+    receipt.reason = error;
+    return error ? { ok: false, error } : { ok: true };
+  };
   await db
     .update(conversation)
     .set({ lastMessageAt: new Date(), unreadCount: 0 })
     .where(eq(conversation.id, conversationId));
 
-  if (!isLive()) return { ok: true };
+  if (!isLive()) return ended(null);
   const convo = await db.query.conversation.findFirst({
     where: eq(conversation.id, conversationId),
     with: { contact: true },
   });
-  if (!convo) return { ok: true };
+  if (!convo) return ended(null);
 
   const from = await senderForChannel(db, convo.channelId);
   if (!from) {
     await db.update(message).set({ status: "FAILED" }).where(eq(message.id, msg.id));
-    return { ok: false, error: UNASSIGNED_SENDER };
+    return ended(UNASSIGNED_SENDER);
   }
   const cfg = mediaConfig(from);
-  if (!cfg) return { ok: true };
+  if (!cfg) return ended(null);
 
   const res = await sendContactsMessage(cfg, convo.contact.phone, cards);
   await db
     .update(message)
     .set(res.ok ? { waMessageId: res.data } : { status: "FAILED" })
     .where(eq(message.id, msg.id));
-  return res.ok ? { ok: true } : { ok: false, error: res.error };
+  return ended(res.ok ? null : res.error);
 }
 
 /** Record an inbound message (real WA webhook in LIVE; simulator in DEMO). */

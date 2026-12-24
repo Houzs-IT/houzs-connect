@@ -277,6 +277,8 @@ export const CONFIRMATION_ID = /^mcpx_[A-Za-z0-9]{24}$/;
 
 export type Pending = { kind: string; payload: Record<string, unknown>; summary: string };
 
+export type PastConfirmation = { state: "done"; kind: string; status: number; text: string } | { state: "running" | "unrecorded" | "cancelled" | "expired"; kind: string };
+
 /** The store a propose → confirm round trip needs; Postgres here, an in-memory fake in scripts/smoke-mcp-actions.mjs. */
 export type ActionStore = {
   switches(): Promise<Switches>;
@@ -292,6 +294,8 @@ export type ActionStore = {
    * (25 Dec 2026), which is why this is a single statement and not a CTE.
    */
   consume(id: string, tokenId: string, memberId: string): Promise<Pending | null>;
+  /** What became of a confirmation of THIS token + person that can no longer be confirmed; null when it is not theirs. */
+  outcome(id: string, tokenId: string, memberId: string): Promise<PastConfirmation | null>;
   /** Keep the outcome, drop the payload. */
   finish(id: string, status: number, note: string): Promise<void>;
   cancel(id: string, tokenId: string, memberId: string): Promise<boolean>;
@@ -331,9 +335,23 @@ export function pgActionStore(db: DB): ActionStore {
       const x = r[0];
       return x ? { kind: String(x.kind), payload: asPayload(x.payload), summary: String(x.summary ?? "") } : null;
     },
+    async outcome(id, tokenId, memberId) {
+      await ensureMcpTables(db);
+      const x = (await rows(db, sql`
+        select kind, used_at is not null as used, cancelled_at is not null as cancelled, used_at > now() - interval '2 minutes' as recent, outcome_status, outcome_note
+        from connect.mcp_pending_actions
+        where id = ${id} and token_id = ${tokenId} and member_id = ${memberId} and now() is not null
+      `))[0];
+      if (!x) return null;
+      const kind = String(x.kind);
+      if (x.cancelled) return { state: "cancelled", kind };
+      if (!x.used) return { state: "expired", kind };
+      if (x.outcome_status == null) return { state: x.recent ? "running" : "unrecorded", kind };
+      return { state: "done", kind, status: Number(x.outcome_status), text: String(x.outcome_note ?? "") };
+    },
     async finish(id, status, note) {
       try {
-        await db.execute(sql`update connect.mcp_pending_actions set payload = null, outcome_status = ${status}, outcome_note = ${note.slice(0, 300)} where id = ${id}`);
+        await db.execute(sql`update connect.mcp_pending_actions set payload = null, outcome_status = ${status}, outcome_note = ${note.slice(0, 4000)} where id = ${id}`);
       } catch (e) {
         console.warn("[mcp] finish action failed:", e instanceof Error ? e.message : String(e));
       }

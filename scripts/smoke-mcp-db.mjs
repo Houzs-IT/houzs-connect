@@ -527,6 +527,7 @@ const runner = (aid, ch, as) => registry.runBinding(aid, ch, as);
 const agentB = await findMember(id("b"));
 const draftRow = async (did) => (await sql.unsafe(`select status, preview, sent_text, drafted_by_member_id, decided_by_member_id, note from connect.mcp_ai_approvals where id = '${did}'`))[0];
 const draftAudit = async (did) => (await sql.unsafe(`select action, actor_member_id, via, before, after, detail from connect.audit_trail where table_name = 'mcp_ai_approvals' and record_id = '${did}' order by id`));
+const approveSeen = (who, did, seen) => inRequest(() => drafts.decideDraft(appDb, who, did, "approve", runner, null, seen));
 const approve = (who, did, edited) => inRequest(() => drafts.decideDraft(appDb, who, did, "approve", runner, edited));
 const draftVia = async (text) => {
   const pr = J(await wcall(tok.access_token, "propose_chat_reply", { conversationId: id("v5"), text }));
@@ -541,7 +542,7 @@ assert(!t.isError && /^mcpx_/.test(prop.confirmationId) && prop.summary.includes
 assert((await outCount(id("v5"))) === beforeOut && (await pendingCount()) === 1, "a proposal writes nothing to Connect");
 const ownerTry = await (await oauth.handleToken(appDb, tokenReq({ grant_type: "authorization_code", client_id: client.client_id, code: new URL((await codeFor(owner)).res.headers.get("location")).searchParams.get("code"), code_verifier: verifier }))).json();
 t = await wcall(ownerTry.access_token, "confirm_action", { confirmationId: prop.confirmationId });
-assert(t.isError && t.content[0].text.includes("not yours") && (await outCount(id("v5"))) === beforeOut, "another person cannot confirm it");
+assert(t.isError && t.content[0].text.includes("Houzs Connect has no such confirmation for you") && (await outCount(id("v5"))) === beforeOut, "another person cannot confirm it");
 t = await wcall(tok.access_token, "confirm_action", { confirmationId: prop.confirmationId });
 const drafted = J(t);
 assert(!t.isError && drafted.done === false && drafted.pendingApproval === true && /^aid_/.test(drafted.draftId), `confirm creates a pending draft (${t.content[0].text.slice(0, 300)})`);
@@ -552,7 +553,8 @@ assert(dr.status === "PENDING" && dr.preview === "ZZTEST your sofa arrives on Mo
 let da = await draftAudit(drafted.draftId);
 assert(da[0]?.action === "ai_draft_created" && da[0].via === "ai_connector" && da[0].actor_member_id === id("a") && da[0].detail.draftedBy === "Agent A", `audit: the draft's creation, via ai_connector, drafted by (${JSON.stringify(da[0])})`);
 t = await wcall(tok.access_token, "confirm_action", { confirmationId: prop.confirmationId });
-assert(t.isError && (await outCount(id("v5"))) === beforeOut, "a confirmation is single use");
+assert(!t.isError && /^Already confirmed, so nothing was run again\. The result was: Drafted\./.test(J(t).message) && (await outCount(id("v5"))) === beforeOut, `a repeated yes gets the first result and runs nothing (${t.content[0].text.slice(0, 200)})`);
+assert((await sql.unsafe(`select count(*)::int as n from connect.mcp_ai_approvals where confirmation_id = '${prop.confirmationId}'`))[0].n === 1, "and makes no second draft");
 let ar = await auditRow(prop.confirmationId);
 assert(ar && ar.via === "ai_connector" && ar.actor_member_id === id("a") && ar.action === "send_message" && ar.before && ar.after.status === "PENDING_APPROVAL" && ar.detail.confirmationId === prop.confirmationId && ar.detail.status === 202, `audit row: who, via, before, the pending draft, confirmationId (${JSON.stringify(ar)})`);
 // The thread shows it; Agent B (another department, not the chat's agent) cannot approve it.
@@ -612,6 +614,98 @@ await sql.unsafe(`update connect.conversation set assigned_agent_id = '${id("a")
 dv = await draftVia("ZZTEST approved by a supervisor.");
 d = await approve(owner, dv.body.draftId);
 assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(dv.body.draftId)).decided_by_member_id === id("own"), `a supervisor approves and it is sent as them (${JSON.stringify(d)})`);
+// ── What the approver is told about a send is what happened to THIS send (drill, 25 Dec) ──
+{
+  const v5 = id("v5");
+  const say = (dir, body, extra = {}) => sql.unsafe(`insert into connect.message (id, conversation_id, direction, body, status, is_bot, sent_by_member_id) values ('${extra.id ?? id(`x${Math.random().toString(36).slice(2)}`)}', '${v5}', '${dir}', '${body}', '${extra.status ?? "SENT"}', ${extra.bot ?? false}, ${extra.by ? `'${extra.by}'` : "null"})`);
+  const lastOut = async () => (await sql.unsafe(`select id, body, status from connect.message where conversation_id = '${v5}' and direction = 'OUT' order by created_at desc, id desc limit 1`))[0];
+  const status = async (x) => (await draftRow(x.body.draftId)).status;
+
+  // A colleague (then the customer) writes after the draft was made: stopped, shown, sent only on a second click.
+  let x = await draftVia("ZZTEST drafted before a colleague answered.");
+  await say("OUT", "ZZTEST colleague already answered", { by: id("b") });
+  let n0 = await outCount(v5);
+  d = await approve(agentA, x.body.draftId);
+  assert(!d.ok && d.newer?.length === 1 && d.newer[0].who === "Agent B" && d.newer[0].text === "ZZTEST colleague already answered" && (await outCount(v5)) === n0 && (await status(x)) === "PENDING", `a colleague's reply stops the draft and is shown (${JSON.stringify(d)})`);
+  const seen1 = d.newer[0].id;
+  await say("IN", "ZZTEST customer adds a question");
+  d = await approveSeen(agentA, x.body.draftId, seen1);
+  assert(!d.ok && d.newer?.length === 2 && d.newer[1].from === "customer" && (await outCount(v5)) === n0, "a message newer than the ones shown stops it again");
+  d = await approveSeen(agentA, x.body.draftId, d.newer[1].id);
+  assert(d.ok && (await outCount(v5)) === n0 + 1 && (await lastOut()).body === "ZZTEST drafted before a colleague answered.", `having seen them, the approver may still send it (${JSON.stringify(d)})`);
+
+  // Between the proposal and the yes counts too: the approver has to see it.
+  const pr = J(await wcall(tok.access_token, "propose_chat_reply", { conversationId: v5, text: "ZZTEST asked before the customer wrote." }));
+  await say("IN", "ZZTEST written between proposal and yes");
+  const cf = await wcall(tok.access_token, "confirm_action", { confirmationId: pr.confirmationId });
+  assert(!cf.isError || /changed since/.test(cf.content[0].text), `drafted, or refused as changed (${cf.content[0].text.slice(0, 200)})`);
+  if (!cf.isError) {
+    d = await approve(agentA, J(cf).draftId);
+    assert(!d.ok && d.newer?.some((m) => /between proposal and yes/.test(m.text)), "a message between the proposal and the yes is shown to the approver");
+    await inRequest(() => drafts.decideDraft(appDb, agentA, J(cf).draftId, "reject", runner));
+  }
+
+  // The window closes while the draft waits: nothing goes out, and the draft can still be rejected.
+  x = await draftVia("ZZTEST approved too late.");
+  await sql.unsafe(`update connect.conversation set window_expires_at = now() - interval '1 minute' where id = '${v5}'`);
+  n0 = await outCount(v5);
+  d = await approve(agentA, x.body.draftId);
+  assert(!d.ok && /24-hour/.test(d.error) && /template/.test(d.error) && (await outCount(v5)) === n0 && (await status(x)) === "PENDING", `a window closed since is refused before sending (${d.error})`);
+  await inRequest(() => drafts.decideDraft(appDb, agentA, x.body.draftId, "reject", runner));
+  // A failed text of yesterday: no resend outside the window, by the AI's draft or by hand.
+  await say("OUT", "ZZTEST failed yesterday", { id: id("fx"), status: "FAILED", by: id("a") });
+  const { runAsMember } = await import("../src/lib/acting-member.ts");
+  const { resendMessage } = await import("../src/app/(app)/logs/actions.ts");
+  const asA = (fn) => inRequest(() => runAsMember({ memberId: id("a"), via: "ai_connector", confirmationId: "zz", actionId: "zz" }, fn));
+  let r = await asA(() => resendMessage(id("fx")));
+  assert(!r.ok && /24-hour/.test(r.error) && (await outCount(v5)) === n0 + 1, `resending a text outside the window is refused (${JSON.stringify(r)})`);
+  await sql.unsafe(`update connect.conversation set window_expires_at = now() + interval '3 hours' where id = '${v5}'`);
+
+  // WhatsApp refuses while an automation posts at the same moment: "not sent", with Meta's reason. Then it accepts.
+  const realFetch = globalThis.fetch;
+  const was = Object.fromEntries(["WHATSAPP_MODE", "WHATSAPP_TOKEN", "WHATSAPP_PHONE_NUMBER_ID"].map((k) => [k, process.env[k]]));
+  let mode = "refuse";
+  let posts = 0;
+  try {
+    Object.assign(process.env, { WHATSAPP_MODE: "LIVE", WHATSAPP_TOKEN: "zztest", WHATSAPP_PHONE_NUMBER_ID: "zz-send" });
+    await sql.unsafe(`update connect.channel set phone_number_id = 'zz-send' where id = '${id("ch")}'`);
+    globalThis.fetch = async (url) => {
+      if (!/\/zz-send\/messages$/.test(String(url))) throw new Error(`unexpected request ${url}`);
+      posts++;
+      if (mode === "drop") throw new Error("socket hang up");
+      if (mode === "refuse") {
+        await say("OUT", "ZZTEST automation at the same moment", { bot: true });
+        return new Response(JSON.stringify({ error: { message: "ZZTEST Meta says no" } }), { status: 400, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ messages: [{ id: "wamid.ZZ1" }] }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    x = await draftVia("ZZTEST refused by WhatsApp.");
+    d = await approve(agentA, x.body.draftId);
+    assert(posts === 1 && !d.ok && /WhatsApp did not take it/.test(d.error) && /ZZTEST Meta says no/.test(d.error) && (await status(x)) === "FAILED", `a refused reply is told as not sent, although another message went out (${JSON.stringify(d)})`);
+    r = await asA(() => resendMessage(id("fx")));
+    assert(!r.ok && /refused it again/.test(r.error) && /ZZTEST Meta says no/.test(r.error), `a resend refused again says so (${JSON.stringify(r)})`);
+    mode = "accept";
+    x = await draftVia("ZZTEST accepted by WhatsApp.");
+    d = await approve(agentA, x.body.draftId);
+    assert(d.ok && /handed to WhatsApp/.test(d.message) && (await status(x)) === "SENT", `an accepted reply is told as handed over (${JSON.stringify(d)})`);
+    r = await asA(() => resendMessage(id("fx")));
+    assert(r.ok && r.id, "and an accepted resend is ok");
+  } finally {
+    globalThis.fetch = realFetch;
+    for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    await sql.unsafe(`update connect.channel set phone_number_id = null where id = '${id("ch")}'`);
+  }
+
+  // The same words proposed twice: the second card says the first is waiting.
+  x = await draftVia("ZZTEST asked twice.");
+  const twin = J(await wcall(tok.access_token, "propose_chat_reply", { conversationId: v5, text: "ZZTEST asked twice." }));
+  assert(/Careful: the same thing, proposed by you at .* is already waiting for approval/.test(twin.summary), `a duplicate is said on the card (${twin.summary})`);
+  const other = J(await wcall(tok.access_token, "propose_chat_reply", { conversationId: v5, text: "ZZTEST something else." }));
+  assert(!/Careful/.test(other.summary), "a different reply carries no such warning");
+  await inRequest(() => drafts.decideDraft(appDb, agentA, x.body.draftId, "reject", runner));
+  // Leave the chat as the steps below expect it.
+  await sql.unsafe(`delete from connect.message where conversation_id = '${v5}' and body like 'ZZTEST%' and created_at > (select max(created_at) from connect.message where conversation_id = '${v5}' and body = 'ZZTEST approved by a supervisor.')`);
+}
 // Review of #266 item 4: a template draft shows (and sends) the approved body with
 // its variables filled, never the AI's own "preview"; a resend shows the original.
 {

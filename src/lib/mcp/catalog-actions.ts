@@ -92,6 +92,8 @@ export type CatalogDeps = {
    * Houzs Connect (lib/ai-drafts.ts createDraft). Absent, such a send is refused:
    * confirm_action never sends to a customer by itself.
    */
+  /** The same action with the same values already waiting, or done in the last 24 hours, in words; null when none. */
+  twin?: (e: WriteEntry, changes: Changes) => Promise<string | null>;
   draft?: (e: WriteEntry, changes: Changes, confirmationId: string) => Promise<{ id: string; approver: string; changes?: Changes } | { error: string }>;
   /**
    * A high-tier action: store it for the proposer's own click inside Houzs
@@ -460,6 +462,9 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   const stage = await stageDisclosure(deps, e, changes, labels);
   if (stage && "refusal" in stage) return fail(stage.refusal, 403);
   const lines = [...diffLines(e, changes, b.view, { ...labels, ...hiddenTemplateText(e.id, changes) }), ...(stage?.lines ?? [])];
+  // The same thing asked twice (a lost answer, a second try) is said before anyone says yes to it.
+  const twin = e.tier === "high" || needsInAppApproval(e.id, changes) ? await deps.twin?.(e, changes) : null;
+  if (twin) warnings = [...warnings, twin];
   const summary =
     `${e.tier === "high" ? "HIGH-RISK — " : ""}${e.summary}\n` +
     `Action: ${e.id}${targetValue ? ` on ${e.target} ${targetValue}` : ""} (${e.module}, ${e.tier} tier${e.openWorld ? ", goes outside the company" : ""}).\n` +
@@ -470,6 +475,7 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
       : e.tier === "high"
         ? "High risk: confirming does not run it. It then waits for YOUR click on Approve inside Houzs Connect (AI actions page).\n"
         : "") +
+    (twin ? `Careful: ${twin}\n` : "") +
     "Nothing has been done yet. It runs as you, with your own access, and only after you confirm.";
   const typed = typedConfirmation(e, b.view, changes);
   // The red "This removes…" banner on the Approve page. A stage tag going ON is
@@ -554,9 +560,23 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
   let target = `confirm:${cid.slice(0, 40)}`;
   const fail = (text: string, status: number): Outcome => ({ ok: false, text, status, target });
   if (!CONFIRMATION_ID.test(cid)) return fail("Give the confirmationId from propose_change (or a propose_… tool).", 400);
-  const gone = "That confirmation is unknown, already used, cancelled, expired (10 minutes) or not yours. Propose it again.";
+  // A repeated "yes" (a dropped connection, a double click) gets the first one's
+  // result and runs nothing; only the same person on the same connection learns it.
+  const past = async (): Promise<Outcome> => {
+    const o = await deps.store.outcome(cid, deps.tokenId, deps.me.id);
+    if (!o) return fail("Houzs Connect has no such confirmation for you on this connection. If the proposal came from another system or another person, it is confirmed there.", 404);
+    target = o.kind;
+    if (o.state === "done") {
+      const good = o.status < 400;
+      return { ok: good, status: o.status, target, text: `Already confirmed, so nothing was run again. The result was: ${o.text}`, ...(good ? { structured: { repeated: true, action_id: o.kind } } : {}) };
+    }
+    if (o.state === "cancelled") return fail("You cancelled that proposal; nothing was done. Propose it again only if the person still wants it.", 409);
+    if (o.state === "expired") return fail("That confirmation expired after 10 minutes; nothing was done. Propose it again.", 410);
+    if (o.state === "running") return fail("That was already confirmed and is still running. Do not propose it again: confirm once more in a minute to get its result.", 409);
+    return fail("That was already confirmed, but how it ended was not recorded. Do not propose it again before checking the record in Houzs Connect.", 409);
+  };
   const peek = await deps.store.peek(cid, deps.tokenId, deps.me.id);
-  if (!peek) return fail(gone, 404);
+  if (!peek) return past();
   const e = catalogEntry(peek.kind);
   if (!e) return fail("That proposal is from an older version of the connector. Propose it again.", 409);
   target = `${e.id} ${e.target ? s((peek.payload.changes as Obj | undefined)?.[e.target]) : ""}`.trim();
@@ -567,7 +587,7 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
   // below is still the guard that matters: ONE statement, so two parallel
   // confirms of this confirmationId cannot both get the proposal.
   const act = await deps.store.consume(cid, deps.tokenId, deps.me.id);
-  if (!act) return fail(gone, 404);
+  if (!act) return past();
   const done = async (text: string, status: number, ok = false, structured?: Obj): Promise<Outcome> => {
     await deps.store.finish(cid, status, text);
     return { ok, text, status, target, ...(structured ? { structured } : {}) };

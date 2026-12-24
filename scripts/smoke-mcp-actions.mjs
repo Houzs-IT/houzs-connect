@@ -80,6 +80,13 @@ function fakeStore(sw) {
       r.usedAt = clock;
       return out(r);
     },
+    async outcome(id, tokenId, memberId) {
+      const r = rows.get(id);
+      if (!r || r.tokenId !== tokenId || r.memberId !== memberId) return null;
+      if (r.cancelledAt) return { state: "cancelled", kind: r.kind };
+      if (!r.usedAt) return { state: "expired", kind: r.kind };
+      return r.outcome ? { state: "done", kind: r.kind, status: r.outcome.status, text: r.outcome.note } : { state: "running", kind: r.kind };
+    },
     async finish(id, status, note) {
       const r = rows.get(id);
       if (r) {
@@ -240,7 +247,7 @@ let c = await K.confirmChange(deps, p.confirmationId);
 assert(c.ok && c.status === 200 && cx.runs.length === 1 && cx.convos.v1.status === "CLOSED", `confirmed once (${c.text})`);
 assert(cx.runs[0].confirmationId === p.confirmationId && cx.runs[0].changes.conversationId === "v1", "the action ran with the proposal's own changes");
 let again = await K.confirmChange(deps, p.confirmationId);
-assert(!again.ok && again.status === 404 && cx.runs.length === 1, "a second confirm is refused and runs nothing");
+assert(/^Already confirmed, so nothing was run again/.test(again.text) && cx.runs.length === 1, `a second confirm gets the first result and runs nothing (${again.text})`);
 
 // ── 2. Audit: one row per confirmed action, with before / after, confirmationId and action_id ──
 assert(cx.audits.length === 1, "one audit row");
@@ -351,7 +358,7 @@ assert(!/phrase|DELETE CONTACT c1|second_confirmation|token|code/i.test(handed.r
 assert(cx.queued.length === 1 && cx.queued[0].e.id === "set_contact_blocked" && cx.queued[0].summary === p.summary && cx.queued[0].before.id === "c1", "queued for the proposer with the full summary and the BEFORE");
 assert(cx.audits.at(-1).status === 202 && cx.audits.at(-1).after.status === "PENDING_APPROVAL", "audit: proposed and waiting");
 again = await K.confirmChange(deps, p.confirmationId);
-assert(!again.ok && again.status === 404 && cx.queued.length === 1, "a confirmation is single use");
+assert(again.ok && again.status === 202 && again.structured.repeated && /Already confirmed/.test(again.text) && cx.queued.length === 1, `a confirmation is single use; the repeat gets the first result (${again.text})`);
 // The in-app Approve: the same run, as the signed-in person; a stale BEFORE is refused.
 const qd = cx.queued[0];
 let ra = await K.runApproved(deps, qd.e, qd.changes, "aia_1", qd.beforeFp, qd.before);
@@ -376,7 +383,7 @@ c = await K.confirmChange({ ...deps, me: { ...deps.me, id: "b" } }, p.confirmati
 assert(!c.ok && c.status === 404, "another person cannot confirm");
 clock += A.ACTION_TTL_MS + 1;
 c = await K.confirmChange(deps, p.confirmationId);
-assert(!c.ok && c.status === 404 && cx.queued.length === 0, "a proposal expires after 10 minutes");
+assert(!c.ok && c.status === 410 && /nothing was done\. Propose it again/.test(c.text) && cx.queued.length === 0, "a proposal expires after 10 minutes, and says nothing was done");
 clock = NOW;
 
 // ── Security review round 2 B: values in full, or the proposal is refused ──
@@ -666,9 +673,9 @@ assert(!C.CACHED_TOOLS.has("waiting_now") && !C.CACHED_TOOLS.has("daily_brief") 
   const results = await Promise.all([1, 2, 3, 4, 5].map(() => K.confirmChange(deps, pp.confirmationId)));
   const okCount = results.filter((r) => r.ok).length;
   assert(okCount === 1 && cx.runs.length === 1, `five parallel confirms of one id → the action runs once (${okCount} ok, ${cx.runs.length} runs)`);
-  assert(results.filter((r) => r.status === 404).length === 4, `the four losers are told it is used, not refused by a cap (${results.map((r) => r.status).join(",")})`);
+  assert(results.filter((r) => r.status === 409 && /still running/.test(r.text)).length === 4, `the four losers are told it is still running, not to propose again (${results.map((r) => r.status).join(",")})`);
   const again = await K.confirmChange(deps, pp.confirmationId);
-  assert(!again.ok && again.status === 404, "and it stays used afterwards");
+  assert(again.ok && /^Already confirmed/.test(again.text) && cx.runs.length === 1, "afterwards it gives the first result, and still runs once");
 }
 
 console.log(`smoke-mcp-actions: ok (${n} assertions)`);
