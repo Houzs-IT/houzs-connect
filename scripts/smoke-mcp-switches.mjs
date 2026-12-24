@@ -156,7 +156,8 @@ const state = async (co = actor.companyId) => Object.fromEntries((await sql.unsa
 // Every audit_trail row, whatever its table: a switch change must add exactly one, a no-op none
 // (the generic row trigger is not on mcp_settings; the seed insert records nothing).
 const audits = async () => Number((await sql.unsafe(`select count(*)::int as n from connect.audit_trail`))[0].n);
-const switchAudits = async () => Number((await sql.unsafe(`select count(*)::int as n from connect.audit_trail where table_name = '${A.SWITCH_AUDIT_TABLE}'`))[0].n);
+// This company's only, as the page shows: other tests leave changes of other companies behind.
+const switchAudits = async () => Number((await sql.unsafe(`select count(*)::int as n from connect.audit_trail where table_name = '${A.SWITCH_AUDIT_TABLE}' and company_id = '${actor.companyId}'`))[0].n);
 const genericTrigger = async () => Number((await sql.unsafe(`select count(*)::int as n from pg_trigger where tgname = 'audit_trail_row' and tgrelid = 'connect.mcp_settings'::regclass`))[0].n);
 assert((await genericTrigger()) === 0, "no generic audit trigger on mcp_settings (migration 0032 / the runtime ensure)");
 {
