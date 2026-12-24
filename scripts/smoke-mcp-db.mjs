@@ -1476,11 +1476,16 @@ await call(tok.access_token, "where_is", { thing: "Wong Ah Kow" });
   const { pgFeedbackStore, purgeOldQuestions } = await import("../src/lib/mcp/store.ts");
   const fbs = pgFeedbackStore(appDb);
   const row = (k, staff = id("b")) => ({ id: id(`fb${k}${staff}`), callId: null, kind: "wrong_number", metricId: null, mcpValue: "1", staffValue: "2", staffId: staff, idempotencyKey: `zz${k}`, hubTicketCode: null, status: "sending", questionRedacted: "ZZTEST q" });
-  const got = (await Promise.all(Array.from({ length: 30 }, (_, i) => fbs.reserve(row(`p${i}`), 20)))).map((r) => r.kind);
+  // Six connections: calls on one connection queue up and would pass without the lock.
+  const { scriptDb } = await import("./_env.ts");
+  const conns = Array.from({ length: 6 }, () => scriptDb());
+  const stores = conns.map((c) => pgFeedbackStore(c.db));
+  await Promise.all(conns.map((c) => c.sql.unsafe("select 1")));
+  const got = (await Promise.all(Array.from({ length: 30 }, (_, i) => stores[i % 6].reserve(row(`p${i}`), 20)))).map((r) => r.kind);
   assert(got.filter((k) => k === "ok").length === 20 && got.filter((k) => k === "limit").length === 10, `30 at once: 20 pass, 10 meet the limit (${got.join(",")})`);
   const sql1 = (q) => sql.unsafe(q);
   await sql1(`update connect.mcp_feedback set status = 'hub_failed' where staff_id = '${id("b")}'`);
-  const same = (await Promise.all([1, 2, 3].map((i) => fbs.reserve({ ...row("same"), id: id(`fbs${i}`) }, 20)))).map((r) => r.kind).sort();
+  const same = (await Promise.all([1, 2, 3].map((i) => stores[i].reserve({ ...row("same"), id: id(`fbs${i}`) }, 20)))).map((r) => r.kind).sort();
   assert(same.join() === "busy,busy,ok", `failed ones do not count, and one report is filed once (${same})`);
   const held = (await sql1(`select id from connect.mcp_feedback where idempotency_key = 'zzsame'`))[0].id;
   await fbs.finish(held, "filed", "ZZ-9");
@@ -1492,6 +1497,7 @@ await call(tok.access_token, "where_is", { thing: "Wong Ah Kow" });
   const old = await sql1(`select id = '${held}' as old, question_redacted is null as gone, hub_ticket_code from connect.mcp_feedback where staff_id = '${id("b")}'`);
   assert(old.filter((x) => x.gone).length === 1 && old.find((x) => x.old).gone && old.find((x) => x.old).hub_ticket_code === "ZZ-9", "only text older than 180 days is cleared");
   await sql1(`delete from connect.mcp_feedback where staff_id = '${id("b")}'`);
+  await Promise.all(conns.map((c) => c.sql.end()));
 }
 const ok1 = await sql.unsafe(`select count(*)::int as n from connect.mcp_calls where member_id = '${id("a")}' and ok and error_class is not null and note <> 'no-guide'`);
 assert(ok1[0].n === 0, "an answered call has no error_class");
