@@ -117,7 +117,8 @@ export async function buildBriefAs(db: DB, p: Person, id: Identity, origin: stri
   const b = await toolAs(db, id, "daily_brief", origin);
   if (!b.ok) return { ok: false, message: `daily_brief: ${b.message}` };
   let gaps: Obj | null = null;
-  if (opts.withGaps) {
+  // Neither module: data_gaps is not theirs to read, so there is no clean-up section (and nothing "unread").
+  if (opts.withGaps && (id.modules.includes("contacts") || id.modules.includes("inbox"))) {
     const g = await toolAs(db, id, "data_gaps", origin);
     // Each list says itself when the person has no access; an answer that failed was not read.
     const gone = { unavailable: "not read", notRead: true };

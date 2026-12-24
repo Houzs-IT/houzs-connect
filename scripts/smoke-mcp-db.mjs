@@ -2590,6 +2590,18 @@ assert(live[0].n === 0, "the leak-check token is revoked afterwards");
   // Preview: built as the person, not sent.
   const pv = await pr.previewBrief(appDb, { memberId: id("a"), email: agentA.email, name: agentA.name, company: "Smoke Co" }, ORIGIN, true);
   assert(pv.ok && pv.html.includes("Monday: data to clean up") && outbox.length === 2, "preview built as the person, with the data gaps, nothing sent");
+  // Neither Contacts nor Service: Monday's clean-up lists are simply not theirs, never "could not be read".
+  {
+    const where = `company_id = '${id("co")}' and email = '${agentA.email}' and module in ('contacts', 'inbox')`;
+    const kept = await sql.unsafe(`select module, allowed from connect.module_access where ${where}`);
+    await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) select '${id("co")}', '${agentA.email}', m, false from unnest(array['contacts', 'inbox']) m on conflict (company_id, email, module) do update set allowed = false`);
+    server.clearAnswerCache();
+    const none = await pr.previewBrief(appDb, { memberId: id("a"), email: agentA.email, name: agentA.name, company: "Smoke Co" }, ORIGIN, true);
+    await sql.unsafe(`delete from connect.module_access where ${where}`);
+    for (const k of kept) await sql.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ('${id("co")}', '${agentA.email}', '${k.module}', ${k.allowed})`);
+    server.clearAnswerCache();
+    assert(none.ok && !/not read|Could not be read|clean up/i.test(none.subject + none.html), `no access on a Monday is not 'not read' (${none.subject ?? none.message})`);
+  }
   // Test brief: rate-limited to one per 10 minutes.
   const me = { memberId: id("a"), email: agentA.email, name: agentA.name, company: "Smoke Co" };
   const tb1 = await pr.sendTestBrief(appDb, MAIL_ON, me, ORIGIN, fakeSend);

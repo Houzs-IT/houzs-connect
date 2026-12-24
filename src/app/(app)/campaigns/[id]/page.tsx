@@ -295,7 +295,7 @@ export default async function CampaignDetailPage({
                       {e.code && ` (${e.code})`}
                     </span>
                     <span className="text-[13px] tabular-nums text-[var(--color-ink)]">{e.count}</span>
-                    <span className="text-[13px] tabular-nums text-[var(--color-ink)]">{pct(e.count, failed)}</span>
+                    <span className="text-[13px] tabular-nums text-[var(--color-ink)]">{countsMap ? pct(e.count, failed) : "?"}</span>
                     <Link href={`/campaigns/${row.id}?tab=messages&f=failed`} aria-label="View" className="text-[var(--color-accent)]">
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
                         <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
