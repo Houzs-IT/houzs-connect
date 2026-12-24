@@ -7,6 +7,7 @@ import { can } from "@/lib/permissions";
 import { getDb } from "@/db/client";
 import { channel, contact, conversation } from "@/db/schema";
 import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport";
+import { NO_ANSWER } from "@/lib/whatsapp/window";
 
 /**
  * Start (or reopen) a conversation with a contact by sending an approved
@@ -14,7 +15,7 @@ import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport"
  * in the last 24 hours. Uses the company's default number; an existing open
  * conversation with the contact is reused rather than duplicated.
  */
-export async function startConversation(formData: FormData): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+export async function startConversation(formData: FormData): Promise<{ ok: true; id: string } | { ok: false; error: string; unknown?: true }> {
   const me = await getCurrentMember();
   if (!me) return { ok: false, error: "forbidden" };
   // It sends a template to the customer: the Roles page's "Reply to customers"
@@ -57,6 +58,8 @@ export async function startConversation(formData: FormData): Promise<{ ok: true;
     template: { name: templateName, lang: language, params },
   });
   revalidatePath("/inbox");
+  // No answer from WhatsApp is not a refusal: the customer may have it, and a second try would send it twice.
+  if (sent?.status === "FAILED" && (sent.interactivePayload as { unknown?: boolean } | null)?.unknown) return { ok: false, error: NO_ANSWER, unknown: true };
   if (!sent || sent.status === "FAILED") return { ok: false, error: "not_sent" };
   return { ok: true, id: convo.id };
 }

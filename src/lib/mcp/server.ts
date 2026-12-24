@@ -30,6 +30,7 @@
 // worked out once per request; the call log is one insert per request, written
 // after the answer (waitUntil) instead of before it.
 
+import { errorForLog } from "@/lib/safe-error";
 import { and, eq, sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { contact, member, message, payment } from "@/db/schema";
@@ -40,7 +41,9 @@ import { resolveModules, type Module } from "@/lib/module-access";
 import { can } from "@/lib/permissions";
 import { ALL_PAGES_MAX_ROWS, joinedReply, pageShape, readAllPages } from "./all-pages";
 import { CORS_HEADERS, appLabel, classifyPath, fitReply, isBlockedPath, isExactPath, isMcpAdminRole, MAX_RESULT_CHARS, MCP_PROTOCOL_VERSIONS, MCP_BLOCKED_PREFIXES, redactSecrets } from "./core";
-import { createDraft, findTwin, queueAction } from "@/lib/ai-drafts";
+import { checkDraft, createDraft, findTwin, queueAction } from "@/lib/ai-drafts";
+import { groupCard, optOutCard } from "./group-card";
+import { checkRefs } from "./refs";
 import { conversationDoc, contactDoc, markQuoted, parseFetchId, PROMPTS, promptText, QUOTED_KEY, quotedText, recordUrl } from "./quick";
 import { erpAccountAllows } from "@/lib/session-ends";
 import { loadSettingsFile } from "./settings-files";
@@ -125,7 +128,7 @@ ANSWER FAST — use a quick answer first; it is one call and already summarised:
 - Who changed a record, when, and what it was before and after (assignment, replies, status, payments confirmed, contact edits): audit_trail {number, from?, to?} with the same number or name get_document takes.
 - FILES: every tool that gives a file returns the file itself in the reply, never a download link. A file over 10 MB comes in parts: call the same tool again with part=2..N as the reply's next says (a PDF in parts of whole pages, anything else in byte parts to join in order). Over 100 MB a file is not sent; say its name and size.
 Only when no quick answer fits: connect_get with a path from list_endpoints (e.g. /conversations?status=OPEN, /messages?from=YYYY-MM-DD&to=YYYY-MM-DD for the actual chat messages, /conversations/{id}?before=<oldest at> for older messages of one chat, /payments?status=PENDING). Pass q / status / days / limit to keep replies small; all_pages: true reads a whole list in one call.
-A field missing from a reply means it is empty. Times are UTC ISO unless a reply says Malaysia time.
+A field missing from a reply means it is empty. Times are UTC ISO unless a reply says Malaysia time: convert them to Malaysia time (+8 hours) before telling the person, the date too.
 If a call says "Not available to your role", tell the person they do not have access to that part of Houzs Connect.
 Settings pages (/settings, /settings/templates, /settings/library, /settings/files, …), Internal chat (/internal/channels, /internal/search) and the person's own pages (/settings/profile, /settings/notifications, /ai-actions) are read like any other path, each with its page's own gate; API keys, sign-in security and the AI Connector page are never read.
 Each person may make ${RATE_LIMITS.perMinute} tool calls a minute, with no daily limit; over that a call says so — wait instead of retrying at once.
@@ -468,8 +471,8 @@ export const TOOLS: ToolDef[] = [
       properties: {
         ...CONVO_ARGS,
         template: { type: "string", description: "The approved template's name" },
-        language: { type: "string", description: "Its language code, default en" },
-        params: { type: "array", items: { type: "string" }, description: "The template's {{1}}, {{2}} … values in order" },
+        language: { type: "string", description: "Its language code. Needed only when the template is approved in more than one language" },
+        params: { type: "array", items: { type: "string" }, description: "The template's {{1}}, {{2}} … values in order. /inbox/templates lists the templates with their text and how many values each takes" },
       },
       required: ["template"],
       additionalProperties: false,
@@ -521,7 +524,7 @@ export const TOOLS: ToolDef[] = [
     name: "propose_tag_conversation",
     wrapper: WRAPPER_ACTION.propose_tag_conversation,
     title: "Propose adding a tag on a conversation (needs a yes)",
-    description: `Add one of the company's tags on a conversation this person can see. Taking a tag off is never done through the AI Connector (owner rule: no delete or remove). ${NEXT_STEP}`,
+    description: `Add one of the company's tags on a conversation this person can see. To take a tag off, use propose_change with toggle_conversation_tag and remove: true: its card lists what goes, and it waits for the person's own Approve. ${NEXT_STEP}`,
     inputSchema: { type: "object", properties: { ...CONVO_ARGS, tag: { type: "string", description: "The tag's name" } }, required: ["tag"], additionalProperties: false },
     annotations: WRAP_ANN(WRAPPER_ACTION.propose_tag_conversation),
   },
@@ -562,8 +565,8 @@ export const TOOLS: ToolDef[] = [
   {
     name: "propose_confirm_payment",
     wrapper: WRAPPER_ACTION.propose_confirm_payment,
-    title: "Propose confirming a payment (HIGH RISK: updates the ERP Sales Order; approved in Houzs Connect)",
-    description: `Mark a payment VERIFIED — Payments' own Confirm, which records it on the ERP Sales Order. High risk: after confirm_action it waits for the person's own Approve inside Houzs Connect. ${NEXT_STEP}`,
+    title: "Propose confirming a payment (HIGH RISK: then sent to the ERP Sales Order; approved in Houzs Connect)",
+    description: `Mark a payment VERIFIED — Payments' own Confirm, which then sends it to the ERP Sales Order. The ERP can still refuse it: read connect_get /payments/:id afterwards and tell the person its erp state. High risk: after confirm_action it waits for the person's own Approve inside Houzs Connect. ${NEXT_STEP}`,
     inputSchema: { type: "object", properties: { payment: { type: "string", description: "The payment's id, reference, order number or customer" } }, required: ["payment"], additionalProperties: false },
     annotations: WRAP_ANN(WRAPPER_ACTION.propose_confirm_payment),
   },
@@ -579,12 +582,12 @@ export const TOOLS: ToolDef[] = [
     name: "propose_record_payment",
     wrapper: WRAPPER_ACTION.propose_record_payment,
     title: "Propose recording a payment (HIGH RISK; approved in Houzs Connect)",
-    description: `Record a payment a customer made (Payments' Record payment). ${NEXT_STEP}`,
+    description: `Record a payment a customer made (Payments' Record payment). It is saved in Connect only: with no slip image it does not reach the ERP, so say it must be entered there too. ${NEXT_STEP}`,
     inputSchema: {
       type: "object",
       properties: {
         contact: { type: "string", description: "The customer: name, phone or id" },
-        amount: { type: "string" },
+        amount: { type: "string", description: "In full: 500, 1200.50 or RM 1,200.50 (never 1.5k)" },
         method: { type: "string" },
         reference: { type: "string" },
         order: { type: "string", description: "The Sales Order number" },
@@ -600,7 +603,7 @@ export const TOOLS: ToolDef[] = [
     wrapper: WRAPPER_ACTION.propose_resend_message,
     title: "Propose resending a failed message (SENDS TO THE CUSTOMER after a yes)",
     description: `Resend one failed outbound message (System Logs' Resend). Confirming does NOT resend it: the chat's agent or a supervisor approves it inside Houzs Connect first. ${NEXT_STEP}`,
-    inputSchema: { type: "object", properties: { messageId: { type: "string" } }, required: ["messageId"], additionalProperties: false },
+    inputSchema: { type: "object", properties: { ...CONVO_ARGS, messageId: { type: "string", description: "The failed message's messageId (message_delivery, /logs/messages or /conversations/:id give it). Without it, give the chat: its newest failed message is taken" } }, additionalProperties: false },
     annotations: WRAP_ANN(WRAPPER_ACTION.propose_resend_message),
   },
   {
@@ -729,7 +732,22 @@ export function catalogDeps(db: DB, id: Identity): CatalogDeps {
       const f = await aiFileMeta(db, id.me, fileId);
       return f && withBytes ? aiFileContent(db, id.me.companyId, fileId) : f;
     },
+    // Same company only, as the app's own handlers check it.
+    contact: async (cid) => {
+      const c = await db.query.contact.findFirst({ where: and(eq(contact.id, cid), eq(contact.companyId, id.me.companyId)), columns: { name: true, phone: true } });
+      return c ? { name: c.name ?? "", phone: c.phone } : null;
+    },
+    message: async (mid) => {
+      const m = await db.query.message.findFirst({ where: eq(message.id, mid), columns: { conversationId: true, type: true, body: true, direction: true, createdAt: true }, with: { conversation: { columns: {}, with: { contact: { columns: { companyId: true } } } } } });
+      return m && m.direction === "OUT" && m.conversation.contact.companyId === id.me.companyId ? { conversationId: m.conversationId, type: m.type, body: m.body ?? "", at: m.createdAt } : null;
+    },
     twin: (e, changes) => findTwin(db, id.me, e.id, changes),
+    refs: (e, changes) => checkRefs(db, id.me, e.id, changes),
+    group: async (e, changes) => (await optOutCard(db, id.me, e.id, changes)) ?? groupCard(db, id.me, e.id, changes),
+    draftCheck: async (e, changes) => {
+      const r = await checkDraft(db, { actionId: e.id, changes, drafter: { id: id.me.id, companyId: id.me.companyId } });
+      return "error" in r ? r.error : null;
+    },
     draft: async (e, changes, confirmationId) => {
       const r = await createDraft(db, { actionId: e.id, tier: e.tier, changes, confirmationId, viaApp: await viaApp(db, id), drafter: { id: id.me.id, name: id.me.name, email: id.me.email, companyId: id.me.companyId } });
       return "error" in r ? r : { id: r.id, approver: r.approver, changes: r.changes, twin: r.twin };
@@ -863,7 +881,7 @@ export async function readEndpoint(db: DB, id: Identity, rawPath: unknown, query
     body = await found.ep.run(ctx, found.params, q);
   } catch (e) {
     if (e instanceof ReadError) return { result: text(e.message, true), status: e.status, note: e.message.slice(0, 120), target, body: null, removed: [] };
-    console.error("[mcp] read failed:", target, e);
+    console.error("[mcp] read failed:", errorForLog(e));
     return { result: text("Houzs Connect could not read that just now. Try again, or narrow the query.", true), status: 500, note: "read failed", target, body: null, removed: [] };
   }
   const { value, removed } = redactSecrets(body);
@@ -1494,7 +1512,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
     if (cacheKey && !cached && !result.isError && status === 200) answerCache.set(cacheKey, id.me.id, result);
   } catch (e) {
     // Details stay in the server log; the AI gets generic text only (security review 13).
-    console.error("[mcp] tool failed:", name, e);
+    console.error("[mcp] tool failed:", name, errorForLog(e));
     result = text("The tool failed. Try again.", true);
     status = 500;
   }

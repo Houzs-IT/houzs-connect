@@ -5,6 +5,7 @@ import { and, desc, eq, ilike, or } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { contact, conversation, payment } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
+import { parseAmount } from "@/lib/amount";
 import { can } from "@/lib/permissions";
 import { onPaymentVerified, paymentErpLock } from "@/lib/sync/erp-payments";
 
@@ -22,10 +23,11 @@ async function authorize(paymentId: string) {
 /**
  * Correct what OCR read off a receipt — amount, reference, bank, order. Only
  * while the receipt is still To check: a confirmed or rejected one is a record.
+ * A field that is not given keeps its value; a blank one is cleared.
  */
 export async function updatePaymentFields(
   paymentId: string,
-  fields: { amount: string; referenceNo: string; method: string; orderRef: string }
+  fields: { amount?: string; referenceNo?: string; method?: string; orderRef?: string }
 ): Promise<{ ok: boolean; error?: string }> {
   const auth = await authorize(paymentId);
   if (!auth) return { ok: false, error: "Not found." };
@@ -33,17 +35,20 @@ export async function updatePaymentFields(
   // A payment reopened after it reached the ERP (before this lock existed) stays read-only.
   const locked = await paymentErpLock(auth.db, paymentId);
   if (locked) return { ok: false, error: locked };
-  const raw = fields.amount.replace(/[^\d.]/g, "");
-  const amount = raw ? Number(raw) : null;
-  if (amount != null && (!Number.isFinite(amount) || amount < 0)) return { ok: false, error: "That amount is not a number." };
+  const amount = parseAmount(fields.amount);
+  if (!amount.ok) return { ok: false, error: amount.error };
+  // undefined is left out of the update by Drizzle, so that column keeps its value.
+  const text = (v: string | undefined) => (v === undefined ? undefined : v.trim() || null);
+  const set = {
+    amount: fields.amount === undefined ? undefined : amount.amount,
+    referenceNo: text(fields.referenceNo),
+    method: text(fields.method),
+    orderRef: text(fields.orderRef),
+  };
+  if (Object.values(set).every((v) => v === undefined)) return { ok: false, error: "Nothing to change was given." };
   await auth.db
     .update(payment)
-    .set({
-      amount,
-      referenceNo: fields.referenceNo.trim() || null,
-      method: fields.method.trim() || null,
-      orderRef: fields.orderRef.trim() || null,
-    })
+    .set(set)
     .where(eq(payment.id, paymentId));
   revalidatePath("/payments");
   return { ok: true };
@@ -108,8 +113,10 @@ export async function recordPayment(input: {
     where: and(eq(contact.id, input.contactId), eq(contact.companyId, me.companyId)),
   });
   if (!who) return { ok: false, error: "Choose the customer first." };
-  const amount = Number(input.amount.replace(/[^\d.]/g, ""));
-  if (!Number.isFinite(amount) || amount <= 0) return { ok: false, error: "Enter the amount." };
+  const read = parseAmount(input.amount);
+  if (!read.ok) return { ok: false, error: read.error };
+  const amount = read.amount;
+  if (!amount) return { ok: false, error: "Enter the amount." };
   const convo = await db.query.conversation.findFirst({
     where: eq(conversation.contactId, who.id),
     orderBy: desc(conversation.lastMessageAt),

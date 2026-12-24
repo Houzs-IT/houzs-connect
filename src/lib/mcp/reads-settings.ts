@@ -55,7 +55,7 @@ import { bindingKey, loadTemplateBindings } from "@/lib/whatsapp/templateBinding
 import { SHARED_OWNER, templateOwner, visibleOwners, type TemplateOwner } from "@/lib/whatsapp/templateCompany";
 import { headerKey, storedHeaders } from "@/lib/whatsapp/templateMedia";
 import { loadTemplateOwnerOverrides } from "@/lib/whatsapp/templateOwnerStore";
-import { editBlock, listTemplates, templateConfig, type RemoteTemplate } from "@/lib/whatsapp/templates";
+import { countPlaceholders, editBlock, listTemplates, templateConfig, type RemoteTemplate } from "@/lib/whatsapp/templates";
 import { starterSetForSlug } from "@/app/(app)/templates/starterTemplates";
 import { channelForNumber, loadRoutingTable, senderIdForChannel } from "@/lib/whatsapp/channels";
 import { mayManageWaba, numberRefusal } from "@/lib/whatsapp/number-scope";
@@ -164,15 +164,16 @@ async function companyFiles(ctx: ReadCtx, q: Record<string, unknown>) {
   const type = strParam(q.type, 20);
   const want = (FILE_TYPES as readonly string[]).includes(type) ? [type] : type === "receipts" ? [] : [...FILE_TYPES];
   const term = strParam(q.q, 60).replace(/[%_\\]/g, "");
-  const digits = term.replace(/\D/g, "");
+  // Loaded lazily: reads.ts lists this module.
+  const { chatScopeWhere, phoneDigits } = await import("./reads");
+  const digits = phoneDigits(term);
   const who = term
     ? sql`(${contact.name} ilike ${`%${term}%`} ${digits.length >= 3 ? sql`or ${contact.phone} like ${`%${digits}%`}` : sql``})`
     : undefined;
   const limit = intParam(q.limit, 60, 1, 120);
   // Chat files are chat content: the connector's chat-words scope (supervisors
   // their inbox, everyone else their own and their team's chats), stricter than
-  // the page's company-wide list. Loaded lazily: reads.ts lists this module.
-  const { chatScopeWhere } = await import("./reads");
+  // the page's company-wide list.
   const scope = ctx.modules.includes("inbox") ? await chatScopeWhere(ctx) : null;
   const msgs =
     want.length && scope !== null
@@ -294,6 +295,25 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
         db.select({ id: quickReply.id, shortcut: quickReply.shortcut, body: quickReply.body }).from(quickReply).where(eq(quickReply.companyId, me.companyId)).orderBy(asc(quickReply.shortcut)),
       ]);
       return { quickReplies: replies, tags, contactFields: fields };
+    },
+  },
+  {
+    path: "/inbox/templates",
+    module: "inbox",
+    description: "What can be sent in a chat: the approved WhatsApp templates of this company's brands (name, language, category, text, and how many {{n}} values each takes) for propose_send_template, and the company's quick replies. q = words in the name or text.",
+    params: { q: "optional words" },
+    async run(ctx, _p, q) {
+      const term = strParam(q.q, 60).toLowerCase();
+      const has = (...x: string[]) => !term || x.some((t) => t.toLowerCase().includes(term));
+      const [t, replies] = await Promise.all([
+        scopedTemplates(ctx),
+        ctx.db.select({ shortcut: quickReply.shortcut, body: quickReply.body }).from(quickReply).where(eq(quickReply.companyId, ctx.me.companyId)).orderBy(asc(quickReply.shortcut)),
+      ]);
+      return {
+        ...(t.error || !t.configured ? { templatesError: "The templates could not be read from WhatsApp now." } : {}),
+        templates: t.templates.filter((x) => x.status === "APPROVED" && has(x.name, x.body ?? "")).map((x) => ({ name: x.name, language: x.language, category: x.category, text: x.body, values: countPlaceholders(x.body ?? "") })),
+        quickReplies: replies.filter((x) => has(x.shortcut, x.body)),
+      };
     },
   },
   {

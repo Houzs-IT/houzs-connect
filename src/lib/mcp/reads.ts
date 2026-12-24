@@ -18,6 +18,7 @@
 // Nothing here imports a "use server" module (scripts/smoke-mcp.mjs checks the
 // import list), so no server action is reachable from a connector token.
 
+import type { ErpSyncState } from "@/lib/sync/erp-payments-core";
 import { and, asc, count, desc, eq, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import {
@@ -88,6 +89,8 @@ import {
   type ReviewConversation,
 } from "./round4";
 import { tagCompanyId } from "@/lib/tag-scope";
+import { audienceGap, unpackSpec } from "@/app/(app)/campaigns/spec";
+import { audienceNow } from "./group-card";
 
 /** The person a connector call runs as: their member row in the company they connected from. */
 export type McpMember = CurrentMember;
@@ -191,17 +194,59 @@ export function chatScopeWhere(ctx: ReadCtx): Promise<SQL | undefined> {
   return p;
 }
 
-/** The /conversations search: customer name, order refs, phone digits, or message text. */
-function conversationMatch(term: string): SQL | undefined {
+/**
+ * The digits to look for in phone numbers, "" when the term is not written as
+ * one. "Tan 1234" or an order number would match strangers by their phone.
+ */
+export const phoneDigits = (raw: string): string => {
+  // Copied numbers bring invisible direction marks and other dashes with them.
+  const term = raw.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\p{Pd}/gu, "-");
+  const d = term.replace(/\D/g, "");
+  if (d.length >= 3 && /^[\d\s+()./,;:-]+$/.test(term)) return d;
+  // A whole number inside other words ("Tan 012-345 6789", wa.me/60123456789): from a 0, 60 or +, nine digits or more.
+  const inside = term.match(/(?<![\dA-Za-z-])(?:\+|0|60)[\d\s().-]{7,}\d/)?.[0].replace(/\D/g, "") ?? "";
+  return inside.length >= 9 && inside.length <= 15 ? inside : "";
+};
+
+/** The /conversations search: customer name, order refs, phone digits, or (unless customerOnly) message text. */
+function conversationMatch(term: string, customerOnly = false): SQL | undefined {
   if (!term) return undefined;
-  const digits = term.replace(/\D/g, "");
+  const digits = phoneDigits(term);
   return or(
     sql`exists (select 1 from connect.contact c where c.id = ${conversation.contactId} and (
       c.name ilike ${like(term)}
       or exists (select 1 from jsonb_each_text(c.attributes) kv where kv.key like 'ref%' and kv.value ilike ${like(term)})
-      ${digits.length >= 3 ? sql`or c.phone like ${`%${digits}%`}` : sql``}))`,
-    sql`exists (select 1 from connect.message m where m.conversation_id = ${conversation.id} and m.body ilike ${like(term)})`
+      ${digits ? sql`or c.phone like ${`%${digits}%`}` : sql``}))`,
+    customerOnly ? undefined : sql`exists (select 1 from connect.message m where m.conversation_id = ${conversation.id} and m.body ilike ${like(term)})`
   );
+}
+
+/** The ERP push state. Read through to_jsonb, so it is null rather than an error before that column exists. */
+const erpSync = sql`(to_jsonb("payment")->'erp_sync')`;
+
+/** Whether a payment reached the ERP, in words (the Payments page shows the same). */
+function erpView(status: string, sync: ErpSyncState | null): { state: string; reason: string | null; salesOrder: string | null } {
+  const ref = sync?.soNo || sync?.erpPaymentRef || null;
+  if (sync?.status === "SYNCED") {
+    return sync.erpStatus === "needs_manual" ? { state: "in the ERP, but someone must finish it there", reason: sync.reason ?? null, salesOrder: ref } : { state: "in the ERP", reason: null, salesOrder: ref };
+  }
+  if (status !== "VERIFIED") return { state: "not sent (only a confirmed payment is sent)", reason: null, salesOrder: null };
+  if (sync?.status === "BLOCKED") return { state: "NOT in the ERP: refused, and it is not tried again by itself", reason: sync.reason ?? null, salesOrder: null };
+  if (!sync) return { state: "NOT in the ERP: there is no sign it was ever sent. If it was confirmed just now, look again in a minute; otherwise enter it there", reason: null, salesOrder: null };
+  return { state: "NOT in the ERP yet: still being sent", reason: sync.reason ?? null, salesOrder: null };
+}
+
+/** A campaign's figures without the send's own bookkeeping (who was done, who holds it now). */
+const publicStats = (v: unknown) => {
+  const { doneIds: _d, lease: _l, ...rest } = (v ?? {}) as Record<string, unknown>;
+  void _d;
+  void _l;
+  return rest;
+};
+
+/** The campaign screens' own capability, for what they show beyond the list. */
+async function campaignsOnly(me: McpMember): Promise<void> {
+  if (!(await can(me, "campaigns"))) throw new ReadError(403, "Campaigns is not on for you.");
 }
 
 /** An ISO time query value as a Date, or null. */
@@ -417,6 +462,7 @@ export const ENDPOINTS: Endpoint[] = [
     description: "WhatsApp conversations this person can see in Service (same rule as their inbox list), newest first.",
     params: {
       q: "search customer name, phone, order number (SO / ref) or message text",
+      match: "customer = search the customer's name, phone and order number only, not message text",
       status: "OPEN | QUEUE | PENDING | CLOSED",
       unread: "true = only unread",
       assigned: "me = only conversations assigned to this person; none = only conversations with no one assigned",
@@ -428,7 +474,7 @@ export const ENDPOINTS: Endpoint[] = [
       const { db } = ctx;
       const scope = await chatScopeWhere(ctx);
       const status = strParam(q.status).toUpperCase();
-      const match = conversationMatch(strParam(q.q));
+      const match = conversationMatch(strParam(q.q), strParam(q.match) === "customer");
       const limit = intParam(q.limit, 20, 1, 100);
       const rows = await db.query.conversation.findMany({
         where: and(
@@ -524,6 +570,7 @@ export const ENDPOINTS: Endpoint[] = [
             type: m.type,
             text: clip(mediaCaption(m.body) || (m.type === "TEXT" ? "" : `[${m.type.toLowerCase()}]`), 1000),
             status: m.direction === "OUT" ? m.status : undefined,
+            messageId: m.direction === "OUT" && m.status === "FAILED" ? m.id : undefined, // for propose_resend_message
           })),
         internalNotes: notes.reverse().map((n) => ({ at: n.createdAt, by: names.get(n.memberId) ?? "—", text: clip(n.body, 1000) })),
         olderMessages,
@@ -675,7 +722,7 @@ export const ENDPOINTS: Endpoint[] = [
       const where = contactsWhere(me.companyId, {
         scope: await contactScope(db, me),
         q: term || undefined,
-        digits: /\d{3,}/.test(term) ? term.replace(/\D/g, "") : undefined,
+        digits: phoneDigits(term) || undefined,
         segment: (["open-order", "balance-due", "waiting", "blocked"] as string[]).includes(seg) ? seg : undefined,
         tagId: strParam(q.tag) || undefined,
       });
@@ -764,16 +811,17 @@ export const ENDPOINTS: Endpoint[] = [
     path: "/payments",
     module: "payments",
     cap: "payments",
-    description: "Payment slips customers sent in chat, newest first, with counts by status.",
-    params: { status: "PENDING | VERIFIED | REJECTED", q: "customer name, phone, order or reference number", limit: "1-100 (default 20)", offset: "for paging" },
+    description: "Payment slips customers sent in chat, newest first, with counts by status and whether each confirmed one reached the ERP (erp: state, reason, Sales Order).",
+    params: { status: "PENDING | VERIFIED | REJECTED", erp: "missing = only confirmed payments the ERP does not have yet", q: "customer name, phone, order or reference number", limit: "1-100 (default 20)", offset: "for paging" },
     async run({ db, me }, _p, q) {
       const mine = eq(contact.companyId, me.companyId);
       const st = strParam(q.status).toUpperCase();
       const term = strParam(q.q);
-      const digits = term.replace(/\D/g, "");
+      const digits = phoneDigits(term);
       const filter = and(
         mine,
         ["PENDING", "VERIFIED", "REJECTED"].includes(st) ? sql`${payment.status} = ${st}` : undefined,
+        strParam(q.erp) === "missing" ? sql`${payment.status} = 'VERIFIED' and coalesce(${erpSync}->>'status', '') <> 'SYNCED'` : undefined,
         term
           ? or(
               ilike(contact.name, like(term)),
@@ -803,6 +851,7 @@ export const ENDPOINTS: Endpoint[] = [
             status: payment.status,
             createdAt: payment.createdAt,
             conversationId: payment.conversationId,
+            sync: sql<ErpSyncState | null>`${erpSync}`,
           })
           .from(payment)
           .innerJoin(contact, eq(contact.id, payment.contactId))
@@ -811,14 +860,14 @@ export const ENDPOINTS: Endpoint[] = [
           .limit(intParam(q.limit, 20, 1, 100))
           .offset(intParam(q.offset, 0, 0, 100_000)),
       ]);
-      return { countsByStatus: Object.fromEntries(counts.map((c) => [c.status, c.n])), payments: rows };
+      return { countsByStatus: Object.fromEntries(counts.map((c) => [c.status, c.n])), payments: rows.map(({ sync, ...r }) => ({ ...r, erp: erpView(r.status, sync) })) };
     },
   },
   {
     path: "/payments/:id",
     module: "payments",
     cap: "payments",
-    description: "One payment slip: customer, amount, method, reference and order numbers, status, the text read off the slip, and whether the slip image is kept.",
+    description: "One payment slip: customer, amount, method, reference and order numbers, status, whether it reached the ERP (erp: state, reason, Sales Order), the text read off the slip, and whether the slip image is kept.",
     async run({ db, me }, p) {
       const r = await db
         .select({
@@ -836,6 +885,7 @@ export const ENDPOINTS: Endpoint[] = [
           conversationId: payment.conversationId,
           receiptMediaUrl: payment.receiptMediaUrl,
           slipText: payment.ocrRawText,
+          sync: sql<ErpSyncState | null>`${erpSync}`,
         })
         .from(payment)
         .innerJoin(contact, eq(contact.id, payment.contactId))
@@ -843,8 +893,8 @@ export const ENDPOINTS: Endpoint[] = [
         .limit(1);
       const row = r[0];
       if (!row) throw new ReadError(404, "Payment not found in this company.");
-      const { receiptMediaUrl, ...rest } = row;
-      return { ...rest, customer: displayName(row.customer, row.phone), slipImage: mediaIdOf(receiptMediaUrl) !== null };
+      const { receiptMediaUrl, sync, ...rest } = row;
+      return { ...rest, erp: erpView(row.status, sync), customer: displayName(row.customer, row.phone), slipImage: mediaIdOf(receiptMediaUrl) !== null };
     },
   },
   // ── Campaigns / automations / drips ──
@@ -862,6 +912,8 @@ export const ENDPOINTS: Endpoint[] = [
           status: campaign.status,
           scheduleAt: campaign.scheduleAt,
           stats: campaign.stats,
+          requiresApproval: campaign.requiresApproval,
+          approved: sql<boolean>`${campaign.approvedByMemberId} is not null`,
           createdAt: campaign.createdAt,
         })
         .from(campaign)
@@ -869,7 +921,57 @@ export const ENDPOINTS: Endpoint[] = [
         .orderBy(desc(campaign.createdAt))
         .limit(intParam(q.limit, 30, 1, 100))
         .offset(intParam(q.offset, 0, 0, 100_000));
-      return { campaigns: rows };
+      return { campaigns: rows.map((r) => ({ ...r, stats: publicStats(r.stats) })) };
+    },
+  },
+  {
+    path: "/campaigns/numbers",
+    module: "campaigns",
+    description: "The WhatsApp numbers of this company a campaign can be sent from: id (the channelId), name, phone, which is the default. Nothing else about them.",
+    async run({ db, me }) {
+      await campaignsOnly(me);
+      return { numbers: await db.select({ id: channel.id, name: channel.displayName, phone: channel.phone, isDefault: channel.isDefault }).from(channel).where(eq(channel.companyId, me.companyId)).orderBy(desc(channel.isDefault), asc(channel.displayName)) };
+    },
+  },
+  {
+    path: "/campaigns/audience",
+    module: "campaigns",
+    description: "How many people an audience reaches now: matched, blocked, optedOut (marketing off) and recipients. The same count a campaign would use.",
+    params: { kind: "all | tag | attribute", tag: "the tag's name", attrKey: "the contact field", attrValue: "its value (empty = has the field at all)" },
+    async run({ db, me }, _p, q) {
+      await campaignsOnly(me);
+      const audience = { kind: strParam(q.kind), tag: strParam(q.tag), attrKey: strParam(q.attrKey), attrValue: strParam(q.attrValue) };
+      const gap = audience.kind === "ids" ? "kind is all, tag or attribute here." : audienceGap(audience);
+      if (gap) throw new ReadError(400, gap);
+      const a = await audienceNow(db, me.companyId, unpackSpec({ spec: { audience } })!);
+      return { ...a.counts, who: undefined, inWords: a.words };
+    },
+  },
+  {
+    path: "/campaigns/:id",
+    module: "campaigns",
+    description: "One campaign in full: its message, audience, WhatsApp number, send time and approval, and who it reaches now. save_campaign with its id changes only the fields you give.",
+    params: { count: "no = without who it reaches now" },
+    async run({ db, me }, p, q) {
+      const c = await db.query.campaign.findFirst({ where: and(eq(campaign.id, p.id), eq(campaign.companyId, me.companyId)) });
+      if (!c) throw new ReadError(404, "Campaign not found in this company.");
+      const spec = unpackSpec(c.audience);
+      const ch = await db.query.channel.findFirst({ where: and(eq(channel.id, c.channelId), eq(channel.companyId, me.companyId)), columns: { displayName: true, phone: true } });
+      return {
+        id: c.id,
+        name: c.name,
+        template: c.templateName,
+        status: c.status,
+        scheduleAt: c.scheduleAt,
+        requiresApproval: c.requiresApproval,
+        approved: !!c.approvedByMemberId,
+        channelId: c.channelId,
+        number: ch ? `${ch.displayName} (${ch.phone})` : null,
+        spec,
+        stats: publicStats(c.stats),
+        createdAt: c.createdAt,
+        reachesNow: q.count !== "no" && spec && ["draft", "scheduled"].includes(c.status) && (await can(me, "campaigns")) ? (await audienceNow(db, me.companyId, spec)).words : null,
+      };
     },
   },
   {
@@ -897,7 +999,7 @@ export const ENDPOINTS: Endpoint[] = [
   {
     path: "/automations/:id",
     module: "automations",
-    description: "One automation with its trigger settings and its steps (node list).",
+    description: "One automation with its trigger settings, its steps (node list) and graph: the whole flow with the links between steps (edges), the shape save_automation_graph takes back.",
     async run({ db, me }, p) {
       const a = await db.query.automation.findFirst({ where: and(eq(automation.id, p.id), eq(automation.companyId, me.companyId)) });
       if (!a) throw new ReadError(404, "Automation not found in this company.");
@@ -911,7 +1013,8 @@ export const ENDPOINTS: Endpoint[] = [
         status: a.status,
         enabled: a.enabled,
         version: a.version,
-        steps: (g.nodes ?? []).slice(0, 200).map((n) => ({ id: n.id, type: n.type, data: n.data })),
+        steps: (g.nodes ?? []).filter(Boolean).slice(0, 200).map((n) => ({ id: n.id, type: n.type, data: n.data })),
+        graph: a.graph,
         updatedAt: a.updatedAt,
       };
     },
@@ -926,7 +1029,7 @@ export const ENDPOINTS: Endpoint[] = [
       const v = await db.query.automationVersion.findFirst({ where: and(eq(automationVersion.id, p.versionId), eq(automationVersion.automationId, a.id)) });
       if (!v) throw new ReadError(404, "That saved version is not one of this automation's.");
       const g = (v.graph ?? {}) as { nodes?: { id?: string; type?: string; data?: Record<string, unknown> }[] };
-      return { id: v.id, automationId: a.id, version: v.version, label: v.label, createdAt: v.createdAt, steps: (g.nodes ?? []).map((n) => ({ id: n.id, type: n.type, data: n.data })) };
+      return { id: v.id, automationId: a.id, version: v.version, label: v.label, createdAt: v.createdAt, steps: (g.nodes ?? []).filter(Boolean).map((n) => ({ id: n.id, type: n.type, data: n.data })) };
     },
   },
   {
@@ -945,6 +1048,22 @@ export const ENDPOINTS: Endpoint[] = [
         .where(eq(dripCampaign.companyId, me.companyId))
         .orderBy(asc(dripCampaign.name));
       return { dripCampaigns: rows };
+    },
+  },
+  {
+    path: "/drip-campaigns/:id",
+    module: "drip",
+    description: "One drip campaign with every step in full, in the shape save_drip takes back.",
+    async run({ db, me }, p) {
+      await ensureDripTables(db).catch(() => {});
+      const d = await db.query.dripCampaign.findFirst({ where: and(eq(dripCampaign.id, p.id), eq(dripCampaign.companyId, me.companyId)) });
+      if (!d) throw new ReadError(404, "Drip campaign not found in this company.");
+      const steps = await db
+        .select({ afterUnit: dripStep.afterUnit, afterAmount: dripStep.afterAmount, templateName: dripStep.templateName, templateLang: dripStep.templateLang, templateBody: dripStep.templateBody, removeAfterReplied: dripStep.removeAfterReplied })
+        .from(dripStep)
+        .where(eq(dripStep.dripId, d.id))
+        .orderBy(asc(dripStep.position));
+      return { id: d.id, name: d.name, status: d.status, stepCount: steps.length, steps, createdAt: d.createdAt };
     },
   },
   // ── Dashboard / logs ──
@@ -1026,6 +1145,7 @@ export const ENDPOINTS: Endpoint[] = [
           direction: r.direction,
           type: r.type,
           status: r.status,
+          messageId: r.direction === "OUT" && r.status === "FAILED" ? r.id : undefined,
           text: words ? clip(r.body, 200) : undefined,
           sendError: r.sendError,
         })),
@@ -1467,7 +1587,7 @@ export async function searchRecords(ctx: ReadCtx, query: unknown, origin: string
       : Promise.resolve([]),
     ctx.modules.includes("contacts")
       ? db.query.contact.findMany({
-          where: contactsWhere(me.companyId, { q: term, digits: /\d{3,}/.test(term) ? term.replace(/\D/g, "") : undefined, scope: contactsScope }),
+          where: contactsWhere(me.companyId, { q: term, digits: phoneDigits(term) || undefined, scope: contactsScope }),
           orderBy: desc(contact.updatedAt),
           limit: 10,
           columns: { id: true, name: true, phone: true },
@@ -1502,7 +1622,7 @@ export async function documentCandidates(ctx: ReadCtx, query: unknown): Promise<
   if (!term) return [];
   const { db, me } = ctx;
   const contactsScope = await contactScope(db, me);
-  const digits = term.replace(/\D/g, "");
+  const digits = phoneDigits(term);
   const refs = (a: unknown) => Object.entries(attrs(a)).filter(([k]) => k.startsWith("ref")).map(([, v]) => String(v ?? ""));
   const [convos, people, pays] = await Promise.all([
     ctx.modules.includes("inbox")

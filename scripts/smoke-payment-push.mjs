@@ -161,6 +161,8 @@ assert(erpLockReason({ status: "SYNCED", erpPaymentRef: "PAY-9" }).includes("PAY
   const sps = bodyOf(src("src/app/actions.ts"), "setPaymentStatus");
   assert(sps.includes("paymentErpLock(") && sps.includes('can(me, "payments")'), "the inbox's setPaymentStatus has the same lock and the Confirm payments switch");
   assert(src("src/app/(app)/payments/PaymentReview.tsx").includes("if (!res.ok) return setMsg"), "PaymentReview shows a refused review instead of moving on");
+  assert(/if \(msg && !msg\.ok\) msgRef\.current\?\.scrollIntoView/.test(src("src/app/(app)/payments/PaymentReview.tsx")) && /<p ref=\{msgRef\}/.test(src("src/app/(app)/payments/PaymentReview.tsx")), "and brings the refusal into view (on a phone it sits below the buttons)");
+  assert(/<ActionDialog fit /.test(src("src/app/(app)/payments/RecordPayment.tsx")), "Record payment fits a phone's width");
 }
 
 console.log("smoke-payment-push: all assertions passed");

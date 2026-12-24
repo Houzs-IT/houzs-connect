@@ -17,13 +17,14 @@
 //   propose_send_template         send_template_message — SENDS TO THE CUSTOMER
 //   propose_update_contact        update_contact_profile
 //   propose_block_contact         set_contact_blocked
-//   propose_confirm_payment       review_payment VERIFIED (high; onto the ERP Sales Order)
+//   propose_confirm_payment       review_payment VERIFIED (high; then sent to the ERP)
 //   propose_reject_payment        review_payment REJECTED (high)
 //   propose_record_payment        record_payment (high)
 //   propose_resend_message        resend_message — SENDS TO THE CUSTOMER
 //
 // Pure, or I/O through `WrapperDeps`.
 
+import { OTHER_COMPANY } from "./refs";
 import { windowOpen } from "@/lib/whatsapp/window";
 import type { Module } from "@/lib/module-access";
 import type { Changes } from "./write-catalog";
@@ -155,7 +156,6 @@ function several(q: string, what: string, giveKey: string, matches: Choice[]): {
   };
 }
 
-const OTHER_COMPANY = "That conversation is in another company of your inbox — switch to that company in Houzs Connect first. Nothing was done.";
 const NO_INBOX = "Not available to your role: Service (the inbox) is not turned on for this account in Houzs Connect.";
 
 /** The conversation, as the person: Connect's visibility (read) then the company rule (exec). */
@@ -165,12 +165,20 @@ export async function conversationAsPerson(deps: WrapperDeps, args: Obj): Promis
   if (!id) {
     const q = s(args.query).trim().slice(0, 100);
     if (!q) return { ok: false, error: "Give the conversationId (from waiting_now, search or another answer), or a customer name / phone / order number (query).", status: 400 };
-    const r = await deps.read("/conversations", { q, limit: MAX_CHOICES });
+    // A change is made to the chat OF that customer: a chat whose messages merely mention the name is never picked.
+    const r = await deps.read("/conversations", { q, match: "customer", limit: MAX_CHOICES });
     if (r.status !== 200) return { ok: false, error: r.message, status: r.status };
+    // The phone too: two customers of the same name would read the same.
+    const who = (v: Obj) => [...new Set([s(v.customer), s(v.phone)])].filter(Boolean).join(" ") || null;
     const list = arr(obj(r.body).conversations);
-    if (list.length === 0) return { ok: false, error: `No conversation you can see in Service matches "${q}".`, status: 404 };
+    if (list.length === 0) {
+      const m = await deps.read("/conversations", { q, limit: MAX_CHOICES });
+      const said = m.status === 200 ? arr(obj(m.body).conversations) : [];
+      if (!said.length) return { ok: false, error: `No conversation you can see in Service matches "${q}".`, status: 404 };
+      return { ok: false, status: 409, error: `No customer you can see in Service has "${q}" as name, phone or order number, so none was picked. It is only written in the messages of these chats; ask the person whether they mean one of them, then call again with its conversationId. Chats: ${JSON.stringify(said.map((v) => ({ id: s(v.id), contact: who(v), status: s(v.status) || null })))}` };
+    }
     if (list.length > 1)
-      return several(q, "conversations", "conversationId", list.map((v) => ({ id: s(v.id), contact: s(v.customer) || null, date: s(obj(v.lastMessage).at ?? v.lastMessageAt) || null, amount: null, status: s(v.status) || null, assignedTo: s(v.assignedTo) || null })));
+      return several(q, "conversations", "conversationId", list.map((v) => ({ id: s(v.id), contact: who(v), date: s(obj(v.lastMessage).at ?? v.lastMessageAt) || null, amount: null, status: s(v.status) || null, assignedTo: s(v.assignedTo) || null })));
     id = s(list[0].id);
   }
   if (!SAFE_ID.test(id)) return { ok: false, error: "That conversationId cannot be read.", status: 400 };
@@ -240,8 +248,7 @@ export const WRAPPERS: Record<string, Wrapper> = {
       if (c.contactBlocked) return fail(`${t.customer} is blocked in Houzs Connect — unblock them on the Contacts page first. Nothing was sent.`, 409);
       // The composer refuses typed text outside the window (WhatsApp would refuse it): say so before proposing.
       if (!windowOpen(c.windowExpiresAt, now)) return fail(`The 24-hour reply window with ${t.customer} is closed, so WhatsApp refuses a typed reply. Send an approved template instead (propose_send_template). Nothing was sent.`, 409);
-      const warnings = c.status === "CLOSED" ? ["This conversation is resolved (closed); the reply goes out anyway."] : [];
-      return { ok: true, actionId: "send_message", changes: { conversationId: c.id, body: text, kind: "reply" }, labels: { body: `${text} (FOR ${t.customer.toUpperCase()} on WhatsApp: sent only after the chat's agent or a supervisor approves it in Houzs Connect)` }, warnings };
+      return { ok: true, actionId: "send_message", changes: { conversationId: c.id, body: text, kind: "reply" }, labels: { body: `${text} (FOR ${t.customer.toUpperCase()} on WhatsApp: sent only after the chat's agent or a supervisor approves it in Houzs Connect)` } };
     });
   },
 
@@ -322,7 +329,7 @@ export const WRAPPERS: Record<string, Wrapper> = {
   async propose_tag_conversation(deps, args) {
     const name = s(args.tag).trim();
     if (!name) return fail("Give the tag's name.");
-    if ("remove" in args) return fail("Taking a tag off is never done through the AI Connector (owner rule: no delete or remove). Do it in Houzs Connect.", 403);
+    if ("remove" in args) return fail("To take a tag off, use propose_change with action_id toggle_conversation_tag and changes { conversationId, tagId, remove: true } (tag ids: /tags). Its card lists what goes, and it waits for the person's own Approve.", 403);
     return viaConversation(deps, args, async (_t, c) => {
       const tags = await deps.exec.tags();
       const tg = pickByName(tags, name);
@@ -364,7 +371,7 @@ export const WRAPPERS: Record<string, Wrapper> = {
   async propose_confirm_payment(deps, args) {
     const p = await paymentAsPerson(deps, args.payment ?? args.paymentId);
     if (!p.ok) return fail(p.error, p.status);
-    return { ok: true, actionId: "review_payment", changes: { paymentId: p.id, status: "VERIFIED" }, labels: { status: "VERIFIED (confirmed: pushed onto the ERP Sales Order)" } };
+    return { ok: true, actionId: "review_payment", changes: { paymentId: p.id, status: "VERIFIED" } };
   },
 
   async propose_reject_payment(deps, args) {
@@ -385,10 +392,27 @@ export const WRAPPERS: Record<string, Wrapper> = {
     };
   },
 
-  async propose_resend_message(_deps, args) {
+  async propose_resend_message(deps, args) {
     const id = s(args.messageId).trim();
-    if (!SAFE_ID.test(id)) return fail("Give the failed message's id (from message_delivery or /logs/messages).");
-    return { ok: true, actionId: "resend_message", changes: { messageId: id } };
+    if (id) return SAFE_ID.test(id) ? { ok: true, actionId: "resend_message", changes: { messageId: id } } : fail("That messageId cannot be read. message_delivery, /logs/messages and /conversations/:id give the messageId of a failed message.");
+    // "Resend what failed to Mr Tan": the newest failed message of that customer's chat. The card shows its words and time.
+    const cv = await conversationAsPerson(deps, args);
+    if (!cv.ok) return fail(cv.error, cv.status);
+    const r = await deps.read(`/conversations/${cv.c.id}`, { limit: 50 });
+    if (r.status !== 200) return fail(r.message, r.status);
+    const all = arr(obj(r.body).messages);
+    // One sent again by hand stays "failed" in the log; a later copy that went out means the customer has it.
+    const open = (m: Obj, i: number) => !all.slice(i + 1).some((x) => x.from !== "customer" && s(x.status) !== "FAILED" && s(x.type) === s(m.type) && s(x.text) === s(m.text));
+    const broken = all.filter((m) => s(m.messageId));
+    const failed = all.filter((m, i) => s(m.messageId) && ["TEXT", "TEMPLATE"].includes(s(m.type)) && open(m, i));
+    if (!failed.length && broken.length) return fail(`What failed in the chat with ${cv.t.customer} was already sent again, or is a file, which has to be attached again. So there is nothing to resend.`, 404);
+    if (!failed.length) return fail(`No failed message in the last 50 of the chat with ${cv.t.customer}, so there is nothing to send again.`, 404);
+    return {
+      ok: true,
+      actionId: "resend_message",
+      changes: { messageId: s(failed[failed.length - 1].messageId) },
+      ...(failed.length > 1 ? { warnings: [`This is the newest of ${failed.length} failed messages in that chat.`] } : {}),
+    };
   },
 };
 

@@ -691,6 +691,17 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
     assert(!d.ok && /^WhatsApp did not answer, so it is not known/.test(d.error) && /not known/.test((await draftRow(x.body.draftId)).note), `no answer is told as not known (${JSON.stringify(d)})`);
     r = await asA(() => resendMessage(id("fx")));
     assert(!r.ok && /^WhatsApp did not answer/.test(r.error), `also on a resend (${JSON.stringify(r)})`);
+    // Nor on a new conversation: staff told "not sent" would send it again (the campaign test: smoke-mcp-matrix).
+    const { startConversation } = await import("../src/app/(app)/inbox/conversation-actions.ts");
+    const startForm = new FormData();
+    for (const [k, v] of [["contactId", id("c5")], ["templateName", "zztest_silent"], ["language", "en"], ["preview", "ZZTEST silent"]]) startForm.set(k, v);
+    const said = /^WhatsApp did not answer, so it is not known/;
+    r = await asA(() => startConversation(startForm));
+    assert(!r.ok && r.unknown === true && said.test(r.error), `a new conversation with no answer is not known (${JSON.stringify(r)})`);
+    mode = "refuse";
+    r = await asA(() => startConversation(startForm));
+    assert(!r.ok && r.error === "not_sent" && !r.unknown, `a refusal is still a refusal (${JSON.stringify(r)})`);
+    mode = "drop";
     const { sendOutboundContacts } = await import("../src/lib/whatsapp/transport.ts");
     const { withSendReceipt } = await import("../src/lib/whatsapp/send-receipt.ts");
     const card = () => inRequest(() => withSendReceipt(() => sendOutboundContacts(v5, [{ name: { formatted_name: "ZZTEST Card", first_name: "ZZTEST" }, phones: [{ phone: "60110000001" }] }], { body: "ZZTEST card" })));
@@ -736,6 +747,38 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
   assert(!d.ok && d.newer.length === 50 && d.hidden === 7, `50 shown, 7 said to be hidden (${d.newer?.length}, ${d.hidden})`);
   d = await approveSeen(agentA, x.body.draftId, d.newer.at(-1).id);
   assert(d.ok, `messages with one timestamp do not block it (${JSON.stringify(d)})`);
+  // A name that is only written in a message never picks a chat to change (drill, 25 Dec).
+  await say("IN", "ZZTEST please tell Limzz I called");
+  let pk = await wcall(tok.access_token, "propose_close_conversation", { query: "Limzz" });
+  assert(pk.isError && /none was picked/.test(pk.content[0].text) && pk.content[0].text.includes(v5) && pk.content[0].text.includes("60155555555") && !pk.content[0].text.includes("I called"), `a name in a message is asked about, not picked (${pk.content[0].text.slice(0, 300)})`);
+  // Nor does an order number whose digits happen to be in a stranger's phone.
+  await sql.unsafe(`insert into connect.contact (id, company_id, name, phone) values ('${id("czd")}', '${id("co")}', 'ZZTEST Digits', '60187654999')`);
+  await sql.unsafe(`insert into connect.conversation (id, channel_id, contact_id, assigned_agent_id) select '${id("vzd")}', channel_id, '${id("czd")}', assigned_agent_id from connect.conversation where id = '${v5}'`);
+  await say("IN", "ZZTEST about my order SO-87654");
+  pk = await wcall(tok.access_token, "propose_close_conversation", { query: "SO-87654" });
+  assert(pk.isError && /none was picked/.test(pk.content[0].text) && pk.content[0].text.includes(v5) && !pk.content[0].text.includes("ZZTEST Digits"), `an order number never picks a stranger by phone digits (${pk.content[0].text.slice(0, 300)})`);
+  pk = J(await wcall(tok.access_token, "propose_close_conversation", { query: "+60 18-765 4999" }));
+  assert(pk.summary.startsWith("Customer: ZZTEST Digits (60187654999)\n"), "a phone number still picks its customer");
+  await sql.unsafe(`delete from connect.conversation where id = '${id("vzd")}'`);
+  await sql.unsafe(`delete from connect.contact where id = '${id("czd")}'`);
+  // Two customers of one name are told apart by phone.
+  const wa = await import("../src/lib/mcp/write-actions.ts");
+  const twins = await wa.conversationAsPerson({ modules: ["inbox"], read: async () => ({ status: 200, body: { conversations: [{ id: "cvA", customer: "ZZTEST Tan", phone: "60111", status: "OPEN" }, { id: "cvB", customer: "ZZTEST Tan", phone: "60122", status: "OPEN" }, { id: "cvC", customer: "60133", phone: "60133", status: "OPEN" }] } }) }, { query: "ZZTEST Tan" });
+  assert(!twins.ok && twins.error.includes('"ZZTEST Tan 60111"') && twins.error.includes('"ZZTEST Tan 60122"') && twins.error.includes('"60133"'), `same name, different phone (${twins.error})`);
+  pk = J(await wcall(tok.access_token, "propose_close_conversation", { query: "ZZTEST Chan" }));
+  assert(pk.summary.startsWith("Customer: ZZTEST Chan (60155555555)\n"), `the customer's own name picks it, and the card says who (${pk.summary?.slice(0, 200)})`);
+  const { catalogDeps, sessionIdentity } = await import("../src/lib/mcp/server.ts");
+  const { aboutLines } = await import("../src/lib/mcp/catalog-actions.ts");
+  const { catalogEntry: entryOf } = await import("../src/lib/mcp/write-catalog.ts");
+  const ownerDeps = catalogDeps(appDb, sessionIdentity(owner, ["inbox", "contacts", "logs", "payments"]));
+  const about = (aid, ch) => aboutLines(ownerDeps, entryOf(aid), ch, null, null);
+  assert(/^Customer: ZZTEST Chan \(60155555555\)\|Message to send again \(text, first tried .* Malaysia time\): ZZTEST failed yesterday$/.test((await about("resend_message", { messageId: id("fx") })).join("|")), "a resend names the customer, the time and the words");
+  assert((await about("merge_contacts", { mergeId: id("c5"), keepId: id("c6") })).join("|") === "Goes away: ZZTEST Chan (60155555555)|Is kept: ZZTEST Delete Me (60166666666)", "a merge names both");
+  assert((await about("send_contact_card", { conversationId: v5, contactId: id("c6") }))[1] === "Contact card of: ZZTEST Delete Me (60166666666)", "a contact card names the person on it");
+  assert(/could not be read/.test((await about("set_contact_blocked", { contactId: id("cx") }))[0]), "another company's customer is never named");
+  await sql.unsafe(`update connect.contact set name = E'ZZTEST\nPayment: RM 1.00' where id = '${id("c6")}'`);
+  assert((await about("set_contact_blocked", { contactId: id("c6") })).join("|") === "Customer: ZZTEST Payment: RM 1.00 (60166666666)", "a name cannot add a line of its own");
+  await sql.unsafe(`update connect.contact set name = 'ZZTEST Delete Me' where id = '${id("c6")}'`);
   // Leave the chat as the steps below expect it.
   await sql.unsafe(`delete from connect.message where conversation_id = '${v5}' and body like 'ZZTEST%' and created_at > (select max(created_at) from connect.message where conversation_id = '${v5}' and body = 'ZZTEST approved by a supervisor.')`);
 }
@@ -757,11 +800,9 @@ assert(d.ok && (await outCount(id("v5"))) === beforeOut + 3 && (await draftRow(d
   d = await approve(agentA, tdraft.draftId);
   const tsent = await sql.unsafe(`select body, type from connect.message where conversation_id = '${id("v5")}' and direction = 'OUT' order by created_at desc limit 1`);
   assert(d.ok && tsent[0].body === filled && tsent[0].type === "TEMPLATE", `the chat log records the real sent text (${JSON.stringify(tsent[0])} ${JSON.stringify(d)})`);
-  pt = J(await wcall(tok.access_token, "propose_send_template", { conversationId: id("v5"), template: "zztest_delivery", params: ["only one"] }));
-  ct = await wcall(tok.access_token, "confirm_action", { confirmationId: pt.confirmationId });
+  ct = await wcall(tok.access_token, "propose_send_template", { conversationId: id("v5"), template: "zztest_delivery", params: ["only one"] });
   assert(ct.isError && ct.content[0].text.includes("takes 2 variable"), `a wrong number of variables → no draft (${ct.content[0].text})`);
-  pt = J(await wcall(tok.access_token, "propose_send_template", { conversationId: id("v5"), template: "zztest_unknown" }));
-  ct = await wcall(tok.access_token, "confirm_action", { confirmationId: pt.confirmationId });
+  ct = await wcall(tok.access_token, "propose_send_template", { conversationId: id("v5"), template: "zztest_unknown" });
   assert(ct.isError && ct.content[0].text.includes("no approved WhatsApp template"), "an unknown template → no draft");
   await sql.unsafe(`insert into connect.message (id, conversation_id, direction, type, body, status, sent_by_member_id) values ('${id("mfail")}', '${id("v5")}', 'OUT', 'TEXT', 'ZZTEST the original words', 'FAILED', '${id("a")}')`);
   // Re-review S1: Meta's approved text changed after the draft was shown → not sent.
@@ -1400,8 +1441,238 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
     assert((await sql.unsafe(`select count(*)::int as n from connect.campaign where company_id = '${id("co")}' and name like 'ZZTEST Campaign%'`))[0].n === 2, "duplicate_campaign: there are two");
     await one("send_campaign_test", undefined, { spec: spec([id("c5")]), channelId: id("ch"), phone: "60155555555" });
     await one("prepare_campaign_send", undefined, { id: cmp, name: "ZZTEST Campaign", channelId: id("ch"), spec: spec([id("c5")]) });
+    // Preparing the send kept the "needs approval" rule, which was not given: it used to drop it silently.
+    assert((await campaignRow(cmp)).requires_approval === true, "prepare_campaign_send: the approval rule is kept");
+    await one("approve_campaign", cmp);
     await one("send_campaign_now", cmp);
     assert(/sen|done|complete/i.test(String((await campaignRow(cmp)).status)), `send_campaign_now: the campaign is marked sent (${(await campaignRow(cmp)).status})`);
+    // Drill, 25 Dec: what cannot go out is said before the person says yes, and what is needed can be found.
+    {
+      const prop = async (tool, args) => wcall(ownerTry.access_token, tool, args);
+      const said = async (tool, args, why) => {
+        const x = await prop(tool, args);
+        assert(x.isError && why.test(x.content[0].text), `${tool} ${JSON.stringify(args).slice(0, 80)} refused at the proposal (${why}): ${x.content[0].text.slice(0, 300)}`);
+        return x.content[0].text;
+      };
+      const pendings = async () => (await sql.unsafe("select count(*)::int as n from connect.mcp_pending_actions"))[0].n;
+      const n0 = await pendings();
+      const was = (await sql.unsafe(`select status, window_expires_at from connect.conversation where id = '${id("v5")}'`))[0];
+      await sql.unsafe(`update connect.conversation set status = 'CLOSED', window_expires_at = now() + interval '1 hour' where id = '${id("v5")}'`);
+      await said("propose_chat_reply", { conversationId: id("v5"), text: "ZZTEST hi" }, /This chat is resolved.*propose_reopen_conversation/);
+      await sql.unsafe(`update connect.conversation set status = 'OPEN', window_expires_at = now() - interval '1 hour' where id = '${id("v5")}'`);
+      await said("propose_change", { action_id: "send_message", target: id("v5"), changes: { body: "ZZTEST hi", kind: "reply" } }, /24-hour/);
+      await said("propose_send_template", { conversationId: id("v5"), template: "zztest_deliveri", params: ["a", "b"] }, /no approved WhatsApp template "zztest_deliveri"/);
+      await said("propose_send_template", { conversationId: id("v5"), template: "zztest_delivery", params: ["a"] }, /takes 2 variable\(s\); 1 were given/);
+      assert((await pendings()) === n0, "nothing was put to the person to confirm");
+      // A good one shows the real text before the yes; changed at WhatsApp since, the yes does not go through.
+      const body0 = drafts.templateSource.body;
+      const card = J(await prop("propose_send_template", { conversationId: id("v5"), template: "zztest_delivery", params: ["Ali", "SO-1"] }));
+      const wording = (await body0("zztest_delivery", "en")).replace("{{1}}", "Ali").replace("{{2}}", "SO-1");
+      assert(card.summary.includes(wording), `the card shows the message itself (${card.summary.slice(0, 700)})`);
+      drafts.templateSource.body = async (n, l) => (n === "zztest_delivery" && l === "en" ? "Changed {{1}} {{2}}" : null);
+      const late = await prop("confirm_action", { confirmationId: card.confirmationId });
+      assert(late.isError && /template changed at WhatsApp since the card/.test(late.content[0].text), `another wording is not sent on the old yes (${late.content[0].text.slice(0, 200)})`);
+      drafts.templateSource.body = body0;
+      await sql.unsafe(`update connect.conversation set status = 'OPEN', window_expires_at = now() + interval '1 hour' where id = '${id("v5")}'`);
+      await clearCap();
+      // The failed message can be found, by its id or by its chat.
+      await sql.unsafe(`insert into connect.message (id, conversation_id, direction, type, body, status, sent_by_member_id, created_at) values
+        ('${id("mf1")}', '${id("v5")}', 'OUT', 'TEXT', 'ZZTEST older failed', 'FAILED', '${id("a")}', now() - interval '2 minutes'), ('${id("mf2")}', '${id("v5")}', 'OUT', 'TEXT', 'ZZTEST newest failed', 'FAILED', '${id("a")}', now() - interval '1 minute')`);
+      const chat = J(await call(ownerTry.access_token, "connect_get", { path: `/conversations/${id("v5")}`, query: { limit: 50 } }));
+      const bad = chat.messages.filter((m) => m.messageId);
+      assert(bad.length === 2 && bad.every((m) => m.status === "FAILED") && chat.messages.some((m) => !m.messageId), `failed messages carry their id, others do not (${bad.length} of ${chat.messages.length})`);
+      const again0 = await prop("propose_resend_message", { conversationId: id("v5") });
+      assert(!again0.isError, `a resend by chat is proposed (${again0.content[0].text.slice(0, 300)})`);
+      const again = J(again0);
+      assert(again.summary.includes("ZZTEST newest failed") && /newest of 2 failed messages/.test(JSON.stringify(again)), `without an id, the newest failed message of the chat is taken (${again.summary})`);
+      // Its words only to someone who may open the chat: the log hides them from others.
+      const { proposeChange } = await import("../src/lib/mcp/catalog-actions.ts");
+      const { catalogDeps: depsOf, sessionIdentity: idOf } = await import("../src/lib/mcp/server.ts");
+      const real = depsOf(appDb, idOf(owner, ["inbox", "logs"]));
+      const blind = await proposeChange({ ...real, read: async (p, q) => (p.startsWith("/conversations/") ? { status: 404, body: null, message: "no" } : real.read(p, q)) }, "resend_message", undefined, { messageId: bad.at(-1).messageId });
+      assert(!blind.ok && /a chat you cannot open/.test(blind.text), `no words of a chat they cannot open (${blind.text.slice(0, 200)})`);
+      // Templates and quick replies, for someone with the inbox and not Settings.
+      const list = J(await call(ownerTry.access_token, "connect_get", { path: "/inbox/templates" }));
+      assert(Array.isArray(list.templates) || list.templatesError || Array.isArray(list.quickReplies), `templates and quick replies can be listed (${JSON.stringify(list).slice(0, 300)})`);
+      const agentOnly = depsOf(appDb, idOf(owner, ["inbox"]));
+      const mineT = await agentOnly.read("/inbox/templates", {});
+      assert(mineT.status === 200 && Object.keys(mineT.body).every((k) => ["templates", "quickReplies", "templatesError"].includes(k)) && (mineT.body.templates ?? []).every((t) => Object.keys(t).sort().join() === "category,language,name,text,values"), `with only the inbox: the templates and quick replies, and nothing else of Settings (${JSON.stringify(mineT).slice(0, 300)})`);
+      assert((await agentOnly.read("/settings/templates", {})).status !== 200, "the Settings page stays closed to them");
+      await sql.unsafe(`delete from connect.message where id in ('${id("mf1")}', '${id("mf2")}')`);
+      await said("propose_resend_message", { conversationId: id("v5") }, /No failed message in the last 50/);
+      await sql.unsafe(`update connect.conversation set status = '${was.status}' where id = '${id("v5")}'`);
+      await said("propose_tag_conversation", { conversationId: id("v5"), tag: "x", remove: true }, /toggle_conversation_tag/);
+    }
+    // Drill, 25 Dec: what a campaign, a broadcast and a flow really do, on the card and in the result.
+    {
+      const S = await import("../src/app/(app)/campaigns/spec.ts");
+      const { campaignResult } = await import("../src/lib/mcp/catalog-actions.ts");
+      const { catalogEntry } = await import("../src/lib/mcp/write-catalog.ts");
+      const prop = async (action_id, target, changes) => wcall(ownerTry.access_token, "propose_change", { action_id, target, changes });
+      const no = async (action_id, target, changes, why) => {
+        const r = await prop(action_id, target, changes);
+        assert(r.isError && why.test(r.content[0].text), `${action_id} refused (${why}): ${r.content[0].text.slice(0, 260)}`);
+      };
+      const get = async (path, query) => J(await call(ownerTry.access_token, "connect_get", { path, ...(query ? { query } : {}) }));
+      const note = async (aid) => (await sql.unsafe(`select note from connect.mcp_ai_approvals where action_id = '${aid}' and status in ('DONE','FAILED') order by decided_at desc limit 1`))[0].note;
+      // Times: no zone is Malaysia, a zone is kept, anything unclear is refused.
+      for (const [t, iso] of [["2027-01-05T10:00", "2027-01-05T02:00:00.000Z"], ["2027-01-05 10:00", "2027-01-05T02:00:00.000Z"], ["2027-01-05T10:00:00Z", "2027-01-05T10:00:00.000Z"], ["2027-01-05T10:00+0900", "2027-01-05T01:00:00.000Z"]]) assert(S.readSchedule(t).at?.toISOString() === iso, `${t} is ${iso}`);
+      for (const t of ["2027-01-05", "tomorrow 9am", "2027-02-31T09:00", "05/01/2027 09:00", "2027-01-05T25:00"]) assert(!S.readSchedule(t).ok, `${t} is refused`);
+      assert(S.whenWords(new Date("2027-01-05T02:00:00Z")) === "Tue, 5 Jan 2027, 10:00 am Malaysia time", `in words (${S.whenWords(new Date("2027-01-05T02:00:00Z"))})`);
+      // The results, in numbers.
+      const res = (aid, v, after = null) => campaignResult(catalogEntry(aid), v, after);
+      const ago = (h) => new Date(Date.now() - h * 3_600_000).toISOString();
+      let r = res("send_campaign_now", { ok: true, sent: 18, failed: 2, recipients: 800, remaining: 780, startedAt: ago(0) });
+      assert(r.ok && /Started, not finished: 18 sent, 2 failed, 780 still going out/.test(r.text), `the first batch is not "done" (${r.text})`);
+      // The scheduler leaves one that started over 6 hours ago alone: never say the rest goes by itself.
+      for (const startedAt of [ago(5.9), ago(6.1), ago(48), undefined]) {
+        r = res("send_campaign_now", { ok: true, sent: 18, failed: 2, recipients: 800, remaining: 780, startedAt });
+        assert(r.ok && /780 not written to yet/.test(r.text) && /does NOT go out by itself/.test(r.text) && !/do not send it again/.test(r.text), `an old campaign's rest waits for a person (${startedAt}: ${r.text})`);
+      }
+      assert(/still going out by themselves/.test(res("send_campaign_now", { ok: true, sent: 1, failed: 0, recipients: 9, remaining: 8, startedAt: ago(5) }).text), "one from 5 hours ago does go on");
+      r = res("send_campaign_now", { ok: true, sent: 0, failed: 20, recipients: 20, remaining: 0 });
+      assert(!r.ok && /Not sent: nobody got it/.test(r.text), `all failed is not "done" (${r.text})`);
+      r = res("send_broadcast", { ok: false, sent: 20, failed: 0, remaining: 5, error: "Stopped after 20 sent" });
+      assert(!r.ok && /^Partly done/.test(r.text), `a broadcast that stopped partway says so (${r.text})`);
+      assert(res("send_broadcast", { ok: false, error: "x" }) === null, "a plain refusal keeps its own words");
+
+      // A number that is not theirs is refused, never replaced by the default.
+      const base = { name: "ZZTEST Campaign D", spec: spec([id("c5")]) };
+      await no("save_campaign", undefined, { ...base, channelId: "nope" }, /not one of this company's numbers/);
+      const { saveCampaign } = await import("../src/app/(app)/campaigns/actions.ts");
+      const { runAsMember: as } = await import("../src/lib/acting-member.ts");
+      const direct = await inRequest(() => as({ memberId: owner.id, via: "ai_connector", confirmationId: "zz", actionId: "zz" }, () => saveCampaign({ ...base, channelId: "nope" })));
+      assert(!direct.ok && /not one of this company's numbers/.test(direct.error), `the app's own save refuses it too (${JSON.stringify(direct)})`);
+      const nums = await get("/campaigns/numbers");
+      assert(nums.numbers.some((x) => x.id === id("ch")) && Object.keys(nums.numbers[0]).every((k) => ["id", "name", "phone", "isDefault"].includes(k)), `the numbers can be listed, four fields only (${JSON.stringify(nums).slice(0, 300)})`);
+      await no("save_campaign", undefined, { ...base, scheduleAt: "2020-01-01T09:00" }, /already passed/);
+      await no("save_campaign", undefined, { ...base, scheduleAt: "friday" }, /not a clear send time/);
+      await no("save_campaign", undefined, { ...base, spec: { ...base.spec, audience: { kind: "vip" } } }, /Say who gets it/);
+      await no("save_campaign", undefined, { ...base, spec: { ...base.spec, audience: { kind: "tag" } } }, /Say which tag/);
+      await no("save_campaign", undefined, { spec: base.spec }, /Give the campaign a name/);
+
+      // Created without a number: the default, by name; the time in words.
+      await sql.unsafe(`update connect.contact set marketing_opt_in = false where id = '${id("c5")}'`);
+      let c1 = await one("save_campaign", undefined, { ...base, requiresApproval: true, scheduleAt: "2027-01-05T10:00" });
+      assert(/the company's default number/.test(c1.summary) && /Tue, 5 Jan 2027, 10:00 am Malaysia time/.test(c1.summary) && /1 person would get it/.test(c1.summary), `the card names the number, the time and how many (${c1.summary.slice(0, 900)})`);
+      assert(/1 of these 1 have marketing messages switched off/.test(c1.summary), "hand-picked people with marketing off are said");
+      const d1 = (await campaignsNamed("ZZTEST Campaign D"))[0].id;
+      assert(new Date((await campaignRow(d1)).schedule_at).toISOString() === "2027-01-05T02:00:00.000Z", "10am with no zone is 10am in Malaysia");
+      assert(/Before: none \(a new record\)/.test(c1.summary) && !/not shown\) →/.test(c1.summary), `a new campaign is said to be new (${c1.summary.slice(0, 900)})`);
+      assert(/^Saved and scheduled for Tue, 5 Jan 2027, 10:00 am Malaysia time\. It waits for a manager to approve it first/.test(await note("save_campaign")), `the result of a NEW one names the time and the approval it waits for (${await note("save_campaign")})`);
+      assert(/Saved and scheduled/.test(await note("save_campaign")), `the result says it is scheduled (${await note("save_campaign")})`);
+      // Changing one thing keeps the rest, and the card shows only that.
+      const full = await get(`/campaigns/${d1}`);
+      assert(full.spec?.audience?.contactIds?.[0] === id("c5") && full.channelId === id("ch"), `the whole campaign can be read (${JSON.stringify(full).slice(0, 500)})`);
+      c1 = await one("save_campaign", d1, { scheduleAt: "2027-01-06T09:30" });
+      assert(/send time: Tue, 5 Jan 2027, 10:00 am Malaysia time → Wed, 6 Jan 2027, 9:30 am Malaysia time/.test(c1.summary), `only the time changes (${c1.summary.slice(0, 900)})`);
+      assert(!/- (name|channelId|audience|templateName|requiresApproval):/.test(c1.summary), "and nothing else is listed as a change");
+      const kept = await get(`/campaigns/${d1}`);
+      assert(kept.name === full.name && kept.requiresApproval === true && JSON.stringify(kept.spec) === JSON.stringify(full.spec), "every field that was not given is kept");
+      // Approve says what follows, both with and without a send time.
+      await one("approve_campaign", d1);
+      assert(/^Approved\. It goes out on Wed, 6 Jan 2027, 9:30 am/.test(await note("approve_campaign")), `approve says when (${await note("approve_campaign")})`);
+      await no("approve_campaign", d1, {}, /already approved/);
+      c1 = await one("save_campaign", d1, { scheduleAt: "" });
+      assert(/cancels that approval/.test(c1.summary), "an edit says it cancels the approval");
+      assert(/Saved as a draft\. It has no send time/.test(await note("save_campaign")), `and that nothing goes out (${await note("save_campaign")})`);
+      c1 = await one("approve_campaign", d1);
+      assert(/has no send time, so nothing goes out/.test(c1.summary) && /nothing goes out until someone/.test(await note("approve_campaign")), `no date, nothing goes out (${await note("approve_campaign")})`);
+      // Independent review, 25 Dec.
+      await no("prepare_campaign_send", d1, { spec: { audience: { kind: "tag", tag: "ZZTEST nobody has this" } } }, /matches nobody, so nothing was saved/);
+      await no("save_campaign", d1, { spec: { audience: { kind: "tag", tag: 123 } } }, /Say which tag/);
+      assert(JSON.stringify((await get(`/campaigns/${d1}`)).spec.audience) === JSON.stringify(full.spec.audience), "and the audience is as it was");
+      {
+        // Approve can come after the send time: said, not quietly saved as a draft.
+        const p0 = J(await prop("save_campaign", d1, { scheduleAt: "2027-02-01T09:00" }));
+        await wcall(ownerTry.access_token, "confirm_action", { confirmationId: p0.confirmationId });
+        const q0 = (await sql.unsafe(`update connect.mcp_ai_approvals set changes = jsonb_set(changes, '{scheduleAt}', '"2026-01-01T01:00:00.000Z"') where confirmation_id = '${p0.confirmationId}' returning id`))[0].id;
+        const late = await drafts.decideAction(appDb, owner, q0, "approve", inApp(owner, ownerIdentity.modules));
+        assert(!late.ok && /has already passed\. Propose it again/.test(JSON.stringify(late)), `a send time that passed while it waited is refused (${JSON.stringify(late).slice(0, 300)})`);
+        await clearCap();
+        // An error partway through a broadcast: never "not done, try again".
+        await sql.unsafe(`create or replace function connect.zz_stop() returns trigger language plpgsql as $f$ begin raise exception 'zz stop'; end $f$`);
+        await sql.unsafe(`create trigger zz_stop before insert on connect.message for each row execute function connect.zz_stop()`);
+        try {
+          const p1 = J(await prop("send_broadcast", undefined, { contactIds: [id("c5")], templateName: "zztest_delivery", templateLang: "en", templateBody: "x", bindings: [{ index: 1, source: "contact_name" }, { index: 2, source: "contact_name" }].map((b) => ({ ...b, ...(full.spec.bindings.find((x) => x.index === b.index) ?? {}) })) }));
+          await wcall(ownerTry.access_token, "confirm_action", { confirmationId: p1.confirmationId });
+          const q1 = (await sql.unsafe(`select id from connect.mcp_ai_approvals where confirmation_id = '${p1.confirmationId}'`))[0].id;
+          const cut = await drafts.decideAction(appDb, owner, q1, "approve", inApp(owner, ownerIdentity.modules));
+          assert(!cut.ok && /Do not send it again/.test(JSON.stringify(cut)) && !/Not done|Try again in/.test(JSON.stringify(cut)), `a broadcast stopped by an error says to look first (${JSON.stringify(cut).slice(0, 400)})`);
+        } finally {
+          await sql.unsafe(`drop trigger zz_stop on connect.message`);
+          await sql.unsafe(`drop function connect.zz_stop()`);
+        }
+        await clearCap();
+        // An order number is not a phone number: a stranger whose phone holds its digits is not picked.
+        await sql.unsafe(`insert into connect.contact (id, company_id, phone, name) values ('${id("cz9")}', '${id("co")}', '60128642777', 'ZZTEST Stranger')`);
+        await sql.unsafe(`insert into connect.conversation (id, contact_id, channel_id, status) values ('${id("vz9")}', '${id("cz9")}', '${id("ch")}', 'OPEN')`);
+        const so = await wcall(ownerTry.access_token, "propose_close_conversation", { query: "SO-8642" });
+        assert(so.isError && !/ZZTEST Stranger/.test(so.content[0].text), `SO-8642 does not pick 60128642777 (${so.content[0].text.slice(0, 300)})`);
+        const ph = await wcall(ownerTry.access_token, "propose_close_conversation", { query: "+60 12-864 2777" });
+        assert(!ph.isError && /ZZTEST Stranger/.test(ph.content[0].text), "a phone number still does");
+        await sql.unsafe(`delete from connect.conversation where id = '${id("vz9")}'`);
+        await sql.unsafe(`delete from connect.contact where id = '${id("cz9")}'`);
+        // Two steps with one id are two lines; the ERP's changing reason is not somebody's edit; the text sent is the customer's.
+        const { listDiff } = await import("../src/lib/mcp/list-diff.ts");
+        assert(listDiff("Step", [], [{ id: "n3", type: "a" }, { id: "n3", type: "b" }, { type: "c" }], (x) => String(x.id ?? "")).length === 3, "no step hides another");
+        const { beforeView: bv, fingerprint: fpOf } = await import("../src/lib/mcp/write-catalog.ts");
+        const pay = (state, reason) => fpOf(bv("/payments/p1", { id: "p1", erp: { state, reason } }));
+        assert(pay("x", "sending") === pay("x", "ERP answered 500") && pay("x", null) !== pay("in the ERP", null), "the ERP's reason alone is no change; its state is");
+      }
+      // Send now: the card, the audience moving before Approve, and the numbers.
+      const { audienceChange } = await import("../src/lib/mcp/group-card.ts");
+      c1 = J(await prop("send_campaign_now", d1, {}));
+      assert(/Campaign: ZZTEST Campaign D/.test(c1.summary) && /ZZTEST delivery|Hi /.test(c1.summary) && /Including: ZZTEST Chan \(60155555555\)/.test(c1.summary), `who, how many and the message (${c1.summary.slice(0, 900)})`);
+      const stored = (await sql.unsafe(`select payload from connect.mcp_pending_actions where id = '${c1.confirmationId}'`))[0].payload;
+      assert(stored.before.audienceWhenProposed.recipients === 1, "the count is kept with the proposal");
+      assert((await audienceChange(appDb, owner, "send_campaign_now", stored.changes, stored.before)) === null, "no change, no warning");
+      assert(/changed since this was proposed: 5 people then, 1 person now/.test(await audienceChange(appDb, owner, "send_campaign_now", stored.changes, { audienceWhenProposed: { recipients: 5 } })), "an audience that moved is said on the Approve page");
+      assert(/still 1 person, but not all the same ones/.test(await audienceChange(appDb, owner, "send_campaign_now", stored.changes, { audienceWhenProposed: { recipients: 1, who: "other" } })), "the same number of other people is said too");
+      // Half sent, days ago: the card counts who is left, and the send says when it started.
+      await sql.unsafe(`insert into connect.contact (id, company_id, name, phone, marketing_opt_in) values ('${id("half")}', '${id("co")}', 'ZZTEST Half', '60177777001', true)`);
+      const old = ago(48);
+      await one("save_campaign", undefined, { name: "ZZTEST Campaign H", spec: spec([id("c5"), id("half")]) });
+      const dh = (await campaignsNamed("ZZTEST Campaign H"))[0].id;
+      await sql.unsafe(`update connect.campaign set status = 'sending', stats = '${JSON.stringify({ sent: 1, startedAt: old, doneIds: [id("half")] })}'::jsonb where id = '${dh}'`);
+      c1 = J(await prop("send_campaign_now", dh, {}));
+      assert(/1 person would get it\. It is half sent: 1 person of this list was already written to/.test(c1.summary) && !c1.summary.includes("60177777001"), `a half-sent one counts only who is left (${c1.summary.slice(0, 600)})`);
+      const { sendCampaignChunk } = await import("../src/app/(app)/campaigns/send.ts");
+      const chunk = await inRequest(() => sendCampaignChunk(appDb, id("co"), dh));
+      assert(chunk.ok && chunk.startedAt === old, `a later batch still says when the campaign started (${JSON.stringify(chunk)})`);
+      await sql.unsafe(`delete from connect.campaign where id = '${dh}'`);
+      await one("send_campaign_now", d1);
+      assert(/^(Finished: 1 sent, 0 failed|Not sent: nobody got it)/.test(await note("send_campaign_now")), `the result gives numbers (${await note("send_campaign_now")})`);
+      await no("send_campaign_now", d1, {}, /already\. Duplicate it/);
+      await no("save_campaign", d1, { name: "x" }, /cannot be changed/);
+      // A broadcast and the bulk actions name the people.
+      c1 = J(await prop("send_broadcast", undefined, { contactIds: [id("c5"), "nobody"], templateName: "zztest_delivery", templateLang: "en", templateBody: "x" }));
+      assert(/Goes to: 1 person picked by hand/.test(c1.summary) && /1 of the 2 ids given are not contacts/.test(c1.summary) && /marketing messages switched off/.test(c1.summary), `the broadcast card (${c1.summary.slice(0, 700)})`);
+      c1 = J(await prop("bulk_block_contacts", undefined, { ids: [id("c5")], blocked: true }));
+      assert(/Block: 1 person/.test(c1.summary) && /ZZTEST Chan/.test(c1.summary), "the bulk card names them");
+      // One customer: only a marketing template is warned about.
+      const st0 = (await sql.unsafe(`select status from connect.conversation where id = '${id("v5")}'`))[0].status;
+      await sql.unsafe(`update connect.conversation set status = 'OPEN' where id = '${id("v5")}'`);
+      const kinds = drafts.templateSource.category;
+      for (const [kind, warned] of [["MARKETING", true], ["UTILITY", false]]) {
+        drafts.templateSource.category = async () => kind;
+        const t = await prop("send_template_message", undefined, { conversationId: id("v5"), templateName: "zztest_delivery", language: "en", params: "A\nB" });
+        assert(!t.isError && /this customer has marketing messages switched off/.test(J(t).summary) === warned, `${kind} template to a customer with marketing off (${t.content[0].text.slice(0, 400)})`);
+      }
+      // The warning is for the approver: what is kept as sent is what the customer got.
+      drafts.templateSource.category = async () => "MARKETING";
+      const wt = J(await prop("send_template_message", undefined, { conversationId: id("v5"), templateName: "zztest_delivery", language: "en", params: "Kept\nZZ9" }));
+      const wd = J(await wcall(ownerTry.access_token, "confirm_action", { confirmationId: wt.confirmationId })).draftId;
+      assert(/Careful: this is a marketing message/.test((await draftRow(wd)).preview), "the approver sees the warning");
+      const wa = await approve(owner, wd);
+      const kept9 = (await sql.unsafe(`select sent_text from connect.mcp_ai_approvals where id = '${wd}'`))[0].sent_text;
+      assert(wa.ok && /Kept/.test(kept9) && !/Careful/.test(kept9), `sent_text is the message alone (${kept9} ${JSON.stringify(wa).slice(0, 200)})`);
+      drafts.templateSource.category = kinds;
+      await sql.unsafe(`update connect.conversation set status = '${st0}' where id = '${id("v5")}'`);
+      await sql.unsafe(`update connect.contact set marketing_opt_in = true where id = '${id("c5")}'`);
+      const aud = await get("/campaigns/audience", { kind: "all" });
+      assert(aud.recipients === aud.matched - aud.blocked - aud.optedOut, `the count can be read on its own (${JSON.stringify(aud)})`);
+    }
     for (const row of await sql.unsafe(`select id from connect.conversation where contact_id = '${id("c5")}' and id <> '${id("v5")}'`)) {
       await sql.unsafe(`delete from connect.message where conversation_id = '${row.id}'`);
       await sql.unsafe(`delete from connect.conversation where id = '${row.id}'`);
@@ -1423,6 +1694,22 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
       await one("restore_automation_version", au, { versionId: versions[0].id });
       assert((await sql.unsafe(`select version from connect.automation where id = '${au}'`))[0].version >= 1, "restore_automation_version: a saved version is put back");
     }
+    {
+      const flow = { nodes: [{ id: "n1", type: "send_message", x: 0, y: 0, data: { message: "ZZTEST hello" } }, { id: "n2", type: "send_message", x: 0, y: 9, data: { message: "ZZTEST two" } }], edges: [{ from: "n1", to: "n2" }] };
+      await one("save_automation_graph", au, { graph: flow });
+      const read = J(await call(ownerTry.access_token, "connect_get", { path: `/automations/${au}` }));
+      assert(read.graph?.edges?.length === 1, `the links between steps can be read (${JSON.stringify(read).slice(0, 400)})`);
+      let bad = await wcall(ownerTry.access_token, "propose_change", { action_id: "save_automation_graph", target: au, changes: { graph: { nodes: flow.nodes } } });
+      assert(bad.isError && /links between the steps would be lost/.test(bad.content[0].text), "a flow without its links is refused");
+      bad = await wcall(ownerTry.access_token, "propose_change", { action_id: "save_automation_graph", target: au, changes: { graph: { ...flow, nodes: [flow.nodes[0], { ...flow.nodes[1], id: flow.nodes[0].id }] } } });
+      assert(bad.isError && /needs its own id/.test(bad.content[0].text), `two steps with one id are refused (${bad.content[0].text.slice(0, 200)})`);
+      const ch = J(await wcall(ownerTry.access_token, "propose_change", { action_id: "save_automation_graph", target: au, changes: { graph: { ...flow, nodes: [flow.nodes[0], { ...flow.nodes[1], y: 50, data: { message: "ZZTEST three" } }] } } }));
+      assert(/Step n2 \(send_message\): .*ZZTEST two.* → .*ZZTEST three/.test(ch.summary) && /^Automation: ZZTEST /.test(ch.summary) && !/Step n1/.test(ch.summary), `the card shows the step that changed (${ch.summary.slice(0, 600)})`);
+      await sql.unsafe(`update connect.automation set graph = jsonb_set(graph, '{nodes,0,data,api_key}', '"zz"') where id = '${au}'`);
+      bad = await wcall(ownerTry.access_token, "propose_change", { action_id: "save_automation_graph", target: au, changes: { graph: flow } });
+      assert(bad.isError && /a value the AI is not shown \(api_key\)/.test(bad.content[0].text), "a flow with a hidden value is not overwritten");
+      await sql.unsafe(`update connect.automation set graph = graph #- '{nodes,0,data,api_key}' where id = '${au}'`);
+    }
     await one("set_automation_enabled", au, { enabled: true });
     assert((await sql.unsafe(`select enabled from connect.automation where id = '${au}'`))[0].enabled === true, "set_automation_enabled: the automation is live");
     await one("set_automation_enabled", au, { enabled: false });
@@ -1440,6 +1727,12 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
     const dp = drips0[0].id;
     await one("save_drip", dp, { name: "ZZTEST Drip Flow", steps: [{ afterUnit: "days", afterAmount: 1, templateName: "zztest_delivery", templateLang: "en", templateBody: "ZZTEST delivery for {{1}} ({{2}})", removeAfterReplied: true }] });
     assert((await sql.unsafe(`select count(*)::int as n from connect.drip_step where drip_id = '${dp}'`))[0].n === 1, "save_drip: the step is saved");
+    {
+      const d = J(await call(ownerTry.access_token, "connect_get", { path: `/drip-campaigns/${dp}` }));
+      assert(d.steps?.length === 1 && d.steps[0].afterAmount === 1 && d.steps[0].templateName === "zztest_delivery", `a drip's steps can be read (${JSON.stringify(d).slice(0, 400)})`);
+      const ch = J(await wcall(ownerTry.access_token, "propose_change", { action_id: "save_drip", target: dp, changes: { name: d.name, steps: [{ ...d.steps[0], afterAmount: 3 }] } }));
+      assert(/Step 1: .*"afterAmount":1.* → .*"afterAmount":3/.test(ch.summary), `the card shows the step before and after (${ch.summary.slice(0, 600)})`);
+    }
     await one("set_drip_status", dp, { live: true });
     assert(/live|active/i.test(String((await sql.unsafe(`select status from connect.drip_campaign where id = '${dp}'`))[0].status)), `set_drip_status: the drip is live (${(await sql.unsafe(`select status from connect.drip_campaign where id = '${dp}'`))[0].status})`);
     // Enrolling is a reply path, so the chat has to be open; the tests below
@@ -1458,6 +1751,8 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
   // hand. Each one is high risk, so each waits for the proposer's own Approve.
   await sql.unsafe(`insert into connect.payment (id, contact_id, amount, status, reference_no) values ('${id("py1")}', '${id("c5")}', 250, 'PENDING', 'ZZTESTREF1'), ('${id("py2")}', '${id("c5")}', 360, 'PENDING', 'ZZTESTREF2'), ('${id("py3")}', '${id("c5")}', 70, 'PENDING', 'ZZTESTREF3')`);
   card = await one("review_payment", id("py1"), { status: "VERIFIED" });
+  assert(card.summary.startsWith("Payment: RM 250.00 from ZZTEST Chan (60155555555), no order number, reference ZZTESTREF1\n"), `the card opens with who paid how much (${card.summary.slice(0, 200)})`);
+  assert((await sql.unsafe(`select preview from connect.mcp_ai_approvals where action_id = 'review_payment' order by created_at desc limit 1`))[0].preview.startsWith("Payment: RM 250.00 from ZZTEST Chan"), "and so does the Approve page");
   assert(/PENDING/.test(card.summary) && /VERIFIED/.test(card.summary), `review_payment's card shows the slip going PENDING → VERIFIED (${card.summary.slice(0, 300)})`);
   assert((await sql.unsafe(`select status from connect.payment where id = '${id("py1")}'`))[0].status === "VERIFIED", "review_payment: the slip is verified");
   await one("set_payment_status", id("py2"), { status: "REJECTED" });
@@ -1469,9 +1764,64 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
   }
   {
     const before = (await sql.unsafe(`select count(*)::int as n from connect.payment where contact_id = '${id("c5")}'`))[0].n;
-    await one("record_payment", id("c5"), { amount: "99.00", method: "Cash", referenceNo: "ZZTESTCASH", orderRef: "ZZTEST-SO-2" });
+    const rc = await one("record_payment", id("c5"), { amount: "99.00", method: "Cash", referenceNo: "ZZTESTCASH", orderRef: "ZZTEST-SO-2" });
+    assert(/It will not reach the ERP, because it has no slip image/.test(rc.summary) && /amount: RM 99\.00/.test(rc.summary), `a payment recorded by hand is not promised to the ERP (${rc.summary.slice(0, 600)})`);
+    assert(rc.summary.startsWith("Customer: ZZTEST Chan (60155555555)\n"), `a payment recorded by hand names the customer (${rc.summary.slice(0, 200)})`);
     const after = (await sql.unsafe(`select count(*)::int as n from connect.payment where contact_id = '${id("c5")}'`))[0].n;
     assert(after === before + 1 && (await sql.unsafe(`select status from connect.payment where reference_no = 'ZZTESTCASH'`))[0], `record_payment: a payment is recorded (${before} → ${after})`);
+  }
+  // Drill, 25 Dec: amounts as typed, fields not given, and what the ERP really did.
+  {
+    const { parseAmount } = await import("../src/lib/amount.ts");
+    for (const [typed, want] of [["RM. 500", 500], ["RM 1,200.50", 1200.5], ["myr500", 500], ["1200", 1200], ["0.5", 0.5], ["１２", 12], ["999,999,999", 999999999], ["999999999", 999999999], ["", null]]) assert(parseAmount(typed).amount === want, `${typed} is ${want}`);
+    for (const typed of ["1.5k", "-500", "1.200,50", "12.345", "1,2,3", "500 or 600", "RM", ".500", "five", "1,000,000,000", "1000000000"]) assert(!parseAmount(typed).ok, `${typed} is refused`);
+    const prop = async (action_id, target, changes) => wcall(ownerTry.access_token, "propose_change", { action_id, target, changes });
+    const slip = async (nm, more = {}) => {
+      const v = { amount: 250, status: "PENDING", reference_no: "ZZR", method: "Cash", order_ref: "ZZSO", ...more };
+      await sql.unsafe(`insert into connect.payment (id, contact_id, amount, status, reference_no, method, order_ref, receipt_media_url) values ('${id(nm)}', '${id("c5")}', ${v.amount}, '${v.status}', '${v.reference_no}', '${v.method}', ${v.order_ref ? `'${v.order_ref}'` : "null"}, ${v.media ? `'${v.media}'` : "null"})`);
+      return id(nm);
+    };
+    const row = async (pid) => (await sql.unsafe(`select amount::float8 as amount, reference_no, method, order_ref from connect.payment where id = '${pid}'`))[0];
+    const px = await slip("px1");
+    card = await one("update_payment_fields", px, { amount: "RM. 1,200" });
+    assert(card.summary.includes("- amount: RM 250.00 → RM 1,200.00") && !/referenceNo|orderRef|method/.test(card.summary.split("Changes:")[1]), `the card shows the figure that is saved, and only what changes (${card.summary.slice(0, 500)})`);
+    let now = await row(px);
+    assert(now.amount === 1200 && now.reference_no === "ZZR" && now.method === "Cash" && now.order_ref === "ZZSO", `fields that were not given keep their value (${JSON.stringify(now)})`);
+    card = await one("update_payment_fields", px, { orderRef: "" });
+    now = await row(px);
+    assert(/orderRef: "ZZSO" → \(empty\)/.test(card.summary) && now.order_ref === null && now.amount === 1200, `a blank clears that field only, and the card says it (${JSON.stringify(now)})`);
+    for (const bad of [{ amount: "1.5k" }, { amount: "" }, { amount: "0" }, {}]) {
+      const no = await prop("update_payment_fields", px, bad);
+      assert(no.isError && /not a clear amount|cannot be blank|Say what to change/.test(no.content[0].text), `refused: ${JSON.stringify(bad)} (${no.content[0].text.slice(0, 160)})`);
+    }
+    // The app's own form sends the four fields; the same strict reader there.
+    const { updatePaymentFields, recordPayment } = await import("../src/app/(app)/payments/actions.ts");
+    const { runAsMember: as } = await import("../src/lib/acting-member.ts");
+    const asOwner = (fn) => inRequest(() => as({ memberId: owner.id, via: "ai_connector", confirmationId: "zz", actionId: "zz" }, fn));
+    let u = await asOwner(() => updatePaymentFields(px, { amount: "-500", referenceNo: "", method: "", orderRef: "" }));
+    assert(!u.ok && (await row(px)).amount === 1200, "the form refuses -500 too");
+    u = await asOwner(() => updatePaymentFields(px, { amount: "", referenceNo: "A", method: "", orderRef: "B" }));
+    now = await row(px);
+    assert(u.ok && now.amount === null && now.method === null && now.reference_no === "A", "and still saves blanks as before");
+    u = await asOwner(() => recordPayment({ contactId: id("c5"), amount: "1.5k", method: "", referenceNo: "", orderRef: "", confirmed: false }));
+    assert(!u.ok, "a payment of 1.5k is not recorded as 1.50");
+    // Confirming never promises the ERP has it.
+    const noOrder = await slip("px2", { order_ref: "" });
+    card = await one("review_payment", noOrder, { status: "VERIFIED" });
+    assert(/ERP: Confirmed in Connect only: the ERP does not take it, because it has no order number and no slip image/.test(card.summary), `the card says the ERP will not take it (${card.summary.slice(0, 700)})`);
+    const full = await slip("px3", { media: "whatsapp-media:123456789" });
+    card = await one("review_payment", full, { status: "VERIFIED" });
+    assert(card.summary.includes("ERP: After Approve it is sent to the ERP in the background. The ERP can still refuse it, so check it again a minute later.") && !/does not take it|pushed onto|pushes it/.test(card.summary), `a complete one is said to be sent, not received (${card.summary.slice(0, 700)})`);
+    const getPay = async (path, query) => J(await call(ownerTry.access_token, "connect_get", { path, ...(query ? { query } : {}) }));
+    let seen = JSON.stringify(await getPay(`/payments/${full}`));
+    assert(/NOT in the ERP yet: still being sent/.test(seen), `the read says it is not there yet (${seen.slice(0, 500)})`);
+    await sql.unsafe(`update connect.payment set erp_sync = '{"status":"BLOCKED","attempts":1,"lastAttemptAt":"x","reason":"ZZ why"}'::jsonb where id = '${full}'`);
+    seen = JSON.stringify(await getPay(`/payments/${full}`));
+    assert(/NOT in the ERP: refused/.test(seen) && /ZZ why/.test(seen), "a refused one gives the ERP's reason");
+    await sql.unsafe(`update connect.payment set erp_sync = '{"status":"SYNCED","attempts":1,"lastAttemptAt":"x","soNo":"ZZ-SO-9"}'::jsonb where id = '${full}'`);
+    seen = JSON.stringify(await getPay("/payments", { erp: "missing" }));
+    assert(seen.includes(noOrder) && !seen.includes(full) && !seen.includes(px), "erp=missing lists confirmed payments the ERP does not have, and only those");
+    assert(/ZZ-SO-9/.test(JSON.stringify(await getPay(`/payments/${full}`))), "one that arrived gives its Sales Order");
   }
   await sql.unsafe(`delete from connect.payment where contact_id = '${id("c5")}'`);
 

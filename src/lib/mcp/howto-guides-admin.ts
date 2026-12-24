@@ -309,7 +309,7 @@ export const ADMIN_GUIDES: HowtoGuide[] = [
     ],
     checkBefore: ["AI actions send to customers as the person — turn on only the ones you need."],
     result: ["Approved people can connect with their own login and see only what they can see in Connect."],
-    warnings: ["Even with actions on, the AI only proposes; nothing is sent until the person confirms the exact summary. Campaigns, broadcasts, deletes and imports are never possible through the AI."],
+    warnings: ["Even with actions on, the AI only proposes; nothing is sent until the person confirms the exact summary. Campaigns, broadcasts, deletes and imports also wait for that person's own Approve on the AI actions page; anything without a page the AI can read first is not offered."],
     undo: "Disconnect, Remove, or turn a switch off — each takes effect on the next lookup.",
     approvals: ["Each person needs the connector admin's approval (Super Admins always may)."],
     deadlines: [],

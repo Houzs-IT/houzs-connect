@@ -25,7 +25,7 @@
 
 import { and, eq, sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
-import { conversation, message } from "@/db/schema";
+import { contact, conversation, message } from "@/db/schema";
 import { ensureMcpTables } from "@/db/ensure-mcp";
 import { typedConfirmation } from "@/lib/mcp/removal";
 import { bypassReadCache } from "@/db/fresh";
@@ -35,11 +35,14 @@ import type { CurrentMember } from "@/lib/current-member";
 import { moodScanAllowed } from "@/lib/mcp/round3";
 import { DRAFTED_ACTIONS, draftPreview, editable } from "@/lib/ai-draft-rules";
 import { sameTemplate, withRealTemplates } from "@/lib/mcp/real-template";
+import { blockedWords } from "@/lib/mcp/refs";
+import { optOutWords } from "@/lib/mcp/group-card";
 import { readSwitches, switchRefusal } from "@/lib/mcp/actions";
 import { hasMcpAccess } from "@/lib/mcp/store";
 import { catalogEntry } from "@/lib/mcp/write-catalog";
 import { describeFile } from "@/lib/mcp/ai-file-rules";
 import { aiFileContent, aiFileMeta } from "@/lib/mcp/ai-files";
+import { errorForLog } from "@/lib/safe-error";
 import { withSendReceipt } from "@/lib/whatsapp/send-receipt";
 import { NO_ANSWER, WINDOW_CLOSED, windowOpen } from "@/lib/whatsapp/window";
 
@@ -129,7 +132,7 @@ export { templateSource } from "@/lib/mcp/real-template";
  * (re-review of #266, S2): version 2 = real template bodies, high tier only on
  * /ai-actions. Rows from before the column existed read as 1.
  */
-export const APPROVAL_RULES = 3; // 3: removal cards + the typed confirmation (owner 2026-12-23)
+export const APPROVAL_RULES = 4; // 3: removal cards + the typed confirmation (owner 2026-12-23); 4: cards name the customer and the amount
 // Constant ids from ai-draft-rules (snake_case, no quotes), so a literal list is safe here.
 const draftedList = `(${DRAFTED_ACTIONS.map((x) => `'${x}'`).join(", ")})`;
 
@@ -150,9 +153,15 @@ async function realDraft(db: DB, drafter: { id: string; companyId: string }, act
     if (!f) return { error: "The attached file is no longer held. Attach it again and propose again." };
     return { changes: c, preview: `File: ${describeFile(f)}${str(c.caption).trim() ? `\nCaption: ${str(c.caption).trim()}` : ""}` };
   }
+  if (actionId === "send_contact_card") {
+    const p = await db.query.contact.findFirst({ where: and(eq(contact.id, str(c.contactId)), eq(contact.companyId, drafter.companyId)), columns: { name: true, phone: true } });
+    if (!p) return { error: "The contact on the card was not found in this company." };
+    return { changes: c, preview: `Contact card: ${p.name?.trim() || "no name"} (${p.phone})` };
+  }
   const r = await withRealTemplates(actionId, c);
   if ("error" in r) return r;
-  return { changes: r.changes, preview: r.shown ?? draftPreview(actionId, r.changes) };
+  const off = await optOutWords(db, drafter.companyId, actionId, r.changes);
+  return { changes: r.changes, preview: `${r.shown ?? draftPreview(actionId, r.changes)}${off ? `\n\nCareful: ${off}` : ""}` };
 }
 
 /**
@@ -179,8 +188,20 @@ async function stillAllowed(db: DB, d: Draft): Promise<string | null> {
 async function windowRefusal(db: DB, conversationId: string, actionId: string, c: Record<string, unknown>): Promise<string | null> {
   if (actionId === "send_template_message") return null;
   if (actionId === "resend_message") {
-    const m = await db.query.message.findFirst({ where: and(eq(message.id, str(c.messageId)), bypassReadCache()), columns: { type: true } });
-    if (m?.type === "TEMPLATE") return null;
+    const m = await db.query.message.findFirst({ where: and(eq(message.id, str(c.messageId)), bypassReadCache()), columns: { type: true, body: true, status: true, direction: true, createdAt: true, interactivePayload: true } });
+    // What the app would refuse after the approval (logs/actions.ts) is said before it.
+    if (!m || m.direction !== "OUT" || m.status !== "FAILED") return "Only a failed outgoing message can be sent again, and this one did not fail.";
+    if (m.type !== "TEXT" && m.type !== "TEMPLATE") return "Only a text or a template message can be sent again. Attach the file again instead.";
+    if (m.type === "TEMPLATE" && !(m.interactivePayload as { template?: unknown } | null)?.template) return "This template message is from before Houzs Connect kept its details, so it cannot be repeated exactly. Send the template again instead.";
+    // Sent again by hand (System Logs) leaves the first row as failed: the customer must not get it a second time.
+    const again = (await rows(db, sql`
+      select to_char(created_at at time zone 'Asia/Kuala_Lumpur', 'DD Mon HH24:MI') as at from connect.message
+      where conversation_id = ${conversationId} and direction = 'OUT' and status <> 'FAILED' and type = ${m.type}
+        and coalesce(body, '') = ${m.body ?? ""} and created_at > ${m.createdAt.toISOString()}::timestamptz and now() is not null
+      order by created_at limit 1
+    `))[0];
+    if (again) return `This message was already sent again at ${str(again.at)}, so the customer has it.`;
+    if (m.type === "TEMPLATE") return null;
   }
   const conv = await db.query.conversation.findFirst({ where: and(eq(conversation.id, conversationId), bypassReadCache()), columns: { windowExpiresAt: true } });
   return windowOpen(conv?.windowExpiresAt, Date.now()) ? null : WINDOW_CLOSED;
@@ -254,6 +275,41 @@ export async function findTwin(db: DB, me: { id: string; companyId: string }, ac
     : `the same thing, proposed by ${who}, was already approved at ${str(x.at)}. Approving this does it again.`;
 }
 
+/** A reply to a resolved chat is refused before the person is asked, with the way out. */
+export const closedChat = (conversationId: string): string =>
+  `This chat is resolved, so nothing can be sent in it. Ask the person whether to reopen it (propose_reopen_conversation with conversationId ${conversationId}), then propose the message again.`;
+
+type Checked = {
+  c: { id: string; assignedAgentId: string | null; contactId: string; assignedAgent: { name: string } | null };
+  real: { changes: Record<string, unknown>; preview: string };
+};
+
+/**
+ * Whether a message to a customer could be drafted now: the chat is this
+ * company's and open, WhatsApp's window allows it, the template is real. Asked
+ * when it is proposed, so the person never says yes to something that cannot go
+ * out, and again when the draft is stored.
+ */
+export async function checkDraft(db: DB, a: { actionId: string; changes: Record<string, unknown>; drafter: { id: string; companyId: string } }): Promise<{ error: string } | Checked> {
+  await ensureMcpTables(db);
+  const convId = await targetConversation(db, a.actionId, a.changes);
+  if (!convId) return { error: "That conversation or message was not found." };
+  const c = await db.query.conversation.findFirst({
+    where: and(eq(conversation.id, convId), bypassReadCache()),
+    columns: { id: true, status: true, assignedAgentId: true, contactId: true },
+    with: { contact: { columns: { companyId: true, blocked: true, name: true, phone: true } }, assignedAgent: { columns: { name: true } } },
+  });
+  if (!c || c.contact.companyId !== a.drafter.companyId) return { error: "That conversation is not in this company." };
+  if (c.status === "CLOSED") return { error: closedChat(convId) };
+  if (c.contact.blocked) return { error: blockedWords(c.contact.name?.trim() || c.contact.phone) };
+  // In full: the connector refuses a proposal with a value too large to show (catalog-actions unshowable).
+  const real = await realDraft(db, a.drafter, a.actionId, a.changes);
+  if ("error" in real) return { error: real.error };
+  const shut = await windowRefusal(db, c.id, a.actionId, real.changes);
+  if (shut) return { error: shut };
+  return { c, real };
+}
+
 /**
  * confirm_action's half: store the draft (nothing goes to WhatsApp) and record
  * who drafted it via the AI connector. `drafter` is the confirming person.
@@ -262,23 +318,11 @@ export async function createDraft(
   db: DB,
   a: { actionId: string; tier: string; changes: Record<string, unknown>; drafter: { id: string; name: string; email: string; companyId: string }; confirmationId: string; viaApp: string }
 ): Promise<CreatedDraft | { error: string }> {
-  await ensureMcpTables(db);
-  const convId = await targetConversation(db, a.actionId, a.changes);
-  if (!convId) return { error: "That conversation or message was not found." };
-  const c = await db.query.conversation.findFirst({
-    where: and(eq(conversation.id, convId), bypassReadCache()),
-    columns: { id: true, status: true, assignedAgentId: true, contactId: true },
-    with: { contact: { columns: { companyId: true } }, assignedAgent: { columns: { name: true } } },
-  });
-  if (!c || c.contact.companyId !== a.drafter.companyId) return { error: "That conversation is not in this company." };
-  if (c.status === "CLOSED") return { error: "That conversation is CLOSED. Reopen it first, then propose the reply again." };
-  const id = `aid_${crypto.randomUUID().replace(/-/g, "")}`;
-  // In full: the connector refuses a proposal with a value too large to show (catalog-actions unshowable).
-  const real = await realDraft(db, a.drafter, a.actionId, a.changes);
-  if ("error" in real) return { error: real.error };
+  const ok = await checkDraft(db, a);
+  if ("error" in ok) return ok;
+  const { c, real } = ok;
   const preview = real.preview;
-  const shut = await windowRefusal(db, c.id, a.actionId, real.changes);
-  if (shut) return { error: shut };
+  const id = `aid_${crypto.randomUUID().replace(/-/g, "")}`;
   const twin = await findTwin(db, a.drafter, a.actionId, a.changes);
   // The chat as it stood when the person asked (the proposal), not when they said yes.
   const last = (await rows(db, sql`
@@ -438,6 +482,8 @@ export async function decideDraft(
     return { ok: true, message: "AI draft rejected. Nothing was sent.", conversationId: convId };
   }
 
+  // Sent, rejected or expired already: said first. "Not sent yet" about a message that went out invites a second one.
+  if (d.status !== "PENDING") return { ok: false, error: stateText(await currentStatus(db, d.id)), conversationId: convId };
   const text = editedText == null ? null : String(editedText).trim();
   if (text !== null && !editable(d.actionId)) return { ok: false, error: "Only a plain reply can be edited; reject this one and send your own.", conversationId: convId };
   if (text !== null && !text) return { ok: false, error: "The edited reply is empty.", conversationId: convId };
@@ -485,9 +531,9 @@ export async function decideDraft(
   let failed: string | null = null;
   if (refused) failed = `WhatsApp did not take it: ${refused.reason ?? "no reason given."}`;
   else if (sends.some((x) => x.ok === null)) failed = NO_ANSWER;
-  else if (outcome.kind === "threw" && sends.length) console.error(`[ai-draft] ${d.actionId} threw after sending:`, outcome.message);
+  else if (outcome.kind === "threw" && sends.length) console.error(`[ai-draft] ${d.actionId} threw after sending:`, errorForLog(outcome.message));
   else if (outcome.kind === "threw") {
-    console.error(`[ai-draft] ${d.actionId} threw:`, outcome.message);
+    console.error(`[ai-draft] ${d.actionId} threw:`, errorForLog(outcome.message));
     failed = "Houzs Connect could not send it just now.";
   } else if (outcome.kind === "redirect") failed = "Houzs Connect refused it (not signed in, or no access).";
   else if (outcome.kind === "response" && (outcome.status < 200 || outcome.status >= 300)) failed = `Houzs Connect refused it (${outcome.status}).`;
@@ -498,7 +544,8 @@ export async function decideDraft(
   if (!failed && !sends.length && outcome.kind === "returned" && (outcome.value === undefined || outcome.value === null)) {
     failed = "Houzs Connect did not send it (its own checks refused it: permission, or a blocked customer).";
   }
-  const sentText = d.actionId === "send_message" ? str(changes.body) : d.preview;
+  // What the customer got: the template's own text, without the "Careful" line written for the approver.
+  const sentText = d.actionId === "send_message" ? str(changes.body) : (d.actionId === "send_template_message" && str(changes.preview)) || d.preview;
   await db.execute(sql`
     update connect.mcp_ai_approvals set status = ${failed ? "FAILED" : "SENT"}, sent_text = ${failed ? null : sentText}, note = ${failed ?? (edited ? "Edited before sending." : null)}
     where id = ${d.id}
@@ -645,7 +692,7 @@ export async function decideAction(db: DB, me: CurrentMember, id: string, decisi
   try {
     r = await run(d);
   } catch (e) {
-    console.error(`[ai-action] ${d.actionId} failed:`, e instanceof Error ? e.message : String(e));
+    console.error(`[ai-action] ${d.actionId} failed:`, errorForLog(e));
     r = { ok: false, text: "Houzs Connect could not do that just now.", status: 500 };
   }
   await db.execute(sql`update connect.mcp_ai_approvals set status = ${r.ok ? "DONE" : "FAILED"}, note = ${r.text} where id = ${d.id}`);

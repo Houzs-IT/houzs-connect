@@ -48,6 +48,7 @@ import type { BindingOutcome } from "./write-registry";
 import {
   beforeView,
   catalogEntry,
+  hasLiteralBinding,
   entryDeleteRefusal,
   entryModules,
   fingerprint,
@@ -63,6 +64,14 @@ import {
   type WriteEntry,
 } from "./write-catalog";
 import { describeFile, fileRefusal, type AiFileMeta } from "./ai-file-rules";
+import { approveWords, goesOnByItself, readSchedule, RESUME_WITHIN_HOURS, whenWords } from "@/app/(app)/campaigns/spec";
+import { parseAmount } from "@/lib/amount";
+import type { GroupCard } from "./group-card";
+import type { Refs } from "./refs";
+import { errorForLog } from "@/lib/safe-error";
+import { withSendReceipt } from "@/lib/whatsapp/send-receipt";
+import { NO_ANSWER } from "@/lib/whatsapp/window";
+import { listDiff } from "./list-diff";
 import { NO_PHONE_CHANGE, waDigits } from "@/lib/contact-edit-guard";
 import { PHOTO_UPLOAD_MAX_BYTES } from "@/lib/member-photo-limits";
 
@@ -92,6 +101,10 @@ export type CatalogDeps = {
    * Houzs Connect (lib/ai-drafts.ts createDraft). Absent, such a send is refused:
    * confirm_action never sends to a customer by itself.
    */
+  /** One contact of the person's company (id, name, phone), for the card's first line; null when there is none. */
+  contact?: (id: string) => Promise<{ name: string; phone: string } | null>;
+  /** One outgoing message of the person's company, for a resend's card. */
+  message?: (id: string) => Promise<{ conversationId: string; type: string; body: string; at?: Date } | null>;
   /** The same action with the same values already waiting, or done in the last 24 hours, in words; null when none. */
   twin?: (e: WriteEntry, changes: Changes) => Promise<string | null>;
   draft?: (e: WriteEntry, changes: Changes, confirmationId: string) => Promise<{ id: string; approver: string; changes?: Changes; twin?: string | null } | { error: string }>;
@@ -101,6 +114,12 @@ export type CatalogDeps = {
    * was proposed against. Absent, a high-tier confirm is refused.
    */
   queue?: (e: WriteEntry, changes: Changes, confirmationId: string, summary: string, before: Obj | null, beforeFp: string | null) => Promise<{ id: string; twin?: string | null } | { error: string }>;
+  /** Why this message to a customer could not go out now, or null (ai-drafts.ts checkDraft). */
+  draftCheck?: (e: WriteEntry, changes: Changes) => Promise<string | null>;
+  /** The other records the action names, found in the person's company, by name (refs.ts). */
+  refs?: (e: WriteEntry, changes: Changes) => Promise<Refs>;
+  /** Who and what an action on many people reaches (group-card.ts). */
+  group?: (e: WriteEntry, changes: Changes) => Promise<GroupCard | null>;
   /** Name, type and size of a file this person gave (ai-files.ts). Absent, an action that takes a file is refused. */
   file?: (id: unknown, withBytes: boolean) => Promise<(AiFileMeta & { bytes?: Uint8Array }) | null>;
   now?: () => number;
@@ -141,6 +160,8 @@ async function roleRefusal(deps: Pick<CatalogDeps, "me" | "can">, e: WriteEntry)
   if (e.role === "admin" && !ADMIN_ROLES.includes(deps.me.role)) return `Not available to your role: ${e.id} is for an owner or admin only.`;
   if (e.caps?.length) {
     for (const c of e.caps) if (await deps.can(c)) return null;
+    // Owners and admins see every contact whatever the matrix says (contact-scope.ts).
+    if (e.caps.includes("seeAll") && ADMIN_ROLES.includes(deps.me.role)) return null;
     return `Not available to your role: ${e.id} needs "${e.caps.join('" or "')}" on Settings → Roles & permissions.`;
   }
   return null;
@@ -318,6 +339,29 @@ export function diffLines(e: WriteEntry, changes: Changes, view: Obj | null, lab
       lines.push(`file: ${show(labels[k] ?? v)}`);
       continue;
     }
+    if (k === "amount" && (e.id === "update_payment_fields" || e.id === "record_payment")) {
+      lines.push(e.effect === "create" ? `amount: ${money(v, "MYR")}` : `amount: ${money(view?.amount, view?.currency)} → ${money(v, view?.currency)}`);
+      continue;
+    }
+    // A saved campaign or drip: only what differs from what is on file, in words.
+    if (CAMPAIGN_SAVE.has(e.id) && k === "scheduleAt") {
+      const say = (x: unknown) => (x ? whenWords(new Date(s(x))) : "none");
+      if (say(view?.scheduleAt) !== say(v)) lines.push(view ? `send time: ${say(view.scheduleAt)} → ${say(v)}` : `send time: ${say(v)}`);
+      continue;
+    }
+    if (view && CAMPAIGN_SAVE.has(e.id)) {
+      if (k === "id" || fingerprint(view[k]) === fingerprint(v)) continue;
+      if (k === "spec") {
+        const [was, will] = [(view.spec ?? {}) as Obj, (v ?? {}) as Obj];
+        for (const part of Object.keys(will)) if (part !== "templateBody" && part !== "v" && fingerprint(was[part]) !== fingerprint(will[part])) lines.push(`${part}: ${show(was[part])} → ${show(will[part])}`);
+        continue;
+      }
+    }
+    if (e.id === "save_drip" && k === "steps" && view && Array.isArray(view.steps) && Array.isArray(v)) {
+      const noText = (list: Obj[]) => list.map(({ templateBody: _t, ...x }, i) => (void _t, { ...x, n: i + 1 }));
+      lines.push(...listDiff("Step", noText(view.steps as Obj[]), noText(v as Obj[]), (x) => s(x.n)));
+      continue;
+    }
     // A message's body has no "before"; a record that has a body of its own (a template, a quick reply) does.
     const key = k === "body" && view && typeof view.body === "string" ? "body" : k in ALIAS ? ALIAS[k] : k;
     const before = e.effect === "create" || e.effect === "send" || !view ? undefined : key ? view[key] : undefined;
@@ -327,11 +371,178 @@ export function diffLines(e: WriteEntry, changes: Changes, view: Obj | null, lab
   return lines;
 }
 
+/** "RM 1,200.50", from what is stored. */
+export function money(amount: unknown, currency: unknown): string {
+  const n = typeof amount === "number" ? amount : Number(s(amount) || NaN);
+  if (!Number.isFinite(n)) return "no amount";
+  const [i, d] = Math.abs(n).toFixed(2).split(".");
+  const cur = s(currency).trim().toUpperCase();
+  return `${n < 0 ? "-" : ""}${!cur || cur === "MYR" ? "RM" : cur} ${i.replace(/\B(?=(\d{3})+$)/g, ",")}.${d}`;
+}
+
+/**
+ * Who and what this is about, in words, from Houzs Connect's own records and
+ * never from what the AI gave: an id says nothing to the person approving. The
+ * lines open the summary, so the chat and the Approve page show the same.
+ */
+export async function aboutLines(deps: Pick<CatalogDeps, "read" | "contact" | "message">, e: WriteEntry, changes: Changes, path: string | null, view: Obj | null): Promise<string[]> {
+  // One line whatever a customer put in their name.
+  const flat = (v: unknown) => s(v).replace(/\s+/g, " ").trim();
+  const person = (name: unknown, phone: unknown) => [flat(name) || "no name", s(phone).trim() && s(phone) !== s(name) ? `(${s(phone)})` : ""].filter(Boolean).join(" ");
+  const NOT_READ = "could not be read with your access; check it in Houzs Connect before you say yes";
+  if (path?.startsWith("/payments/") && view) {
+    const extra = [view.orderRef ? `order ${flat(view.orderRef)}` : "no order number", view.referenceNo ? `reference ${flat(view.referenceNo)}` : "", flat(view.method)].filter(Boolean);
+    return [`Payment: ${money(view.amount, view.currency)} from ${person(view.customer, view.phone)}, ${extra.join(", ")}`];
+  }
+  const chat = async (id: string): Promise<string> => {
+    if (path === `/conversations/${id}` && view) return person(view.customer, view.customerPhone);
+    const r = await deps.read(`/conversations/${id}`, { limit: 1 });
+    const c = ((r.body as Obj | null)?.customer ?? {}) as Obj;
+    return r.status === 200 ? person(c.name, c.phone) : NOT_READ;
+  };
+  const contact = async (id: string): Promise<string> => {
+    if (path === `/contacts/${id}` && view) return person(view.name, view.phone);
+    const c = await deps.contact?.(id);
+    return c ? person(c.name, c.phone) : NOT_READ;
+  };
+  if (e.id === "resend_message") {
+    const m = await deps.message?.(s(changes.messageId));
+    return m ? [`Customer: ${await chat(m.conversationId)}`, `Message to send again (${m.type.toLowerCase()}${m.at ? `, first tried ${whenWords(m.at)}` : ""}): ${m.body}`] : [`Message: ${NOT_READ}`];
+  }
+  if (e.id === "merge_contacts") return [`Goes away: ${await contact(s(changes.mergeId))}`, `Is kept: ${await contact(s(changes.keepId))}`];
+  if (s(changes.conversationId)) return [`Customer: ${await chat(s(changes.conversationId))}`, ...(s(changes.contactId) ? [`Contact card of: ${await contact(s(changes.contactId))}`] : [])];
+  if (s(changes.contactId)) return [`Customer: ${await contact(s(changes.contactId))}`];
+  const noun = e.target === "id" ? e.id.split("_").slice(1).join(" ") : s(e.target);
+  if (e.effect !== "create" && e.target && view && s(view.name).trim()) return [`${noun.replace(/Id$/, "").replace(/([A-Z])/g, " $1").replace(/^./, (x) => x.toUpperCase())}: ${s(view.name)}`];
+  return [];
+}
+
+const PAYMENT_STATUS = new Set(["review_payment", "set_payment_status"]);
+
+/** What happens to this payment in the ERP, said before (card) and after (result). Connect's own Confirm promises nothing more. */
+export function erpNote(e: WriteEntry, changes: Changes, view: Obj | null, when: "before" | "after"): string | null {
+  if (e.id === "record_payment") {
+    return `Saved in Connect only. It will not reach the ERP, because it has no slip image${changes.confirmed === true ? "" : " (also after it is confirmed)"}: enter it in the ERP too.`;
+  }
+  if (!PAYMENT_STATUS.has(e.id) || changes.status !== "VERIFIED" || !view) return null;
+  if (s((view.erp as Obj | undefined)?.state).startsWith("in the ERP")) return "The ERP already has this payment.";
+  const missing = [view.orderRef ? "" : "no order number", view.slipImage === false ? "no slip image" : ""].filter(Boolean).join(" and ");
+  if (missing) return `Confirmed in Connect only: the ERP does not take it, because it has ${missing}. ${view.orderRef ? "Enter it in the ERP too." : "Add the order number first (update_payment_fields, while it is To check), or enter it in the ERP too."}`;
+  return when === "before"
+    ? "After Approve it is sent to the ERP in the background. The ERP can still refuse it, so check it again a minute later."
+    : "Confirmed in Connect and being sent to the ERP now. The ERP can still refuse it: read the payment again in a minute (its erp state) before saying it is in the ERP.";
+}
+
+/** Amounts as the figure that is saved, never as typed. Returns why it cannot be, or null. */
+export function payAmount(e: WriteEntry, given: Changes): string | null {
+  if (e.id !== "update_payment_fields" && e.id !== "record_payment") return null;
+  if (e.id === "update_payment_fields" && !["amount", "referenceNo", "method", "orderRef"].some((k) => given[k] !== undefined)) return "Say what to change: amount, referenceNo, method or orderRef.";
+  if (given.amount === undefined && e.id === "update_payment_fields") return null;
+  const r = parseAmount(given.amount);
+  if (!r.ok) return r.error;
+  if (!r.amount) return "The amount cannot be blank or zero.";
+  given.amount = r.amount.toFixed(2);
+  return null;
+}
+
+const AS_SENT = "The message as WhatsApp will send it (approved template, not the AI's text):";
+
+/** This company's own templates with a like name, for a name that was not found. */
+async function templateHint(deps: Pick<CatalogDeps, "read" | "modules">, changes: Changes): Promise<string> {
+  const name = s(changes.templateName ?? (changes.spec as Obj | undefined)?.templateName).toLowerCase();
+  if (!name || !deps.modules.includes("inbox")) return "";
+  const r = await deps.read("/inbox/templates", {});
+  const all = r.status === 200 ? (((r.body as Obj | null)?.templates ?? []) as Obj[]) : [];
+  if (all.some((t) => s(t.name).toLowerCase() === name)) return "";
+  const words = name.split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+  const like = [...new Set(all.map((t) => s(t.name)))].filter((n) => words.some((w) => n.toLowerCase().includes(w))).slice(0, 8);
+  return like.length ? ` Templates of this company with a like name: ${like.join(", ")}.` : " /inbox/templates lists this company's approved templates.";
+}
+
+const CAMPAIGN_SAVE = new Set(["save_campaign", "prepare_campaign_send"]);
+
+/** What a campaign's message has; anything else would be dropped without a word (v and templateBody come back from the read). */
+const SPEC_KEYS = new Set(["v", "templateName", "templateLang", "templateBody", "bindings", "audience"]);
+
+/**
+ * A campaign save as the whole campaign: what was not given is filled from the
+ * saved one (the app's own save overwrites everything), and the send time is
+ * read as Malaysia time. Returns why it cannot be, or null.
+ */
+export async function campaignSave(read: CatalogDeps["read"], e: WriteEntry, given: Changes): Promise<string | null> {
+  if (!CAMPAIGN_SAVE.has(e.id)) return null;
+  const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v);
+  const odd = isObj(given.spec) ? Object.keys(given.spec).filter((k) => !SPEC_KEYS.has(k)) : [];
+  if (odd.length) return `spec takes templateName, templateLang, bindings and audience, not ${odd.join(", ")}.`;
+  if (s(given.id)) {
+    if (!["name", "channelId", "spec", "scheduleAt", "requiresApproval"].some((k) => given[k] !== undefined)) return "Say what to change: name, channelId, spec, scheduleAt or requiresApproval.";
+    if (given.name !== undefined && !s(given.name).trim()) return "A campaign's name cannot be blank.";
+    const r = await read(`/campaigns/${encodeURIComponent(s(given.id))}`, { count: "no" });
+    if (r.status !== 200) return r.message;
+    const was = r.body as Obj;
+    if (!["draft", "scheduled"].includes(s(was.status))) return `This campaign is ${s(was.status)} already and cannot be changed. Duplicate it instead.`;
+    const old = isObj(was.spec) ? was.spec : null;
+    if (given.spec === undefined) {
+      if (!old) return "This campaign has no stored message: give the whole spec.";
+      given.spec = old;
+    } else if (isObj(given.spec) && old) {
+      // Another template has other blanks: the old mapping does not carry over.
+      const other = given.spec.templateName !== undefined && given.spec.templateName !== old.templateName;
+      given.spec = { ...old, ...(other ? { bindings: [], templateLang: "" } : {}), ...given.spec };
+    }
+    // The whole campaign is saved again, so what the AI may not set or show stops the save, whoever put it there.
+    if (hasLiteralBinding(given)) return "This campaign has fixed text in a template variable, which cannot be saved through the AI Connector. Change it on the Campaigns page.";
+    if (unshowable({ spec: given.spec })) return "This campaign's saved audience or message is too long to show in full on a card, so it cannot be changed from here. Change it on the Campaigns page.";
+    for (const k of ["name", "channelId", "requiresApproval"]) if (given[k] === undefined) given[k] = was[k];
+    if (given.scheduleAt === undefined) given.scheduleAt = was.scheduleAt ? new Date(s(was.scheduleAt)).toISOString() : "";
+  } else {
+    if (!s(given.name).trim()) return "Give the campaign a name.";
+    if (!isObj(given.spec)) return "Give the campaign's spec: templateName, templateLang, audience.";
+  }
+  const when = readSchedule(given.scheduleAt);
+  if (!when.ok) return when.error;
+  if (when.at && when.at.getTime() <= Date.now()) return `The send time ${whenWords(when.at)} has already passed. Give a later one, or "" to keep it as a draft.`;
+  if (given.scheduleAt !== undefined) given.scheduleAt = when.at ? when.at.toISOString() : "";
+  return null;
+}
+
+/** What a group send, a campaign save or an approval really did, in numbers; null for any other action. */
+export function campaignResult(e: WriteEntry, value: unknown, after: Obj | null, changes: Changes = {}, unknown = 0): { ok: boolean; text: string } | null {
+  const v = (value && typeof value === "object" ? value : {}) as Obj;
+  const n = (k: string) => Number(v[k] ?? 0);
+  if (e.id === "send_campaign_now" || e.id === "send_broadcast") {
+    if (v.unknown === true) return { ok: false, text: s(v.error) };
+    if (v.ok !== true && !(n("sent") + n("failed"))) return null;
+    const left = n("remaining");
+    const missed = n("recipients") - n("sent") - n("failed") - left;
+    // The app counts "no answer from WhatsApp" as failed; those people may well have it.
+    const figures = `${n("sent")} sent, ${Math.max(0, n("failed") - unknown)} failed${unknown ? `, ${unknown} not known (WhatsApp did not answer, so they may have it: check with them before sending it again)` : ""}${missed > 0 ? `, ${missed} not sent` : ""}`;
+    if (v.ok !== true) return { ok: false, text: `Partly done: ${s(v.error)}.` };
+    if (left > 0 && !goesOnByItself(s(v.startedAt)))
+      return { ok: true, text: `Not finished: ${figures}, ${left} not written to yet. It started more than ${RESUME_WITHIN_HOURS} hours ago, so the rest does NOT go out by itself. To go on, send it again (send_campaign_now) or press Resume on the Campaigns page: only those ${left} get it.` };
+    if (left > 0) return { ok: true, text: `Started, not finished: ${figures}, ${left} still going out by themselves. Check campaign_summary in a few minutes, and do not send it again.` };
+    if (!n("sent") && unknown) return { ok: false, text: `It is not known whether this was sent: ${figures}.` };
+    if (!n("sent")) return { ok: false, text: `Not sent: nobody got it (${figures}). See message_delivery for the reasons.` };
+    return { ok: true, text: `Finished: ${figures}.` };
+  }
+  if (e.id === "save_campaign" && v.ok === true) {
+    // A new campaign has no read back: what was saved is what was given.
+    const row = after ?? changes;
+    const at = row.scheduleAt ? new Date(s(row.scheduleAt)) : null;
+    if (v.status !== "scheduled") return { ok: true, text: "Saved as a draft. It has no send time, so nothing goes out." };
+    return { ok: true, text: `Saved and scheduled${at ? ` for ${whenWords(at)}` : ""}.${row.requiresApproval ? " It waits for a manager to approve it first." : ""}` };
+  }
+  // It saves first and counts after: the save stands even when nobody would get it.
+  if (e.id === "prepare_campaign_send" && v.ok !== true && s(v.id)) return { ok: false, text: `Partly done: the campaign was saved, but it cannot be sent as it is: ${s(v.error).replace(/\.$/, "")}.` };
+  if (e.id === "approve_campaign" && after) return { ok: true, text: `Approved. ${approveWords({ status: s(after.status), scheduleAt: after.scheduleAt ? new Date(s(after.scheduleAt)) : null }).replace(/^Once approved it/, "It").replace("once approved it", "it")}` };
+  return null;
+}
+
 /** The record before, read as the person; null view when the entry has no read. */
 async function readBefore(deps: Pick<CatalogDeps, "read">, e: WriteEntry, changes: Changes): Promise<{ ok: true; path: string | null; view: Obj | null } | { ok: false; status: number; error: string }> {
   const plan = readPlan(e, changes);
   if (!plan) return { ok: true, path: null, view: null };
-  const r = await deps.read(plan.path, plan.pick ? { limit: 200 } : { limit: 10 });
+  const r = await deps.read(plan.path, plan.pick ? { limit: 200 } : { limit: 10, ...(plan.path.startsWith("/campaigns/") ? { count: "no" } : {}) });
   if (r.status !== 200) return { ok: false, status: r.status, error: r.message }; // Connect's own visibility / company refusal
   if (plan.pick) {
     const row = pickRow(r.body, plan.pick);
@@ -410,6 +621,10 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
 
   const given: Changes = rawChanges && typeof rawChanges === "object" && !Array.isArray(rawChanges) ? { ...(rawChanges as Changes) } : rawChanges === undefined ? {} : (rawChanges as Changes);
   if (e.target && typeof targetArg === "string" && targetArg.trim() && given && typeof given === "object" && !(e.target in given)) given[e.target] = targetArg.trim();
+  const badAmount = given && typeof given === "object" ? payAmount(e, given) : null;
+  if (badAmount) return fail(badAmount, 400);
+  const badSave = given && typeof given === "object" && !entryDeleteRefusal(e, given) ? await campaignSave(deps.read, e, given) : null;
+  if (badSave) return fail(badSave, 400);
   const v = validateChanges(e, given);
   if (!v.ok) return fail(v.error, 400);
   const changes = v.changes;
@@ -458,24 +673,49 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   if (noRecord) return fail(noRecord, 403);
   const readRefusal = await readDeleteRefusal(deps, e, changes, b.view);
   if (readRefusal) return fail(readRefusal, 403);
+  const refs = await deps.refs?.(e, changes);
+  if (refs && "error" in refs) return fail(`Not proposed: ${refs.error}`, 409);
+  if (refs) labels = { ...refs.labels, ...labels };
   // The AI's own template text is not shown next to the real one (re-review of #266).
+  if (e.id === "resend_message") {
+    // The card shows the message's words: only to someone who may open that chat (the log hides them from others).
+    const m = await deps.message?.(s(changes.messageId));
+    const chat = m ? await deps.read(`/conversations/${m.conversationId}`, { limit: 1 }) : null;
+    if (chat?.status !== 200) return fail("That message was not found, or it is in a chat you cannot open.", 404);
+  }
+  // Found out now, not after the person has said yes: a resolved chat, a closed
+  // 24-hour window, a template that is not approved or takes other values.
+  const rt = await withRealTemplates(e.id, changes);
+  if ("error" in rt) return fail(`Not proposed: ${rt.error}${await templateHint(deps, changes)}`, 409);
+  if (rt.shown && unshowable({ message: rt.shown })) return fail("Not proposed: the message is too large to show in full on the approval screen.", 413);
+  const cannot = needsInAppApproval(e.id, changes) ? await deps.draftCheck?.(e, changes) : null;
+  if (cannot) return fail(`Not proposed: ${cannot}`, 409);
   const stage = await stageDisclosure(deps, e, changes, labels);
   if (stage && "refusal" in stage) return fail(stage.refusal, 403);
   const lines = [...diffLines(e, changes, b.view, { ...labels, ...hiddenTemplateText(e.id, changes) }), ...(stage?.lines ?? [])];
   // The same thing asked twice (a lost answer, a second try) is said before anyone says yes to it.
   const twin = e.tier === "high" || needsInAppApproval(e.id, changes) ? await deps.twin?.(e, changes) : null;
   if (twin) warnings = [...warnings, twin];
+  const group = (await deps.group?.(e, changes)) ?? null;
+  if (group && "error" in group) return fail(group.error, 409);
+  const about = group?.lines.length ? group.lines : await aboutLines(deps, e, changes, b.path, b.view);
+  const erp = erpNote(e, changes, b.view, "before");
+  const isNew = CAMPAIGN_SAVE.has(e.id) && !s(changes.id);
   const summary =
+    (about.length ? `${about.join("\n")}\n` : "") +
     `${e.tier === "high" ? "HIGH-RISK — " : ""}${e.summary}\n` +
     `Action: ${e.id}${targetValue ? ` on ${e.target} ${targetValue}` : ""} (${e.module}, ${e.tier} tier${e.openWorld ? ", goes outside the company" : ""}).\n` +
-    (lines.length ? `Changes:\n${lines.map((l) => `- ${l}`).join("\n")}\n` : "") +
-    (b.view ? "" : e.effect === "create" ? "Before: none (a new record).\n" : "Before: Houzs Connect has no read for this record, so it cannot be shown or checked for later changes.\n") +
+    (lines.length ? `Changes:\n${lines.map((l) => `- ${isNew ? l.replace(": (not shown) → ", ": ") : l}`).join("\n")}\n` : "") +
+    (b.view ? "" : e.effect === "create" || isNew ? "Before: none (a new record).\n" : "Before: Houzs Connect has no read for this record, so it cannot be shown or checked for later changes.\n") +
     (needsInAppApproval(e.id, changes)
       ? "A message to the customer: confirming only drafts it. It is sent after the chat's agent or a supervisor approves it inside Houzs Connect.\n"
       : e.tier === "high"
         ? "High risk: confirming does not run it. It then waits for YOUR click on Approve inside Houzs Connect (AI actions page).\n"
         : "") +
+    (rt.shown ? `${AS_SENT}\n${rt.shown}\n` : "") +
+    (erp ? `ERP: ${erp}\n` : "") +
     (twin ? `Careful: ${twin}\n` : "") +
+    (group?.warnings ?? []).map((w) => `Careful: ${w}\n`).join("") +
     "Nothing has been done yet. It runs as you, with your own access, and only after you confirm.";
   const typed = typedConfirmation(e, b.view, changes);
   // The red "This removes…" banner on the Approve page. A stage tag going ON is
@@ -491,10 +731,29 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
           undo: "put those tags back by hand, one by one",
         }
       : null;
-  const payload = { changes, path: b.path, before: b.view, beforeFp: b.view ? fingerprint(b.view) : null, tier: e.tier, ...(removal ? { removal } : {}), ...(typed ? { typed } : {}) };
+  // Kept with the record as it was, so the Approve page can say when the audience has moved since.
+  // The other records the card names (who is kept, which drip, which colleague) are marked too, and looked at again before it runs.
+  const mark = refsMark(refs);
+  const before = group?.counts || mark ? { ...(b.view ?? {}), ...(group?.counts ? { audienceWhenProposed: group.counts } : {}), ...(mark ? { refsWhenProposed: mark } : {}) } : b.view;
+  // Stored with the approved text and language, so a template changed at WhatsApp before the yes is noticed.
+  const payload = { changes: rt.changes, path: b.path, before, beforeFp: b.view ? fingerprint(b.view) : null, tier: e.tier, ...(removal ? { removal } : {}), ...(typed ? { typed } : {}) };
   const id = await deps.store.create({ tokenId: deps.tokenId, memberId: deps.me.id, email: deps.me.email, kind: e.id, payload, summary });
   return { ok: true, text: "", status: 200, target, confirmationId: id, summary, tier: e.tier, structured: { before: b.view, changes, warnings } };
 }
+
+const REFS_CHANGED = "Not done — a customer, colleague, tag or drip named on the card was changed since it was proposed. Look at it again and propose again.";
+const refsMark = (r: Refs | undefined) => (r && "labels" in r && (Object.keys(r.labels).length || r.mark) ? fingerprint({ labels: r.labels, mark: r.mark ?? null }) : null);
+
+/** startConversation's own short codes, in words. */
+const START_REFUSED: Record<string, string> = {
+  forbidden: 'Not done — this customer was not found in this company, or your role does not have "Reply to customers".',
+  blocked: "Not done — this customer is blocked in Houzs Connect — unblock them on the Contacts page first.",
+  no_channel: "Not done — this company has no WhatsApp number to send from.",
+};
+
+/** An error partway: never "not done, try again", which would send twice. */
+const UNKNOWN_END =
+  "It is not known whether this was done: Houzs Connect stopped with an error, and part of it may already be in. Look at the record in Houzs Connect before trying again, and never send a message again before checking who already got it.";
 
 /** What the call did, in words: done, refused by the action itself, or failed. */
 export function interpretOutcome(e: WriteEntry, o: BindingOutcome, wrote: number | null): { ok: boolean; status: number; text: string; value?: unknown } {
@@ -504,15 +763,15 @@ export function interpretOutcome(e: WriteEntry, o: BindingOutcome, wrote: number
   }
   // The error itself can carry SQL, ids or a stack: logged server-side, never returned (security review 13).
   if (o.kind === "threw") {
-    console.error(`[mcp] action ${e.id} threw:`, o.message);
-    return { ok: false, status: 500, text: "Not done — Houzs Connect could not do that just now. Try again in a minute, or do it in Houzs Connect." };
+    console.error(`[mcp] action ${e.id} threw:`, errorForLog(o.message));
+    return { ok: false, status: 500, text: UNKNOWN_END };
   }
   if (o.kind === "response") {
     const body = o.body && typeof o.body === "object" ? (o.body as Obj) : {};
     if (o.status >= 200 && o.status < 300) return { ok: true, status: 200, text: "Done.", value: o.body };
     if (o.status >= 500) {
-      console.error(`[mcp] action ${e.id} answered ${o.status}:`, JSON.stringify(o.body ?? null).slice(0, 500));
-      return { ok: false, status: o.status, text: "Not done — Houzs Connect could not do that just now. Try again in a minute, or do it in Houzs Connect." };
+      console.error(`[mcp] action ${e.id} answered ${o.status}`);
+      return { ok: false, status: o.status, text: UNKNOWN_END };
     }
     return { ok: false, status: o.status, text: `Not done — ${s(body.error) || `Houzs Connect answered ${o.status}`}.` };
   }
@@ -613,6 +872,9 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
     if (fp !== null && (!b.view || fingerprint(b.view) !== fp)) {
       return done("Not done — the record changed since the proposal (someone else updated it). Read it again and propose again.", 409, false, { before: act.payload.before ?? null, now: b.view });
     }
+    const rt = await withRealTemplates(e.id, changes);
+    if ("error" in rt) return done(`Not done — ${rt.error}`, 409);
+    if (!sameTemplate(changes, rt.changes)) return done("Not done — the approved template changed at WhatsApp since the card was shown. Propose it again to see the new wording.", 409);
     if (needsInAppApproval(e.id, changes)) {
       // Owner rule: a message to a customer is approved by a person INSIDE
       // Houzs Connect before it is sent.
@@ -627,11 +889,8 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
     // is handed to the AI.
     // Re-review of #266, S1: a template send is queued with the approved body
     // Meta holds (not the AI's text), and the card shows it in full.
-    const rt = await withRealTemplates(e.id, changes);
-    if ("error" in rt) return done(`Not done — ${rt.error}`, 409);
-    const card = rt.shown ? `${peek.summary}\n\nThe message as WhatsApp will send it (approved template, not the AI's text):\n${rt.shown}` : peek.summary;
-    if (rt.shown && unshowable({ message: rt.shown })) return done("Not done — the message is too large to show in full on the approval screen.", 413);
-    const q = deps.queue ? await deps.queue(e, rt.changes, cid, card, b.view, fp) : { error: "In-app approval is not available here, so nothing was done." };
+    const card = peek.summary;
+    const q = deps.queue ? await deps.queue(e, rt.changes, cid, card, (act.payload.before as Obj | null) ?? b.view, fp) : { error: "In-app approval is not available here, so nothing was done." };
     if ("error" in q) return done(`Not done — ${q.error}`, 409);
     const msg = `Not done yet: high-risk actions are approved only inside Houzs Connect. Open Houzs Connect > AI actions (${APPROVALS_PAGE}) and click Approve. It waits there for 24 hours; nothing has been changed.${q.twin ? ` Careful: ${q.twin}` : ""}`;
     await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: { approvalId: q.id, status: "PENDING_APPROVAL" }, changes: rt.changes, status: 202, outcome: msg });
@@ -671,7 +930,7 @@ export async function runQueued(
  * action → AFTER → audit. Used by confirm_action and by the in-app Approve.
  */
 export async function runApproved(
-  deps: Pick<CatalogDeps, "modules" | "read" | "run" | "clock" | "writesSince" | "audit" | "me">,
+  deps: Pick<CatalogDeps, "modules" | "read" | "run" | "clock" | "writesSince" | "audit" | "me" | "refs">,
   e: WriteEntry,
   changes: Changes,
   cid: string,
@@ -694,8 +953,18 @@ export async function runApproved(
     return { ok: false, status: 409, text: "Not done — the record changed since the proposal (someone else updated it). Read it again and propose again.", structured: { before: proposedBefore, now: b.view } };
   }
 
+  const refs = await deps.refs?.(e, changes);
+  if (refs && "error" in refs) return { ok: false, status: 409, text: `Not done — ${refs.error}` };
+  const marked = (proposedBefore as Obj | null)?.refsWhenProposed;
+  if (refs && marked && marked !== refsMark(refs)) return { ok: false, status: 409, text: REFS_CHANGED };
+
+  // Approve can come hours later: the app would quietly drop a send time that has passed.
+  if (CAMPAIGN_SAVE.has(e.id) && s(changes.scheduleAt) && !(new Date(s(changes.scheduleAt)).getTime() > Date.now())) {
+    return { ok: false, status: 409, text: `Not done — the send time on the card, ${whenWords(new Date(s(changes.scheduleAt)))}, has already passed. Propose it again with a later time.` };
+  }
+
   const since = await deps.clock();
-  const outcome = await deps.run(e, changes, cid);
+  const { value: outcome, sends } = await withSendReceipt(() => deps.run(e, changes, cid));
   // The record after, as the person (a delete: gone when the read now refuses it).
   const a = b.path ? await readBefore(deps, e, changes) : null;
   const afterView = a && a.ok ? a.view : null;
@@ -712,6 +981,17 @@ export async function runApproved(
     else if (wrote === 0 && b.view === null && !e.read) wrote = null; // no read to check against: not provable either way
   }
   const r = interpretOutcome(e, outcome, wrote);
+  const real = outcome.kind === "returned" && (r.ok || e.id === "send_broadcast" || e.id === "prepare_campaign_send") ? campaignResult(e, outcome.value, afterView, changes, sends.filter((x) => x.ok === null).length) : null;
+  if (real) Object.assign(r, { ok: real.ok, status: real.ok ? 200 : 409, text: real.text });
+  // The app says only "not_sent": what WhatsApp answered is on the receipt, and no answer is not a no.
+  if (e.id === "start_conversation" && !r.ok && outcome.kind === "returned") {
+    const no = sends.find((x) => x.ok === false);
+    if (sends.some((x) => x.ok === null)) r.text = NO_ANSWER;
+    else if (no) r.text = `Not sent: WhatsApp did not take it: ${no.reason ?? "no reason given."}`;
+    else r.text = START_REFUSED[s((outcome.value as Obj | null)?.error)] ?? r.text;
+  }
+  const erp = r.ok ? erpNote(e, changes, b.view, "after") : null;
+  if (erp) r.text = `${r.text} ${erp}`;
   const after: unknown = !r.ok ? null : e.effect === "delete" ? { deleted: true } : (afterView ?? changes);
   await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: r.ok ? after : null, changes, status: r.status, outcome: r.text });
   const value = r.value === undefined ? undefined : redactSecrets(r.value).value;

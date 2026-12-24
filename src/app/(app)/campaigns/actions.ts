@@ -13,12 +13,12 @@
 // the contract in src/lib/whatsapp/templateBindings.ts: resolveSendBindings →
 // templateBindingGaps → resolveSendParams, per that file's own instructions.
 
+import { NO_ANSWER } from "@/lib/whatsapp/window";
 import { revalidatePath } from "next/cache";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import {
   campaign as campaignTable,
-  channel as channelTable,
   contact as contactTable,
   contactTag as contactTagTable,
   tag as tagTable,
@@ -56,15 +56,14 @@ import {
   type SendPreview,
   type SendResult,
   type TestSendResult,
+  readSchedule,
 } from "./spec";
 import { can } from "@/lib/permissions";
+import { APPROVERS, noChannel, pickChannel, readyBindings, varContext, type Ready } from "./review";
 import {
   EDITABLE,
-  readyBindings,
-  varContext,
   sendCampaignChunk,
   type Db,
-  type Ready,
 } from "./send";
 import { tagCompanyId } from "@/lib/tag-scope";
 
@@ -99,37 +98,14 @@ function sampleFor(c: ContactRow): SampleContact {
   };
 }
 
-/**
- * The channel a campaign sends from, checked against the caller's company.
- *
- * Never trust the id off the wire: `channelId` arrives from the wizard's sender
- * step, and an id belonging to another tenant would otherwise send this
- * company's broadcast down someone else's WhatsApp number. Falls back to the
- * company default when the id is absent or foreign.
- */
-async function pickChannel(db: Db, companyId: string, channelId?: string) {
-  if (channelId) {
-    const ch = await db.query.channel.findFirst({
-      where: and(eq(channelTable.id, channelId), eq(channelTable.companyId, companyId)),
-    });
-    if (ch) return ch;
-  }
-  return await db.query.channel.findFirst({
-    where: eq(channelTable.companyId, companyId),
-    orderBy: desc(channelTable.isDefault),
-  });
-}
-
 function channelLabel(ch: { displayName: string; phone: string } | undefined): string {
   return ch ? `${ch.displayName} (${ch.phone})` : "no WhatsApp number configured";
 }
 
-/** A datetime-local string only counts as a schedule if it is in the future. */
+/** A send time only counts as a schedule if it is in the future (no zone = Malaysia time). */
 function futureDate(raw: string | null | undefined): Date | null {
-  if (!raw) return null;
-  const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.getTime() > Date.now() ? d : null;
+  const r = readSchedule(raw);
+  return r.ok && r.at && r.at.getTime() > Date.now() ? r.at : null;
 }
 
 // ── Read: the template picker (wizard step 4) ──────────────────────────────
@@ -212,7 +188,7 @@ export async function saveCampaign(input: CampaignInput): Promise<SaveResult> {
   if (!name) return { ok: false, error: "Give the campaign a name." };
 
   const ch = await pickChannel(c.db, c.companyId, input.channelId);
-  if (!ch) return { ok: false, error: "No WhatsApp number is configured for this company." };
+  if (!ch) return { ok: false, error: noChannel(input.channelId) };
 
   const spec: CampaignSpec = input.spec;
   const scheduleAt = futureDate(input.scheduleAt);
@@ -306,9 +282,6 @@ export async function duplicateCampaign(formData: FormData): Promise<void> {
   revalidatePath("/campaigns");
 }
 
-/** Who may approve a campaign that is held for approval. */
-const APPROVERS = new Set(["SUPER_ADMIN", "OWNER", "ADMIN", "MANAGER"]);
-
 /** Approve a draft or scheduled campaign that requires it. Managers and up. */
 export async function approveCampaign(formData: FormData): Promise<void> {
   const c = await ctx();
@@ -383,7 +356,7 @@ export async function sendTestMessage(input: {
   if (wanted.length < 7) return { ok: false, error: "Enter the full number to test with." };
 
   const ch = await pickChannel(c.db, c.companyId, input.channelId);
-  if (!ch) return { ok: false, error: "No WhatsApp number is configured for this company." };
+  if (!ch) return { ok: false, error: noChannel(input.channelId) };
 
   const ready = await readyBindings(c.companyId, input.spec);
   if (!ready.ok) return { ok: false, error: ready.error };
@@ -420,7 +393,8 @@ export async function sendTestMessage(input: {
 
   revalidatePath("/inbox");
   if (msg.status === "FAILED") {
-    const why = (msg.interactivePayload as { reason?: string } | null)?.reason;
+    const { reason: why, unknown } = (msg.interactivePayload ?? {}) as { reason?: string; unknown?: boolean };
+    if (unknown) return { ok: false, error: NO_ANSWER };
     return { ok: false, error: `The test was not sent${why ? `: ${why}` : "."}` };
   }
   return { ok: true, to: `${target.name ?? "Contact"} (${target.phone})`, message: body };
@@ -673,8 +647,18 @@ export async function sendBroadcast(input: {
   // how many remain; the cap is a safety belt, not an expected limit.
   let last: SendResult = { ok: true, sent: 0, failed: 0, recipients: 0, remaining: 0 };
   for (let i = 0; i < 1000; i++) {
-    last = await sendCampaignNow({ campaignId: saved.id, confirm: "SEND" });
-    if (!last.ok) return last;
+    let next: SendResult;
+    try {
+      next = await sendCampaignNow({ campaignId: saved.id, confirm: "SEND" });
+    } catch (err) {
+      // Some of this chunk may be out: no figure is claimed, and nobody is told to try again.
+      // The database's own error quotes the message and the customer: only its kind is logged.
+      console.error("[broadcast] stopped by an error:", err instanceof Error ? err.name : "unknown");
+      return { ...last, ok: false, unknown: true, error: `Stopped by an error after at least ${last.sent ?? 0} sent; more may have gone out. Do not send it again. Open "Broadcast ${stamp}" on the Campaigns page to see who got it.` };
+    }
+    // Stopped partway: say how many already got it, so nobody sends to them again.
+    if (!next.ok) return last.sent || last.failed ? { ...last, ok: false, error: `Stopped after ${last.sent ?? 0} sent and ${last.failed ?? 0} failed, with ${last.remaining ?? 0} still to go: ${next.error ?? "unknown reason"} Do not send it again; the rest are tried again automatically, so look at the campaign to see whether they went` } : next;
+    last = next;
     if (!last.remaining || last.remaining <= 0) break;
   }
   return last;

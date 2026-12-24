@@ -26,6 +26,7 @@
 // Every comparison against time uses Postgres now() (a stable function), so
 // Hyperdrive never answers it from its read cache (src/db/fresh.ts).
 
+import { errorForLog } from "@/lib/safe-error";
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { ensureMcpTables } from "@/db/ensure-mcp";
@@ -88,7 +89,7 @@ export const MODULE_CHANGES: Record<WriteModule, string> = {
   campaigns: "Campaigns: create, approve, test, send, cancel, delete.",
   broadcast: "A template sent now to a hand-picked list of contacts.",
   drip: "Drip campaigns: create, edit steps, make live or pause, enrol a customer, delete.",
-  payments: "Payments: record, correct, confirm onto the ERP Sales Order, reject, reopen.",
+  payments: "Payments: record, correct, confirm (then sent to the ERP), reject, reopen.",
   logs: "Send a failed outgoing message again.",
   settings: "Forms, templates, quick replies, fields, tags, auto replies, numbers, people, roles and access.",
   account: "Each person's own photo and notification choices.",
@@ -353,7 +354,7 @@ export function pgActionStore(db: DB): ActionStore {
       try {
         await db.execute(sql`update connect.mcp_pending_actions set payload = null, outcome_status = ${status}, outcome_note = ${note.slice(0, 4000)} where id = ${id}`);
       } catch (e) {
-        console.warn("[mcp] finish action failed:", e instanceof Error ? e.message : String(e));
+        console.warn("[mcp] finish action failed:", errorForLog(e));
       }
     },
     async cancel(id, tokenId, memberId) {

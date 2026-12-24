@@ -178,6 +178,7 @@ export function summariseDelivery(today: TodayStatsLike, failed: Obj[], reasons:
         conversationId: r.conversationId,
         customer: r.customer,
         type: r.type,
+        messageId: r.id,
         reason: reasons.get(str(r.id)) || str(r.sendError) || null,
       })),
     },

@@ -17,7 +17,7 @@ import {
 } from "@/db/schema";
 import { ensureDripTables } from "@/db/ensure-drip";
 import { dueAt } from "@/lib/automation/time";
-import { varContext } from "@/app/(app)/campaigns/send";
+import { varContext } from "@/app/(app)/campaigns/review";
 import { resolveSendBindings } from "@/lib/whatsapp/templateBindings";
 import { resolveSendParams, applyParams } from "@/lib/automation/vars";
 import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport";

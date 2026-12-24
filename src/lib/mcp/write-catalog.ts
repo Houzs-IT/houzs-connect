@@ -214,7 +214,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(ROOT, "toggleConversationTag", "toggle_conversation_tag", "inbox", "high", "update", "Put a tag on a conversation and its contact (may start a tag automation), or with remove take that tag off both.", "Signed in; conversation visible to the person.", { ...CONVO, tagId: "id!", remove: "bool" }, { ...CONVO_READ, stageTag: "tagId", removal: { when: { key: "remove", value: true }, what: "the tag from this chat AND from the customer it belongs to", part: "The chat, its messages and the customer all stay", undo: "put the tag on again (an automation that fires on the tag being added would run again)" } }),
   no(ROOT, "demoTap", "demo_tap", "inbox", "DEMO: fake a customer's button tap.", "Demo / test endpoint (refused in LIVE)."),
   no(ROOT, "demoSendReceipt", "demo_send_receipt", "inbox", "DEMO: fake a customer's payment slip.", "Demo / test endpoint (refused in LIVE)."),
-  act(ROOT, "setPaymentStatus", "set_payment_status", "payments", "high", "update", "Confirm (VERIFIED), reject or reopen a captured payment from the inbox; confirming pushes it onto the ERP Sales Order.", "\"Confirm payments\" (payments); payment in the person's company; an ERP-locked payment cannot be reopened or rejected.", { paymentId: "id!", status: "enum:VERIFIED|REJECTED|PENDING!" }, { target: "paymentId", read: "/payments/:paymentId", caps: ["payments"], openWorld: true }),
+  act(ROOT, "setPaymentStatus", "set_payment_status", "payments", "high", "update", "Confirm (VERIFIED), reject or reopen a captured payment from the inbox; confirming then sends it to the ERP Sales Order, which can still refuse it.", "\"Confirm payments\" (payments); payment in the person's company; an ERP-locked payment cannot be reopened or rejected.", { paymentId: "id!", status: "enum:VERIFIED|REJECTED|PENDING!" }, { target: "paymentId", read: "/payments/:paymentId", caps: ["payments"], openWorld: true }),
   no(ROOT, "demoCustomerText", "demo_customer_text", "inbox", "DEMO: fake a customer's text.", "Demo / test endpoint (refused in LIVE)."),
 
   // ── Service inbox (src/app/(app)/inbox) ──
@@ -260,7 +260,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(CONT, "updateContactProfile", "update_contact_profile", "contacts", "high", "update", "Change a contact's name, email or phone number. A new phone number is where every later message goes.", "Signed in; the Contacts module, or a chat with the customer the person can see. A new phone number: the Contacts module and \"Manage settings\".", { contactId: "id!", name: "str", email: "str", phone: "str" }, { target: "contactId", read: "/contacts/:contactId" }),
   act(CONT, "setContactStarred", "set_contact_starred", "contacts", "high", "update", "Star or unstar a contact.", "Signed in; the Contacts module, or a chat with the customer the person can see.", { contactId: "id!", starred: "bool!" }, { target: "contactId", read: "/contacts/:contactId" }),
   no(CONT, "previewImportPhones", "preview_import_phones", "contacts", "Check phone numbers before an import.", READ_ONLY),
-  act(CONT, "importContactsChunk", "import_contacts_chunk", "contacts", "high", "create", "Import a chunk of contacts (up to hundreds of rows at once; may add tags that start automations).", "Signed in; rows go into the person's company.", { rows: "arr!", tagName: "str", final: "bool" }),
+  act(CONT, "importContactsChunk", "import_contacts_chunk", "contacts", "high", "create", "Import a chunk of contacts (up to hundreds of rows at once; may add tags that start automations).", "Someone who sees every contact (a file can overwrite any customer by phone number); rows go into the person's company.", { rows: "arr!", tagName: "str", final: "bool" }, { caps: ["seeAll"] }),
   act(CONT, "bulkTagContacts", "bulk_tag_contacts", "contacts", "high", "update", "Tag up to 500 contacts at once (tag automations may message each of them).", "Signed in; contacts and tag in the person's company.", { ids: "ids!", tagId: "id!" }),
   act(CONT, "bulkBlockContacts", "bulk_block_contacts", "contacts", "high", "update", "Block or unblock up to 500 contacts at once.", "Signed in; contacts in the person's company.", { ids: "ids!", blocked: "bool!" }),
   act(TAGS, "createTag", "create_tag", "contacts", "normal", "create", "Create a contact tag.", "\"Manage settings\".", { name: "str!", color: "str" }, { caps: ["settings"] }),
@@ -282,21 +282,21 @@ export const WRITE_CATALOG: WriteEntry[] = [
   // ── Campaigns and broadcasts (mass sends: all high) ──
   no(CAMP, "listCampaignTemplates", "list_campaign_templates", "campaigns", "Templates for the campaign wizard.", READ_ONLY),
   no(CAMP, "countAudience", "count_audience", "campaigns", "Count a campaign's audience.", READ_ONLY),
-  act(CAMP, "saveCampaign", "save_campaign", "campaigns", "high", "update", "Create or save a campaign (audience, template, schedule).", "\"Campaigns\"; campaign in the person's company; a sent campaign cannot change.", { id: "id", name: "str!", channelId: "id!", spec: "obj!", scheduleAt: "str", requiresApproval: "bool" }, { caps: ["campaigns"] }),
-  act(CAMP, "deleteCampaign", "delete_campaign", "campaigns", "high", "delete", "Delete a campaign.", "\"Campaigns\"; campaign in the person's company.", { campaignId: "id!" }, { target: "campaignId", read: "/campaigns[campaigns]", caps: ["campaigns"], removal: { what: "the campaign and its send history", undo: "none" } }),
-  act(CAMP, "duplicateCampaign", "duplicate_campaign", "campaigns", "high", "create", "Copy a campaign as a new draft.", "\"Campaigns\"; campaign in the person's company.", { id: "id!" }, { target: "id", read: "/campaigns[campaigns]", caps: ["campaigns"] }),
-  act(CAMP, "approveCampaign", "approve_campaign", "campaigns", "high", "send", "Approve a campaign so it is scheduled to send.", "\"Campaigns\"; campaign in the person's company.", { id: "id!" }, { target: "id", read: "/campaigns[campaigns]", caps: ["campaigns"], openWorld: true }),
-  act(CAMP, "unscheduleCampaign", "unschedule_campaign", "campaigns", "high", "update", "Cancel a scheduled campaign (back to draft).", "\"Campaigns\"; campaign in the person's company.", { id: "id!" }, { target: "id", read: "/campaigns[campaigns]", caps: ["campaigns"] }),
+  act(CAMP, "saveCampaign", "save_campaign", "campaigns", "high", "update", "Create a campaign, or change a saved one (give its id and only what changes: name, channelId, spec, scheduleAt, requiresApproval). It sends nothing by itself; with a scheduleAt it goes out then. scheduleAt is Malaysia time, e.g. 2026-12-26T09:00; \"\" takes the send time off. channelId comes from /campaigns/numbers.", "\"Campaigns\"; campaign in the person's company; a sent campaign cannot change.", { id: "id", name: "str", channelId: "id", spec: "obj", scheduleAt: "str", requiresApproval: "bool" }, { target: "id", read: "/campaigns/:id", caps: ["campaigns"] }),
+  act(CAMP, "deleteCampaign", "delete_campaign", "campaigns", "high", "delete", "Delete a campaign.", "\"Campaigns\"; campaign in the person's company.", { campaignId: "id!" }, { target: "campaignId", read: "/campaigns/:campaignId", caps: ["campaigns"], removal: { what: "the campaign and its send history", undo: "none" } }),
+  act(CAMP, "duplicateCampaign", "duplicate_campaign", "campaigns", "high", "create", "Copy a campaign as a new draft.", "\"Campaigns\"; campaign in the person's company.", { id: "id!" }, { target: "id", read: "/campaigns/:id", caps: ["campaigns"] }),
+  act(CAMP, "approveCampaign", "approve_campaign", "campaigns", "high", "send", "Mark a campaign that needs approval as approved. It then goes out at its send time; with no send time, nothing goes out.", "\"Campaigns\"; campaign in the person's company.", { id: "id!" }, { target: "id", read: "/campaigns/:id", caps: ["campaigns"], openWorld: true }),
+  act(CAMP, "unscheduleCampaign", "unschedule_campaign", "campaigns", "high", "update", "Cancel a scheduled campaign (back to draft).", "\"Campaigns\"; campaign in the person's company.", { id: "id!" }, { target: "id", read: "/campaigns/:id", caps: ["campaigns"] }),
   act(CAMP, "sendTestMessage", "send_campaign_test", "campaigns", "high", "send", "Send a campaign's message once to one test phone number.", "\"Campaigns\"; an approved template; the number not blocked.", { spec: "obj!", channelId: "id!", phone: "str!" }, { caps: ["campaigns"], openWorld: true }),
-  act(CAMP, "prepareSend", "prepare_campaign_send", "campaigns", "high", "update", "Save a campaign and get its send preview (who gets it).", "\"Campaigns\".", { id: "id", name: "str!", channelId: "id!", spec: "obj!", scheduleAt: "str", requiresApproval: "bool" }, { caps: ["campaigns"] }),
+  act(CAMP, "prepareSend", "prepare_campaign_send", "campaigns", "high", "update", "Save a campaign and get its send preview (who gets it).", "\"Campaigns\".", { id: "id", name: "str", channelId: "id", spec: "obj", scheduleAt: "str", requiresApproval: "bool" }, { target: "id", read: "/campaigns/:id", caps: ["campaigns"] }),
   no(CAMP, "prepareSavedSend", "prepare_saved_campaign_send", "campaigns", "A saved campaign's send preview.", READ_ONLY),
-  act(CAMP, "sendCampaignNow", "send_campaign_now", "campaigns", "high", "send", "Send a saved campaign to its whole audience now.", "\"Campaigns\"; campaign in the person's company, not sent before (claimed once).", { campaignId: "id!" }, { target: "campaignId", read: "/campaigns[campaigns]", caps: ["campaigns"], openWorld: true }),
+  act(CAMP, "sendCampaignNow", "send_campaign_now", "campaigns", "high", "send", "Send a saved campaign to its whole audience now (the first 20 at once, the rest by itself over the next minutes).", "\"Campaigns\"; campaign in the person's company, not sent before (claimed once).", { campaignId: "id!" }, { target: "campaignId", read: "/campaigns/:campaignId", caps: ["campaigns"], openWorld: true }),
   no(CAMP, "listBroadcastContacts", "list_broadcast_contacts", "broadcast", "Contacts for the broadcast picker.", READ_ONLY),
   act(CAMP, "sendBroadcast", "send_broadcast", "broadcast", "high", "send", "Send an approved template to a hand-picked list of contacts now.", "\"Campaigns\"; contacts in the person's company.", { contactIds: "ids!", templateName: "str!", templateLang: "str!", templateBody: "text!", bindings: "arr" }, { caps: ["campaigns"], openWorld: true }),
 
   // ── Drip campaigns (timed sequences: all high) ──
   act(DRIP, "createDrip", "create_drip", "drip", "high", "create", "Create a drip campaign.", "\"Campaigns\".", { name: "str!" }, { caps: ["campaigns"], successRedirect: "^/drip-campaigns\\?d=[A-Za-z0-9_-]+$" }),
-  act(DRIP, "saveDrip", "save_drip", "drip", "high", "update", "Save a drip campaign's name and steps (never fewer steps than are on file: the rest would be deleted).", "\"Campaigns\"; drip in the person's company.", { dripId: "id!", name: "str!", steps: "arr!" }, { target: "dripId", read: "/drip-campaigns[dripCampaigns]", caps: ["campaigns"], nonEmpty: ["steps"], keepCount: { field: "steps", onFile: "stepCount" } }),
+  act(DRIP, "saveDrip", "save_drip", "drip", "high", "update", "Save a drip campaign's name and steps (never fewer steps than are on file: the rest would be deleted).", "\"Campaigns\"; drip in the person's company.", { dripId: "id!", name: "str!", steps: "arr!" }, { target: "dripId", read: "/drip-campaigns/:dripId", caps: ["campaigns"], nonEmpty: ["steps"], keepCount: { field: "steps", onFile: "stepCount" } }),
   act(DRIP, "setDripStatus", "set_drip_status", "drip", "high", "send", "Make a drip campaign live or pause it.", "\"Campaigns\"; drip in the person's company.", { dripId: "id!", live: "bool!" }, { target: "dripId", read: "/drip-campaigns[dripCampaigns]", caps: ["campaigns"], openWorld: true }),
   act(DRIP, "deleteDrip", "delete_drip", "drip", "high", "delete", "Delete a drip campaign.", "\"Campaigns\"; drip in the person's company.", { dripId: "id!" }, { target: "dripId", read: "/drip-campaigns[dripCampaigns]", caps: ["campaigns"], removal: { what: "the drip campaign, all of its steps, and every customer enrolled in it (their remaining timed messages stop)", undo: "none" } }),
 
@@ -332,10 +332,10 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(LOGS, "resendMessage", "resend_message", "logs", "normal", "send", "Send a failed outgoing WhatsApp message again (text or template), to the same customer.", "Signed in; message in the person's company; only a FAILED outgoing message.", { messageId: "id!" }, { target: "messageId", openWorld: true }),
 
   // ── Payments (money: all high) ──
-  act(PAY, "updatePaymentFields", "update_payment_fields", "payments", "high", "update", "Correct a payment slip's amount, reference, method or order number (only while it is To check).", "\"Confirm payments\"; payment in the person's company; not ERP-locked.", { paymentId: "id!", amount: "str!", referenceNo: "str!", method: "str!", orderRef: "str!" }, { target: "paymentId", read: "/payments/:paymentId", caps: ["payments"] }),
-  act(PAY, "reviewPayment", "review_payment", "payments", "high", "update", "Confirm (VERIFIED), reject or reopen a payment; confirming pushes it onto the ERP Sales Order.", "\"Confirm payments\"; payment in the person's company; an ERP-locked payment cannot be reopened or rejected.", { paymentId: "id!", status: "enum:VERIFIED|REJECTED|PENDING!" }, { target: "paymentId", read: "/payments/:paymentId", caps: ["payments"], openWorld: true }),
+  act(PAY, "updatePaymentFields", "update_payment_fields", "payments", "high", "update", "Correct a payment slip's amount, reference, method or order number (only while it is To check). Give only what changes; \"\" clears a reference, method or order number.", "\"Confirm payments\"; payment in the person's company; not ERP-locked.", { paymentId: "id!", amount: "str", referenceNo: "str", method: "str", orderRef: "str" }, { target: "paymentId", read: "/payments/:paymentId", caps: ["payments"] }),
+  act(PAY, "reviewPayment", "review_payment", "payments", "high", "update", "Confirm (VERIFIED), reject or reopen a payment; confirming then sends it to the ERP Sales Order, which can still refuse it.", "\"Confirm payments\"; payment in the person's company; an ERP-locked payment cannot be reopened or rejected.", { paymentId: "id!", status: "enum:VERIFIED|REJECTED|PENDING!" }, { target: "paymentId", read: "/payments/:paymentId", caps: ["payments"], openWorld: true }),
   no(PAY, "findPaymentContacts", "find_payment_contacts", "payments", "Contacts for the Record payment picker.", READ_ONLY),
-  act(PAY, "recordPayment", "record_payment", "payments", "high", "create", "Record a payment by hand (bank transfer, cash); confirmed=true also pushes it to the ERP Sales Order.", "\"Confirm payments\"; the contact in the person's company.", { contactId: "id!", amount: "str!", method: "str", referenceNo: "str", orderRef: "str", confirmed: "bool" }, { target: "contactId", caps: ["payments"], openWorld: true }),
+  act(PAY, "recordPayment", "record_payment", "payments", "high", "create", "Record a payment by hand (bank transfer, cash); it is saved in Connect only: without a slip image it does not reach the ERP.", "\"Confirm payments\"; the contact in the person's company.", { contactId: "id!", amount: "str!", method: "str", referenceNo: "str", orderRef: "str", confirmed: "bool" }, { target: "contactId", caps: ["payments"], openWorld: true }),
 
   // ── Search ──
   no(SEARCH, "globalSearch", "global_search", "inbox", "The top bar's search.", READ_ONLY),
@@ -754,6 +754,7 @@ export function beforeView(path: string, body: unknown): Record<string, unknown>
       department: b.department ?? null,
       tags: b.tags ?? [],
       customer: customer.name ?? null,
+      customerPhone: customer.phone ?? null,
       customerBlocked: customer.blocked ?? null,
       remarks: (customer.fields as Record<string, unknown> | undefined)?.remarks ?? null,
       lastReplyFromUs: ours ? `${String(ours.at ?? "")} ${String(ours.from ?? "")}`.trim() : null,
@@ -765,13 +766,21 @@ export function beforeView(path: string, body: unknown): Record<string, unknown>
     return rest;
   }
   if (/^\/automations\/[^/]+$/.test(path)) {
-    const { steps, ...rest } = b;
+    const { steps, graph: _g, ...rest } = b;
+    void _g;
     return { ...rest, steps: Array.isArray(steps) ? steps.length : 0 };
   }
-  if (/^\/payments\/[^/]+$/.test(path)) {
-    const { slipText: _t, ...rest } = b;
-    void _t;
+  if (/^\/campaigns\/[^/]+$/.test(path)) {
+    // Who it reaches moves with every new contact; the card says it on its own line.
+    const { reachesNow: _r, ...rest } = b;
+    void _r;
     return rest;
+  }
+  if (/^\/payments\/[^/]+$/.test(path)) {
+    // The reason the ERP gives moves with every try of the background send: nobody edited the payment.
+    const { slipText: _t, erp, ...rest } = b;
+    void _t;
+    return erp && typeof erp === "object" ? { ...rest, erp: { ...(erp as Record<string, unknown>), reason: undefined } } : rest;
   }
   return b;
 }

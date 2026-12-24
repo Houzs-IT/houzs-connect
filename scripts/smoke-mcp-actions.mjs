@@ -33,7 +33,7 @@ const W = await load("../src/lib/mcp/write-actions.ts");
 const CAT = await load("../src/lib/mcp/write-catalog.ts");
 // Template sends are queued with Meta's approved body (lib/mcp/real-template.ts); these are the approved ones here.
 const RT = await load("../src/lib/mcp/real-template.ts");
-const APPROVED = { "zztest_hello|en": "Hello {{1}}, this is Houzs.", "zztest_plain|en": "Your delivery is confirmed." };
+const APPROVED = { "zztest_delivery|en": "ZZTEST your delivery is set.", "zztest_hello|en": "Hello {{1}}, this is Houzs.", "zztest_plain|en": "Your delivery is confirmed." };
 RT.templateSource.body = async (n, l) => APPROVED[`${n}|${l}`] ?? null;
 RT.templateSource.languages = async (n) => Object.keys(APPROVED).filter((k) => k.startsWith(`${n}|`)).map((k) => k.split("|")[1]);
 APPROVED["zztest_gb|en_GB"] = "Cheers {{1}}.";
@@ -612,11 +612,9 @@ assert(!C.CACHED_TOOLS.has("waiting_now") && !C.CACHED_TOOLS.has("daily_brief") 
   assert(sq.changes.preview === "Hello ZZTEST Wong, this is Houzs." && sq.summary.includes("Hello ZZTEST Wong, this is Houzs.") && sq.summary.includes("approved template, not the AI's text"), `the real body is queued and shown (${sq.summary})`);
   assert(!sq.summary.includes("buy now") && !pc.summary.includes("buy now"), `the AI's own preview is never shown next to the real text (${pc.summary})`);
   let bad = await K.proposeChange(deps, "start_conversation", "c1", { templateName: "zztest_hello", language: "en" });
-  let bc = await K.confirmChange(deps, bad.confirmationId);
-  assert(!bc.ok && bc.status === 409 && bc.text.includes("takes 1 variable"), `a wrong variable count → not queued (${bc.text})`);
+  assert(!bad.ok && bad.status === 409 && !bad.confirmationId && bad.text.includes("takes 1 variable"), `a wrong variable count → refused before anyone is asked (${bad.text})`);
   bad = await K.proposeChange(deps, "start_conversation", "c1", { templateName: "zztest_nope", language: "en" });
-  bc = await K.confirmChange(deps, bad.confirmationId);
-  assert(!bc.ok && bc.text.includes("no approved WhatsApp template"), "an unknown template → not queued");
+  assert(!bad.ok && !bad.confirmationId && bad.text.includes("no approved WhatsApp template"), `an unknown template → refused before anyone is asked (${bad.text})`);
   // At the in-app run: re-read; the fake run sees the approved body. If Meta's text changed since the card, nothing runs.
   const runsAt = cx.runs.length;
   let rq = await K.runQueued(deps, { id: "aia_t", actionId: "start_conversation", changes: { ...sq.changes, preview: "AI tampered" }, preview: sq.summary, beforeFp: sq.beforeFp, before: sq.before });

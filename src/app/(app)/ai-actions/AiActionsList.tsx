@@ -16,6 +16,8 @@ export type AiActionView = {
   id: string;
   /** Set when this action REMOVES something: what goes, whether only part, and the undo. */
   removes: { what: string; part: string | null; undo: string } | null;
+  /** The audience is no longer what the card says. */
+  changed: string | null;
   /** A removal that cannot be undone: the record field the person must type, and the value it must match. */
   typedField: string | null;
   typedValue: string | null;
@@ -89,6 +91,11 @@ function Item({ it }: { it: AiActionView }) {
         </div>
       )}
       <pre className="mt-2 whitespace-pre-wrap break-words rounded-[8px] bg-[var(--color-surface-2)] p-2 text-[12.5px] text-[var(--color-ink)]">{it.summary}</pre>
+      {open && it.changed && (
+        <p className="mt-2 rounded-[8px] border border-[var(--color-warning)] bg-[var(--color-warning-soft)] p-2 text-[12.5px] font-semibold text-[var(--color-ink)]" data-testid="ai-action-changed">
+          {it.changed}
+        </p>
+      )}
       {open && it.file && <AiFilePreview file={it.file} />}
       {it.before && (
         <details className="mt-2 text-[12.5px]">
