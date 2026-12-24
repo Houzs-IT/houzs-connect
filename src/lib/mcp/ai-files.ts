@@ -21,17 +21,25 @@ type Row = Record<string, unknown>;
 const rows = async (db: DB, q: ReturnType<typeof sql>): Promise<Row[]> => (await db.execute(q)) as unknown as Row[];
 const meta = (r: Row): AiFileMeta => ({ id: String(r.id), name: String(r.name), mime: String(r.mime), size: Number(r.size) });
 
+/** Deletes files past KEEP_HOURS: on every cron tick, and before a new one is held. */
+export async function dropOldAiFiles(db: DB): Promise<void> {
+  await db.execute(sql`delete from connect.mcp_ai_file where created_at < now() - make_interval(hours => ${KEEP_HOURS})`);
+}
+
 /** Holds the file; null when this person already has HELD_MAX_BYTES on hold. */
 export async function storeAiFile(db: DB, who: { id: string; companyId: string }, f: Extract<FileCheck, { ok: true }>): Promise<AiFileMeta | null> {
   await ensureMcpTables(db);
-  await db.execute(sql`delete from connect.mcp_ai_file where created_at < now() - make_interval(hours => ${KEEP_HOURS})`);
-  const held = (await rows(db, sql`select coalesce(sum(size), 0)::bigint as n from connect.mcp_ai_file where member_id = ${who.id}`))[0];
-  if (Number(held?.n ?? 0) + f.size > HELD_MAX_BYTES) return null;
+  await dropOldAiFiles(db);
   const id = `aif_${crypto.randomUUID().replace(/-/g, "")}`;
-  await db.execute(sql`
+  // The total is read inside the insert. Files handed over at the same instant can
+  // each pass it, so it is a bound to keep storage sane, not an exact figure.
+  const put = await rows(db, sql`
     insert into connect.mcp_ai_file (id, company_id, member_id, name, mime, size, data)
-    values (${id}, ${who.companyId}, ${who.id}, ${f.name}, ${f.mime}, ${f.size}, ${f.base64})
+    select ${id}, ${who.companyId}, ${who.id}, ${f.name}, ${f.mime}, ${f.size}::int, ${f.base64}
+    where (select coalesce(sum(size), 0) from connect.mcp_ai_file where member_id = ${who.id}) + ${f.size}::int <= ${HELD_MAX_BYTES}::bigint
+    returning id
   `);
+  if (!put.length) return null;
   return { id, name: f.name, mime: f.mime, size: f.size };
 }
 

@@ -20,7 +20,7 @@ import {
 import { getCurrentMember } from "@/lib/current-member";
 import { contactEditFacts, contactInScope, mayDeleteContacts } from "@/lib/contact-access";
 import { contactIdsInScope, contactScope } from "@/lib/contact-scope";
-import { CONTACT_NOT_VISIBLE, contactEditRefusal, mergeRefusal } from "@/lib/contact-edit-guard";
+import { CONTACT_NOT_VISIBLE, contactEditRefusal, mergeRefusal, waDigits } from "@/lib/contact-edit-guard";
 import { can } from "@/lib/permissions";
 import { recordAuditEvent } from "@/lib/audit-trail";
 import { myModules } from "@/lib/full-access";
@@ -99,9 +99,7 @@ export async function ensureContactColumns(): Promise<void> {
  * ends up duplicated across the CRM.
  */
 export async function normalisePhone(raw: string): Promise<string> {
-  let d = raw.replace(/[^\d]/g, "");
-  if (d.startsWith("0")) d = `60${d.slice(1)}`;
-  return d;
+  return waDigits(raw);
 }
 
 /** Result of an add, so the form can confirm it worked (it saved silently before,

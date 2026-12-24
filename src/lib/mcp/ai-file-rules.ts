@@ -57,14 +57,42 @@ const sizeWords = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Mat
 /** The file on a card: its real name, type and size, never what the AI says it is. */
 export const describeFile = (f: AiFileMeta): string => `${f.name} (${TYPE_WORDS[f.mime] ?? f.mime}, ${sizeWords(f.size)})`;
 
+/**
+ * Why these bytes are not a finished profile photo, or null. Houzs Connect's own
+ * page redraws a photo before it uploads it, which drops the camera's hidden data
+ * (where it was taken, which way up). A connector photo skips that page, so one
+ * that still carries such data, or is not a small square, is refused: what the
+ * person approves is then exactly what colleagues are served.
+ */
+export function photoProblem(b: Uint8Array, edge = 1024): string | null {
+  const redo = "Crop it square, at most 1024 x 1024, save it as a plain JPEG without camera data, and attach it again.";
+  let i = 2;
+  let size: { w: number; h: number } | null = null;
+  while (i + 4 <= b.length && b[i] === 0xff) {
+    const m = b[i + 1];
+    if (m === 0xda) break; // the picture itself starts
+    const len = (b[i + 2] << 8) | b[i + 3];
+    if (len < 2 || i + 2 + len > b.length) return `That JPEG is damaged. ${redo}`;
+    // APP1 (EXIF, XMP) and APP13 (IPTC) hold the camera's and the editor's notes.
+    if (m === 0xe1 || m === 0xed) return `That photo still carries hidden camera data (it can hold where it was taken). ${redo}`;
+    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc && len >= 8) size = { h: (b[i + 5] << 8) | b[i + 6], w: (b[i + 7] << 8) | b[i + 8] };
+    i += 2 + len;
+  }
+  if (!size || !size.w || !size.h || b[i + 1] !== 0xda || b[b.length - 2] !== 0xff || b[b.length - 1] !== 0xd9) return `That JPEG is damaged. ${redo}`;
+  if (size.w !== size.h || size.w > edge) return `That photo is ${size.w} x ${size.h}. ${redo}`;
+  return null;
+}
+
 /** Where a catalogue action's file goes, and what that place takes. */
 export type FileRule = { use: "customer" | "internal" | "photo"; caption?: { key: string; max: number } };
 
 /** Why this file cannot go there, or null. Asked before the card is shown. */
-export function fileRefusal(rule: FileRule, f: AiFileMeta, changes: Record<string, unknown>, photoMax: number): string | null {
+export function fileRefusal(rule: FileRule, f: AiFileMeta, changes: Record<string, unknown>, photoMax: number, bytes?: Uint8Array): string | null {
   if (rule.use === "photo") {
     if (f.mime !== "image/jpeg") return "A profile photo must be a JPEG.";
     if (f.size > photoMax) return `A profile photo can be at most ${Math.round(photoMax / 1024)} KB. Crop it square and shrink it (256 x 256 is what Houzs Connect shows).`;
+    if (!bytes) return "The photo could not be checked. Attach it again.";
+    return photoProblem(bytes);
   }
   // The app cuts a longer text silently; the card would then promise more than is sent.
   if (rule.caption) {

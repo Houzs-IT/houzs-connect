@@ -6,6 +6,8 @@ import { resumeDueDelays, sendDueScheduledCampaigns } from "@/lib/automation/swe
 import { sweepStageClock } from "@/lib/automation/stage-sweep";
 import { sendWhatsAppUsageToHub } from "@/lib/billing-hub";
 import { advanceDueDripEnrollments } from "@/lib/drip";
+import { ensureMcpTables } from "@/db/ensure-mcp";
+import { dropOldAiFiles } from "@/lib/mcp/ai-files";
 import { originFor } from "@/lib/mcp/core";
 import { runProactiveTick } from "@/lib/mcp/proactive-run";
 import { sweepErpOrg } from "@/lib/sync/erp-org-run";
@@ -106,6 +108,16 @@ export async function POST(req: NextRequest) {
     summary.erpDirectory = await withEgressCaller("cron:erpDirectory", () => sweepOtherErpDirectories());
   } catch (e) {
     errors.erpDirectory = e instanceof Error ? e.message : String(e);
+  }
+
+  // Files the AI Connector held for a proposal, past their time (lib/mcp/ai-files.ts).
+  try {
+    await withEgressCaller("cron:aiFiles", async () => {
+      await ensureMcpTables(getDb());
+      await dropOldAiFiles(getDb());
+    });
+  } catch (e) {
+    errors.aiFiles = e instanceof Error ? e.message : String(e);
   }
 
   const hadError = Object.keys(errors).length > 0;

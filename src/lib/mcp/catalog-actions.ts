@@ -60,6 +60,7 @@ import {
   type WriteEntry,
 } from "./write-catalog";
 import { describeFile, fileRefusal, type AiFileMeta } from "./ai-file-rules";
+import { NO_PHONE_CHANGE, waDigits } from "@/lib/contact-edit-guard";
 import { PHOTO_UPLOAD_MAX_BYTES } from "@/lib/member-photo-limits";
 
 type Obj = Record<string, unknown>;
@@ -96,7 +97,7 @@ export type CatalogDeps = {
    */
   queue?: (e: WriteEntry, changes: Changes, confirmationId: string, summary: string, before: Obj | null, beforeFp: string | null) => Promise<{ id: string } | { error: string }>;
   /** Name, type and size of a file this person gave (ai-files.ts). Absent, an action that takes a file is refused. */
-  file?: (id: unknown) => Promise<AiFileMeta | null>;
+  file?: (id: unknown, withBytes: boolean) => Promise<(AiFileMeta & { bytes?: Uint8Array }) | null>;
   now?: () => number;
 };
 
@@ -197,13 +198,27 @@ export async function listWriteActions(deps: Pick<CatalogDeps, "me" | "can" | "m
  * produced the single line `tagId "t1": exists → deleted`, which threw away
  * the row that had just been read, so the person approved blind.
  */
+function audience(view: Obj): string {
+  const members = Array.isArray(view.members) ? (view.members as Obj[]).filter((m) => m.state === "member") : [];
+  const names = members.slice(0, 12).map((m) => `${s(m.name)}${m.company ? ` (${s(m.company)})` : ""}`);
+  const who = names.length ? `: ${names.join(", ")}${members.length > names.length ? ` and ${members.length - names.length} more` : ""}` : "";
+  return `${view.kind === "dm" ? "direct message" : `channel ${s(view.name)}`}, ${s(view.memberCount)} people${who}`;
+}
+
 export function diffLines(e: WriteEntry, changes: Changes, view: Obj | null, labels: Record<string, unknown> = {}): string[] {
   if (isRemoval(e, changes)) return view ? removalLines(e, changes, view, labels) : [];
   if (e.effect === "delete") return [`${e.target ?? "record"} ${show(e.target ? changes[e.target] : "")}: exists → deleted`];
   const ALIAS: Record<string, string> = { assignedAgentId: "assignedTo", assignedDepartmentId: "department", blocked: "blocked", body: "", remarks: "remarks" };
   const lines: string[] = [];
+  // Who will read it: a channel id says nothing to the person approving.
+  if ((e.id === "post_internal_message" || e.id === "post_internal_attachment") && view) lines.push(`to: ${audience(view)}`);
   for (const [k, v] of Object.entries(changes)) {
     if (k === e.target && e.effect !== "create") continue;
+    // The attached file by name, type and size; there is no "before" to compare a file with.
+    if (k === "fileId" && e.file) {
+      lines.push(`file: ${show(labels[k] ?? v)}`);
+      continue;
+    }
     const key = k in ALIAS ? ALIAS[k] : k;
     const before = e.effect === "create" || e.effect === "send" || !view ? undefined : key ? view[key] : undefined;
     const after = labels[k] ?? v;
@@ -305,16 +320,24 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   if (tooBig) return fail(`Not proposed: ${tooBig}, too large to show in full for the person to check (at most ${MAX_SHOWN_CHARS}). Do it in Houzs Connect instead.`, 413);
 
   if (e.file) {
-    const f = deps.file ? await deps.file(changes.fileId) : null;
+    const f = deps.file ? await deps.file(changes.fileId, e.file.use === "photo") : null;
     if (!f) return fail("That fileId is not a file you attached in the last 24 hours. Call attach_file first, then propose again.", 404);
-    const no = fileRefusal(e.file, f, changes, PHOTO_UPLOAD_MAX_BYTES);
+    const no = fileRefusal(e.file, f, changes, PHOTO_UPLOAD_MAX_BYTES, f.bytes);
     if (no) return fail(no, 400);
     // The card says what the file IS, never only an id.
     labels = { ...labels, fileId: describeFile(f) };
   }
 
+  // The card must show the number that will be saved, not the way it was typed.
+  if (e.id === "update_contact_profile" && "phone" in changes) {
+    const digits = waDigits(s(changes.phone));
+    if (/^\s*00/.test(s(changes.phone)) || digits.length < 8 || digits.length > 15) return fail("Give the full phone number with its country code, e.g. +60 12-345 6789. A phone number cannot be cleared.", 400);
+    changes.phone = digits;
+  }
+
   const b = await readBefore(deps, e, changes);
   if (!b.ok) return fail(b.error, b.status);
+  if (e.id === "update_contact_profile" && "phone" in changes && changes.phone !== b.view?.phone && !(deps.modules.includes("contacts") && (await deps.can("settings")))) return fail(NO_PHONE_CHANGE, 403);
   // A removal is never proposed without its record actually read and shown.
   const noRecord = removalReadRefusal(e, changes, b.path, b.view);
   if (noRecord) return fail(noRecord, 403);

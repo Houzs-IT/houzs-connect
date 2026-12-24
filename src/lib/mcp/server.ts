@@ -68,7 +68,7 @@ import { buildXlsx, XLSX_TYPE } from "./xlsx";
 import { ACTION_TTL_MS, CONFIRMATION_ID, howToTurnActionsOn, pgActionStore, readSwitches, switchRefusal, type Switches } from "./actions";
 import { confirmChange, listWriteActions, proposeChange, usableEntries, type CatalogDeps } from "./catalog-actions";
 import { AI_FILE_MAX_BYTES, AI_FILE_MIMES, checkAiFile } from "./ai-file-rules";
-import { aiFileMeta, storeAiFile } from "./ai-files";
+import { aiFileContent, aiFileMeta, storeAiFile } from "./ai-files";
 import { catalogEntry, entryModules, WRITE_CATALOG, type WriteEntry } from "./write-catalog";
 import { planWrapper, WRAPPER_ACTION } from "./write-actions";
 import { connectExec } from "./write-exec";
@@ -423,7 +423,7 @@ export const TOOLS: ToolDef[] = [
     name: "attach_file",
     actionTool: true,
     title: "Hand over a file for a proposal",
-    description: `The person gave you ONE picture (JPEG, PNG) or PDF, at most ${AI_FILE_MAX_BYTES / 1024 / 1024} MB, to use in Houzs Connect. This only holds it (use it within 24 hours) and returns a fileId: nothing is sent or saved anywhere. Then call propose_change with that fileId: send_attachment (to the customer of a chat), post_internal_attachment (internal chat), upload_my_photo or upload_member_photo (a square JPEG, at most 300 KB). The person sees the file itself in Houzs Connect before they approve it.`,
+    description: `The person gave you ONE picture (JPEG, PNG) or PDF, at most ${AI_FILE_MAX_BYTES / 1024 / 1024} MB, to use in Houzs Connect. This only holds it (use it within 24 hours) and returns a fileId: nothing is sent or saved anywhere. Then call propose_change with that fileId: send_attachment (to the customer of a chat), post_internal_attachment (internal chat), upload_my_photo or upload_member_photo (a plain square JPEG, at most 1024 x 1024 and 300 KB, without camera data). The person sees the file itself in Houzs Connect before they approve it.`,
     inputSchema: {
       type: "object",
       properties: {
@@ -715,7 +715,10 @@ export function catalogDeps(db: DB, id: Identity): CatalogDeps {
     read: readAs(db, id),
     can: (cap) => can(id.me, cap),
     run: async (e, changes, confirmationId) => (await import("./write-registry")).runBinding(e.id, changes, { memberId: id.me.id, confirmationId }),
-    file: (fileId) => aiFileMeta(db, id.me, fileId),
+    file: async (fileId, withBytes) => {
+      const f = await aiFileMeta(db, id.me, fileId);
+      return f && withBytes ? aiFileContent(db, id.me.companyId, fileId) : f;
+    },
     draft: async (e, changes, confirmationId) => {
       const r = await createDraft(db, { actionId: e.id, tier: e.tier, changes, confirmationId, viaApp: await viaApp(db, id), drafter: { id: id.me.id, name: id.me.name, email: id.me.email, companyId: id.me.companyId } });
       return "error" in r ? r : { id: r.id, approver: r.approver, changes: r.changes };
@@ -1545,6 +1548,8 @@ export const MAX_BATCH = 10;
 const json = (body: unknown, status = 200, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...CORS_HEADERS, ...extra } });
 
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
+
 /**
  * The whole POST /api/mcp exchange. `origin` is the public address
  * (core.originFor). `defer` runs bookkeeping after the response (the route
@@ -1559,6 +1564,8 @@ export async function handleMcpPost(db: DB, req: Request, origin: string, defer?
       "WWW-Authenticate": `Bearer realm="houzs-connect", resource_metadata="${origin}/.well-known/oauth-protected-resource/api/mcp"${token ? ', error="invalid_token"' : ""}`,
     });
   }
+  // One file of AI_FILE_MAX_BYTES as base64, and room for the message around it: more is refused unread.
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) return json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request too large: send one file of at most 5 MB at a time" } }, 413);
   let body: unknown;
   try {
     body = await req.json();

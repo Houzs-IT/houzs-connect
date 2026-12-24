@@ -128,7 +128,7 @@ export const INTERNAL_ENDPOINTS: Endpoint[] = [
         mine: { member: ch.isMember, pending: ch.isPending, channelAdmin: ch.isChannelAdmin, muted: ch.muted },
         memberCount: ch.memberCount,
         pendingRequests: canManage ? ch.pendingCount : null,
-        members: members?.map((m) => ({ id: m.id, name: m.name, department: m.dept, role: m.role, state: m.state })) ?? null,
+        members: members?.map((m) => ({ id: m.id, name: m.name, department: m.dept, company: m.company, role: m.role, state: m.state })) ?? null,
       };
     },
   },
