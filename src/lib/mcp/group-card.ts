@@ -52,7 +52,7 @@ export async function audienceNow(db: DB, companyId: string, spec: CampaignSpec,
   // A hand-picked list keeps people with marketing off (audience.ts), so they are counted here to be said.
   const off = spec.audience.kind === "ids" ? r.recipients.filter((c) => !c.marketingOptIn).length : 0;
   const counts: GroupCounts = { matched: r.matched, recipients: r.recipients.length, blocked: r.blocked, optedOut: r.optedOut, who: whoMark(r.recipients.map((c) => c.id)) };
-  return { counts, recipients: r.recipients, off, past, words: `${audienceLabel(packAudience(spec))}: ${people(counts.recipients)} would get it${out ? ` (${out} left out)` : ""}${past ? `. It is half sent: ${people(past)} of this list were already written to and are not written to again` : ""}` };
+  return { counts, recipients: r.recipients, off, past, words: `${audienceLabel(packAudience(spec))}: ${people(counts.recipients)} would get it${out ? ` (${out} left out)` : ""}${past ? `. It is half sent: ${people(past)} of this list ${past === 1 ? "was" : "were"} already written to and will not get it again` : ""}` };
 }
 
 /** The message as one real recipient would read it. */

@@ -7,6 +7,7 @@
 // claims each item atomically (a conditional UPDATE) so two overlapping ticks
 // can never double-fire the same run or campaign.
 
+import { RESUME_WITHIN_HOURS } from "@/app/(app)/campaigns/spec";
 import { and, eq, isNotNull, lte, or, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { automationRun, campaign as campaignTable } from "@/db/schema";
@@ -28,7 +29,7 @@ const CAMPAIGN_MAX_CHUNKS = 500;
  *  Campaigns page, so a campaign that stalled long ago (including any stuck
  *  before the 2026-11-28 fix) never wakes up by itself and reaches customers
  *  days late. */
-export const RESUME_WITHIN_HOURS = 6;
+export { RESUME_WITHIN_HOURS };
 
 /**
  * Wake automation runs that paused on a Delay node whose time is up. Claims each

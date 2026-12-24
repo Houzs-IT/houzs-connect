@@ -64,7 +64,7 @@ import {
   type WriteEntry,
 } from "./write-catalog";
 import { describeFile, fileRefusal, type AiFileMeta } from "./ai-file-rules";
-import { approveWords, readSchedule, whenWords } from "@/app/(app)/campaigns/spec";
+import { approveWords, goesOnByItself, readSchedule, RESUME_WITHIN_HOURS, whenWords } from "@/app/(app)/campaigns/spec";
 import { parseAmount } from "@/lib/amount";
 import type { GroupCard } from "./group-card";
 import type { Refs } from "./refs";
@@ -518,6 +518,8 @@ export function campaignResult(e: WriteEntry, value: unknown, after: Obj | null,
     // The app counts "no answer from WhatsApp" as failed; those people may well have it.
     const figures = `${n("sent")} sent, ${Math.max(0, n("failed") - unknown)} failed${unknown ? `, ${unknown} not known (WhatsApp did not answer, so they may have it: check with them before sending it again)` : ""}${missed > 0 ? `, ${missed} not sent` : ""}`;
     if (v.ok !== true) return { ok: false, text: `Partly done: ${s(v.error)}.` };
+    if (left > 0 && !goesOnByItself(s(v.startedAt)))
+      return { ok: true, text: `Not finished: ${figures}, ${left} not written to yet. It started more than ${RESUME_WITHIN_HOURS} hours ago, so the rest does NOT go out by itself. To go on, send it again (send_campaign_now) or press Resume on the Campaigns page: only those ${left} get it.` };
     if (left > 0) return { ok: true, text: `Started, not finished: ${figures}, ${left} still going out by themselves. Check campaign_summary in a few minutes, and do not send it again.` };
     if (!n("sent") && unknown) return { ok: false, text: `It is not known whether this was sent: ${figures}.` };
     if (!n("sent")) return { ok: false, text: `Not sent: nobody got it (${figures}). See message_delivery for the reasons.` };
