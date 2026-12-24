@@ -13,6 +13,7 @@ import { brandForCompany, brandForHost, companyOrigin, pickLoginRow } from "@/li
 import { askErp, configuredErps, OTHER_ERPS, type OtherErp } from "@/lib/erp-logins";
 import { loginOrder, noCompanyFor, rowsForSystem, type LoginSystem } from "@/lib/login-erp";
 import { memberLogins } from "@/lib/member-login";
+import { erpAccountState, retireSession, spendToken } from "@/lib/session-ends";
 import { MCP_RETURN_COOKIE } from "@/lib/mcp/core";
 import { actAs, recordAuditEvent } from "@/lib/audit-trail";
 import { getCurrentMember } from "@/lib/current-member";
@@ -21,8 +22,10 @@ import {
   roleFromErp,
   signHandoff,
   signSession,
+  verifySession,
   SESSION_COOKIE,
   SESSION_COOKIE_OPTIONS,
+  SESSION_TTL_MS,
 } from "@/lib/erp-auth";
 
 /** Audit trail: a refused sign-in, by the email typed (never the password or code). */
@@ -216,6 +219,14 @@ export async function login(
     await signInRefused(db, email, all.length ? `no company of ${verifiedBy}` : "no company access", verifiedBy);
     return { error: all.length ? noCompanyFor(verifiedBy) : "Your account has no company access in Connect yet. Ask a Super Admin." };
   }
+  // Notices a password changed since the last visit BEFORE the new session is signed,
+  // so the sessions from before it end and this one stands (lib/session-ends.ts).
+  const account = await erpAccountState(db, m.id, "now");
+  if (account !== "ok") {
+    // Not a wrong password when it only could not be read: that must not count towards the lock-out.
+    if (account === "ended") await signInRefused(db, email, "ERP account not active", verifiedBy);
+    return { error: "Your ERP account could not be checked. Try again in a moment, or ask an admin." };
+  }
   await actAs(db, { kind: "member", memberId: m.id, name: who.name, email, companyId: m.companyId, via: "web" });
 
   // A row synced from the Houzs ERP follows it. A manual grant keeps the role set on it.
@@ -250,6 +261,7 @@ export async function login(
 
   const token = await signSession(m.id, secret);
   const jar = await cookies();
+  await retireSession(db, jar.get(SESSION_COOKIE)?.value, secret);
   jar.set(SESSION_COOKIE, token, SESSION_COOKIE_OPTIONS);
   // Signed in to approve an AI app (AI Connector, api/mcp/oauth/authorize): back to its Allow page.
   const mcpReturn = jar.get(MCP_RETURN_COOKIE)?.value ?? "";
@@ -264,6 +276,12 @@ export async function logout() {
   const me = await getCurrentMember();
   if (me) await recordAuditEvent(getDb(), { table: "auth", recordId: me.id, action: "sign_out" });
   const jar = await cookies();
+  // Ended on the server too, so a copy of the cookie stops working with it.
+  const token = jar.get(SESSION_COOKIE)?.value;
+  const secret = getCloudflareContext().env.SESSION_SECRET;
+  if (token && secret && (await verifySession(token, secret))) {
+    await spendToken(getDb(), token, Date.now() + SESSION_TTL_MS).catch((e) => console.error("[logout] the session could not be ended on the server", e));
+  }
   jar.delete(SESSION_COOKIE);
   redirect("/login");
 }

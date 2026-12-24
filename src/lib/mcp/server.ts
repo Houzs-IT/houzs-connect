@@ -41,7 +41,8 @@ import { can } from "@/lib/permissions";
 import { ALL_PAGES_MAX_ROWS, joinedReply, pageShape, readAllPages } from "./all-pages";
 import { CORS_HEADERS, appLabel, classifyPath, fitReply, isBlockedPath, isExactPath, isMcpAdminRole, MAX_RESULT_CHARS, MCP_PROTOCOL_VERSIONS, MCP_BLOCKED_PREFIXES, redactSecrets } from "./core";
 import { createDraft, findTwin, queueAction } from "@/lib/ai-drafts";
-import { conversationDoc, contactDoc, markQuoted, parseFetchId, PROMPTS, promptText, QUOTED_KEY, recordUrl } from "./quick";
+import { conversationDoc, contactDoc, markQuoted, parseFetchId, PROMPTS, promptText, QUOTED_KEY, quotedText, recordUrl } from "./quick";
+import { erpAccountAllows } from "@/lib/session-ends";
 import { loadSettingsFile } from "./settings-files";
 import { ENDPOINTS, ReadError, companyName, documentCandidates, endpointOpenTo, findEndpoint, moduleCatalog, searchRecords, type McpMember, type ReadCtx } from "./reads";
 import { runGetDocument, runGetFile, type FetchedFile, type FileRef, type GetDocumentDeps, type GetDocumentReply, type ImageItem, type ResourceItem } from "./get-document";
@@ -667,9 +668,10 @@ function quoted(r: ToolResult): ToolResult {
   const content = r.content.map((c) => {
     if (c.type !== "text") return c;
     const i = c.text.indexOf("{");
-    if (i < 0) return c;
     const v = parseAnswer(c.text);
-    if (!v || QUOTED_KEY in v) return c;
+    // A list, or an answer cut at the size cap, has no first field to carry the notice: it goes above.
+    if (!v) return { ...c, text: quotedText(c.text) };
+    if (QUOTED_KEY in v) return c;
     return { ...c, text: c.text.slice(0, i) + JSON.stringify(markQuoted(v)) };
   });
   const sc = r.structuredContent && typeof r.structuredContent === "object" && !Array.isArray(r.structuredContent) ? markQuoted(r.structuredContent as Record<string, unknown>) : r.structuredContent;
@@ -799,6 +801,8 @@ export async function mcpIdentity(db: DB, token: string): Promise<Identity | nul
   await Promise.all([mcpDb(db), ensureAccessTables(db)]);
   const t = await checkAccessToken(db, token);
   if (!t || !t.active || t.removed) return null;
+  // Their ERP account: still active, password not changed since they connected (lib/session-ends.ts).
+  if (!(await erpAccountAllows(db, t.memberId, t.connectedAt))) return null;
   // Fresh (db/fresh.ts): a person switched off a moment ago must not get one more answer.
   const me = await db.query.member.findFirst({ where: and(eq(member.id, t.memberId), bypassReadCache()), with: { department: true } });
   if (!me || !me.active) return null;

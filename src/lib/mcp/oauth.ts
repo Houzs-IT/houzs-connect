@@ -15,6 +15,7 @@ import {
   hasMcpAccess,
   issueTokens,
   mcpDb,
+  refreshTokenOwner,
   refreshTokens,
   registerClient,
   takeAuthRequest,
@@ -22,6 +23,7 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 import { member } from "@/db/schema";
 import { bypassReadCache } from "@/db/fresh";
+import { erpAccountState, type IssuedAt } from "@/lib/session-ends";
 import { isAccessRemoved } from "@/lib/team-access";
 
 const json = (body: unknown, status = 200) =>
@@ -226,10 +228,10 @@ export async function handleToken(db: DB, req: Request): Promise<Response> {
     /* empty body → errors below */
   }
   const err = (error: string, desc: string, status = 400) => json({ error, error_description: desc }, status);
+  const later = () => err("temporarily_unavailable", "Try again in a moment", 503);
   const clientId = f.client_id || "";
   if (!clientId || isInternalClient(clientId) || !(await getClient(db, clientId))) return err("invalid_client", "Unknown client", 401);
 
-  let memberId: string;
   let issued: { accessToken: string; refreshToken: string; expiresIn: number; tokenId: string };
   if (f.grant_type === "authorization_code") {
     if (!f.code || !f.code_verifier) return err("invalid_request", "code and code_verifier are required");
@@ -238,28 +240,36 @@ export async function handleToken(db: DB, req: Request): Promise<Response> {
     if (!rec || rec.clientId !== clientId) return err("invalid_grant", "Code is invalid, used or expired");
     if (f.redirect_uri && f.redirect_uri !== rec.redirectUri) return err("invalid_grant", "redirect_uri mismatch");
     if ((await pkceS256(f.code_verifier)) !== rec.codeChallenge) return err("invalid_grant", "PKCE check failed");
-    memberId = rec.memberId;
-    const m = await liveMember(db, memberId);
+    const m = await liveMember(db, rec.memberId, rec.issuedAt);
+    if (m === "unknown") return later();
     if (!m) return err("invalid_grant", "This account may not use the AI connector");
     issued = await issueTokens(db, m, clientId);
   } else if (f.grant_type === "refresh_token") {
     if (!f.refresh_token) return err("invalid_request", "refresh_token is required");
+    // Checked BEFORE the token is used up: a refusal after it would lose the connection.
+    const own = await refreshTokenOwner(db, f.refresh_token, clientId);
+    if (!own) return err("invalid_grant", "Refresh token is invalid, revoked or expired");
+    const m = await liveMember(db, own.memberId, own.connectedAt);
+    if (m === "unknown") return later();
+    if (!m) return err("invalid_grant", "This account may not use the AI connector");
     const r = await refreshTokens(db, f.refresh_token, clientId);
     if (!r) return err("invalid_grant", "Refresh token is invalid, revoked or expired");
-    memberId = r.memberId;
     issued = r;
   } else {
     return err("unsupported_grant_type", "Use authorization_code or refresh_token");
   }
-  if (!(await liveMember(db, memberId))) return err("invalid_grant", "This account may not use the AI connector");
   return json({ access_token: issued.accessToken, token_type: "Bearer", expires_in: issued.expiresIn, refresh_token: issued.refreshToken, scope: "connect.read" });
 }
 
 /** The member a code / refresh token belongs to, if they may still connect. */
-async function liveMember(db: DB, memberId: string): Promise<{ id: string; email: string } | null> {
+async function liveMember(db: DB, memberId: string, connectedAt: IssuedAt): Promise<{ id: string; email: string } | null | "unknown"> {
   const m = await db.query.member.findFirst({ where: and(eq(member.id, memberId), bypassReadCache()), columns: { id: true, email: true, role: true, active: true } });
   if (!m || !m.active) return null;
   if (await isAccessRemoved(db, m.email)) return null;
+  // Connected before their ERP password changed, or the ERP account is off: connect again.
+  const erp = await erpAccountState(db, m.id, connectedAt);
+  if (erp === "unknown") return "unknown";
+  if (erp === "ended") return null;
   if (!(await hasMcpAccess(db, m.email, m.role))) return null;
   return { id: m.id, email: m.email };
 }

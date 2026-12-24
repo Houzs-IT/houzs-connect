@@ -37,9 +37,9 @@ Lets the webhook reject forged deliveries (checks Meta's `X-Hub-Signature-256`).
 
 - Meta App Dashboard → the WhatsApp app → Settings → Basic → **App secret**.
 - Set it as the Worker secret `WHATSAPP_APP_SECRET` on `houzs-connect`.
-- Send one WhatsApp message to a company number to **arm** it; System Logs shows
-  the state. (It arms on the first delivery that verifies, so a mistyped secret
-  can't silently reject every real message.)
+- Send one WhatsApp message to a company number **at once** and see it arrive. A
+  mistyped secret refuses every message: System Logs then shows
+  `rejected:signature-invalid`, and correcting the secret fixes it.
 
 ## 3. Business profiles
 

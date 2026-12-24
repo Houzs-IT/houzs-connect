@@ -20,6 +20,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { conversation } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
+import { retireSession } from "@/lib/session-ends";
 import { SESSION_COOKIE, SESSION_COOKIE_OPTIONS, signSession } from "@/lib/erp-auth";
 import { inboxScopes } from "@/lib/inbox-group";
 
@@ -51,6 +52,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   if (!scope || !secret) return go("/inbox");
 
   const res = go(target);
+  await retireSession(db, req.cookies.get(SESSION_COOKIE)?.value, secret);
   res.cookies.set(SESSION_COOKIE, await signSession(scope.memberId, secret), SESSION_COOKIE_OPTIONS);
   return res;
 }

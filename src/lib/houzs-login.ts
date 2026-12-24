@@ -162,6 +162,16 @@ export async function reserveAttempt(db: DB, key: string, max: number): Promise<
   return Number(r[0]?.n ?? Infinity) <= max;
 }
 
+/** Has this counter reached `max` inside the window? Reads only. */
+export async function attemptsUsedUp(db: DB, key: string, max: number): Promise<boolean> {
+  await ensureCodeAttemptTable(db);
+  const r = await rowsOf<{ n: number | string }>(db, sql`
+    select n from "connect"."houzs_code_attempt"
+    where key = ${key} and window_start >= now() - (${LOCKOUT_WINDOW_MINUTES} * interval '1 minute')
+  `);
+  return Number(r[0]?.n ?? 0) >= max;
+}
+
 /** A right code clears the account's counter, so a person who mistypes now and then is never locked out by it. */
 export async function clearUserAttempts(db: DB, email: string): Promise<void> {
   await db.execute(sql`delete from "connect"."houzs_code_attempt" where key = ${"u:" + email.trim().toLowerCase()}`);

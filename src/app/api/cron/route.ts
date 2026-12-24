@@ -15,6 +15,7 @@ import { sweepOtherErpDirectories } from "@/lib/sync/other-erp-run";
 import { purgeOldQuestions } from "@/lib/mcp/store";
 import { QUESTION_RETENTION_DAYS } from "@/lib/mcp/wrong-answer";
 import { sweepPendingPaymentPushes } from "@/lib/sync/erp-payments";
+import { sharedSecretMatches } from "@/lib/webhook-auth";
 import { withEgressCaller } from "@houzs-it/egress-tracking";
 
 /**
@@ -45,7 +46,8 @@ export async function POST(req: NextRequest) {
       { status: 503 }
     );
   }
-  if (req.headers.get("x-cron-key") !== secret) {
+  // No lock-out here: the scheduler's calls and a stranger's can share an address, and a locked tick stops every sweep.
+  if (!(await sharedSecretMatches(req.headers.get("x-cron-key"), secret))) {
     return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
   }
 

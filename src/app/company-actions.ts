@@ -13,12 +13,14 @@ import { createConnectCompany } from "@/lib/whatsapp/number-assignment";
 import { SESSION_COOKIE, SESSION_COOKIE_OPTIONS, signHandoff, signSession } from "@/lib/erp-auth";
 import { brandForCompany, companyOrigin } from "@/lib/company-brand";
 import { switchRefusal } from "@/lib/login-erp";
+import { retireSession } from "@/lib/session-ends";
 import { memberLogins } from "@/lib/member-login";
 
 /** Re-sign this browser's session as one member row, so switching and creating
  *  a company sign in the same way. */
 async function setSessionCookie(memberId: string, secret: string) {
   const jar = await cookies();
+  await retireSession(getDb(), jar.get(SESSION_COOKIE)?.value, secret);
   jar.set(SESSION_COOKIE, await signSession(memberId, secret), SESSION_COOKIE_OPTIONS);
 }
 

@@ -10,6 +10,8 @@ import {
   planOrgSync,
   summarizePlan,
 } from "@/lib/sync/erp-org";
+import { attemptsUsedUp, reserveAttempt } from "@/lib/houzs-login";
+import { sharedSecretMatches } from "@/lib/webhook-auth";
 import { autoJoinDepartmentChannels } from "@/lib/internal-auto-join";
 
 /**
@@ -27,15 +29,21 @@ import { autoJoinDepartmentChannels } from "@/lib/internal-auto-join";
  *   curl -X POST -H "x-sync-token: <SYNC_ADMIN_TOKEN>" \
  *     "https://chat.houzscentury.com/api/admin/sync-org?dryRun=1"
  */
+const MAX_WRONG_TOKENS = 10;
 const DEFAULT_ERP_BASE = "https://erp.houzscentury.com";
 
 export async function POST(req: NextRequest) {
   const { env } = getCloudflareContext();
 
   const adminToken = env.SYNC_ADMIN_TOKEN;
-  const provided = req.headers.get("x-sync-token");
-  // Constant-ish check; also fail if the secret isn't configured at all.
-  if (!adminToken || provided !== adminToken) {
+  // Ten wrong tokens from one address in 15 minutes stop that address, a right one included.
+  const key = `sync:${req.headers.get("cf-connecting-ip") ?? "unknown"}`;
+  if (await attemptsUsedUp(getDb(), key, MAX_WRONG_TOKENS)) {
+    return NextResponse.json({ ok: false, error: "too many attempts, try again in 15 minutes" }, { status: 429 });
+  }
+  // Also refuses when the secret is not configured at all.
+  if (!(await sharedSecretMatches(req.headers.get("x-sync-token"), adminToken))) {
+    await reserveAttempt(getDb(), key, MAX_WRONG_TOKENS);
     return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
   }
 
