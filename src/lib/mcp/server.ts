@@ -86,7 +86,7 @@ import { hasShot, resolveShot, SHOW_ME_TOOL, showMeText, type ShotHit } from "./
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { AUDIT_TRAIL_TOOL, runAuditTrail } from "./audit-trail";
 import { actAs, memberActor, readTrail } from "@/lib/audit-trail";
-import { readSavedAccess } from "@/lib/saved-access";
+import { accessTablesReady, readSavedAccess } from "@/lib/saved-access";
 import { AnswerCache, CACHED_TOOLS, parseAnswer, PROMPT_TOOL, QUICK_OUTPUT_SCHEMA, ROLE_PROMPTS, rolePromptText, STRUCTURED_TOOLS, withLinks } from "./round4c";
 
 export const SERVER_INFO = { name: "houzs-connect", title: "Houzs Connect", version: "1.0.0" };
@@ -818,7 +818,7 @@ function actionsInWords(sw: Switches): string {
  * null only means the ERP account could not be read right now.
  */
 export async function mcpIdentity(db: DB, token: string, onUnknown?: () => void): Promise<Identity | null> {
-  await Promise.all([mcpDb(db), ensureAccessTables(db)]);
+  await Promise.all([mcpDb(db), accessTablesReady(db)]);
   const t = await checkAccessToken(db, token);
   if (!t || !t.active || t.removed) return null;
   // Their ERP account: still active, password not changed since they connected (lib/session-ends.ts).

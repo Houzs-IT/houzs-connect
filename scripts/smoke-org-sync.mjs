@@ -118,6 +118,33 @@ async function dbRegression() {
   const npLogin = await db.select({ id: member.id }).from(member).where(eq(member.email, "np-login@smoke.test"));
   assert(npLogin.length === 2, `np-login must fan out to exactly 2 companies, got ${npLogin.length}`);
 
+  // (3) A role lowered and an access removed on the Team page hold even when the sync
+  //     stops right after writing the members (its last step never runs).
+  await sql`insert into connect.role_override (email, role) values ('np-login@smoke.test', 'VIEWER') on conflict (email) do update set role = 'VIEWER'`;
+  await sql`insert into connect.access_removed (email) values ('np-new@smoke.test') on conflict do nothing`;
+  await db.update(member).set({ role: "VIEWER" }).where(eq(member.email, "np-login@smoke.test"));
+  await db.update(member).set({ active: false }).where(eq(member.email, "np-new@smoke.test"));
+  let wrote = false;
+  const stops = new Proxy(db, {
+    get(t, k) {
+      if (k === "execute") return (q) => (wrote ? Promise.reject(new Error("the database went away")) : t.execute(q));
+      if (k === "update" || k === "insert") return (table) => ((wrote ||= table === member), t[k](table));
+      const v = t[k];
+      return typeof v === "function" ? v.bind(t) : v;
+    },
+  });
+  const stopped = await applyOrgSync(stops, planOrgSync(erp, await loadExistingOrg(db))).then(() => false, () => true);
+  const after = await db.select({ email: member.email, role: member.role, active: member.active }).from(member).where(inArray(member.email, EMAILS));
+  await sql`delete from connect.role_override where email = 'np-login@smoke.test'`;
+  await sql`delete from connect.access_removed where email = 'np-new@smoke.test'`;
+  assert(stopped && wrote, "the sync stopped after writing members");
+  const lowered = after.filter((m) => m.email === "np-login@smoke.test");
+  assert(lowered.length === 2 && lowered.every((m) => m.role === "VIEWER" && m.active), `the role set in Connect holds (${JSON.stringify(lowered)})`);
+  assert(after.filter((m) => m.email === "np-new@smoke.test").every((m) => !m.active), "removed access stays removed");
+  await applyOrgSync(db, planOrgSync(erp, await loadExistingOrg(db)));
+  const back = await db.select({ role: member.role, active: member.active }).from(member).where(inArray(member.email, ["np-login@smoke.test", "np-new@smoke.test"]));
+  assert(back.every((m) => m.active) && back.some((m) => m.role === "MANAGER"), "without them the ERP decides again");
+
   await teardown();
   await sql.end();
   console.log("  db regression PASS: login upsert + sync inserts idempotent (no 42P10)");

@@ -278,8 +278,13 @@ export async function login(
 }
 
 export async function logout() {
-  const me = await getCurrentMember();
-  if (me) await recordAuditEvent(getDb(), { table: "auth", recordId: me.id, action: "sign_out" });
+  // Only for the audit row: signing out must work whatever cannot be read.
+  try {
+    const me = await getCurrentMember();
+    if (me) await recordAuditEvent(getDb(), { table: "auth", recordId: me.id, action: "sign_out" });
+  } catch (e) {
+    console.error("[logout] not written to the audit trail", e);
+  }
   const jar = await cookies();
   // Ended on the server too, so a copy of the cookie stops working with it.
   const token = jar.get(SESSION_COOKIE)?.value;

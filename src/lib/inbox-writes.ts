@@ -74,7 +74,7 @@ export async function authorizeInboxWrite(
   me: Actor,
   conversationId: string,
   write: InboxWrite
-): Promise<{ ok: true; convo: AuthorizedConversation } | { ok: false; error: string }> {
+): Promise<{ ok: true; convo: AuthorizedConversation } | { ok: false; error: string; /** Not refused: it could not be checked. Say so, or throw. */ unread?: true }> {
   // One wave, not three in a row: none of these reads needs another's answer.
   const read = await Promise.all([
     authorizeConversationFor(db, me, conversationId),
@@ -89,8 +89,7 @@ export async function authorizeInboxWrite(
     if (e instanceof AccessUnreadError) return null;
     throw e;
   });
-  // Said in the chat, so what was typed stays there.
-  if (!read) return { ok: false, error: ACCESS_UNREAD };
+  if (!read) return { ok: false, error: ACCESS_UNREAD, unread: true };
   const [convo, seeAll, reply, assign, allMembers] = read;
   if (!convo) return { ok: false, error: "Conversation not found in this company." };
   const vis = getVisibility(me, allMembers, seeAll);

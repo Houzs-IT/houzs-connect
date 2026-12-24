@@ -54,12 +54,14 @@ const { getCurrentMember } = require("../src/lib/current-member.ts");
 const { isAccessRemoved, roleOverride } = require("../src/lib/team-access.ts");
 const { authorizeInboxWrite } = require("../src/lib/inbox-writes.ts");
 const { exportGate } = require("../src/lib/export-gate.ts");
+const { sendMessage } = require("../src/app/actions.ts");
+const { logout } = require("../src/app/login/actions.ts");
 const db = getDb();
 await ensureAuditTrail(db);
 const CO = "zz-unread-co", M = "zz-unread-m", EMAIL = "zz-unread@example.com";
 const cleanup = async () => {
   for (const q of [
-    "delete from connect.conversation where id = 'zz-unread-v'", "delete from connect.contact where id = 'zz-unread-c'", "delete from connect.channel where id = 'zz-unread-ch'",
+    "delete from connect.message where conversation_id = 'zz-unread-v'", "delete from connect.conversation where id = 'zz-unread-v'", "delete from connect.contact where id = 'zz-unread-c'", "delete from connect.channel where id = 'zz-unread-ch'",
     `delete from connect.role_permission where company_id = '${CO}'`, `delete from connect.module_access where company_id = '${CO}'`, `delete from connect.access_removed where email = '${EMAIL}'`,
     `delete from connect.member where id = '${M}'`, `delete from connect.company where id = '${CO}'`,
   ]) await client.unsafe(q).catch((e) => console.error("cleanup", e.message));
@@ -116,8 +118,23 @@ try {
   assert(csv === "failed" || csv?.res?.status >= 500, "an export says it failed, not that it is forbidden");
   const write = await unread("role_permission", "allowed", () => outcome(authorizeInboxWrite(db, me, "zz-unread-v", "reply")));
   assert(write?.ok === false && /could not be checked/i.test(write.error), `a reply is refused, and says why (got ${JSON.stringify(write?.ok ? "allowed" : write)})`);
+  // The composer puts the typed text back only when the send throws; a quiet return loses it.
+  const form = new FormData();
+  form.set("conversationId", "zz-unread-v");
+  form.set("body", "ZZTEST");
+  const sent = await unread("role_permission", "allowed", () => outcome(sendMessage(form)));
+  assert(sent === "failed", `a reply that could not be checked is an error, not silence (got ${JSON.stringify(sent)})`);
+  assert(Number((await client`select count(*)::int as n from connect.message where conversation_id = 'zz-unread-v'`)[0].n) === 0, "and nothing was written or sent");
   assert((await unread("access_removed", "email", () => outcome(isAccessRemoved(db, EMAIL)))) === "failed", "removed access that cannot be read is not 'not removed'");
   assert((await unread("role_override", "role", () => outcome(roleOverride(db, EMAIL)))) === "failed", "a role set in Connect that cannot be read is not 'none'");
+  const gate = await unread("access_removed", "email", () => outcome(exportGate("campaign")));
+  assert(gate?.res?.status === 503, "an export says the same when it is the person's access that cannot be read");
+  const kept = jar.get("hc_session");
+  const out = await unread("access_removed", "email", () => outcome(logout()));
+  assert(out === "sent to /login" && !jar.has("hc_session"), `signing out always works (got ${out})`);
+  jar.set("hc_session", kept);
+  assert((await getCurrentMember()) === null, "and the session is over");
+  jar.set("hc_session", await auth.signSession(M, SECRET));
   await client.unsafe(`update connect.member set role = 'SUPER_ADMIN' where id = '${M}'`);
   const boss = await unread("module_access", "allowed", () => outcome(requireModule("contacts")));
   assert(boss?.id === M, "a Super Admin is never locked out by it");

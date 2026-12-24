@@ -21,8 +21,8 @@
 import { eq, sql } from "drizzle-orm";
 import { company, department, member } from "@/db/schema";
 import { roleFromErp } from "@/lib/erp-auth";
+import { accessTablesReady } from "@/lib/saved-access";
 import { enforceTeamAccess } from "@/lib/team-access";
-import { ensureAccessTables } from "@/db/ensure-access";
 import { applyOnce } from "@/db/ensure-once";
 import type { DB } from "@/db/client";
 
@@ -464,6 +464,13 @@ export async function applyOrgSync(db: DB, plan: OrgSyncPlan): Promise<AppliedCo
   const idByErp = new Map<number, string>();
   for (const r of companyRows) if (r.erpCompanyId != null) idByErp.set(r.erpCompanyId, r.id);
 
+  // Connect's own decisions, inside each write: a row never holds the ERP's role or
+  // comes back active for a moment, or for good when the sync stops half way.
+  await accessTablesReady(db);
+  const roleOf = (email: string, erpRole: string) =>
+    sql`coalesce((select o.role from connect.role_override o where o.email = ${email.toLowerCase()}), ${erpRole})::"connect"."Role"`;
+  const activeOf = (email: string) => sql`not exists (select 1 from connect.access_removed r where r.email = ${email.toLowerCase()})`;
+
   let membersInserted = 0;
   for (const m of plan.members.insert) {
     const companyId = idByErp.get(m.erpCompanyId);
@@ -476,10 +483,10 @@ export async function applyOrgSync(db: DB, plan: OrgSyncPlan): Promise<AppliedCo
         email: m.email,
         phone: m.phone,
         title: m.title,
-        role: m.role,
+        role: roleOf(m.email, m.role),
         status: m.status,
         erpUserId: m.erpUserId,
-        active: true,
+        active: activeOf(m.email),
       })
       // Bare target — matches the NON-partial member_company_erp_user_key index.
       // (A `where` predicate here would only match a partial index, and there is
@@ -497,10 +504,10 @@ export async function applyOrgSync(db: DB, plan: OrgSyncPlan): Promise<AppliedCo
         phone: m.phone,
         title: m.title,
         // SUPER_ADMIN is granted in Connect, not the ERP — a sync must not take it away.
-        role: sql`case when ${member.role}::text = 'SUPER_ADMIN' then ${member.role} else ${m.role}::"connect"."Role" end`,
+        role: sql`case when ${member.role}::text = 'SUPER_ADMIN' then ${member.role} else ${roleOf(m.email, m.role)} end`,
         status: m.status,
         erpUserId: m.erpUserId,
-        active: true,
+        active: activeOf(m.email),
       })
       .where(eq(member.id, m.id));
   }
@@ -511,7 +518,7 @@ export async function applyOrgSync(db: DB, plan: OrgSyncPlan): Promise<AppliedCo
 
   // Connect's own decisions outlive the mirror: people removed from Connect
   // stay inactive, and roles set on the Team page win (lib/team-access.ts).
-  await ensureAccessTables(db);
+  // Again over every row, also those this plan did not write.
   await enforceTeamAccess(db);
 
   return {
