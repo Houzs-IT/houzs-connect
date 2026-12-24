@@ -111,8 +111,8 @@ export async function campaignCounts(ids: string[]): Promise<Map<string, Campaig
         avgReplySec: r.avg_reply == null ? null : Number(r.avg_reply),
       });
     }
-  } catch {
-    // Column not there yet (before migration 0011).
+  } catch (e) {
+    if (pgCode(e) !== "42703") throw e; // the column is not there before migration 0011
   }
   return out;
 }

@@ -46,13 +46,13 @@ export default async function CampaignDetailPage({
     row.approvedByMemberId
       ? db.query.member.findFirst({ where: eq(member.id, row.approvedByMemberId) })
       : Promise.resolve(null),
-    campaignCounts([row.id]),
+    campaignCounts([row.id]).catch(() => null),
     campaignMessages(row.id).catch(() => null),
     campaignErrors(row.id).catch(() => null),
   ]);
 
   const stats = (row.stats as CampaignStats | null) ?? {};
-  const c = countsMap.get(row.id);
+  const c = countsMap?.get(row.id);
   const spec = unpackSpec(row.audience);
   // Per-message figures when the messages were linked to this campaign; the
   // totals stored on the campaign otherwise.
@@ -164,12 +164,15 @@ export default async function CampaignDetailPage({
           />
         ) : (
           <div className="flex flex-col gap-4">
-            {!c && (
+            {!countsMap && <ReadFailed text={t.set.notRead} />}
+            {countsMap && !c && (
               <p className="rounded-[10px] bg-[var(--color-surface)] px-4 py-2.5 text-[12.5px] text-[var(--color-faint)]">
                 {L.noPerMessage}
               </p>
             )}
 
+            {countsMap && (
+              <>
             <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
               {kpis.map((k) => (
                 <Kpi key={k.label} {...k} />
@@ -203,12 +206,15 @@ export default async function CampaignDetailPage({
                 <PerfTile icon="!" tone="danger" label={L.failedL} v={failed} p={pct(failed, total)} />
               </div>
             </section>
+              </>
+            )}
 
             <div className="grid gap-4 xl:grid-cols-[330px_300px_1fr]">
               <section className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
                 <h2 className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-muted)]">{L.readStatus}</h2>
-                <Gauge value={sent ? read / sent : 0} label={L.readRate} />
-                <div className="flex flex-col gap-2">
+                {!countsMap && <ReadFailed text={t.set.notRead} />}
+                {countsMap && <Gauge value={sent ? read / sent : 0} label={L.readRate} />}
+                <div className={countsMap ? "flex flex-col gap-2" : "hidden"}>
                   <ReadRow c="#c3c9d3" l={L.single} v={single} p={pct(single, sent)} />
                   <ReadRow c="var(--color-pastel-green-ink)" l={L.double} v={delivered} p={pct(delivered, sent)} />
                   <ReadRow c="var(--color-pastel-blue-ink)" l={L.blue} v={read} p={pct(read, sent)} />
@@ -232,7 +238,7 @@ export default async function CampaignDetailPage({
                   <StatusBadge s={s} L={L} label={statusLabel} />
                 </div>
                 <dl className="mt-4 grid gap-x-6 gap-y-5 md:grid-cols-2">
-                  <Info tone="blue" icon="user" k={L.totalContacts} v={String(stats.total ?? total)} />
+                  <Info tone="blue" icon="user" k={L.totalContacts} v={stats.total == null && !countsMap ? "?" : String(stats.total ?? total)} />
                   <Info
                     tone="green"
                     icon="check"

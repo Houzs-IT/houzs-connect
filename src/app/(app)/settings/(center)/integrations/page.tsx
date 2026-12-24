@@ -53,7 +53,7 @@ export default async function IntegrationsPage() {
       tone: "green",
       state: !live ? L.iDemo : wa?.connection === "CONNECTED" ? L.iConnected : (wa?.connection ?? (waUnread ? L.iUnknown : L.iNotSet)),
       good: live && !waUnread ? wa?.connection === "CONNECTED" : null,
-      body: waUnread ? L.notRead : wa?.displayPhoneNumber ? `${wa.displayPhoneNumber}${wa.verifiedName ? ` · ${wa.verifiedName}` : ""}` : "",
+      body: waUnread ? (wa?.error ?? L.notRead) : wa?.displayPhoneNumber ? `${wa.displayPhoneNumber}${wa.verifiedName ? ` · ${wa.verifiedName}` : ""}` : "",
     },
     { name: L.iErpHook, icon: "⇄", tone: "blue", ...hook(erpAt) },
     { name: L.iDriver, icon: "▶", tone: "cyan", ...hook(driverAt) },

@@ -128,12 +128,14 @@ assert(P.buildBriefEmail({ brief, name: "A", company: "", date: today, settingsU
 assert(P.buildBriefEmail({ brief: {}, name: "A", company: "", date: today, settingsUrl: "", unsubscribeUrl: "" }).html.includes("does not cover any of its lists"), "an empty brief explains why");
 {
   // A list that could not be read is named; the brief never says "nothing" because of it.
-  const gone = { unavailable: "Houzs Connect could not read that just now.", unread: true };
+  const gone = { unavailable: "Houzs Connect could not read that just now.", notRead: true };
   const args = { name: "A", company: "", date: today, settingsUrl: "", unsubscribeUrl: "" };
   const none = P.buildBriefEmail({ ...args, brief: { myConversations: gone, inbox: gone, paymentsToCheck: gone, failedMessages: gone } });
   assert(none.unread.length === 4 && !/nothing needs a look|does not cover/.test(none.html + none.text) && none.subject.includes("some lists not read") && none.html.includes("Payments to check") && none.text.includes("Could not be read"), `all unread: said so (${none.subject})`);
   const some = P.buildBriefEmail({ ...args, brief: { ...brief, myConversations: gone } });
   assert(some.unread.length === 1 && some.items === 4 && some.html.includes("Could not be read this morning") && some.html.includes("You do not have access to payments"), "one unread: named beside what was read");
+  const monday = P.buildBriefEmail({ ...args, brief, gaps: { contacts: gone, conversations: gaps.conversations } });
+  assert(monday.unread.join() === "Contacts to clean up" && monday.html.includes("Contacts to clean up") && monday.html.includes("Open chats with no one assigned"), "Monday: a clean-up list not read is named too");
   assert(mail.unread.length === 0 && !mail.subject.includes("not read"), "no access is not 'not read'");
 }
 const am = P.buildAlertEmail({ alerts: sup, date: today, settingsUrl: `${ORIGIN}/settings/ai-connector`, unsubscribeUrl: `${ORIGIN}/api/mcp/unsubscribe?t=abc`, maxLines: 2 });

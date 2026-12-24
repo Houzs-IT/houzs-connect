@@ -39,10 +39,11 @@ export function NotifyBell() {
       // A tab nobody is looking at does not ask; it catches up when shown.
       if (document.visibilityState === "hidden") return;
       last = Date.now();
-      const list = await recentNotices().catch(() => null);
+      const got = await recentNotices().catch(() => null);
       if (!alive) return;
-      setFailed(!list);
-      if (!list) return; // keep what was there: a failed read is not an empty day
+      setFailed(!got || got.unread);
+      const list = got?.items;
+      if (!list || (got.unread && !list.length)) return; // keep what was there: a failed read is not an empty day
       setItems(list);
       setUnseen(list.length > 0 && list[0].at > readSeen());
     };

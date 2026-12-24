@@ -390,7 +390,7 @@ export function briefSections(brief: Obj): { sections: Section[]; noAccess: stri
   const noAccess: string[] = [];
   // Lists that could not be read just now: named, never counted as nothing.
   const unread: string[] = [];
-  const missing = (v: unknown, title: string) => (obj(v).unread === true ? unread.push(title) : noAccess.push(unavailable(v) as string));
+  const missing = (v: unknown, title: string) => (obj(v).notRead === true ? unread.push(title) : noAccess.push(unavailable(v) as string));
   let items = 0;
 
   const mine = brief.myConversations;
@@ -488,6 +488,9 @@ export type BriefEmailInputs = {
 /** D1: the morning brief email. Clean English HTML + a plain-text part. */
 export function buildBriefEmail(x: BriefEmailInputs): { subject: string; html: string; text: string; items: number; unread: string[] } {
   const { sections, noAccess, unread, items } = briefSections(x.brief);
+  // Monday's clean-up lists, the same way.
+  if (x.gaps && obj(x.gaps.contacts).notRead === true) unread.push("Contacts to clean up");
+  if (x.gaps && obj(x.gaps.conversations).notRead === true) unread.push("Chats with no one assigned");
   const unreadLine = unread.length ? `Could not be read this morning, so please check in Houzs Connect: ${unread.join("; ")}.` : "";
   const gaps = x.gaps ? gapSections(x.gaps) : [];
   const first = (x.name || "").trim().split(/\s+/)[0] || "there";

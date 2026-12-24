@@ -19,12 +19,14 @@ export async function checkNotices(since: string): Promise<Notice[]> {
   return noticesSince(me, Number.isNaN(from.getTime()) || from < floor ? floor : from, { approver });
 }
 
-/** The bell in the top bar: the last day of everything, newest first. */
-export async function recentNotices(): Promise<Notice[]> {
+/** The bell in the top bar: the last day of everything, newest first, and whether part of it could not be read. */
+export async function recentNotices(): Promise<{ items: Notice[]; unread: boolean }> {
   const me = await getCurrentMember();
-  if (!me) return [];
+  if (!me) return { items: [], unread: false };
+  let unread = false;
   const approver = (await can(me, "approveDept")) || (await can(me, "approveFinal"));
-  return (await noticesSince(me, new Date(Date.now() - 86_400_000), { approver, all: true })).slice(0, 12);
+  const items = await noticesSince(me, new Date(Date.now() - 86_400_000), { approver, all: true, onUnread: () => (unread = true) });
+  return { items: items.slice(0, 12), unread };
 }
 
 /** Save one choice on Settings → Notifications. */

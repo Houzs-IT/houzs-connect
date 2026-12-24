@@ -119,7 +119,9 @@ export async function buildBriefAs(db: DB, p: Person, id: Identity, origin: stri
   let gaps: Obj | null = null;
   if (opts.withGaps) {
     const g = await toolAs(db, id, "data_gaps", origin);
-    gaps = g.ok ? g.value : null; // no access to any of its lists -> no gaps section
+    // Each list says itself when the person has no access; an answer that failed was not read.
+    const gone = { unavailable: "not read", notRead: true };
+    gaps = g.ok ? g.value : { contacts: gone, conversations: gone };
   }
   const mail = buildBriefEmail({
     brief: b.value,
