@@ -177,12 +177,14 @@ for (const id of CLOSED) {
 // Re-review of #275: save_drip never sends fewer steps than are on file; a restore never puts back a removing step.
 {
   const drip = CAT.catalogEntry("save_drip");
-  const steps = (k) => Array.from({ length: k }, (_, i) => ({ afterUnit: "days", afterAmount: i + 1, templateName: "zztest" }));
+  const steps = (k) => Array.from({ length: k }, (_, i) => ({ afterUnit: "days", afterAmount: i + 1, templateName: "zztest", templateLang: "en" }));
   assert(CAT.keepCountRefusal(drip, { dripId: "d1", name: "ZZTEST", steps: steps(2) }, { id: "d1", stepCount: 3 }) !== null, "save_drip: 2 steps sent, 3 on file is refused");
   assert(CAT.keepCountRefusal(drip, { dripId: "d1", name: "ZZTEST", steps: steps(3) }, { id: "d1", stepCount: 3 }) === null, "…3 sent, 3 on file is fine");
   assert(CAT.keepCountRefusal(drip, { dripId: "d1", name: "ZZTEST", steps: steps(4) }, { id: "d1", stepCount: 3 }) === null, "…more is fine");
   assert(CAT.keepCountRefusal(drip, { dripId: "d1", name: "ZZTEST", steps: steps(4) }, { id: "d1" }) !== null, "…no count on file: refused (fail closed)");
 
+  const RT = await load("../src/lib/mcp/real-template.ts");
+  (RT.templateSource ?? RT.default.templateSource).body = async (n) => (n === "zztest" ? "ZZTEST approved" : null);
   const dripRead = (stepCount) => async () => ({ status: 200, body: { id: "d1", name: "ZZTEST", status: "DRAFT", stepCount }, message: "" });
   const a = fakeDeps();
   a.deps.read = dripRead(3);

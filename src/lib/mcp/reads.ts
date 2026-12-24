@@ -556,6 +556,7 @@ export const ENDPOINTS: Endpoint[] = [
             type: m.type,
             text: clip(mediaCaption(m.body) || (m.type === "TEXT" ? "" : `[${m.type.toLowerCase()}]`), 1000),
             status: m.direction === "OUT" ? m.status : undefined,
+            messageId: m.direction === "OUT" && m.status === "FAILED" ? m.id : undefined, // for propose_resend_message
           })),
         internalNotes: notes.reverse().map((n) => ({ at: n.createdAt, by: names.get(n.memberId) ?? "—", text: clip(n.body, 1000) })),
         olderMessages,
@@ -1129,6 +1130,7 @@ export const ENDPOINTS: Endpoint[] = [
           direction: r.direction,
           type: r.type,
           status: r.status,
+          messageId: r.direction === "OUT" && r.status === "FAILED" ? r.id : undefined,
           text: words ? clip(r.body, 200) : undefined,
           sendError: r.sendError,
         })),

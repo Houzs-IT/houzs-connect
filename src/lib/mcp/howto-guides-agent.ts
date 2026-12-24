@@ -85,7 +85,7 @@ export const AGENT_GUIDES: HowtoGuide[] = [
     audience: "agent",
     title: "Send an approved template (when the 24-hour window is closed)",
     module: "Service",
-    keywords: ["template", "send template", "hsm", "window closed", "24 hour", "follow up", "reminder", "message template", "模板", "发模板", "窗口关闭", "templat"],
+    keywords: ["template", "send template", "hsm", "window closed", "24 hour", "follow up", "reminder", "message template", "模板", "发模板", "窗口关闭", "超过24小时", "过了24小时", "24小时后", "24小时", "超过一天", "templat", "hantar templat", "lebih 24 jam", "lepas 24 jam", "dah lebih 24 jam", "24 jam", "past 24 hours", "after 24 hours", "more than 24 hours", "over 24 hours"],
     purpose:
       "Message a customer who has not written in the last 24 hours. Outside the window WhatsApp only delivers an approved template, so reminders, reschedules and balance follow-ups go out this way.",
     prerequisites: [

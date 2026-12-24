@@ -147,6 +147,9 @@ jobs:
       - name: AI Connector process-help smoke test (pure, no DB)
         run: node scripts/smoke-mcp-howto.mjs
 
+      - name: AI Connector help search (Chinese, Malay, English) and refusals explained
+        run: node scripts/smoke-mcp-help-search.mjs
+
       # get_document + get_file (owner 2026-12-12): exact-only resolution, no file
       # bytes in get_document, the record re-read as the person before any file,
       # a fileId not on the record's list refused, image vs resource. Files in the

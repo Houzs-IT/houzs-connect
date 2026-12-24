@@ -155,7 +155,7 @@ function several(q: string, what: string, giveKey: string, matches: Choice[]): {
   };
 }
 
-const OTHER_COMPANY = "That conversation is in another company of your inbox — switch to that company in Houzs Connect first. Nothing was done.";
+const OTHER_COMPANY = "That conversation is in another company of your inbox. The AI works in the company you were in when you connected it, and switching company in Houzs Connect does not change that: do it in Houzs Connect itself, or reconnect the AI app while signed in to that company. Nothing was done.";
 const NO_INBOX = "Not available to your role: Service (the inbox) is not turned on for this account in Houzs Connect.";
 
 /** The conversation, as the person: Connect's visibility (read) then the company rule (exec). */
@@ -248,8 +248,7 @@ export const WRAPPERS: Record<string, Wrapper> = {
       if (c.contactBlocked) return fail(`${t.customer} is blocked in Houzs Connect — unblock them on the Contacts page first. Nothing was sent.`, 409);
       // The composer refuses typed text outside the window (WhatsApp would refuse it): say so before proposing.
       if (!windowOpen(c.windowExpiresAt, now)) return fail(`The 24-hour reply window with ${t.customer} is closed, so WhatsApp refuses a typed reply. Send an approved template instead (propose_send_template). Nothing was sent.`, 409);
-      const warnings = c.status === "CLOSED" ? ["This conversation is resolved (closed); the reply goes out anyway."] : [];
-      return { ok: true, actionId: "send_message", changes: { conversationId: c.id, body: text, kind: "reply" }, labels: { body: `${text} (FOR ${t.customer.toUpperCase()} on WhatsApp: sent only after the chat's agent or a supervisor approves it in Houzs Connect)` }, warnings };
+      return { ok: true, actionId: "send_message", changes: { conversationId: c.id, body: text, kind: "reply" }, labels: { body: `${text} (FOR ${t.customer.toUpperCase()} on WhatsApp: sent only after the chat's agent or a supervisor approves it in Houzs Connect)` } };
     });
   },
 
@@ -330,7 +329,7 @@ export const WRAPPERS: Record<string, Wrapper> = {
   async propose_tag_conversation(deps, args) {
     const name = s(args.tag).trim();
     if (!name) return fail("Give the tag's name.");
-    if ("remove" in args) return fail("Taking a tag off is never done through the AI Connector (owner rule: no delete or remove). Do it in Houzs Connect.", 403);
+    if ("remove" in args) return fail("To take a tag off, use propose_change with action_id toggle_conversation_tag and changes { conversationId, tagId, remove: true } (tag ids: /tags). Its card lists what goes, and it waits for the person's own Approve.", 403);
     return viaConversation(deps, args, async (_t, c) => {
       const tags = await deps.exec.tags();
       const tg = pickByName(tags, name);
@@ -393,10 +392,22 @@ export const WRAPPERS: Record<string, Wrapper> = {
     };
   },
 
-  async propose_resend_message(_deps, args) {
+  async propose_resend_message(deps, args) {
     const id = s(args.messageId).trim();
-    if (!SAFE_ID.test(id)) return fail("Give the failed message's id (from message_delivery or /logs/messages).");
-    return { ok: true, actionId: "resend_message", changes: { messageId: id } };
+    if (id) return SAFE_ID.test(id) ? { ok: true, actionId: "resend_message", changes: { messageId: id } } : fail("That messageId cannot be read. message_delivery, /logs/messages and /conversations/:id give the messageId of a failed message.");
+    // "Resend what failed to Mr Tan": the newest failed message of that customer's chat. The card shows its words and time.
+    const cv = await conversationAsPerson(deps, args);
+    if (!cv.ok) return fail(cv.error, cv.status);
+    const r = await deps.read(`/conversations/${cv.c.id}`, { limit: 50 });
+    if (r.status !== 200) return fail(r.message, r.status);
+    const failed = arr(obj(r.body).messages).filter((m) => s(m.messageId));
+    if (!failed.length) return fail(`No failed message in the last 50 of the chat with ${cv.t.customer}, so there is nothing to send again.`, 404);
+    return {
+      ok: true,
+      actionId: "resend_message",
+      changes: { messageId: s(failed[failed.length - 1].messageId) },
+      ...(failed.length > 1 ? { warnings: [`This is the newest of ${failed.length} failed messages in that chat.`] } : {}),
+    };
   },
 };
 

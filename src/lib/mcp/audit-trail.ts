@@ -150,7 +150,7 @@ export async function runAuditTrail(deps: AuditTrailDeps, args: Obj): Promise<Au
     to: to ? to.toISOString() : null,
     entries: rows.map(entry),
     notes: [
-      "Newest first. Times are UTC. Passwords, PINs, tokens, keys and card or bank numbers are never kept: they show as ***.",
+      "Newest first. Times are UTC: add 8 hours for Malaysia time before telling the person. Passwords, PINs, tokens, keys and card or bank numbers are never kept: they show as ***.",
       ...(rows.length === limit ? [`Only the newest ${limit}; narrow with from / to or raise limit (at most 200).`] : []),
       ...(kind === "contact" ? ["Changes to this customer's chats (assignment, status, tags, notes, replies) are under audit_trail with the conversation."] : []),
       ...(rows.length === 0 ? ["Nothing recorded for this record in that period. The trail starts on the day it was switched on (2026-12-13)."] : []),
