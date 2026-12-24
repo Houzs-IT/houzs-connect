@@ -94,6 +94,46 @@ export function toInstant(datetimeLocal: string): string {
   return datetimeLocal ? `${datetimeLocal}:00${MY_UTC_OFFSET}` : "";
 }
 
+/**
+ * A send time as given. No zone means Malaysia time ("2026-12-26T09:00"); a zone
+ * is kept. Blank is null (no send time). Anything else, a date with no time
+ * included, is an error: a guessed hour would reach every customer.
+ */
+export function readSchedule(raw: unknown): { ok: true; at: Date | null } | { ok: false; error: string } {
+  const t = raw instanceof Date ? raw.toISOString() : String(raw ?? "").trim();
+  if (!t) return { ok: true, at: null };
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(:\d{2})?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/i.exec(t);
+  const no = { ok: false as const, error: `"${t.slice(0, 40)}" is not a clear send time. Write the date and the time in Malaysia time, for example 2026-12-26T09:00.` };
+  if (!m) return no;
+  const zone = (m[4] ?? MY_UTC_OFFSET).replace(/^([+-]\d{2})(\d{2})$/, "$1:$2");
+  const at = new Date(`${m[1]}T${m[2]}${m[3] ?? ":00"}${zone}`);
+  // 31 February rolls over to March in Date: refused, not moved.
+  if (Number.isNaN(at.getTime()) || new Date(`${m[1]}T00:00:00Z`).toISOString().slice(0, 10) !== m[1]) return no;
+  return { ok: true, at };
+}
+
+/** "Sat, 26 Dec 2026, 9:00 am Malaysia time". */
+export const whenWords = (at: Date): string =>
+  `${at.toLocaleString("en-GB", { timeZone: "Asia/Kuala_Lumpur", weekday: "short", day: "numeric", month: "short", year: "numeric" })}, ${at.toLocaleString("en-US", { timeZone: "Asia/Kuala_Lumpur", hour: "numeric", minute: "2-digit" }).replace(/\s/g, " ").toLowerCase()} Malaysia time`;
+
+/** What pressing Approve on a held campaign leads to. */
+export const approveWords = (row: { scheduleAt: Date | null; status: string }): string =>
+  row.status === "scheduled" && row.scheduleAt
+    ? row.scheduleAt.getTime() > Date.now()
+      ? `Once approved it goes out on ${whenWords(row.scheduleAt)}.`
+      : "Its send time has passed, so once approved it goes out within minutes."
+    : "Approving only marks it approved: it has no send time, so nothing goes out until someone sends or schedules it.";
+
+/** Why this audience is not clear, or null. An unclear one would be read as "everyone" by the resolver. */
+export function audienceGap(aud: unknown): string | null {
+  const a = (aud ?? {}) as Partial<AudienceSpec>;
+  if (a.kind === "all") return null;
+  if (a.kind === "tag") return a.tag?.trim() ? null : "Say which tag the audience has (spec.audience.tag, the tag's name).";
+  if (a.kind === "attribute") return a.attrKey?.trim() ? null : "Say which contact field the audience is picked by (spec.audience.attrKey).";
+  if (a.kind === "ids") return a.contactIds?.length ? null : "Give the contacts (spec.audience.contactIds).";
+  return 'Say who gets it: spec.audience { kind: "all" }, { kind: "tag", tag }, { kind: "attribute", attrKey, attrValue } or { kind: "ids", contactIds }.';
+}
+
 export function emptySpec(): CampaignSpec {
   return {
     v: SPEC_VERSION,
@@ -301,6 +341,8 @@ export interface SendResult {
   recipients?: number;
   /** Recipients still unsent after this chunk. The caller loops while > 0. */
   remaining?: number;
+  /** When its first batch went out: decides whether the rest still goes by itself (goesOnByItself). */
+  startedAt?: string;
   /** Another send holds this campaign right now (send.ts lease) — not a failure. */
   busy?: boolean;
   error?: string;
@@ -336,4 +378,13 @@ export function sendBlocker(spec: CampaignSpec): string | null {
     return "This template's text could not be read from WhatsApp. Refresh the template list.";
   }
   return null;
+}
+
+/** The scheduler goes on with a half-sent campaign only this long after it started (lib/automation/sweeper.ts). */
+export const RESUME_WITHIN_HOURS = 6;
+
+/** Will the scheduler still pick this half-sent campaign up? Ten minutes are kept back for its next round. Not known = no. */
+export function goesOnByItself(startedAt: string | null | undefined, now = Date.now()): boolean {
+  const at = startedAt ? new Date(startedAt).getTime() : NaN;
+  return now - at < RESUME_WITHIN_HOURS * 3_600_000 - 10 * 60_000;
 }

@@ -89,6 +89,8 @@ import {
   type ReviewConversation,
 } from "./round4";
 import { tagCompanyId } from "@/lib/tag-scope";
+import { audienceGap, unpackSpec } from "@/app/(app)/campaigns/spec";
+import { audienceNow } from "./group-card";
 
 /** The person a connector call runs as: their member row in the company they connected from. */
 export type McpMember = CurrentMember;
@@ -218,6 +220,19 @@ function erpView(status: string, sync: ErpSyncState | null): { state: string; re
   if (status !== "VERIFIED") return { state: "not sent (only a confirmed payment is sent)", reason: null, salesOrder: null };
   if (sync?.status === "BLOCKED") return { state: "NOT in the ERP: refused, and it is not tried again by itself", reason: sync.reason ?? null, salesOrder: null };
   return { state: "NOT in the ERP yet: still being sent", reason: sync?.reason ?? null, salesOrder: null };
+}
+
+/** A campaign's figures without the send's own bookkeeping (who was done, who holds it now). */
+const publicStats = (v: unknown) => {
+  const { doneIds: _d, lease: _l, ...rest } = (v ?? {}) as Record<string, unknown>;
+  void _d;
+  void _l;
+  return rest;
+};
+
+/** The campaign screens' own capability, for what they show beyond the list. */
+async function campaignsOnly(me: McpMember): Promise<void> {
+  if (!(await can(me, "campaigns"))) throw new ReadError(403, "Campaigns is not on for you.");
 }
 
 /** An ISO time query value as a Date, or null. */
@@ -882,6 +897,8 @@ export const ENDPOINTS: Endpoint[] = [
           status: campaign.status,
           scheduleAt: campaign.scheduleAt,
           stats: campaign.stats,
+          requiresApproval: campaign.requiresApproval,
+          approved: sql<boolean>`${campaign.approvedByMemberId} is not null`,
           createdAt: campaign.createdAt,
         })
         .from(campaign)
@@ -889,7 +906,56 @@ export const ENDPOINTS: Endpoint[] = [
         .orderBy(desc(campaign.createdAt))
         .limit(intParam(q.limit, 30, 1, 100))
         .offset(intParam(q.offset, 0, 0, 100_000));
-      return { campaigns: rows };
+      return { campaigns: rows.map((r) => ({ ...r, stats: publicStats(r.stats) })) };
+    },
+  },
+  {
+    path: "/campaigns/numbers",
+    module: "campaigns",
+    description: "The WhatsApp numbers of this company a campaign can be sent from: id (the channelId), name, phone, which is the default. Nothing else about them.",
+    async run({ db, me }) {
+      await campaignsOnly(me);
+      return { numbers: await db.select({ id: channel.id, name: channel.displayName, phone: channel.phone, isDefault: channel.isDefault }).from(channel).where(eq(channel.companyId, me.companyId)).orderBy(desc(channel.isDefault), asc(channel.displayName)) };
+    },
+  },
+  {
+    path: "/campaigns/audience",
+    module: "campaigns",
+    description: "How many people an audience reaches now: matched, blocked, optedOut (marketing off) and recipients. The same count a campaign would use.",
+    params: { kind: "all | tag | attribute", tag: "the tag's name", attrKey: "the contact field", attrValue: "its value (empty = has the field at all)" },
+    async run({ db, me }, _p, q) {
+      await campaignsOnly(me);
+      const audience = { kind: strParam(q.kind), tag: strParam(q.tag), attrKey: strParam(q.attrKey), attrValue: strParam(q.attrValue) };
+      const gap = audience.kind === "ids" ? "kind is all, tag or attribute here." : audienceGap(audience);
+      if (gap) throw new ReadError(400, gap);
+      const a = await audienceNow(db, me.companyId, unpackSpec({ spec: { audience } })!);
+      return { ...a.counts, inWords: a.words };
+    },
+  },
+  {
+    path: "/campaigns/:id",
+    module: "campaigns",
+    description: "One campaign in full: its message, audience, WhatsApp number, send time and approval, and who it reaches now. save_campaign with its id changes only the fields you give.",
+    async run({ db, me }, p) {
+      const c = await db.query.campaign.findFirst({ where: and(eq(campaign.id, p.id), eq(campaign.companyId, me.companyId)) });
+      if (!c) throw new ReadError(404, "Campaign not found in this company.");
+      const spec = unpackSpec(c.audience);
+      const ch = await db.query.channel.findFirst({ where: and(eq(channel.id, c.channelId), eq(channel.companyId, me.companyId)), columns: { displayName: true, phone: true } });
+      return {
+        id: c.id,
+        name: c.name,
+        template: c.templateName,
+        status: c.status,
+        scheduleAt: c.scheduleAt,
+        requiresApproval: c.requiresApproval,
+        approved: !!c.approvedByMemberId,
+        channelId: c.channelId,
+        number: ch ? `${ch.displayName} (${ch.phone})` : null,
+        spec,
+        stats: publicStats(c.stats),
+        createdAt: c.createdAt,
+        reachesNow: spec && ["draft", "scheduled"].includes(c.status) && (await can(me, "campaigns")) ? (await audienceNow(db, me.companyId, spec)).words : null,
+      };
     },
   },
   {
@@ -917,7 +983,7 @@ export const ENDPOINTS: Endpoint[] = [
   {
     path: "/automations/:id",
     module: "automations",
-    description: "One automation with its trigger settings and its steps (node list).",
+    description: "One automation with its trigger settings, its steps (node list) and graph: the whole flow with the links between steps (edges), the shape save_automation_graph takes back.",
     async run({ db, me }, p) {
       const a = await db.query.automation.findFirst({ where: and(eq(automation.id, p.id), eq(automation.companyId, me.companyId)) });
       if (!a) throw new ReadError(404, "Automation not found in this company.");
@@ -932,6 +998,7 @@ export const ENDPOINTS: Endpoint[] = [
         enabled: a.enabled,
         version: a.version,
         steps: (g.nodes ?? []).slice(0, 200).map((n) => ({ id: n.id, type: n.type, data: n.data })),
+        graph: a.graph,
         updatedAt: a.updatedAt,
       };
     },
@@ -965,6 +1032,22 @@ export const ENDPOINTS: Endpoint[] = [
         .where(eq(dripCampaign.companyId, me.companyId))
         .orderBy(asc(dripCampaign.name));
       return { dripCampaigns: rows };
+    },
+  },
+  {
+    path: "/drip-campaigns/:id",
+    module: "drip",
+    description: "One drip campaign with every step in full, in the shape save_drip takes back.",
+    async run({ db, me }, p) {
+      await ensureDripTables(db).catch(() => {});
+      const d = await db.query.dripCampaign.findFirst({ where: and(eq(dripCampaign.id, p.id), eq(dripCampaign.companyId, me.companyId)) });
+      if (!d) throw new ReadError(404, "Drip campaign not found in this company.");
+      const steps = await db
+        .select({ afterUnit: dripStep.afterUnit, afterAmount: dripStep.afterAmount, templateName: dripStep.templateName, templateLang: dripStep.templateLang, templateBody: dripStep.templateBody, removeAfterReplied: dripStep.removeAfterReplied })
+        .from(dripStep)
+        .where(eq(dripStep.dripId, d.id))
+        .orderBy(asc(dripStep.position));
+      return { id: d.id, name: d.name, status: d.status, stepCount: steps.length, steps, createdAt: d.createdAt };
     },
   },
   // ── Dashboard / logs ──

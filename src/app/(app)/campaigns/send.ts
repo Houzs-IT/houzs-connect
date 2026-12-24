@@ -14,19 +14,15 @@ import { getDb } from "@/db/client";
 import { campaign as campaignTable, message as messageTable } from "@/db/schema";
 import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport";
 import { tagCampaignMessages } from "@/lib/campaign-messages";
-import { resolveAudience, type ContactRow } from "./audience";
+import { readyBindings, varContext } from "./review";
+import { resolveAudience } from "./audience";
 import {
   applyParams,
   resolveSendParams,
-  templateBindingGaps,
-  type VarBinding,
-  type VarContext,
 } from "@/lib/automation/vars";
-import { resolveSendBindings } from "@/lib/whatsapp/templateBindings";
 import {
   sendBlocker,
   unpackSpec,
-  type CampaignSpec,
   type CampaignStats,
   type SendResult,
 } from "./spec";
@@ -57,51 +53,6 @@ export const LEASE_SECONDS = 300;
 
 /** inArray has a parameter ceiling; the failure sweep runs in slices. */
 export const ID_CHUNK = 500;
-
-/** A contact row as the variable resolver wants it. */
-export function varContext(c: ContactRow): VarContext {
-  return {
-    full_name: c.name,
-    phone: c.phone,
-    email: c.email,
-    source: c.source,
-    sourceId: c.sourceId,
-    sourceUrl: c.sourceUrl,
-    attributes: c.attributes,
-  };
-}
-
-export interface Ready {
-  ok: true;
-  language: string;
-  bindings: VarBinding[];
-}
-
-/**
- * Steps 1 and 2 of the send contract: merge the template's saved mapping with
- * this campaign's override, then refuse outright if any {{n}} is still unmapped.
- * An unmapped slot does not fail loudly at Meta — it sends, and the customer
- * reads "Reference No. : -", so refusing a whole broadcast of that is right.
- */
-export async function readyBindings(
-  companyId: string,
-  spec: CampaignSpec
-): Promise<Ready | { ok: false; error: string }> {
-  const resolution = await resolveSendBindings(
-    companyId,
-    spec.templateName,
-    spec.templateLang,
-    spec.bindings
-  );
-  const gaps = templateBindingGaps(spec.templateBody, resolution.bindings);
-  if (gaps.length > 0) {
-    return {
-      ok: false,
-      error: `${gaps.map((n) => `{{${n}}}`).join(", ")} ${gaps.length === 1 ? "has" : "have"} nothing to fill ${gaps.length === 1 ? "it" : "them"}. Map ${gaps.length === 1 ? "it" : "them"} in step 4, or every recipient reads a dash there.`,
-    };
-  }
-  return { ok: true, language: resolution.language, bindings: resolution.bindings };
-}
 
 export async function countFailed(db: Db, ids: string[]): Promise<number> {
   let failed = 0;
@@ -295,5 +246,5 @@ export async function sendCampaignChunk(
 
   revalidatePath("/campaigns");
   revalidatePath("/inbox");
-  return { ok: true, sent, failed, recipients: resolved.recipients.length, remaining };
+  return { ok: true, sent, failed, recipients: resolved.recipients.length, remaining, startedAt };
 }

@@ -1432,8 +1432,125 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
     assert((await sql.unsafe(`select count(*)::int as n from connect.campaign where company_id = '${id("co")}' and name like 'ZZTEST Campaign%'`))[0].n === 2, "duplicate_campaign: there are two");
     await one("send_campaign_test", undefined, { spec: spec([id("c5")]), channelId: id("ch"), phone: "60155555555" });
     await one("prepare_campaign_send", undefined, { id: cmp, name: "ZZTEST Campaign", channelId: id("ch"), spec: spec([id("c5")]) });
+    // Preparing the send kept the "needs approval" rule, which was not given: it used to drop it silently.
+    assert((await campaignRow(cmp)).requires_approval === true, "prepare_campaign_send: the approval rule is kept");
+    await one("approve_campaign", cmp);
     await one("send_campaign_now", cmp);
     assert(/sen|done|complete/i.test(String((await campaignRow(cmp)).status)), `send_campaign_now: the campaign is marked sent (${(await campaignRow(cmp)).status})`);
+    // Drill, 25 Dec: what a campaign, a broadcast and a flow really do, on the card and in the result.
+    {
+      const S = await import("../src/app/(app)/campaigns/spec.ts");
+      const { campaignResult } = await import("../src/lib/mcp/catalog-actions.ts");
+      const { catalogEntry } = await import("../src/lib/mcp/write-catalog.ts");
+      const prop = async (action_id, target, changes) => wcall(ownerTry.access_token, "propose_change", { action_id, target, changes });
+      const no = async (action_id, target, changes, why) => {
+        const r = await prop(action_id, target, changes);
+        assert(r.isError && why.test(r.content[0].text), `${action_id} refused (${why}): ${r.content[0].text.slice(0, 260)}`);
+      };
+      const get = async (path, query) => J(await call(ownerTry.access_token, "connect_get", { path, ...(query ? { query } : {}) }));
+      const note = async (aid) => (await sql.unsafe(`select note from connect.mcp_ai_approvals where action_id = '${aid}' and status in ('DONE','FAILED') order by decided_at desc limit 1`))[0].note;
+      // Times: no zone is Malaysia, a zone is kept, anything unclear is refused.
+      for (const [t, iso] of [["2027-01-05T10:00", "2027-01-05T02:00:00.000Z"], ["2027-01-05 10:00", "2027-01-05T02:00:00.000Z"], ["2027-01-05T10:00:00Z", "2027-01-05T10:00:00.000Z"], ["2027-01-05T10:00+0900", "2027-01-05T01:00:00.000Z"]]) assert(S.readSchedule(t).at?.toISOString() === iso, `${t} is ${iso}`);
+      for (const t of ["2027-01-05", "tomorrow 9am", "2027-02-31T09:00", "05/01/2027 09:00", "2027-01-05T25:00"]) assert(!S.readSchedule(t).ok, `${t} is refused`);
+      assert(S.whenWords(new Date("2027-01-05T02:00:00Z")) === "Tue, 5 Jan 2027, 10:00 am Malaysia time", `in words (${S.whenWords(new Date("2027-01-05T02:00:00Z"))})`);
+      // The results, in numbers.
+      const res = (aid, v, after = null) => campaignResult(catalogEntry(aid), v, after);
+      const ago = (h) => new Date(Date.now() - h * 3_600_000).toISOString();
+      let r = res("send_campaign_now", { ok: true, sent: 18, failed: 2, recipients: 800, remaining: 780, startedAt: ago(0) });
+      assert(r.ok && /Started, not finished: 18 sent, 2 failed, 780 still going out/.test(r.text), `the first batch is not "done" (${r.text})`);
+      // The scheduler leaves one that started over 6 hours ago alone: never say the rest goes by itself.
+      for (const startedAt of [ago(5.9), ago(6.1), ago(48), undefined]) {
+        r = res("send_campaign_now", { ok: true, sent: 18, failed: 2, recipients: 800, remaining: 780, startedAt });
+        assert(r.ok && /780 not written to yet/.test(r.text) && /does NOT go out by itself/.test(r.text) && !/do not send it again/.test(r.text), `an old campaign's rest waits for a person (${startedAt}: ${r.text})`);
+      }
+      assert(/still going out by themselves/.test(res("send_campaign_now", { ok: true, sent: 1, failed: 0, recipients: 9, remaining: 8, startedAt: ago(5) }).text), "one from 5 hours ago does go on");
+      r = res("send_campaign_now", { ok: true, sent: 0, failed: 20, recipients: 20, remaining: 0 });
+      assert(!r.ok && /Not sent: nobody got it/.test(r.text), `all failed is not "done" (${r.text})`);
+      r = res("send_broadcast", { ok: false, sent: 20, failed: 0, remaining: 5, error: "Stopped after 20 sent" });
+      assert(!r.ok && /^Partly done/.test(r.text), `a broadcast that stopped partway says so (${r.text})`);
+      assert(res("send_broadcast", { ok: false, error: "x" }) === null, "a plain refusal keeps its own words");
+
+      // A number that is not theirs is refused, never replaced by the default.
+      const base = { name: "ZZTEST Campaign D", spec: spec([id("c5")]) };
+      await no("save_campaign", undefined, { ...base, channelId: "nope" }, /not one of this company's numbers/);
+      const { saveCampaign } = await import("../src/app/(app)/campaigns/actions.ts");
+      const { runAsMember: as } = await import("../src/lib/acting-member.ts");
+      const direct = await inRequest(() => as({ memberId: owner.id, via: "ai_connector", confirmationId: "zz", actionId: "zz" }, () => saveCampaign({ ...base, channelId: "nope" })));
+      assert(!direct.ok && /not one of this company's numbers/.test(direct.error), `the app's own save refuses it too (${JSON.stringify(direct)})`);
+      const nums = await get("/campaigns/numbers");
+      assert(nums.numbers.some((x) => x.id === id("ch")) && Object.keys(nums.numbers[0]).every((k) => ["id", "name", "phone", "isDefault"].includes(k)), `the numbers can be listed, four fields only (${JSON.stringify(nums).slice(0, 300)})`);
+      await no("save_campaign", undefined, { ...base, scheduleAt: "2020-01-01T09:00" }, /already passed/);
+      await no("save_campaign", undefined, { ...base, scheduleAt: "friday" }, /not a clear send time/);
+      await no("save_campaign", undefined, { ...base, spec: { ...base.spec, audience: { kind: "vip" } } }, /Say who gets it/);
+      await no("save_campaign", undefined, { ...base, spec: { ...base.spec, audience: { kind: "tag" } } }, /Say which tag/);
+      await no("save_campaign", undefined, { spec: base.spec }, /Give the campaign a name/);
+
+      // Created without a number: the default, by name; the time in words.
+      await sql.unsafe(`update connect.contact set marketing_opt_in = false where id = '${id("c5")}'`);
+      let c1 = await one("save_campaign", undefined, { ...base, requiresApproval: true, scheduleAt: "2027-01-05T10:00" });
+      assert(/the company's default number/.test(c1.summary) && /Tue, 5 Jan 2027, 10:00 am Malaysia time/.test(c1.summary) && /1 person would get it/.test(c1.summary), `the card names the number, the time and how many (${c1.summary.slice(0, 900)})`);
+      assert(/1 of these 1 have marketing messages switched off/.test(c1.summary), "hand-picked people with marketing off are said");
+      const d1 = (await campaignsNamed("ZZTEST Campaign D"))[0].id;
+      assert(new Date((await campaignRow(d1)).schedule_at).toISOString() === "2027-01-05T02:00:00.000Z", "10am with no zone is 10am in Malaysia");
+      assert(/Saved and scheduled/.test(await note("save_campaign")), `the result says it is scheduled (${await note("save_campaign")})`);
+      // Changing one thing keeps the rest, and the card shows only that.
+      const full = await get(`/campaigns/${d1}`);
+      assert(full.spec?.audience?.contactIds?.[0] === id("c5") && full.channelId === id("ch"), `the whole campaign can be read (${JSON.stringify(full).slice(0, 500)})`);
+      c1 = await one("save_campaign", d1, { scheduleAt: "2027-01-06T09:30" });
+      assert(/send time: Tue, 5 Jan 2027, 10:00 am Malaysia time → Wed, 6 Jan 2027, 9:30 am Malaysia time/.test(c1.summary), `only the time changes (${c1.summary.slice(0, 900)})`);
+      assert(!/- (name|channelId|audience|templateName|requiresApproval):/.test(c1.summary), "and nothing else is listed as a change");
+      const kept = await get(`/campaigns/${d1}`);
+      assert(kept.name === full.name && kept.requiresApproval === true && JSON.stringify(kept.spec) === JSON.stringify(full.spec), "every field that was not given is kept");
+      // Approve says what follows, both with and without a send time.
+      await one("approve_campaign", d1);
+      assert(/^Approved\. It goes out on Wed, 6 Jan 2027, 9:30 am/.test(await note("approve_campaign")), `approve says when (${await note("approve_campaign")})`);
+      await no("approve_campaign", d1, {}, /already approved/);
+      c1 = await one("save_campaign", d1, { scheduleAt: "" });
+      assert(/cancels that approval/.test(c1.summary), "an edit says it cancels the approval");
+      assert(/Saved as a draft\. It has no send time/.test(await note("save_campaign")), `and that nothing goes out (${await note("save_campaign")})`);
+      c1 = await one("approve_campaign", d1);
+      assert(/has no send time, so nothing goes out/.test(c1.summary) && /nothing goes out until someone/.test(await note("approve_campaign")), `no date, nothing goes out (${await note("approve_campaign")})`);
+      // Send now: the card, the audience moving before Approve, and the numbers.
+      const { audienceChange } = await import("../src/lib/mcp/group-card.ts");
+      c1 = J(await prop("send_campaign_now", d1, {}));
+      assert(/Campaign: ZZTEST Campaign D/.test(c1.summary) && /ZZTEST delivery|Hi /.test(c1.summary) && /Including: ZZTEST Chan \(60155555555\)/.test(c1.summary), `who, how many and the message (${c1.summary.slice(0, 900)})`);
+      const stored = (await sql.unsafe(`select payload from connect.mcp_pending_actions where id = '${c1.confirmationId}'`))[0].payload;
+      assert(stored.before.audienceWhenProposed.recipients === 1, "the count is kept with the proposal");
+      assert((await audienceChange(appDb, owner, "send_campaign_now", stored.changes, stored.before)) === null, "no change, no warning");
+      assert(/changed since this was proposed: 5 people then, 1 person now/.test(await audienceChange(appDb, owner, "send_campaign_now", stored.changes, { audienceWhenProposed: { recipients: 5 } })), "an audience that moved is said on the Approve page");
+      // Half sent, days ago: the card counts who is left, and the send says when it started.
+      await sql.unsafe(`insert into connect.contact (id, company_id, name, phone, marketing_opt_in) values ('${id("half")}', '${id("co")}', 'ZZTEST Half', '60177777001', true)`);
+      const old = ago(48);
+      await one("save_campaign", undefined, { name: "ZZTEST Campaign H", spec: spec([id("c5"), id("half")]) });
+      const dh = (await campaignsNamed("ZZTEST Campaign H"))[0].id;
+      await sql.unsafe(`update connect.campaign set status = 'sending', stats = '${JSON.stringify({ sent: 1, startedAt: old, doneIds: [id("half")] })}'::jsonb where id = '${dh}'`);
+      c1 = J(await prop("send_campaign_now", dh, {}));
+      assert(/1 person would get it\. It is half sent: 1 person of this list was already written to/.test(c1.summary) && !c1.summary.includes("60177777001"), `a half-sent one counts only who is left (${c1.summary.slice(0, 600)})`);
+      const { sendCampaignChunk } = await import("../src/app/(app)/campaigns/send.ts");
+      const chunk = await inRequest(() => sendCampaignChunk(appDb, id("co"), dh));
+      assert(chunk.ok && chunk.startedAt === old, `a later batch still says when the campaign started (${JSON.stringify(chunk)})`);
+      await sql.unsafe(`delete from connect.campaign where id = '${dh}'`);
+      await one("send_campaign_now", d1);
+      assert(/^(Finished: 1 sent, 0 failed|Not sent: nobody got it)/.test(await note("send_campaign_now")), `the result gives numbers (${await note("send_campaign_now")})`);
+      await no("send_campaign_now", d1, {}, /already\. Duplicate it/);
+      await no("save_campaign", d1, { name: "x" }, /cannot be changed/);
+      // A broadcast and the bulk actions name the people.
+      c1 = J(await prop("send_broadcast", undefined, { contactIds: [id("c5"), "nobody"], templateName: "zztest_delivery", templateLang: "en", templateBody: "x" }));
+      assert(/Goes to: 1 person picked by hand/.test(c1.summary) && /1 of the 2 ids given are not contacts/.test(c1.summary) && /marketing messages switched off/.test(c1.summary), `the broadcast card (${c1.summary.slice(0, 700)})`);
+      c1 = J(await prop("bulk_block_contacts", undefined, { ids: [id("c5")], blocked: true }));
+      assert(/Block: 1 person/.test(c1.summary) && /ZZTEST Chan/.test(c1.summary), "the bulk card names them");
+      // One customer: only a marketing template is warned about.
+      const kinds = drafts.templateSource.category;
+      for (const [kind, warned] of [["MARKETING", true], ["UTILITY", false]]) {
+        drafts.templateSource.category = async () => kind;
+        const t = await prop("send_template_message", undefined, { conversationId: id("v5"), templateName: "zztest_delivery", language: "en", params: "A\nB" });
+        assert(!t.isError && /this customer has marketing messages switched off/.test(J(t).summary) === warned, `${kind} template to a customer with marketing off (${t.content[0].text.slice(0, 400)})`);
+      }
+      drafts.templateSource.category = kinds;
+      await sql.unsafe(`update connect.contact set marketing_opt_in = true where id = '${id("c5")}'`);
+      const aud = await get("/campaigns/audience", { kind: "all" });
+      assert(aud.recipients === aud.matched - aud.blocked - aud.optedOut, `the count can be read on its own (${JSON.stringify(aud)})`);
+    }
     for (const row of await sql.unsafe(`select id from connect.conversation where contact_id = '${id("c5")}' and id <> '${id("v5")}'`)) {
       await sql.unsafe(`delete from connect.message where conversation_id = '${row.id}'`);
       await sql.unsafe(`delete from connect.conversation where id = '${row.id}'`);
@@ -1455,6 +1572,20 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
       await one("restore_automation_version", au, { versionId: versions[0].id });
       assert((await sql.unsafe(`select version from connect.automation where id = '${au}'`))[0].version >= 1, "restore_automation_version: a saved version is put back");
     }
+    {
+      const flow = { nodes: [{ id: "n1", type: "send_message", x: 0, y: 0, data: { message: "ZZTEST hello" } }, { id: "n2", type: "send_message", x: 0, y: 9, data: { message: "ZZTEST two" } }], edges: [{ from: "n1", to: "n2" }] };
+      await one("save_automation_graph", au, { graph: flow });
+      const read = J(await call(ownerTry.access_token, "connect_get", { path: `/automations/${au}` }));
+      assert(read.graph?.edges?.length === 1, `the links between steps can be read (${JSON.stringify(read).slice(0, 400)})`);
+      let bad = await wcall(ownerTry.access_token, "propose_change", { action_id: "save_automation_graph", target: au, changes: { graph: { nodes: flow.nodes } } });
+      assert(bad.isError && /links between the steps would be lost/.test(bad.content[0].text), "a flow without its links is refused");
+      const ch = J(await wcall(ownerTry.access_token, "propose_change", { action_id: "save_automation_graph", target: au, changes: { graph: { ...flow, nodes: [flow.nodes[0], { ...flow.nodes[1], y: 50, data: { message: "ZZTEST three" } }] } } }));
+      assert(/Step n2 \(send_message\): .*ZZTEST two.* → .*ZZTEST three/.test(ch.summary) && !/Step n1/.test(ch.summary), `the card shows the step that changed (${ch.summary.slice(0, 600)})`);
+      await sql.unsafe(`update connect.automation set graph = jsonb_set(graph, '{nodes,0,data,api_key}', '"zz"') where id = '${au}'`);
+      bad = await wcall(ownerTry.access_token, "propose_change", { action_id: "save_automation_graph", target: au, changes: { graph: flow } });
+      assert(bad.isError && /a value the AI is not shown \(api_key\)/.test(bad.content[0].text), "a flow with a hidden value is not overwritten");
+      await sql.unsafe(`update connect.automation set graph = graph #- '{nodes,0,data,api_key}' where id = '${au}'`);
+    }
     await one("set_automation_enabled", au, { enabled: true });
     assert((await sql.unsafe(`select enabled from connect.automation where id = '${au}'`))[0].enabled === true, "set_automation_enabled: the automation is live");
     await one("set_automation_enabled", au, { enabled: false });
@@ -1472,6 +1603,12 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
     const dp = drips0[0].id;
     await one("save_drip", dp, { name: "ZZTEST Drip Flow", steps: [{ afterUnit: "days", afterAmount: 1, templateName: "zztest_delivery", templateLang: "en", templateBody: "ZZTEST delivery for {{1}} ({{2}})", removeAfterReplied: true }] });
     assert((await sql.unsafe(`select count(*)::int as n from connect.drip_step where drip_id = '${dp}'`))[0].n === 1, "save_drip: the step is saved");
+    {
+      const d = J(await call(ownerTry.access_token, "connect_get", { path: `/drip-campaigns/${dp}` }));
+      assert(d.steps?.length === 1 && d.steps[0].afterAmount === 1 && d.steps[0].templateName === "zztest_delivery", `a drip's steps can be read (${JSON.stringify(d).slice(0, 400)})`);
+      const ch = J(await wcall(ownerTry.access_token, "propose_change", { action_id: "save_drip", target: dp, changes: { name: d.name, steps: [{ ...d.steps[0], afterAmount: 3 }] } }));
+      assert(/Step 1: .*"afterAmount":1.* → .*"afterAmount":3/.test(ch.summary), `the card shows the step before and after (${ch.summary.slice(0, 600)})`);
+    }
     await one("set_drip_status", dp, { live: true });
     assert(/live|active/i.test(String((await sql.unsafe(`select status from connect.drip_campaign where id = '${dp}'`))[0].status)), `set_drip_status: the drip is live (${(await sql.unsafe(`select status from connect.drip_campaign where id = '${dp}'`))[0].status})`);
     // Enrolling is a reply path, so the chat has to be open; the tests below

@@ -35,6 +35,7 @@ import type { CurrentMember } from "@/lib/current-member";
 import { moodScanAllowed } from "@/lib/mcp/round3";
 import { DRAFTED_ACTIONS, draftPreview, editable } from "@/lib/ai-draft-rules";
 import { sameTemplate, withRealTemplates } from "@/lib/mcp/real-template";
+import { optOutWords } from "@/lib/mcp/group-card";
 import { readSwitches, switchRefusal } from "@/lib/mcp/actions";
 import { hasMcpAccess } from "@/lib/mcp/store";
 import { catalogEntry } from "@/lib/mcp/write-catalog";
@@ -157,7 +158,8 @@ async function realDraft(db: DB, drafter: { id: string; companyId: string }, act
   }
   const r = await withRealTemplates(actionId, c);
   if ("error" in r) return r;
-  return { changes: r.changes, preview: r.shown ?? draftPreview(actionId, r.changes) };
+  const off = await optOutWords(db, drafter.companyId, actionId, r.changes);
+  return { changes: r.changes, preview: `${r.shown ?? draftPreview(actionId, r.changes)}${off ? `\n\nCareful: ${off}` : ""}` };
 }
 
 /**
