@@ -67,6 +67,14 @@ const notify = () => import("@/app/notify-actions");
 const teamPhoto = () => import("@/app/(app)/settings/(center)/team/photo-actions");
 const myPhoto = () => import("@/app/(app)/settings/(center)/profile/actions");
 
+/** Quick-reply texts, given as words or as { text }. */
+const buttonTexts = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => s(x && typeof x === "object" ? (x as { text?: unknown }).text : x)) : []);
+/** A new template with the lists the composer always posts, and its buttons in the action's own form. */
+function newTemplate(v: unknown, button: (text: string) => unknown): Record<string, unknown> {
+  const o = (v ?? {}) as Record<string, unknown>;
+  return { ...o, examples: list(o.examples), bindings: Array.isArray(o.bindings) ? o.bindings : [], buttons: buttonTexts(o.buttons).map(button) };
+}
+
 /** The attached file as the browser would post it, for the person now acting (their company only). */
 async function fileOf(c: Changes): Promise<File> {
   const me = await (await import("@/lib/current-member")).getCurrentMember();
@@ -261,14 +269,55 @@ export const BINDINGS: Record<string, Adapter> = {
   add_phone_number: async (c) => (await numbers()).addPhoneNumber({ cc: s(c.cc), phoneNumber: s(c.phoneNumber), verifiedName: s(c.verifiedName) }),
   release_number_cloud_api: async (c) => (await numbers()).releaseFromCloudApi(s(c.phoneId)),
   assign_number_to_company: async (c) => (await numbers()).assignNumberToCompany(s(c.phoneId), c.target as never),
-  save_business_profile: async (c) => (await waProfile()).saveBusinessProfile(s(c.phoneId), c.profile as never),
+  // The page posts every box. A box the change does not name is posted as Meta
+  // holds it now, or the save would blank it.
+  save_business_profile: async (c) => {
+    const { loadBusinessProfile } = await waProfile();
+    const now = await loadBusinessProfile(s(c.phoneId));
+    if (!now.ok || !now.profile) return { ok: false, error: now.error ?? "Meta did not return the current profile" };
+    const { about, address, description, email, websites, vertical } = { ...now.profile, ...c } as typeof now.profile;
+    return (await waProfile()).saveBusinessProfile(s(c.phoneId), { about, address, description, email, websites, vertical });
+  },
   submit_display_name: async (c) => (await waProfile()).submitDisplayName(s(c.phoneId), s(c.name)),
-  submit_template: async (c) => (await templates()).submitTemplate(c.draft as never),
-  submit_template_with_binding: async (c) => (await templates()).submitTemplateWithBinding(c.payload as never),
+  submit_template: async (c) => (await templates()).submitTemplate(newTemplate(c.draft, (text) => ({ type: "QUICK_REPLY", text })) as never),
+  // The mapping is saved before Meta answers and stays when Meta refuses: say so.
+  submit_template_with_binding: async (c) => {
+    const t = newTemplate(c.payload, (text) => text);
+    const r = await (await templates()).submitTemplateWithBinding(t as never);
+    return r.ok || !(t.bindings as unknown[]).length ? r : { ...r, error: `${r.error ?? "refused"} (which field fills each {{n}} may be saved already, ready for a new try)` };
+  },
   save_template_binding: async (c) => (await templates()).saveBindingAction(s(c.templateName), s(c.language), (c.bindings ?? []) as never),
   set_template_owner: async (c) => (await templates()).setTemplateOwnerAction(s(c.templateName), c.owner ? s(c.owner) : null),
-  edit_template: async (c) => (await templates()).editTemplateAction(c.payload as never),
-  submit_starter_templates: async () => (await templates()).submitStarterSet(),
+  // An edit replaces every part and the mapping, so what the change does not name is sent as it is now.
+  edit_template: async (c) => {
+    const me = await (await import("@/lib/current-member")).getCurrentMember();
+    const lib = await import("@/lib/whatsapp/templates");
+    const cfg = lib.templateConfig();
+    if (!me || !cfg) return { ok: false, error: "WhatsApp is not connected yet" };
+    const all = await lib.listTemplates(cfg);
+    if (!all.ok) return { ok: false, error: all.error };
+    const t = all.templates.find((x) => x.id === c.templateId);
+    if (!t) return { ok: false, error: "that template is not at Meta any more" };
+    const map = await import("@/lib/whatsapp/templateBindings");
+    const bindings = c.bindings ?? (await map.loadTemplateBindings(me.companyId)).get(map.bindingKey(t.name, t.language))?.bindings ?? [];
+    return (await templates()).editTemplateAction({
+      templateId: t.id,
+      templateName: t.name,
+      language: t.language,
+      status: t.status,
+      header: "header" in c ? s(c.header) : t.header,
+      body: "body" in c ? s(c.body) : t.body,
+      footer: "footer" in c ? s(c.footer) : t.footer,
+      buttons: "buttons" in c ? buttonTexts(c.buttons) : t.buttons,
+      examples: c.examples === undefined ? (t.examples ?? []) : list(c.examples),
+      bindings: bindings as never,
+    });
+  },
+  // An empty answer is the action's refusal (no access), not an empty set.
+  submit_starter_templates: async () => {
+    const r = await (await templates()).submitStarterSet();
+    return r.length ? r : { ok: false, error: "your account may not submit templates" };
+  },
   sync_templates: async () => (await templates()).syncTemplates(),
 
   // The person's own settings

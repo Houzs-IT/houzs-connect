@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { getCurrentMember } from "@/lib/current-member";
-import { editBlockedReason, type TemplateStatus } from "@/lib/whatsapp/templates";
+import { editBlock } from "@/lib/whatsapp/templates";
 import { bindingKey } from "@/lib/whatsapp/templateBindings";
 import { loadBindings, loadFieldsAndSample, loadTemplateList } from "@/app/(app)/templates/data";
 import { TemplateEditor } from "@/app/(app)/templates/TemplateEditor";
@@ -35,7 +35,7 @@ export default async function EditTemplatePage({ params }: { params: Promise<{ i
         headerFormat: x.headerFormat,
         rejectedReason: x.rejectedReason,
         bindings: bindings.map.get(bindingKey(x.name, x.language))?.bindings ?? [],
-        editBlocked: editBlockedReason(x.status as TemplateStatus),
+        editBlocked: editBlock(x),
       }}
       fields={fields}
       samples={samples}

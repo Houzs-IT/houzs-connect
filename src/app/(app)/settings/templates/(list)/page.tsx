@@ -15,11 +15,10 @@ import { getDict } from "@/lib/i18n/server";
 import { isBound, positionalSlots } from "@/lib/automation/vars";
 import {
   ANALYTICS_DAYS,
-  editBlockedReason,
+  editBlock,
   fetchTemplateAnalytics,
   readRate,
   templateConfig,
-  type TemplateStatus,
 } from "@/lib/whatsapp/templates";
 import { bindingKey } from "@/lib/whatsapp/templateBindings";
 import { SHARED_OWNER, templateOwner, visibleOwners, type TemplateOwner } from "@/lib/whatsapp/templateCompany";
@@ -127,7 +126,7 @@ export default async function TemplatesPage({ searchParams }: { searchParams: Pr
     })(),
     rejectedReason: x.rejectedReason,
     bindings: bindings.map.get(bindingKey(x.name, x.language))?.bindings ?? [],
-    editBlocked: editBlockedReason(x.status as TemplateStatus),
+    editBlocked: editBlock(x),
   }));
   const unmapped = scoped.filter((x) => needsMapping(x, bindings.map));
   // `?t` is an explicit pick (a tapped row). Without it the desktop sidebar

@@ -49,6 +49,7 @@ export function TemplateSide({
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [pending, start] = useTransition();
   const [confirm, setConfirm] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [ownerNote, setOwnerNote] = useState<{ ok: boolean; text: string } | null>(null);
   const slots = positionalSlots(template.body);
   const byIndex = new Map(bindings.map((b) => [b.index, b]));
@@ -279,6 +280,11 @@ export function TemplateSide({
           {L.delete}
         </button>
       )}
+      {deleteError !== null && (
+        <p role="alert" className="text-[11.5px] text-[var(--color-danger)]">
+          {L.deleteFailed} {deleteError}
+        </p>
+      )}
       <ActionConfirm
         open={confirm}
         title={fmt(L.deleteTitle, { name: template.name })}
@@ -290,8 +296,9 @@ export function TemplateSide({
           start(async () => {
             const fd = new FormData();
             fd.set("name", template.name);
-            await removeTemplate(fd);
+            const r = await removeTemplate(fd);
             setConfirm(false);
+            if (!r.ok) return setDeleteError(r.error ?? "");
             router.push("/settings/templates");
             router.refresh();
           })

@@ -396,12 +396,12 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(NUMBERS, "sendVerificationCode", "send_number_verification_code", "settings", "Ask Meta for a number's verification code.", "Part of a verification-code (OTP) sign-up flow: codes are credentials."),
   no(NUMBERS, "confirmVerificationCode", "confirm_number_verification_code", "settings", "Enter a number's verification code.", "Takes a verification code (OTP): a credential is never typed through the AI chat."),
   no(NUMBERS, "registerForCloudApi", "register_number_cloud_api", "settings", "Register a number for the Cloud API with its two-step PIN.", "Takes the number's two-step PIN: a credential is never typed through the AI chat."),
-  act(NUMBERS, "releaseFromCloudApi", "release_number_cloud_api", "settings", "high", "update", "Release a number from the Cloud API (it stops sending and receiving here).", "Super Admin, or an owner / admin of the company the number is assigned to (one WhatsApp account for every company).", { phoneId: "str!" }, { target: "phoneId", role: "admin", openWorld: true }),
-  act(NUMBERS, "assignNumberToCompany", "assign_number_to_company", "settings", "high", "update", "Choose which company a WhatsApp number's chats land in.", "Super Admin only; the number on this business account.", { phoneId: "str!", target: "obj!" }, { target: "phoneId", role: "super" }),
+  act(NUMBERS, "releaseFromCloudApi", "release_number_cloud_api", "settings", "high", "update", "Release a number from the Cloud API (it stops sending and receiving here).", "Super Admin, or an owner / admin of the company the number is assigned to (one WhatsApp account for every company).", { phoneId: "id!" }, { target: "phoneId", read: "/settings/numbers/:phoneId", role: "admin", openWorld: true }),
+  act(NUMBERS, "assignNumberToCompany", "assign_number_to_company", "settings", "high", "update", "Choose which company a WhatsApp number's chats land in.", "Super Admin only; the number on this business account.", { phoneId: "id!", target: "obj!" }, { target: "phoneId", read: "/settings/numbers/:phoneId", role: "super" }),
   no(PROFILE_WA, "loadBusinessProfile", "load_business_profile", "settings", "A number's WhatsApp business profile.", READ_ONLY),
-  act(PROFILE_WA, "saveBusinessProfile", "save_business_profile", "settings", "high", "update", "Change a number's public WhatsApp business profile (about, address, email, websites) at Meta.", "Super Admin, or an owner / admin of the company the number is assigned to (one WhatsApp account for every company).", { phoneId: "str!", profile: "obj!" }, { target: "phoneId", role: "admin", openWorld: true }),
+  act(PROFILE_WA, "saveBusinessProfile", "save_business_profile", "settings", "high", "update", "Change a number's public WhatsApp business profile at Meta. What is not named stays as it is.", "Super Admin, or an owner / admin of the company the number is assigned to (one WhatsApp account for every company).", { phoneId: "id!", about: "text", address: "text", description: "text", email: "str", websites: "arr", vertical: "str" }, { target: "phoneId", read: "/settings/numbers/:phoneId", role: "admin", openWorld: true }),
   no(PROFILE_WA, "uploadBusinessPhoto", "upload_business_photo", "settings", "Upload a number's profile photo.", UPLOAD),
-  act(PROFILE_WA, "submitDisplayName", "submit_display_name", "settings", "high", "update", "Ask Meta to change a number's display name (Meta reviews it).", "Super Admin, or an owner / admin of the company the number is assigned to (one WhatsApp account for every company).", { phoneId: "str!", name: "str!" }, { target: "phoneId", role: "admin", openWorld: true }),
+  act(PROFILE_WA, "submitDisplayName", "submit_display_name", "settings", "high", "update", "Ask Meta to change a number's display name (Meta reviews it).", "Super Admin, or an owner / admin of the company the number is assigned to (one WhatsApp account for every company).", { phoneId: "id!", name: "str!" }, { target: "phoneId", read: "/settings/numbers/:phoneId", role: "admin", openWorld: true }),
 
   // ── Settings: WhatsApp templates (at Meta) ──
   no(TEMPL, "fetchTemplates", "fetch_templates", "settings", "The template list from Meta.", READ_ONLY),
@@ -412,9 +412,9 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(TEMPL, "templateCurl", "template_curl", "settings", "Show a template as a curl command.", READ_ONLY),
   act(TEMPL, "saveBindingAction", "save_template_binding", "settings", "high", "update", "Save which contact fields fill a template's {{n}}.", "Signed in with the Settings module.", { templateName: "str!", language: "str!", bindings: "arr!" }, { target: "templateName" }),
   act(TEMPL, "setTemplateOwnerAction", "set_template_owner", "settings", "high", "update", "Set which company a template belongs to (or none = shared).", "\"Manage settings\"; the template is the person's company's and stays it or becomes shared (Super Admin: any).", { templateName: "str!", owner: "str" }, { target: "templateName", caps: ["settings"] }),
-  act(TEMPL, "editTemplateAction", "edit_template", "settings", "high", "update", "Edit a template at Meta (Meta reviews it again).", "\"Manage settings\"; the template is the person's company's (shared ones: Super Admin).", { payload: "obj!" }, { openWorld: true, caps: ["settings"] }),
+  act(TEMPL, "editTemplateAction", "edit_template", "settings", "high", "update", "Edit a template at Meta (Meta reviews it again). What is not named stays as it is.", "\"Manage settings\"; the template is the person's company's (shared ones: Super Admin).", { templateId: "id!", header: "text", body: "text", footer: "text", buttons: "arr", examples: "arr", bindings: "arr" }, { target: "templateId", read: "/settings/templates/:templateId", openWorld: true, caps: ["settings"] }),
   act(TEMPL, "removeTemplate", "remove_template", "settings", "high", "delete", "Delete a WhatsApp template at Meta (every language of that name).", "\"Manage settings\"; the template is the person's company's (a shared template is a Super Admin's).", { name: "str!" }, { target: "name", read: "/settings/templates[templates:name]", caps: ["settings"], openWorld: true, removal: { what: "the template at Meta — EVERY language of that name, not only the one shown below; any campaign, drip or automation that sends it stops sending", undo: "none", typed: "name" } }),
-  act(TEMPL, "submitStarterSet", "submit_starter_templates", "settings", "high", "create", "Submit the starter set of templates to Meta.", "The Settings module and \"Manage settings\".", {}, { openWorld: true, caps: ["settings"] }),
+  act(TEMPL, "submitStarterSet", "submit_starter_templates", "settings", "high", "create", "Submit the starter set of templates to Meta.", "The Settings module and \"Manage settings\".", {}, { read: "/settings/templates/new", openWorld: true, caps: ["settings"] }),
   act(TEMPL, "syncTemplates", "sync_templates", "settings", "normal", "update", "Refresh the template list from Meta.", "Signed in with the Settings module.", {}),
   no(TEMPL, "submitCarouselTemplate", "submit_carousel_template", "settings", "Submit a carousel template with card images.", UPLOAD),
 
@@ -675,7 +675,8 @@ export function hasLiteralBinding(v: unknown, depth = 0): boolean {
   if (depth > 8 || v === null || typeof v !== "object") return false;
   if (Array.isArray(v)) return v.some((x) => hasLiteralBinding(x, depth + 1));
   const o = v as Record<string, unknown>;
-  if (o.source === "literal") return true;
+  // asBindings reads String(source), so ["literal"] is a literal too.
+  if (String(o.source ?? "").trim().toLowerCase() === "literal") return true;
   return Object.values(o).some((x) => hasLiteralBinding(x, depth + 1));
 }
 

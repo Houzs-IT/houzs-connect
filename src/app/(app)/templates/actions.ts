@@ -13,13 +13,14 @@ import {
   normaliseTemplateName,
   templateConfig,
   templateRequest,
+  UNEDITABLE_PARTS,
   updateTemplate,
   type RemoteTemplate,
   type TemplateCategory,
   type TemplateDraft,
   type TemplateStatus,
 } from "@/lib/whatsapp/templates";
-import { saveTemplateBinding } from "@/lib/whatsapp/templateBindings";
+import { bindingKey, loadTemplateBindings, saveTemplateBinding } from "@/lib/whatsapp/templateBindings";
 import { setTemplateOwnerOverride, asTemplateOwner, loadTemplateOwnerOverrides } from "@/lib/whatsapp/templateOwnerStore";
 import { templateOwner, type TemplateOwner } from "@/lib/whatsapp/templateCompany";
 import {
@@ -464,6 +465,8 @@ export async function editTemplateAction(
   if (!list.ok) return { ok: false, error: list.error };
   const target = templateById(list.templates, payload.templateId);
   if (!target) return { ok: false, error: TEMPLATE_GONE };
+  // The edit screen says so too (editBlock); the action is reachable without it.
+  if (target.uneditable) return { ok: false, error: UNEDITABLE_PARTS };
   const gate = await templateGate(target.name);
   if ("error" in gate) return { ok: false, error: gate.error };
   const { me } = gate;
@@ -500,18 +503,21 @@ export async function editTemplateAction(
   return { ok: true };
 }
 
-export async function removeTemplate(formData: FormData): Promise<void> {
-  if (!(await requireMember())) return;
+export async function removeTemplate(formData: FormData): Promise<{ ok: boolean; error?: string }> {
+  if (!(await requireMember())) return { ok: false, error: NO_ACCESS };
   const cfg = templateConfig();
-  if (!cfg) return;
+  if (!cfg) return { ok: false, error: "WhatsApp is not connected yet." };
   const name = String(formData.get("name") ?? "").trim();
-  if (!name) return;
+  if (!name) return { ok: false, error: "Which template?" };
   // Meta deletes by name, every language, for every company (CN-05).
-  if ("error" in (await templateGate(name))) return;
+  const gate = await templateGate(name);
+  if ("error" in gate) return { ok: false, error: gate.error };
   const before = await templateNow(cfg, name);
   const res = await deleteTemplate(cfg, name);
   await auditTemplate("delete", name, before, null, res.ok ? "deleted at Meta" : `refused: ${res.error}`);
   revalidatePath("/settings/templates");
+  // Said out loud: Meta's refusal used to read as a delete that worked.
+  return res.ok ? { ok: true } : { ok: false, error: res.error };
 }
 
 export interface StarterResult {
@@ -540,8 +546,10 @@ export async function submitStarterSet(): Promise<StarterResult[]> {
   // submit is skipped or Meta rejects, so a later resubmit needs no re-mapping
   // and the manual/campaign send path resolves the body straight away. Only the
   // company-scoped sets carry bindings; the Houzs set has none here.
+  const mapped = await loadTemplateBindings(me.companyId);
   for (const t of templates) {
-    if (t.bindings?.length) {
+    // A mapping someone already set (or changed by hand) is kept.
+    if (t.bindings?.length && !mapped.get(bindingKey(normaliseTemplateName(t.name), t.language))?.bindings.length) {
       await saveTemplateBinding(me.companyId, normaliseTemplateName(t.name), t.language, t.bindings);
     }
   }

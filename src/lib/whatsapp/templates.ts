@@ -114,6 +114,10 @@ export interface RemoteTemplate {
   mediaHeader: boolean;
   /** The header's kind as Meta holds it: TEXT, IMAGE, DOCUMENT, VIDEO…; null when there is none. */
   headerFormat: string | null;
+  /** Has a part an edit here cannot send back (media header, link / call button, carousel…); an edit would delete it. */
+  uneditable?: boolean;
+  /** The sample value Meta holds for each {{n}} of the body; an edit has to send them again. */
+  examples?: string[];
   /** Meta's reason when status is REJECTED — the whole point of showing status. */
   rejectedReason?: string | null;
 }
@@ -134,6 +138,15 @@ export const EDITABLE_STATUSES: TemplateStatus[] = ["APPROVED", "REJECTED", "PAU
 
 export function canEditTemplate(status: TemplateStatus): boolean {
   return EDITABLE_STATUSES.includes(status);
+}
+
+/** An edit replaces every part, so a part this app cannot send back would be deleted by it. */
+export const UNEDITABLE_PARTS =
+  "This template has a picture, video or file on top, a link or call button, or cards. An edit here would delete that part, so change it in WhatsApp Manager.";
+
+/** Why this template cannot be edited (its status, or a part an edit would delete), or null. */
+export function editBlock(t: Pick<RemoteTemplate, "status" | "uneditable">): string | null {
+  return editBlockedReason(t.status) ?? (t.uneditable ? UNEDITABLE_PARTS : null);
 }
 
 /**
@@ -205,6 +218,7 @@ interface RawComponent {
   format?: string;
   text?: string;
   buttons?: { type: string; text: string }[];
+  example?: { body_text?: string[][] };
 }
 interface RawTemplate {
   id: string;
@@ -241,6 +255,13 @@ function flatten(t: RawTemplate): RemoteTemplate {
     /** True when Meta holds a non-text header this editor cannot round-trip. */
     mediaHeader: !!rawHeader && (rawHeader.format ?? "TEXT") !== "TEXT",
     headerFormat: rawHeader ? (rawHeader.format ?? "TEXT").toUpperCase() : null,
+    examples: t.components?.find((c) => c.type === "BODY")?.example?.body_text?.[0] ?? [],
+    uneditable: !!t.components?.some(
+      (c) =>
+        !["HEADER", "BODY", "FOOTER", "BUTTONS"].includes(c.type) ||
+        (c.type === "HEADER" && (c.format ?? "TEXT") !== "TEXT") ||
+        !!c.buttons?.some((x) => (x.type ?? "QUICK_REPLY") !== "QUICK_REPLY")
+    ),
     rejectedReason: t.rejected_reason ?? null,
   };
 }

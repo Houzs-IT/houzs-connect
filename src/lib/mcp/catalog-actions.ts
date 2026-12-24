@@ -39,6 +39,9 @@ import { needsInAppApproval } from "@/lib/ai-draft-rules";
 import { isRemoval, removalLines, removalReadRefusal, typedConfirmation, stageSideLines } from "./removal";
 import { hiddenTemplateText, sameTemplate, withRealTemplates } from "./real-template";
 import type { Capability } from "@/lib/permissions";
+import { BUILT_IN_FIELDS } from "@/lib/automation/vars";
+import { profileProblem } from "@/lib/whatsapp/profile-limits";
+import { countPlaceholders, normaliseTemplateName } from "@/lib/whatsapp/templates";
 import { CONFIRMATION_ID, switchRefusal, type ActionStore, type Switches } from "./actions";
 import { redactSecrets } from "./core";
 import type { BindingOutcome } from "./write-registry";
@@ -205,6 +208,74 @@ function audience(view: Obj): string {
   return `${view.kind === "dm" ? "direct message" : `channel ${s(view.name)}`}, ${s(view.memberCount)} people${who}`;
 }
 
+const NUMBER_ACTIONS = new Set(["release_number_cloud_api", "assign_number_to_company", "save_business_profile", "submit_display_name"]);
+
+const NEW_TEMPLATE_KEYS = ["name", "language", "category", "header", "body", "footer", "examples", "buttons", "kind"];
+
+/** Which field fills each {{n}}: every row must be one the app keeps as given (asBindings drops the others silently). */
+function bindingsProblem(v: unknown): string | null {
+  if (v === undefined) return null;
+  const good = (x: unknown): boolean => {
+    const r = (x ?? {}) as Obj;
+    if (typeof x !== "object" || Array.isArray(x) || !Number.isInteger(r.index) || (r.index as number) < 1 || typeof r.key !== "string" || !r.key.trim()) return false;
+    return r.source === "field" || (r.source === "builtin" && BUILT_IN_FIELDS.some((f) => f.key === r.key));
+  };
+  return Array.isArray(v) && v.every(good) ? null : 'bindings must be a list of { index: 1, source: "builtin" or "field", key }, with a key from the fields in /settings/templates/new (builtIn: true is source "builtin").';
+}
+
+/**
+ * Why a template or profile change cannot do what its card would say, or null.
+ * The app and Meta drop or cut parts silently (a fourth button, a link, a
+ * malformed row), so anything that would not arrive as shown is refused here.
+ */
+export function templateRefusal(e: WriteEntry, changes: Changes, view: Obj | null): string | null {
+  if (e.id === "save_business_profile") {
+    if (Object.keys(changes).length < 2) return "Say what to change: about, address, description, email, websites or vertical.";
+    if (Array.isArray(changes.websites) && changes.websites.some((w) => typeof w !== "string" || !w.trim())) return "websites must be a list of full web addresses, each as text.";
+    if ("vertical" in changes && !s(changes.vertical)) return "WhatsApp has no way to clear the business category; pick another one.";
+    const { phoneId: _id, ...rest } = changes;
+    void _id;
+    return profileProblem(Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, v === null ? "" : v])));
+  }
+  if (e.id === "save_template_binding") return bindingsProblem(changes.bindings);
+  if (e.id === "submit_starter_templates") {
+    return ((view?.starterSet ?? []) as Obj[]).some((t) => t.atMeta === null) ? "WhatsApp's own template list could not be read, so it is not known which of the set are already there. Try again in a minute." : null;
+  }
+  const isNew = e.id === "submit_template" || e.id === "submit_template_with_binding";
+  if (!isNew && e.id !== "edit_template") return null;
+  const t = isNew ? ((changes.draft ?? changes.payload ?? {}) as Obj) : (changes as Obj);
+  const texts = isNew ? ["name", "language", "category", "body"] : [];
+  if (isNew) {
+    const missing = texts.filter((k) => typeof t[k] !== "string" || !s(t[k]).trim());
+    if (missing.length) return `Give the template's ${missing.join(", ")} (${changes.draft ? "draft" : "payload"}: { name, language, category, body, header?, footer?, examples?, buttons? }).`;
+    if (t.cards || t.headerMedia || t.headerFormat || t.kind === "carousel") return "A template with a picture, a file or cards is made in Houzs Connect (Settings → Templates → New).";
+    const known = e.id === "submit_template_with_binding" ? [...NEW_TEMPLATE_KEYS, "bindings"] : NEW_TEMPLATE_KEYS;
+    const odd = Object.keys(t).filter((k) => !known.includes(k));
+    if (odd.length) return `A template here has no ${odd.join(", ")}. It takes: ${known.join(", ")}.${odd.includes("bindings") ? " For bindings use submit_template_with_binding." : ""}`;
+    if (t.kind !== undefined && t.kind !== "standard" && t.kind !== "call_permission") return 'kind must be "standard" or "call_permission".';
+    if (!normaliseTemplateName(s(t.name))) return "The template's name needs letters or numbers (a to z, 0 to 9).";
+  } else {
+    if (view?.editBlocked) return s(view.editBlocked);
+    if (Object.keys(changes).length < 2) return "Say what to change: header, body, footer, buttons, examples or bindings.";
+    if ("body" in changes && !s(changes.body).trim()) return "A template cannot have an empty body.";
+  }
+  for (const k of ["header", "footer"]) if (t[k] !== undefined && t[k] !== null && typeof t[k] !== "string") return `${k} must be text.`;
+  for (const k of ["buttons", "examples"]) if (t[k] !== undefined && !Array.isArray(t[k])) return `${k} must be a list.`;
+  const buttons = (t.buttons ?? []) as unknown[];
+  if (buttons.length && t.kind === "call_permission") return "A call request template has no buttons of its own.";
+  for (const x of buttons) {
+    const o = (x && typeof x === "object" ? x : { text: x }) as Obj;
+    if ((o.type ?? "QUICK_REPLY") !== "QUICK_REPLY" || Object.keys(o).some((k) => k !== "text" && k !== "type")) return "Only quick-reply buttons can be set here; make a link or call button in WhatsApp Manager.";
+    if (typeof o.text !== "string" || !o.text.trim() || o.text.length > 25) return "A template takes at most 3 buttons, each with 1 to 25 letters.";
+  }
+  if (buttons.length > 3) return "A template takes at most 3 buttons, each with 1 to 25 letters.";
+  const slots = countPlaceholders(s(t.body ?? view?.body));
+  const examples = (t.examples ?? (isNew ? [] : view?.examples) ?? []) as unknown[];
+  if (examples.some((x) => typeof x !== "string" || !x.trim())) return "examples must be a list of texts, one sample for each {{n}} in the body.";
+  if (t.examples !== undefined ? examples.length !== slots : examples.length < slots) return `The body has ${slots} {{n}}, so give examples: a list of ${slots} sample value${slots === 1 ? "" : "s"}, in order.`;
+  return bindingsProblem(t.bindings);
+}
+
 export function diffLines(e: WriteEntry, changes: Changes, view: Obj | null, labels: Record<string, unknown> = {}): string[] {
   if (isRemoval(e, changes)) return view ? removalLines(e, changes, view, labels) : [];
   if (e.effect === "delete") return [`${e.target ?? "record"} ${show(e.target ? changes[e.target] : "")}: exists → deleted`];
@@ -212,14 +283,41 @@ export function diffLines(e: WriteEntry, changes: Changes, view: Obj | null, lab
   const lines: string[] = [];
   // Who will read it: a channel id says nothing to the person approving.
   if ((e.id === "post_internal_message" || e.id === "post_internal_attachment") && view) lines.push(`to: ${audience(view)}`);
+  // Which number: its Meta id says nothing to the person approving either.
+  if (NUMBER_ACTIONS.has(e.id) && view) {
+    lines.push(`number: ${s(view.number)}, ${show(view.name)}, chats go to ${view.company ? s(view.company) : "no company"}`);
+    if (e.id === "release_number_cloud_api") lines.push(`status: ${show(view.status)} → released (it stops sending and receiving)`);
+  }
+  if (e.id === "submit_starter_templates" && view) {
+    const set = (Array.isArray(view.starterSet) ? view.starterSet : []) as Obj[];
+    for (const t of set) {
+      const has = (k: string) => (Array.isArray(t[k]) ? (t[k] as unknown[]).length > 0 : !!t[k]);
+      const more = ["header", "footer", "buttons", "examples"].filter(has).map((k) => `${k}: ${show(t[k])}`);
+      lines.push(t.atMeta ? `${s(t.name)}: already at Meta, not sent again` : [`${s(t.name)} (${s(t.language)}, ${s(t.category)}): ${show(t.body)}`, ...more].join(" | "));
+      if (has("bindings")) lines.push(`${s(t.name)}, field for each {{n}} (only when none is saved yet): ${show(t.bindings)}`);
+    }
+  }
+  if (e.id === "edit_template" && view) lines.push(`template: ${s(view.name)} (${s(view.language)}), used by ${s(view.company)}`);
   for (const [k, v] of Object.entries(changes)) {
     if (k === e.target && e.effect !== "create") continue;
+    // A new template, one line per part instead of one line of code.
+    if ((e.id === "submit_template" || e.id === "submit_template_with_binding") && v && typeof v === "object") {
+      for (const [part, x] of Object.entries(v as Obj)) lines.push(`${part}: ${show(x)}`);
+      continue;
+    }
+    if (e.id === "assign_number_to_company" && k === "target") {
+      const t = (v ?? {}) as Obj;
+      const to = ((view?.companies ?? []) as Obj[]).find((c) => c.id === t.companyId);
+      lines.push(`company: ${show(view?.company)} → ${t.companyId ? (to ? s(to.name) : `unknown company ${s(t.companyId)}`) : `a NEW company, ${show(t.newCompanyName)}`}`);
+      continue;
+    }
     // The attached file by name, type and size; there is no "before" to compare a file with.
     if (k === "fileId" && e.file) {
       lines.push(`file: ${show(labels[k] ?? v)}`);
       continue;
     }
-    const key = k in ALIAS ? ALIAS[k] : k;
+    // A message's body has no "before"; a record that has a body of its own (a template, a quick reply) does.
+    const key = k === "body" && view && typeof view.body === "string" ? "body" : k in ALIAS ? ALIAS[k] : k;
     const before = e.effect === "create" || e.effect === "send" || !view ? undefined : key ? view[key] : undefined;
     const after = labels[k] ?? v;
     lines.push(e.effect === "create" || e.effect === "send" ? `${k}: ${show(after)}` : `${k}: ${show(before)} → ${show(after)}`);
@@ -338,6 +436,21 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   const b = await readBefore(deps, e, changes);
   if (!b.ok) return fail(b.error, b.status);
   if (e.id === "update_contact_profile" && "phone" in changes && changes.phone !== b.view?.phone && !(deps.modules.includes("contacts") && (await deps.can("settings")))) return fail(NO_PHONE_CHANGE, 403);
+  const badTemplate = templateRefusal(e, changes, b.view);
+  if (badTemplate) return fail(badTemplate, 400);
+  // Meta stores a cleaned name: the card shows that one.
+  for (const k of ["draft", "payload"] as const) {
+    if (e.id.startsWith("submit_template") && changes[k]) changes[k] = { ...(changes[k] as Obj), name: normaliseTemplateName(s((changes[k] as Obj).name)) };
+  }
+  if (e.id === "assign_number_to_company") {
+    const t = { ...(changes.target as Obj) };
+    // The app reads "companyId" as soon as the key is there, even empty.
+    if (!t.companyId) delete t.companyId;
+    else if (t.newCompanyName) return fail("Give one of companyId and newCompanyName, not both.", 400);
+    changes.target = t;
+    const known = ((b.view?.companies ?? []) as Obj[]).some((c) => c.id === t.companyId);
+    if (t.companyId ? !known : !s(t.newCompanyName).trim()) return fail("Give target { companyId } from /settings/numbers/:id, or { newCompanyName }.", 400);
+  }
   // A removal is never proposed without its record actually read and shown.
   const noRecord = removalReadRefusal(e, changes, b.path, b.view);
   if (noRecord) return fail(noRecord, 403);
@@ -403,7 +516,15 @@ export function interpretOutcome(e: WriteEntry, o: BindingOutcome, wrote: number
     if (r.ok === false || (typeof r.error === "string" && r.ok !== true)) return { ok: false, status: 409, text: `Not done — ${s(r.error) || "Houzs Connect refused it"}.`, value: v };
     return { ok: true, status: 200, text: "Done.", value: v };
   }
-  if (Array.isArray(v)) return { ok: true, status: 200, text: "Done.", value: v };
+  if (Array.isArray(v)) {
+    // One answer per item (the starter templates): a refused item is said, never folded into "Done".
+    const bad = (v as Obj[]).filter((x) => x && typeof x === "object" && x.ok === false);
+    if (bad.length) {
+      const why = bad.map((x) => `${s(x.name) || "item"}: ${s(x.error) || "refused"}`).join("; ");
+      return { ok: false, status: 409, text: `${bad.length === v.length ? "Not done" : `Partly done (${v.length - bad.length} of ${v.length})`} — ${why}.`, value: v };
+    }
+    return { ok: true, status: 200, text: "Done.", value: v };
+  }
   // A void server action says nothing either way: what the audit trail recorded decides.
   if (wrote === null) return { ok: true, status: 200, text: "Done (Houzs Connect did not report back; check the record)." };
   if (wrote > 0) return { ok: true, status: 200, text: "Done." };
