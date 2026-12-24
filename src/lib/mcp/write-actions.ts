@@ -165,12 +165,20 @@ export async function conversationAsPerson(deps: WrapperDeps, args: Obj): Promis
   if (!id) {
     const q = s(args.query).trim().slice(0, 100);
     if (!q) return { ok: false, error: "Give the conversationId (from waiting_now, search or another answer), or a customer name / phone / order number (query).", status: 400 };
-    const r = await deps.read("/conversations", { q, limit: MAX_CHOICES });
+    // A change is made to the chat OF that customer: a chat whose messages merely mention the name is never picked.
+    const r = await deps.read("/conversations", { q, match: "customer", limit: MAX_CHOICES });
     if (r.status !== 200) return { ok: false, error: r.message, status: r.status };
+    // The phone too: two customers of the same name would read the same.
+    const who = (v: Obj) => [...new Set([s(v.customer), s(v.phone)])].filter(Boolean).join(" ") || null;
     const list = arr(obj(r.body).conversations);
-    if (list.length === 0) return { ok: false, error: `No conversation you can see in Service matches "${q}".`, status: 404 };
+    if (list.length === 0) {
+      const m = await deps.read("/conversations", { q, limit: MAX_CHOICES });
+      const said = m.status === 200 ? arr(obj(m.body).conversations) : [];
+      if (!said.length) return { ok: false, error: `No conversation you can see in Service matches "${q}".`, status: 404 };
+      return { ok: false, status: 409, error: `No customer you can see in Service has "${q}" as name, phone or order number, so none was picked. It is only written in the messages of these chats; ask the person whether they mean one of them, then call again with its conversationId. Chats: ${JSON.stringify(said.map((v) => ({ id: s(v.id), contact: who(v), status: s(v.status) || null })))}` };
+    }
     if (list.length > 1)
-      return several(q, "conversations", "conversationId", list.map((v) => ({ id: s(v.id), contact: s(v.customer) || null, date: s(obj(v.lastMessage).at ?? v.lastMessageAt) || null, amount: null, status: s(v.status) || null, assignedTo: s(v.assignedTo) || null })));
+      return several(q, "conversations", "conversationId", list.map((v) => ({ id: s(v.id), contact: who(v), date: s(obj(v.lastMessage).at ?? v.lastMessageAt) || null, amount: null, status: s(v.status) || null, assignedTo: s(v.assignedTo) || null })));
     id = s(list[0].id);
   }
   if (!SAFE_ID.test(id)) return { ok: false, error: "That conversationId cannot be read.", status: 400 };

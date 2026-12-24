@@ -92,6 +92,10 @@ export type CatalogDeps = {
    * Houzs Connect (lib/ai-drafts.ts createDraft). Absent, such a send is refused:
    * confirm_action never sends to a customer by itself.
    */
+  /** One contact of the person's company (id, name, phone), for the card's first line; null when there is none. */
+  contact?: (id: string) => Promise<{ name: string; phone: string } | null>;
+  /** One outgoing message of the person's company, for a resend's card. */
+  message?: (id: string) => Promise<{ conversationId: string; type: string; body: string } | null>;
   /** The same action with the same values already waiting, or done in the last 24 hours, in words; null when none. */
   twin?: (e: WriteEntry, changes: Changes) => Promise<string | null>;
   draft?: (e: WriteEntry, changes: Changes, confirmationId: string) => Promise<{ id: string; approver: string; changes?: Changes; twin?: string | null } | { error: string }>;
@@ -327,6 +331,51 @@ export function diffLines(e: WriteEntry, changes: Changes, view: Obj | null, lab
   return lines;
 }
 
+/** "RM 1,200.50", from what is stored. */
+export function money(amount: unknown, currency: unknown): string {
+  const n = typeof amount === "number" ? amount : Number(s(amount) || NaN);
+  if (!Number.isFinite(n)) return "no amount";
+  const [i, d] = Math.abs(n).toFixed(2).split(".");
+  const cur = s(currency).trim().toUpperCase();
+  return `${n < 0 ? "-" : ""}${!cur || cur === "MYR" ? "RM" : cur} ${i.replace(/\B(?=(\d{3})+$)/g, ",")}.${d}`;
+}
+
+/**
+ * Who and what this is about, in words, from Houzs Connect's own records and
+ * never from what the AI gave: an id says nothing to the person approving. The
+ * lines open the summary, so the chat and the Approve page show the same.
+ */
+export async function aboutLines(deps: Pick<CatalogDeps, "read" | "contact" | "message">, e: WriteEntry, changes: Changes, path: string | null, view: Obj | null): Promise<string[]> {
+  // One line whatever a customer put in their name.
+  const flat = (v: unknown) => s(v).replace(/\s+/g, " ").trim();
+  const person = (name: unknown, phone: unknown) => [flat(name) || "no name", s(phone).trim() && s(phone) !== s(name) ? `(${s(phone)})` : ""].filter(Boolean).join(" ");
+  const NOT_READ = "could not be read with your access; check it in Houzs Connect before you say yes";
+  if (path?.startsWith("/payments/") && view) {
+    const extra = [view.orderRef ? `order ${flat(view.orderRef)}` : "no order number", view.referenceNo ? `reference ${flat(view.referenceNo)}` : "", flat(view.method)].filter(Boolean);
+    return [`Payment: ${money(view.amount, view.currency)} from ${person(view.customer, view.phone)}, ${extra.join(", ")}`];
+  }
+  const chat = async (id: string): Promise<string> => {
+    if (path === `/conversations/${id}` && view) return person(view.customer, view.customerPhone);
+    const r = await deps.read(`/conversations/${id}`, { limit: 1 });
+    const c = ((r.body as Obj | null)?.customer ?? {}) as Obj;
+    return r.status === 200 ? person(c.name, c.phone) : NOT_READ;
+  };
+  const contact = async (id: string): Promise<string> => {
+    if (path === `/contacts/${id}` && view) return person(view.name, view.phone);
+    const c = await deps.contact?.(id);
+    return c ? person(c.name, c.phone) : NOT_READ;
+  };
+  if (e.id === "resend_message") {
+    const m = await deps.message?.(s(changes.messageId));
+    return m ? [`Customer: ${await chat(m.conversationId)}`, `Message to send again (${m.type.toLowerCase()}): ${m.body}`] : [`Message: ${NOT_READ}`];
+  }
+  if (e.id === "merge_contacts") return [`Goes away: ${await contact(s(changes.mergeId))}`, `Is kept: ${await contact(s(changes.keepId))}`];
+  if (s(changes.conversationId)) return [`Customer: ${await chat(s(changes.conversationId))}`, ...(s(changes.contactId) ? [`Contact card of: ${await contact(s(changes.contactId))}`] : [])];
+  if (s(changes.contactId)) return [`Customer: ${await contact(s(changes.contactId))}`];
+  if (e.effect !== "create" && e.target && view && s(view.name).trim()) return [`${e.target.replace(/Id$/, "").replace(/([A-Z])/g, " $1").replace(/^./, (x) => x.toUpperCase())}: ${s(view.name)}`];
+  return [];
+}
+
 /** The record before, read as the person; null view when the entry has no read. */
 async function readBefore(deps: Pick<CatalogDeps, "read">, e: WriteEntry, changes: Changes): Promise<{ ok: true; path: string | null; view: Obj | null } | { ok: false; status: number; error: string }> {
   const plan = readPlan(e, changes);
@@ -465,7 +514,9 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   // The same thing asked twice (a lost answer, a second try) is said before anyone says yes to it.
   const twin = e.tier === "high" || needsInAppApproval(e.id, changes) ? await deps.twin?.(e, changes) : null;
   if (twin) warnings = [...warnings, twin];
+  const about = await aboutLines(deps, e, changes, b.path, b.view);
   const summary =
+    (about.length ? `${about.join("\n")}\n` : "") +
     `${e.tier === "high" ? "HIGH-RISK — " : ""}${e.summary}\n` +
     `Action: ${e.id}${targetValue ? ` on ${e.target} ${targetValue}` : ""} (${e.module}, ${e.tier} tier${e.openWorld ? ", goes outside the company" : ""}).\n` +
     (lines.length ? `Changes:\n${lines.map((l) => `- ${l}`).join("\n")}\n` : "") +

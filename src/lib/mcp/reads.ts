@@ -191,16 +191,17 @@ export function chatScopeWhere(ctx: ReadCtx): Promise<SQL | undefined> {
   return p;
 }
 
-/** The /conversations search: customer name, order refs, phone digits, or message text. */
-function conversationMatch(term: string): SQL | undefined {
+/** The digits of an order number are not a phone number: a phone matches only what is written as one. */
+/** The /conversations search: customer name, order refs, phone digits, or (unless customerOnly) message text. */
+function conversationMatch(term: string, customerOnly = false): SQL | undefined {
   if (!term) return undefined;
   const digits = term.replace(/\D/g, "");
   return or(
     sql`exists (select 1 from connect.contact c where c.id = ${conversation.contactId} and (
       c.name ilike ${like(term)}
       or exists (select 1 from jsonb_each_text(c.attributes) kv where kv.key like 'ref%' and kv.value ilike ${like(term)})
-      ${digits.length >= 3 ? sql`or c.phone like ${`%${digits}%`}` : sql``}))`,
-    sql`exists (select 1 from connect.message m where m.conversation_id = ${conversation.id} and m.body ilike ${like(term)})`
+      ${digits.length >= 3 && /^[\d\s+().-]+$/.test(term) ? sql`or c.phone like ${`%${digits}%`}` : sql``}))`,
+    customerOnly ? undefined : sql`exists (select 1 from connect.message m where m.conversation_id = ${conversation.id} and m.body ilike ${like(term)})`
   );
 }
 
@@ -417,6 +418,7 @@ export const ENDPOINTS: Endpoint[] = [
     description: "WhatsApp conversations this person can see in Service (same rule as their inbox list), newest first.",
     params: {
       q: "search customer name, phone, order number (SO / ref) or message text",
+      match: "customer = search the customer's name, phone and order number only, not message text",
       status: "OPEN | QUEUE | PENDING | CLOSED",
       unread: "true = only unread",
       assigned: "me = only conversations assigned to this person; none = only conversations with no one assigned",
@@ -428,7 +430,7 @@ export const ENDPOINTS: Endpoint[] = [
       const { db } = ctx;
       const scope = await chatScopeWhere(ctx);
       const status = strParam(q.status).toUpperCase();
-      const match = conversationMatch(strParam(q.q));
+      const match = conversationMatch(strParam(q.q), strParam(q.match) === "customer");
       const limit = intParam(q.limit, 20, 1, 100);
       const rows = await db.query.conversation.findMany({
         where: and(
