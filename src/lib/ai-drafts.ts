@@ -130,7 +130,7 @@ export { templateSource } from "@/lib/mcp/real-template";
  * (re-review of #266, S2): version 2 = real template bodies, high tier only on
  * /ai-actions. Rows from before the column existed read as 1.
  */
-export const APPROVAL_RULES = 3; // 3: removal cards + the typed confirmation (owner 2026-12-23)
+export const APPROVAL_RULES = 4; // 3: removal cards + the typed confirmation (owner 2026-12-23); 4: cards name the customer and the amount
 // Constant ids from ai-draft-rules (snake_case, no quotes), so a literal list is safe here.
 const draftedList = `(${DRAFTED_ACTIONS.map((x) => `'${x}'`).join(", ")})`;
 

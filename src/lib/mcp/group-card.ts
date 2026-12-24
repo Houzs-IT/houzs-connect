@@ -40,14 +40,17 @@ const names = (rows: { name: string | null; phone: string }[], total: number) =>
 /** Marketing switched off is said, never called "asked to stop": the switch is also off for people nobody asked. */
 const offWarning = (n: number, of: number) => `${n} of these ${of} have marketing messages switched off in Houzs Connect, and would still get this. Check they are happy to receive it.`;
 
-/** Who a campaign reaches now, in numbers and words. */
-export async function audienceNow(db: DB, companyId: string, spec: CampaignSpec) {
-  const r = await resolveAudience(db, companyId, spec.audience);
+/** Who a campaign reaches now, in numbers and words. `tried`: who a half-sent one already wrote to; the send skips them (send.ts), so the card does too. */
+export async function audienceNow(db: DB, companyId: string, spec: CampaignSpec, tried: string[] = []) {
+  const all = await resolveAudience(db, companyId, spec.audience);
+  const had = new Set(tried);
+  const r = { ...all, recipients: all.recipients.filter((c) => !had.has(c.id)) };
+  const past = all.recipients.length - r.recipients.length;
   const out = [r.blocked ? `${r.blocked} blocked` : "", r.optedOut ? `${r.optedOut} with marketing messages switched off` : ""].filter(Boolean).join(" and ");
   // A hand-picked list keeps people with marketing off (audience.ts), so they are counted here to be said.
   const off = spec.audience.kind === "ids" ? r.recipients.filter((c) => !c.marketingOptIn).length : 0;
   const counts: GroupCounts = { matched: r.matched, recipients: r.recipients.length, blocked: r.blocked, optedOut: r.optedOut, who: whoMark(r.recipients.map((c) => c.id)) };
-  return { counts, recipients: r.recipients, off, words: `${audienceLabel(packAudience(spec))}: ${people(counts.recipients)} would get it${out ? ` (${out} left out)` : ""}` };
+  return { counts, recipients: r.recipients, off, past, words: `${audienceLabel(packAudience(spec))}: ${people(counts.recipients)} would get it${out ? ` (${out} left out)` : ""}${past ? `. It is half sent: ${people(past)} of this list ${past === 1 ? "was" : "were"} already written to and will not get it again` : ""}` };
 }
 
 /** The message as one real recipient would read it. */
@@ -88,11 +91,12 @@ export async function groupCard(db: DB, me: { id: string; role: string; companyI
       if (!["draft", "scheduled"].includes(row.status) && !(row.status === "sending" && actionId === "send_campaign_now")) return { error: `This campaign is ${row.status} already. Duplicate it to send again.` };
       const spec = unpackSpec(row.audience);
       if (!spec) return { error: "This campaign has no stored message: build it again in Houzs Connect." };
-      const [aud, num] = await Promise.all([audienceNow(db, me.companyId, spec), numberLine(db, me.companyId, row.channelId)]);
+      const [aud, num] = await Promise.all([audienceNow(db, me.companyId, spec, (row.stats as { doneIds?: string[] } | null)?.doneIds), numberLine(db, me.companyId, row.channelId)]);
       const msg = await sampleLines(me.companyId, spec, aud.recipients[0]);
       if (actionId === "send_campaign_now") {
         if ("error" in num) return { error: "The WhatsApp number this campaign was saved with is no longer one of this company's. Save it again with another number." };
         if (msg.error) return { error: msg.error };
+        if (!aud.counts.recipients && aud.past) return { error: "Everyone on this campaign's list was already written to, so there is nobody left to send to." };
         if (!aud.counts.recipients) return { error: aud.counts.matched ? "Everyone this campaign reaches is blocked or has marketing messages switched off." : "This campaign's audience matches nobody." };
       }
       return {
