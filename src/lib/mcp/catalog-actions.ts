@@ -12,8 +12,8 @@
 //                                      and company scope) → ONE pending row
 //                                      with the summary (before → after per
 //                                      field). Writes no business data.
-//   confirm_action(confirmationId)    switches → daily limit (counted and
-//                                      claimed in ONE statement) → the fence
+//   confirm_action(confirmationId)    switches → the claim (single use, in
+//                                      ONE statement) → the fence
 //                                      again → module → re-read BEFORE as the
 //                                      person and refuse if it changed → then:
 //                                      a message to a customer becomes an AI
@@ -39,7 +39,7 @@ import { needsInAppApproval } from "@/lib/ai-draft-rules";
 import { isRemoval, removalLines, removalReadRefusal, typedConfirmation, stageSideLines } from "./removal";
 import { hiddenTemplateText, sameTemplate, withRealTemplates } from "./real-template";
 import type { Capability } from "@/lib/permissions";
-import { CONFIRMATION_ID, DAILY_LIMITS, dailyLimitRefusal, switchRefusal, usedToday, type ActionStore, type Switches } from "./actions";
+import { CONFIRMATION_ID, switchRefusal, type ActionStore, type Switches } from "./actions";
 import { redactSecrets } from "./core";
 import type { BindingOutcome } from "./write-registry";
 import {
@@ -393,7 +393,6 @@ export const APPROVALS_PAGE = "/ai-actions";
 
 /** confirm_action for a catalog proposal. */
 export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<Outcome> {
-  const now = deps.now?.() ?? Date.now();
   const cid = s(rawId).trim();
   let target = `confirm:${cid.slice(0, 40)}`;
   const fail = (text: string, status: number): Outcome => ({ ok: false, text, status, target });
@@ -407,14 +406,10 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
   // Switched off since the proposal: refused, and the confirmation is not used up.
   const off = switchRefusal(await deps.store.switches(), e);
   if (off) return fail(off, 403);
-  // An early, friendly answer; the claim below is the guard.
-  const limit = dailyLimitRefusal(e.tier, await usedToday(deps.store, deps.me.email, now));
-  if (limit) return fail(limit, 429);
-
-  // The daily cap is counted and the proposal claimed in ONE statement, so
-  // parallel confirms cannot pass the limit together.
-  const act = await deps.store.consume(cid, deps.tokenId, deps.me.id, e.tier === "excluded" ? undefined : { tier: e.tier, limit: DAILY_LIMITS[e.tier] });
-  if (act === "limit") return fail(dailyLimitRefusal(e.tier, DAILY_LIMITS)!, 429);
+  // There is no daily cap (25 Dec 2026, the owner's "不要limit"). The claim
+  // below is still the guard that matters: ONE statement, so two parallel
+  // confirms of this confirmationId cannot both get the proposal.
+  const act = await deps.store.consume(cid, deps.tokenId, deps.me.id);
   if (!act) return fail(gone, 404);
   const done = async (text: string, status: number, ok = false, structured?: Obj): Promise<Outcome> => {
     await deps.store.finish(cid, status, text);

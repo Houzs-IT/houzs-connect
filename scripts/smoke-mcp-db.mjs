@@ -910,14 +910,13 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
     const ins = (await rpc(ownerTry.access_token, { jsonrpc: "2.0", id: 91, method: "initialize" })).body.result.instructions;
     assert(/propose_chat_reply/.test(ins) && !/CANNOT change anything/.test(ins), "switched on: the instructions describe the propose → confirm flow");
   }
-  // The daily cap (10 high-risk actions in 24 hours) is proven on its own
-  // below; it must not decide how many of these may run, so between actions
-  // the ones already used are aged past the 24-hour window rather than
-  // deleted — the rows stay, exactly as a person coming back the next day
-  // would see them.
+  // There is no daily cap any more (25 Dec 2026). Nothing needs clearing
+  // between actions; this is kept as a no-op so the blocks below read the
+  // same, and so that a cap coming back would be caught by the assertion
+  // right here rather than by a run of actions failing far away.
   const clearCap = async () => {
-    await sql.unsafe(`update connect.mcp_pending_actions set used_at = now() - interval '25 hours' where used_at is not null`);
-    await sql.unsafe(`update connect.mcp_daily_cap set used = array[now() - interval '25 hours']`);
+    const capped = (await sql.unsafe(`select count(*)::int as n from connect.mcp_daily_cap`))[0].n;
+    assert(Number(capped) === 0, `nothing writes connect.mcp_daily_cap any more (${capped} row(s))`);
   };
   const one = async (actionId, target, changes, typed) => {
     const p = await wcall(ownerTry.access_token, "propose_change", { action_id: actionId, target, changes });
@@ -1360,28 +1359,33 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
 // smoke-mcp-removal.mjs; whether the Meta call itself works is UNKNOWN until
 // somebody removes a real template.
 
-// Security review 11 / round 2 C: the daily cap and the claim are ONE statement - parallel confirms cannot pass it.
+// 25 Dec 2026: the daily cap is GONE, and the claim is still single use and
+// atomic without it. Against real Postgres, with real parallelism: five
+// confirms of the same confirmationId at once, and far more confirms in a row
+// than the old cap of 30 allowed.
 {
   const pg = actions.pgActionStore(appDb);
   const email = `${tag}-cap@example.com`;
-  const ids = [];
-  for (let k = 0; k < 4; k++) ids.push(await pg.create({ tokenId: "zztest-cap", memberId: "zztest-cap", email, kind: "set_conversation_status", payload: {}, summary: "ZZTEST" }));
-  await sql.unsafe(`insert into connect.mcp_daily_cap (email, tier, used) values ('${email}', 'normal', (select array_agg(now() - interval '1 minute') from generate_series(1, ${actions.DAILY_LIMITS.normal - 1})))`);
-  const got = await Promise.all(ids.map((cid) => pg.consume(cid, "zztest-cap", "zztest-cap", { tier: "normal", limit: actions.DAILY_LIMITS.normal })));
-  const claimed = got.filter((g) => g && typeof g === "object").length;
-  assert(claimed === 1 && got.filter((g) => g === "limit").length === 3, `four parallel confirms with one left → exactly one claimed (${got.map((g) => (typeof g === "object" && g ? "claimed" : String(g))).join(",")})`);
-  const cnt = (await sql.unsafe(`select cardinality(used) as n from connect.mcp_daily_cap where email = '${email}' and tier = 'normal'`))[0].n;
-  assert(Number(cnt) === actions.DAILY_LIMITS.normal, `the counter stops at the limit (${cnt})`);
-  await sql.unsafe(`update connect.mcp_daily_cap set used = array[now() - interval '25 hours'] where email = '${email}'`);
-  const later = await pg.consume(ids.find((cid, k) => !(got[k] && typeof got[k] === "object")), "zztest-cap", "zztest-cap", { tier: "normal", limit: actions.DAILY_LIMITS.normal });
-  assert(later && typeof later === "object", "older than 24 hours no longer counts: a refused proposal can still be confirmed");
-  await sql.unsafe(`delete from connect.mcp_daily_cap where email = '${email}'`);
-  // Review of #266 item 6: two confirms of the SAME id at once: one claim, one slot used.
-  const one = await pg.create({ tokenId: "zztest-cap", memberId: "zztest-cap", email, kind: "set_conversation_status", payload: {}, summary: "ZZTEST" });
-  const pair = await Promise.all([1, 2, 3].map(() => pg.consume(one, "zztest-cap", "zztest-cap", { tier: "normal", limit: actions.DAILY_LIMITS.normal })));
-  const slots = (await sql.unsafe(`select cardinality(used) as n from connect.mcp_daily_cap where email = '${email}' and tier = 'normal'`))[0]?.n;
-  assert(pair.filter((g) => g && typeof g === "object").length === 1 && Number(slots) === 1, `one claim, one slot (${slots})`);
-  await sql.unsafe(`delete from connect.mcp_daily_cap where email = '${email}'`);
+  assert(actions.DAILY_LIMITS === undefined && actions.dailyLimitRefusal === undefined, "no daily-limit code is exported any more");
+  // (a) The claim is single use under real parallelism. Five callers race for
+  // ONE proposal; Postgres re-checks `used_at is null` on the row as the first
+  // claim left it, so exactly one gets the payload.
+  const one = await pg.create({ tokenId: "zztest-cap", memberId: "zztest-cap", email, kind: "set_conversation_status", payload: { changes: { status: "CLOSED" } }, summary: "ZZTEST" });
+  const race = await Promise.all([1, 2, 3, 4, 5].map(() => pg.consume(one, "zztest-cap", "zztest-cap")));
+  assert(race.filter((g) => g && typeof g === "object").length === 1, `five parallel confirms of one id → exactly one claim (${race.map((g) => (g ? "claimed" : "null")).join(",")})`);
+  assert(race.filter((g) => g === null).length === 4, "the other four get null, not a payload");
+  const used = (await sql.unsafe(`select count(*)::int as n from connect.mcp_pending_actions where id = '${one}' and used_at is not null`))[0].n;
+  assert(Number(used) === 1, "and the row is marked used exactly once");
+  // (b) Many proposals claimed at once: each is claimed once and none is
+  // refused by a cap — 40 of them, past the old limit of 30.
+  const many = [];
+  for (let k = 0; k < 40; k++) many.push(await pg.create({ tokenId: "zztest-cap", memberId: "zztest-cap", email, kind: "set_conversation_status", payload: {}, summary: "ZZTEST" }));
+  const all = await Promise.all(many.map((cid) => pg.consume(cid, "zztest-cap", "zztest-cap")));
+  assert(all.every((g) => g && typeof g === "object"), `40 confirms in the same 24 hours all claim their proposal (${all.filter(Boolean).length}/40)`);
+  assert(Number((await sql.unsafe(`select count(*)::int as n from connect.mcp_daily_cap where email = '${email}'`))[0].n) === 0, "and nothing was written to connect.mcp_daily_cap");
+  // (c) The table itself is still there (an applied migration is not dropped),
+  // just unused.
+  assert(Number((await sql.unsafe(`select count(*)::int as n from information_schema.tables where table_schema = 'connect' and table_name = 'mcp_daily_cap'`))[0].n) === 1, "the mcp_daily_cap table is left in place, unused");
   await sql.unsafe(`delete from connect.mcp_pending_actions where token_id = 'zztest-cap'`);
 }
 
@@ -1417,12 +1421,12 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
   await sql.unsafe(`update connect.conversation set assigned_agent_id = ${wasAgent ? `'${wasAgent}'` : "null"} where id = '${id("v1")}'`);
 }
 
-// Daily limit: 30 confirmed normal actions in 24 h → refused.
+// No daily limit: with 30 confirmed normal actions already used in 24 h (the old cap), the next one still runs.
 await sql.unsafe(`insert into connect.mcp_pending_actions (id, token_id, member_id, email, kind, payload, summary, expires_at, used_at)
   select 'mcpx_zztestlimit' || lpad(g::text, 8, '0') || 'xxxxxxx', 'zztest', '${id("a")}', '${agentA.email.toLowerCase()}', 'set_conversation_status', null, 'ZZTEST', now(), now() from generate_series(1, 30) g`);
 t = await wcall(tok.access_token, "propose_reopen_conversation", { conversationId: id("v5") });
 t = await wcall(tok.access_token, "confirm_action", { confirmationId: J(t).confirmationId });
-assert(t.isError && t.content[0].text.includes("limit of 30") && (await conv(id("v5"))).status === "CLOSED", `daily limit → refused (${t.content[0].text})`);
+assert(!t.isError && (await conv(id("v5"))).status === "OPEN", `the 31st action in 24 hours runs (${t.content[0].text.slice(0, 200)})`);
 await sql.unsafe(`delete from connect.mcp_pending_actions where id like 'mcpx_zztestlimit%'`);
 
 // Back to the default (all off) and remove the extra rows.

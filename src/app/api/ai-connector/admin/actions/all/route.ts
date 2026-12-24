@@ -14,7 +14,7 @@ import { mcpDb } from "@/lib/mcp/store";
 // switch: a connector admin, from this site's own page, never with a connector
 // token or inside a confirmed AI action (lib/mcp/switch-guard.ts). Excluded from
 // the write catalog, so the AI can never propose it. The person's yes, their own
-// permissions, Approve for high-risk actions and the daily limits are untouched.
+// permissions and Approve for high-risk actions are untouched.
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const STALE = "The switches changed since you opened this. Check the list again.";

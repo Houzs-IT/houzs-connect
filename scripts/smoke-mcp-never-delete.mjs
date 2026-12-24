@@ -135,7 +135,6 @@ function fakeDeps(row = null) {
     peek: async () => row,
     consume: async () => row,
     finish: async () => undefined,
-    confirmedKindsSince: async () => ({}),
   };
   const deps = {
     store,

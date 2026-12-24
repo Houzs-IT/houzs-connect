@@ -1,12 +1,12 @@
 // Pure smoke for the AI Connector's write path (src/lib/mcp/catalog-actions.ts,
-// write-actions.ts named tools, actions.ts switches / limits / store contract,
+// write-actions.ts named tools, actions.ts switches / store contract,
 // server.ts toolsFor) and round 4c: the propose → confirm path over the write
 // catalog with an in-memory store and fake Connect I/O — a proposal writes
 // nothing, a confirmation runs the action ONCE, a switched-off module or tier
 // is refused, a stale "before" is refused, another company's record is refused,
 // the action's own permission refusal is reported, the high tier needs the
-// typed phrase, every confirmed action leaves an audit row, the daily limits
-// hold — plus role-aware tools/list, annotations, prompts, links and the cache.
+// typed phrase, every confirmed action leaves an audit row, there is no
+// daily limit — plus role-aware tools/list, annotations, prompts, links and the cache.
 // No DB, no network. The real server actions run against Postgres in
 // smoke-mcp-db.mjs. Synthetic ZZTEST data only.
 
@@ -54,7 +54,6 @@ function fakeStore(sw) {
   const s = {
     rows,
     sw,
-    extra: { normal: 0, high: 0 },
     async switches() {
       return { main: sw.main, high: sw.high, modules: { ...sw.modules } };
     },
@@ -73,16 +72,11 @@ function fakeStore(sw) {
       r.payload = { ...r.payload, armed: true };
       return out(r);
     },
-    // The same contract as pgActionStore.consume: the daily cap is counted with
-    // the claim (one synchronous step here, one transaction there).
-    async consume(id, tokenId, memberId, cap) {
+    // The same contract as pgActionStore.consume: single use, no cap to count
+    // (the daily limit was removed on 25 Dec 2026).
+    async consume(id, tokenId, memberId) {
       const r = rows.get(id);
       if (!live(r, tokenId, memberId)) return null;
-      if (cap) {
-        let used = s.extra[cap.tier] ?? 0;
-        for (const x of rows.values()) if (x.email === r.email && x.usedAt && x.usedAt >= clock - 86_400_000 && A.tierOfKind(x.kind) === cap.tier) used++;
-        if (used >= cap.limit) return "limit";
-      }
       r.usedAt = clock;
       return out(r);
     },
@@ -99,13 +93,6 @@ function fakeStore(sw) {
       r.cancelledAt = clock;
       r.payload = null;
       return true;
-    },
-    async confirmedKindsSince(email, sinceIso) {
-      const by = {};
-      for (const r of rows.values()) if (r.email === email && r.usedAt && r.usedAt >= Date.parse(sinceIso)) by[r.kind] = (by[r.kind] ?? 0) + 1;
-      if (s.extra.normal) by.set_conversation_status = (by.set_conversation_status ?? 0) + s.extra.normal;
-      if (s.extra.high) by.set_contact_blocked = (by.set_contact_blocked ?? 0) + s.extra.high;
-      return by;
     },
   };
   return s;
@@ -407,25 +394,33 @@ clock = NOW;
   assert(!p.ok && p.status === 413 && p.text.includes("binary"), "binary-looking data → refused");
 }
 
-// ── 8. Daily limits: ONE rule, by tier, per person over 24 hours ──
-assert(A.DAILY_LIMITS.normal === 30 && A.DAILY_LIMITS.high === 10, "limits: 30 normal, 10 high");
-({ deps, cx } = setup());
-p = await K.proposeChange(deps, "set_conversation_status", "v1", { status: "CLOSED" });
-store.extra.normal = 30;
-c = await K.confirmChange(deps, p.confirmationId);
-assert(!c.ok && c.status === 429 && c.text.includes("limit of 30") && cx.runs.length === 0, "normal daily limit → refused");
-store.extra.normal = 29;
-c = await K.confirmChange(deps, p.confirmationId);
-assert(c.ok, "under the limit the same confirmation works (a refusal by limit does not use it up)");
-({ deps, cx } = setup());
-p = await K.proposeChange(deps, "set_contact_blocked", "c1", { blocked: true });
-store.extra.high = 10;
-c = await K.confirmChange(deps, p.confirmationId);
-assert(!c.ok && c.status === 429 && c.text.includes("10 high-risk"), "high daily limit → refused");
-store.extra.high = 0;
-store.extra.normal = 30;
-c = await K.confirmChange(deps, p.confirmationId);
-assert(c.status === 202, "the high tier counts only high actions");
+// ── 8. NO daily limit (the owner removed it on 25 Dec 2026: "不要limit") ──
+// The code that stated or enforced a cap is gone: nothing exports DAILY_LIMITS
+// or dailyLimitRefusal, consume takes no cap, and many confirms in a row all
+// run. What holds an action back is the switches, the person's yes, and Approve.
+assert(A.DAILY_LIMITS === undefined && A.dailyLimitRefusal === undefined && A.usedToday === undefined, "no daily-limit code is exported any more");
+assert(A.ACTION_TTL_MS === 10 * 60 * 1000, "the 10-minute confirmation window is untouched");
+{
+  // 40 normal confirms in a row — well past the old cap of 30 — every one runs.
+  const { deps, cx } = setup();
+  for (let i = 0; i < 40; i++) {
+    const pp = await K.proposeChange(deps, "set_conversation_status", "v1", { status: i % 2 ? "OPEN" : "PENDING" });
+    const cc = await K.confirmChange(deps, pp.confirmationId);
+    assert(cc.ok, `normal confirm ${i + 1} of 40 runs (${cc.status} ${cc.text})`);
+  }
+  assert(cx.runs.length === 40, `all 40 normal actions ran, none refused by a cap (${cx.runs.length})`);
+}
+{
+  // 12 high-risk confirms in a row — past the old cap of 10 — every one is
+  // queued for the person's own Approve (202), none refused with 429.
+  const { deps, cx } = setup();
+  for (let i = 0; i < 12; i++) {
+    const pp = await K.proposeChange(deps, "set_contact_blocked", "c1", { blocked: i % 2 === 0 });
+    const cc = await K.confirmChange(deps, pp.confirmationId);
+    assert(cc.status === 202, `high-risk confirm ${i + 1} of 12 waits for Approve, not a cap (${cc.status} ${cc.text})`);
+  }
+  assert(cx.runs.length === 0 && cx.queued.length === 12, `all 12 high-risk actions queued for Approve (${cx.queued.length})`);
+}
 
 // ── 9. The write fence ──
 ({ deps, cx } = setup());
@@ -663,19 +658,17 @@ assert(!C.CACHED_TOOLS.has("waiting_now") && !C.CACHED_TOOLS.has("daily_brief") 
   assert(!cc.ok && cc.status === 409 && /CLOSED/.test(cc.text) && cx.drafts.length === 0 && cx.runs.length === 0, `closed since the proposal → refused (${cc.text})`);
 }
 
-// ── Security review 11: the daily cap is checked inside the claim - parallel confirms cannot pass it ──
+// ── The claim is still SINGLE USE after the cap left it: parallel confirms of
+// the same confirmationId run the action exactly once (25 Dec 2026) ──
 {
   const { deps, cx } = setup();
-  store.extra.normal = A.DAILY_LIMITS.normal - 1; // one normal action left today
-  const ids = [];
-  for (let i = 0; i < 3; i++) ids.push((await K.proposeChange(deps, "set_conversation_status", "v1", { status: i % 2 ? "OPEN" : "PENDING" })).confirmationId);
-  // The early check passes for all three; only the claim decides.
-  const results = await Promise.all(ids.map((id) => K.confirmChange(deps, id)));
+  const pp = await K.proposeChange(deps, "set_conversation_status", "v1", { status: "CLOSED" });
+  const results = await Promise.all([1, 2, 3, 4, 5].map(() => K.confirmChange(deps, pp.confirmationId)));
   const okCount = results.filter((r) => r.ok).length;
-  assert(okCount === 1 && results.filter((r) => r.status === 429).length === 2 && cx.runs.length === 1, `three parallel confirms with one left → exactly one runs (${results.map((r) => r.status).join(",")})`);
-  // The refused ones were not used up: tomorrow they still could be confirmed (until they expire).
-  assert(ids.filter((id) => store.rows.get(id).usedAt).length === 1, "a refused confirm does not claim its proposal");
-  assert(typeof (await store.consume(ids[0], "t1", "a", { tier: "normal", limit: 99 })) !== "string", "consume answers a row or null when under the cap");
+  assert(okCount === 1 && cx.runs.length === 1, `five parallel confirms of one id → the action runs once (${okCount} ok, ${cx.runs.length} runs)`);
+  assert(results.filter((r) => r.status === 404).length === 4, `the four losers are told it is used, not refused by a cap (${results.map((r) => r.status).join(",")})`);
+  const again = await K.confirmChange(deps, pp.confirmationId);
+  assert(!again.ok && again.status === 404, "and it stays used afterwards");
 }
 
 console.log(`smoke-mcp-actions: ok (${n} assertions)`);

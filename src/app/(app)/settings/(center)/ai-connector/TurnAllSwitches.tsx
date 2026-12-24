@@ -115,7 +115,7 @@ export function TurnAllSwitches({ switches, busy, onWorking }: { switches: Switc
             ))}
           </ul>
           {turningOn ? (
-            <p className="mt-3">High-risk actions still need Approve on this page. Every action still uses the person&apos;s own permissions, needs their yes, and counts toward the daily limits.</p>
+            <p className="mt-3">High-risk actions still need Approve on this page. Every action still uses the person&apos;s own permissions and needs their yes. There is no daily limit on actions.</p>
           ) : (
             <p className="mt-3">The AI can then only look things up.</p>
           )}
