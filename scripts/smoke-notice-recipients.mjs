@@ -35,6 +35,7 @@ const { ensureSettingsExtras } = await import("../src/db/ensure-settings-extras.
 await ensureAccessTables(getDb());
 await ensureSettingsExtras(getDb());
 const { noticesSince } = await import("../src/lib/notifications.ts");
+const { myUnreadChats } = await import("../src/lib/chat-recipients.ts");
 
 const CO = "zz-nr-co", OTHER = "zz-nr-other", DEPT = "zz-nr-dept", DEPT2 = "zz-nr-dept2";
 const cleanup = async () => {
@@ -162,6 +163,20 @@ try {
   assert((await requests("off", true)).length === 0, "a switched-off person is not told");
   await client`update connect.access_request set status = 'approved' where id = 'zz-nr-r1'`;
   assert((await requests("boss", true)).length === 0, "decided: gone");
+
+  // ── The number on Inbox ──
+  await wipe();
+  await chat("mine", { agent: "agent" });
+  await chat("mates", { agent: "mate" });
+  await chat("dept", { dept: DEPT });
+  await chat("plain");
+  await chat("read", { agent: "agent", unread: 0 });
+  await chat("closed", { agent: "agent", status: "CLOSED" });
+  const badge = (who) => myUnreadChats(getDb(), viewer(who), approvers.has(who));
+  assert((await badge("agent")) === 2, "mine and my department's unclaimed, unread and open only");
+  assert((await badge("mate")) === 2, "a teammate's chat is not mine");
+  assert((await badge("boss")) === 1, "chats with no department count for the desk only, not the team's");
+  assert((await badge("noinbox")) === 0 && (await badge("off")) === 0 && (await badge("driver")) === 0 && (await badge("foreign")) === 0, "no number for those a chat nobody has is not for");
 } finally {
   await client`delete from connect.access_request where id like 'zz-nr-%'`;
   await cleanup();

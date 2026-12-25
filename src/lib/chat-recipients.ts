@@ -1,4 +1,6 @@
 import { sql, type SQL } from "drizzle-orm";
+import type { DB } from "@/db/client";
+import { bypassReadCache } from "@/db/fresh";
 
 /*
   Who a customer chat belongs to, for the bell, the browser alerts and the
@@ -44,4 +46,14 @@ export function nobodysChatForMe(me: ChatViewer, approver: boolean): SQL {
 /** Given to me, or nobody's and for me. */
 export function myChat(me: ChatViewer, approver: boolean): SQL {
   return sql`(cv.assigned_agent_id = ${me.id} or ${nobodysChatForMe(me, approver)})`;
+}
+
+/** The number on Inbox: unread open chats that are mine. Team totals are the dashboard's. */
+export async function myUnreadChats(db: DB, me: ChatViewer, approver: boolean): Promise<number> {
+  const rows = (await db.execute(sql`
+    select count(*)::int as n from connect.conversation cv
+    join connect.contact ct on ct.id = cv.contact_id and ct.company_id = ${me.companyId}
+    where cv.unread_count > 0 and cv.status <> 'CLOSED' and ${myChat(me, approver)} and ${bypassReadCache()}
+  `)) as unknown as { n: number }[];
+  return rows[0]?.n ?? 0;
 }

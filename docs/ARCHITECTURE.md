@@ -101,6 +101,7 @@ The bell, the browser alerts and the number on Inbox. Code: `src/lib/notificatio
 - An access request: the department's approvers first; once they approve, the final
   approvers (not the one who did the first step). The notice opens it on
   Settings -> Access requests. "AI Connector" requests have one step (Super Admin).
+- The number on Inbox: unread open chats that are yours by the first two rules.
 
 ## 7. Build phases
 
