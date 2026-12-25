@@ -51,14 +51,14 @@ export function MergeButton({
     <div
       role="presentation"
       onClick={() => !busy && setOpen(false)}
-      className="fixed inset-0 z-50 grid place-items-center bg-[color-mix(in_srgb,var(--color-ink)_38%,transparent)] p-6"
+      className="fixed inset-0 z-50 flex overflow-y-auto bg-[color-mix(in_srgb,var(--color-ink)_38%,transparent)] p-3 sm:p-6"
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Merge contacts"
         onClick={(e) => e.stopPropagation()}
-        className="w-[460px] max-w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-card"
+        className="m-auto w-[460px] max-w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-card"
       >
         <div className="border-b border-[var(--color-border)] px-5 py-4">
           <h2 className="text-[14px] font-semibold text-[var(--color-ink)]">

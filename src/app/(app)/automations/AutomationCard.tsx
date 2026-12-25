@@ -123,7 +123,7 @@ export function AutomationName({ a }: { a: AutomationCardData }) {
         </div>
         {(a.gaps.length > 0 || a.importApproximations != null) && showChecks && (
           <div className="mt-1.5">
-            <FlowChecks name={a.name} gaps={a.gaps} importApproximations={a.importApproximations} fit />
+            <FlowChecks name={a.name} gaps={a.gaps} importApproximations={a.importApproximations} />
           </div>
         )}
       </div>
@@ -280,7 +280,6 @@ export function AutomationActions({ a }: { a: AutomationCardData }) {
         busyLabel="Deleting…"
         busy={pending}
         danger
-        fit
         onCancel={close}
         onConfirm={() => run("delete")}
       >
@@ -307,7 +306,6 @@ export function AutomationActions({ a }: { a: AutomationCardData }) {
         title="Edit name and note"
         subtitle="Only the label — the flow itself is edited in the builder."
         onClose={close}
-        fit
       >
         <label className="mb-1 block text-[11px] text-[var(--color-muted)]">Name</label>
         <input

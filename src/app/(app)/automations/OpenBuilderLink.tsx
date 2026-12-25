@@ -44,7 +44,7 @@ export function OpenBuilderLink({
 export function DesktopNotice({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useShell();
   return (
-    <ActionDialog fit open={open} title={t.autos.desktopOnly} onClose={onClose} width="w-[420px]">
+    <ActionDialog open={open} title={t.autos.desktopOnly} onClose={onClose} width="w-[420px]">
       <button
         type="button"
         onClick={onClose}
