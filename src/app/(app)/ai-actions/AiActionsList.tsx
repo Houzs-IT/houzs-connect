@@ -81,7 +81,7 @@ function Item({ it }: { it: AiActionView }) {
         <span>
           {fmt(L.proposedVia, { app: it.viaApp, when: when(it.createdAt) })}
         </span>
-        <span className="ml-auto font-semibold">{outcome.label}</span>
+        <span className="ml-auto font-semibold">{L.state[it.status === "FAILED" && !outcome.next ? "unknown" : it.status] ?? outcome.label}</span>
       </div>
       <p className="text-[14px] font-semibold text-[var(--color-ink)]">{it.action}</p>
       {it.removes && (
@@ -107,18 +107,18 @@ function Item({ it }: { it: AiActionView }) {
       {open && <p className="mt-2 text-[12px] text-[var(--color-muted)]">{fmt(L.expires, { when: when(it.expiresAt) })}</p>}
       {!open && it.decidedBy && <p className="mt-2 text-[12px] text-[var(--color-muted)]">{fmt(L.by, { name: it.decidedBy })}{it.note ? ` · ${it.note}` : ""}</p>}
       {!open && !it.decidedBy && it.note && <p className="mt-2 text-[12px] text-[var(--color-muted)]">{it.note}</p>}
-      {outcome.next && <p className="mt-1 text-[12px] font-semibold text-[var(--color-ink)]">{outcome.next}</p>}
+      {outcome.next && <p className="mt-1 text-[12px] font-semibold text-[var(--color-ink)]">{L.tryAgain}</p>}
       {open && it.typedField && (
         <label className="mt-3 block text-[12.5px] text-[var(--color-ink)]">
           <span>
-            {fmt(L.typeThe, { field: label(it.typedField).toLowerCase() })}
+            {fmt(L.typeThe, { field: L.fields[it.typedField] ?? label(it.typedField).toLowerCase() })}
           </span>
           <input
             type="text"
             value={typed}
             onChange={(ev) => setTyped(ev.target.value)}
             data-testid="ai-action-typed"
-            aria-label={fmt(L.typeLabel, { field: label(it.typedField).toLowerCase() })}
+            aria-label={fmt(L.typeLabel, { field: L.fields[it.typedField] ?? label(it.typedField).toLowerCase() })}
             className="mt-1 w-full max-w-[360px] rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1.5 text-[13px] text-[var(--color-ink)]"
           />
         </label>

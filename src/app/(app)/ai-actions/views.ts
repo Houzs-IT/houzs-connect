@@ -60,7 +60,8 @@ export function aiActionViews(items: Draft[], changed: Map<string, string> = new
     action: /:|^HIGH-RISK/.test(first) ? (e?.summary ?? "A change from an older version of the connector") : first,
     actionId: d.actionId,
     target: d.target,
-    summary: d.status === "PENDING" ? body : decidedWords(body),
+    // The closing lines ("say yes here") belong to the chat; this page has its own buttons.
+    summary: decidedWords(body),
     before: shownBefore(d.before),
     viaApp: d.viaApp,
     createdAt: d.createdAt.toISOString(),
