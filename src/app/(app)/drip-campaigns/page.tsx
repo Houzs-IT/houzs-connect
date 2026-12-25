@@ -75,7 +75,7 @@ export default async function DripPage({ searchParams }: { searchParams: Promise
         channel ? (
           <form action={createDrip}>
             <input type="hidden" name="name" value={L.newName} />
-            <button className="flex h-[34px] items-center gap-1.5 rounded-[8px] bg-[var(--color-accent)] px-3.5 text-[13px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)]">
+            <button className="flex h-[34px] max-md:h-11 items-center gap-1.5 rounded-[8px] bg-[var(--color-accent)] px-3.5 text-[13px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)]">
               <span className="text-[16px] leading-none">+</span>
               {L.new}
             </button>
@@ -83,8 +83,8 @@ export default async function DripPage({ searchParams }: { searchParams: Promise
         ) : null
       }
     >
-      <div className="flex min-h-full">
-        <div className="w-[300px] shrink-0 border-r border-[var(--color-border)] bg-[var(--color-surface-2)] p-3.5">
+      <div className="flex min-h-full max-md:flex-col">
+        <div className="w-[300px] shrink-0 border-r max-md:w-full max-md:border-r-0 max-md:border-b border-[var(--color-border)] bg-[var(--color-surface-2)] p-3.5">
           {drips.length === 0 && (
             <p className="px-2 py-6 text-center text-[12.5px] text-[var(--color-faint)]">{L.none}</p>
           )}

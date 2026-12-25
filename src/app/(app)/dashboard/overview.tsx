@@ -432,8 +432,8 @@ export async function AgentsCard({ companyId, w, s }: Props) {
         </Link>
       </div>
       <div className="overflow-x-auto">
-        <div className="min-w-[820px]">
-          <div className={`grid ${cols} gap-2 border-y border-[var(--color-border-subtle)] bg-[var(--color-surface-2)] px-[22px] py-2.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]`}>
+        <div className="md:min-w-[820px]">
+          <div className={`grid max-md:hidden ${cols} gap-2 border-y border-[var(--color-border-subtle)] bg-[var(--color-surface-2)] px-[22px] py-2.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]`}>
             <span>{s.colName}</span>
             <span>{s.colAssigned}</span>
             <span>{s.colOpen}</span>
@@ -450,7 +450,7 @@ export async function AgentsCard({ companyId, w, s }: Props) {
             report.list.slice(0, 8).map((a) => (
               <div
                 key={a.id}
-                className={`grid ${cols} items-center gap-2 border-b border-[var(--color-border-subtle)] px-[22px] py-[11px] text-[12.5px] tabular-nums hover:bg-[var(--color-surface-2)]`}
+                className={`grid ${cols} max-md:grid-cols-3 max-md:[&>span:first-child]:col-span-3 max-md:[&>span[data-l]]:before:block max-md:[&>span[data-l]]:before:text-[10px] max-md:[&>span[data-l]]:before:font-semibold max-md:[&>span[data-l]]:before:uppercase max-md:[&>span[data-l]]:before:text-[var(--color-faint)] max-md:[&>span[data-l]]:before:content-[attr(data-l)] items-center gap-2 border-b border-[var(--color-border-subtle)] px-[22px] py-[11px] text-[12.5px] tabular-nums hover:bg-[var(--color-surface-2)]`}
               >
                 <span className="flex min-w-0 items-center gap-2.5">
                   <span className="relative">
@@ -466,15 +466,15 @@ export async function AgentsCard({ companyId, w, s }: Props) {
                     {a.dept && <span className="block text-[11px] text-[var(--color-faint)]">{a.dept}</span>}
                   </span>
                 </span>
-                <span>{a.assigned}</span>
-                <span className="font-semibold">{a.open}</span>
-                <span>{a.closed}</span>
-                <span>{a.replied}</span>
-                <span className="flex items-center gap-1.5">
+                <span data-l={s.colAssigned}>{a.assigned}</span>
+                <span data-l={s.colOpen} className="font-semibold">{a.open}</span>
+                <span data-l={s.colClosed}>{a.closed}</span>
+                <span data-l={s.colReplied}>{a.replied}</span>
+                <span data-l={s.colFirst} className="flex items-center gap-1.5">
                   {a.first == null ? "—" : humanDuration(a.first)}
                   {a.onTime != null && <Badge tone={a.onTime ? "success" : "danger"}>{a.onTime ? s.onTime : s.late}</Badge>}
                 </span>
-                <span>{a.avg == null ? "—" : humanDuration(a.avg)}</span>
+                <span data-l={s.colAvg}>{a.avg == null ? "—" : humanDuration(a.avg)}</span>
               </div>
             ))
           )}

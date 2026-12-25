@@ -90,8 +90,8 @@ export default async function CampaignDetailPage({
 
   return (
     <div className="flex min-w-0 flex-1 flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4">
-        <nav className="flex min-w-0 items-center gap-2 text-[13px]">
+      <header className="flex min-h-14 shrink-0 items-center gap-3 max-md:flex-wrap max-md:gap-2 max-md:py-2 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4">
+        <nav className="flex min-w-0 items-center gap-2 text-[13px] max-md:w-full">
           <Link href="/campaigns" className="text-[var(--color-muted)] hover:text-[var(--color-ink)]">
             {t.nav.campaigns}
           </Link>
@@ -100,7 +100,7 @@ export default async function CampaignDetailPage({
           <StatusBadge s={s} L={L} label={statusLabel} />
         </nav>
 
-        <div className="mx-auto flex rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-1">
+        <div className="mx-auto flex max-md:mx-0 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-1">
           {[
             [L.general, "", false],
             [L.messages, "?tab=messages", true],
@@ -125,16 +125,16 @@ export default async function CampaignDetailPage({
           })}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2 max-md:ml-auto">
           <form action={duplicateCampaign}>
             <input type="hidden" name="id" value={row.id} />
-            <button className="flex h-[34px] items-center rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]">
+            <button className="flex h-[34px] max-md:h-11 items-center rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]">
               {L.duplicate}
             </button>
           </form>
           {canExport && <a
             href={`/campaigns/${row.id}/export`}
-            className="flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
+            className="flex h-[34px] max-md:h-11 items-center gap-1.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
               <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />
@@ -274,7 +274,7 @@ export default async function CampaignDetailPage({
             </div>
 
             <section className="overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)]">
-              <div className="grid grid-cols-[1fr_160px_160px_40px] gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface-2)] px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--color-faint)]">
+              <div className="grid grid-cols-[minmax(0,1fr)_64px_64px_32px] md:grid-cols-[1fr_160px_160px_40px] gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface-2)] px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--color-faint)]">
                 <span>{L.reason}</span>
                 <span>{L.nMessages}</span>
                 <span>{L.errorPct}</span>
@@ -288,7 +288,7 @@ export default async function CampaignDetailPage({
                 </p>
               ) : (
                 errors.map((e) => (
-                  <div key={`${e.reason}-${e.code}`} className="grid grid-cols-[1fr_160px_160px_40px] items-center gap-3 border-b border-[var(--color-border-subtle)] px-4 py-3 last:border-0">
+                  <div key={`${e.reason}-${e.code}`} className="grid grid-cols-[minmax(0,1fr)_64px_64px_32px] md:grid-cols-[1fr_160px_160px_40px] items-center gap-3 border-b border-[var(--color-border-subtle)] px-4 py-3 last:border-0">
                     <span className="flex items-center gap-2.5 text-[13px] text-[var(--color-ink)]">
                       <span className="grid h-5 w-5 place-items-center rounded-full bg-[var(--color-danger-soft)] text-[11px] font-bold text-[var(--color-danger)]">!</span>
                       {e.reason}

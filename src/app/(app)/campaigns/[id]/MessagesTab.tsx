@@ -213,9 +213,9 @@ export function MessagesTab({
       </div>
 
       <div className="overflow-x-auto">
-        <table ref={tableRef} style={cw.tableStyle} className={`w-full min-w-[820px] text-left text-[13px] ${cw.tableClass}`}>
+        <table ref={tableRef} style={cw.tableStyle} className={`w-full md:min-w-[820px] max-md:[&_tbody]:block max-md:[&_tbody_td]:block max-md:[&_tbody_td]:py-1 max-md:[&_tbody_td]:text-left max-md:[&_tbody_tr]:block max-md:[&_tbody_tr]:py-2 text-left text-[13px] ${cw.tableClass}`}>
           <thead>
-            <tr className="border-b border-[var(--color-border)]">
+            <tr className="border-b border-[var(--color-border)] max-md:hidden">
               {cw.cols.map((c) => {
                 const sorted = table.sort?.key === c.key ? table.sort.dir : null;
                 const { extraClass, ...head } = cw.headProps(c.key);
