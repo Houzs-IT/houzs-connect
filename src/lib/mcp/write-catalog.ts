@@ -436,7 +436,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   // ── The person's own settings ──
   act(MYPHOTO, "uploadMyPhoto", "upload_my_photo", "account", "high", "update", "Set my own photo; it replaces the one I have.", "Signed in (the person's own profile).", { fileId: "id!" }, { read: "/settings/profile", file: { use: "photo" } }),
   act(MYPHOTO, "removeMyPhoto", "remove_my_photo", "account", "high", "update", "Take my own photo off.", "Signed in (the person's own profile).", {}, { read: "/settings/profile", removal: { what: "your own photo", part: "Your profile, role and access stay exactly as they are", undo: "set a photo again" } }),
-  act(NOTIFY, "setNotifyPref", "set_notify_pref", "account", "normal", "update", "Turn one kind of notification on or off for the person, in the browser or by email.", "Signed in (their own preference).", { kind: "str!", channel: "enum:browser|email!", on: "bool!" }, { read: "/settings/notifications" }),
+  act(NOTIFY, "setNotifyPref", "set_notify_pref", "account", "normal", "update", "Turn one kind of notification on or off for the person. Only browser alerts are sent; nothing is emailed.", "Signed in (their own preference).", { kind: "str!", channel: "enum:browser|email!", on: "bool!" }, { read: "/settings/notifications" }),
   no(NOTIFY, "checkNotices", "check_notices", "account", "New notices since a time.", READ_ONLY),
   no(NOTIFY, "recentNotices", "recent_notices", "account", "Recent notices.", READ_ONLY),
   no(PRESENCE, "pingPresence", "ping_presence", "account", "The browser's online heartbeat.", "Internal heartbeat the open page sends every minute; not a user action."),

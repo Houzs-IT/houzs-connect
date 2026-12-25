@@ -7,9 +7,8 @@ import { REMIND_AFTER_DAYS, SLA_MINUTES } from "@/lib/sla";
 
 /*
   What can reach a person, and their choice per kind (connect.notification_pref,
-  migration 0014). Browser alerts are shown by the open app (NotifyPoller);
-  email needs a mail service Connect does not have yet, so it is stored but
-  not sent.
+  migration 0014). Browser alerts are shown by the open app (NotifyPoller). Nothing is
+  emailed; the table's email column is kept but no screen offers it.
 */
 
 export const NOTIFY_KINDS = ["newMessage", "sla", "mention", "accessRequest", "failedSend", "noReply", "followUp"] as const;

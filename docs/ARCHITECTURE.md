@@ -87,7 +87,8 @@ Connector").
 
 The bell, the browser alerts and the number on Inbox. Code: `src/lib/notifications.ts`,
 `src/lib/chat-recipients.ts` (whose chat it is), `src/lib/notice-rights.ts`; test
-`scripts/smoke-notice-recipients.mjs`. Nothing is emailed.
+`scripts/smoke-notice-recipients.mjs`. Nothing is emailed, so
+Settings -> Notifications offers the browser switch only.
 
 - A chat somebody has: that person only.
 - A chat nobody has: the active members of its department who may open it (they have the
