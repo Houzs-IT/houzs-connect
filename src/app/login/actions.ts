@@ -316,7 +316,7 @@ export async function login(
   const token = await signSession(m.id, secret);
   await retireSession(db, jar.get(SESSION_COOKIE)?.value, secret);
   jar.set(SESSION_COOKIE, token, SESSION_COOKIE_OPTIONS);
-  redirect(mcp ? `/api/mcp/oauth/authorize?request=${mcp}` : "/inbox");
+  redirect(mcp ? `/api/mcp/oauth/authorize?request=${mcp}` : "/");
 }
 
 export async function logout() {

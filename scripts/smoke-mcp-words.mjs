@@ -101,3 +101,10 @@ console.log(`mcp words: ${open.length} open actions, no codes on any card.`);
   need(!/[A-Za-z]{4,}/.test(Y.triggerSentence("PAYMENT_RECEIVED", "x", null, "zh")), "the Chinese sentence is Chinese");
   console.log("ok   first lines, what else happens, decided cards, Chinese trigger sentence");
 }
+
+{
+  const { noAccessWords } = await import("../src/app/(app)/no-access/words.ts");
+  const en = noAccessWords("en", "Campaigns", false), zh = noAccessWords("zh", "群发", false);
+  if (en.title !== "You cannot open Campaigns" || !en.ask.includes("admin") || !zh.title.includes("群发") || !noAccessWords("en", null, true).title.includes("Team")) throw new Error("ASSERT FAILED: a closed page names itself and whom to ask");
+  console.log("ok   a closed page names itself and whom to ask");
+}
