@@ -8,7 +8,7 @@ import { displayName, formatPhone, initials, tint } from "@/lib/format";
 import { fmt } from "@/lib/i18n/dict";
 import { RECEIPT_LIMIT_NOTE, RECEIPT_READS_PER_DAY } from "@/lib/receipt-limit";
 import { reviewPayment, updatePaymentFields } from "./actions";
-import { erpLockReason } from "@/lib/sync/erp-payments-core";
+import { erpLockReason, PUSH_STUCK_AFTER } from "@/lib/sync/erp-payments-core";
 import { money } from "./util";
 import type { ErpSyncState } from "@/lib/sync/erp-payments";
 
@@ -321,6 +321,7 @@ export function PaymentReview({
                 // needs_manual lands in the ERP's manual queue — NOT booked onto
                 // the order yet — so it must not read as "Recorded in the ERP".
                 const needsManual = st === "SYNCED" && erpSync?.erpStatus === "needs_manual";
+                const stuck = st === "PENDING" && (erpSync?.attempts ?? 0) >= PUSH_STUCK_AFTER;
                 const ref = erpSync?.soNo || erpSync?.erpPaymentRef || null;
                 const [dot, label, tone] =
                   needsManual
@@ -329,7 +330,7 @@ export function PaymentReview({
                       ? ["bg-[var(--color-success)]", L.erpSynced, "text-[var(--color-success)]"]
                       : st === "BLOCKED"
                         ? ["bg-[var(--color-danger)]", L.erpBlocked, "text-[var(--color-danger)]"]
-                        : ["bg-[var(--color-pastel-orange-ink)]", L.erpSending, "text-[var(--color-pastel-orange-ink)]"];
+                        : ["bg-[var(--color-pastel-orange-ink)]", stuck ? L.erpStuck : L.erpSending, "text-[var(--color-pastel-orange-ink)]"];
                 return (
                   <div className="mt-2">
                     <span className={`flex items-center gap-1.5 text-[12px] font-semibold ${tone}`}>
@@ -341,7 +342,7 @@ export function PaymentReview({
                         </span>
                       )}
                     </span>
-                    {st === "BLOCKED" && erpSync?.reason && (
+                    {(st === "BLOCKED" || stuck || needsManual) && erpSync?.reason && (
                       <p className="mt-1 text-[11.5px] text-[var(--color-faint)]">{erpSync.reason}</p>
                     )}
                   </div>

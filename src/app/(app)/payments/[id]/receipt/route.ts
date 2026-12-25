@@ -1,3 +1,4 @@
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { payment } from "@/db/schema";
@@ -8,7 +9,7 @@ import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
 import { NOT_FOUND, SIGNED_OUT } from "@/lib/plain-answers";
 
 /**
- * The receipt image a customer sent, streamed from Meta. Only for the
+ * The receipt image a customer sent, streamed from our own copy or Meta. Only for the
  * payment's own company, and only someone who may open a screen it is on
  * (lib/file-access.ts). The WhatsApp token stays on the server.
  */
@@ -21,7 +22,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   const refused = await fileRefusal((mods) => mods.includes("payments") || mods.includes("settings") || mayOpenChatPage(me, mods, row.contact.companyId));
   if (refused) return refused;
   // lib/chat-files.ts — the AI Connector's get_file serves through the same loader.
-  const file = await loadReceipt(row.receiptMediaUrl);
+  const file = await loadReceipt(getDb(), row, getCloudflareContext().env.FILES);
   if (!file.ok) return new Response(file.error, { status: file.status });
   return new Response(file.body, { headers: mediaHeaders(file.mimeType, mediaFileName(null, `receipt-${id}`, file.mimeType)) });
 }

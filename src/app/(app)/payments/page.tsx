@@ -15,6 +15,7 @@ import { RecordPayment } from "./RecordPayment";
 import { money, monthStart } from "./util";
 import { mediaIdOf } from "@/lib/whatsapp/download";
 import { ensurePaymentErpColumns, type ErpSyncState } from "@/lib/sync/erp-payments";
+import { PUSH_STUCK_AFTER } from "@/lib/sync/erp-payments-core";
 
 /*
   Receipts customers sent in chat: a queue on the left, the selected receipt on
@@ -356,7 +357,9 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
                                     ? ["text-[var(--color-success)]", L.erpSynced]
                                     : st === "BLOCKED"
                                       ? ["text-[var(--color-danger)]", L.erpBlocked]
-                                      : ["text-[var(--color-faint)]", L.erpSending];
+                                      : (sync?.attempts ?? 0) >= PUSH_STUCK_AFTER
+                                        ? ["text-[var(--color-pastel-orange-ink)]", L.erpStuck]
+                                        : ["text-[var(--color-faint)]", L.erpSending];
                               return <span className={`text-[11px] font-medium ${cls}`}>{label}</span>;
                             })()}
                         </span>

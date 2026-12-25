@@ -126,6 +126,7 @@ const recorded = interpretErpResponse(200, { ok: true, status: "recorded", erp_p
 assert(recorded.kind === "synced" && recorded.erpPaymentRef === "RCPT-1" && recorded.soNo === "SO-1", "200 recorded -> synced + refs");
 const manual = interpretErpResponse(202, { ok: true, status: "needs_manual", reason: "no match" });
 assert(manual.kind === "synced" && manual.erpStatus === "needs_manual", "202 needs_manual -> synced (queued for a human)");
+assert(manual.reason === "no match", "the ERP's reason is kept for the Payments page");
 const idem = interpretErpResponse(200, { ok: true, status: "recorded", idempotent: true });
 assert(idem.kind === "synced" && idem.idempotent === true, "idempotent:true -> synced");
 assert(interpretErpResponse(400, { ok: false, error: "bad order_ref", reason: "order_ref" }).kind === "blocked", "400 -> blocked");
@@ -165,6 +166,42 @@ assert(erpLockReason({ status: "SYNCED", erpPaymentRef: "PAY-9" }).includes("PAY
   // The shared dialog fits a phone for everybody who uses it: a scrolling flex overlay, never a one-cell grid.
   const dialog = src("src/components/ActionConfirm.tsx");
   assert(/<ActionDialog /.test(src("src/app/(app)/payments/RecordPayment.tsx")) && /OVERLAY = "fixed inset-0 z-50 flex overflow-y-auto /.test(dialog) && !/"[^"\n]*inset-0[^"\n]*\bgrid\b/.test(dialog), "Record payment fits a phone's width");
+}
+
+// ── The slip: our own copy first, Meta only when there is none ──
+{
+  const { loadReceipt, describeReceipt } = await import("../src/lib/chat-files.ts");
+  const { mediaIsGone } = await import("../src/lib/whatsapp/download.ts");
+  const slipOf = { receiptMediaUrl: "whatsapp-media:77", contactId: "c1" };
+  const db = (rows) => ({ execute: async () => rows });
+  const bucket = {
+    get: async (key) => (key === "whatsapp/co/conv/m1" ? { body: new Response("jpeg").body, size: 4, httpMetadata: { contentType: "image/jpeg" } } : null),
+    head: async () => ({ size: 4, httpMetadata: { contentType: "image/jpeg" } }),
+  };
+  const realFetch = globalThis.fetch;
+  let asked = 0;
+  globalThis.fetch = async () => {
+    asked++;
+    return new Response(JSON.stringify({ error: { code: 100 } }), { status: 400 });
+  };
+  process.env.WHATSAPP_TOKEN ??= "test-value";
+  try {
+    const kept = await loadReceipt(db([{ payload: { mediaId: "77", r2Key: "whatsapp/co/conv/m1" } }]), slipOf, bucket);
+    assert(kept.ok && kept.mimeType === "image/jpeg" && asked === 0, "a slip we kept is served from our copy; WhatsApp is not asked");
+    assert((await new Response(kept.body).text()) === "jpeg", "with its bytes");
+    const facts = await describeReceipt(db([{ payload: { mediaId: "77", r2Key: "whatsapp/co/conv/m1" } }]), slipOf, bucket);
+    assert(facts.size === 4 && asked === 0, "and so are its type and size");
+    const gone = await loadReceipt(db([]), slipOf, bucket);
+    assert(!gone.ok, "no copy and WhatsApp dropped it: no file");
+    assert(!(await loadReceipt(db([]), { receiptMediaUrl: null, contactId: "c1" }, bucket)).ok, "a payment without a slip has no file");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  const answer = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), { status });
+  assert(await mediaIsGone(answer(404)), "404: gone");
+  assert(await mediaIsGone(answer(400, { error: { code: 100 } })), "400 with code 100: gone, not tried for ever");
+  assert(!(await mediaIsGone(answer(400, { error: { code: 190 } }))), "400 for the token is not the media's fault");
+  assert(!(await mediaIsGone(answer(500))), "Meta down: try again");
 }
 
 console.log("smoke-payment-push: all assertions passed");

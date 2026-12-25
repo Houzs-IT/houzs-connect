@@ -1131,13 +1131,13 @@ async function fetchRecordFile(db: DB, id: Identity, ref: FileRef, max: number):
     loaded = await loadMessageMedia(row, filesBucket());
   } else if (ref.owner.kind === "payment" && ref.key === "receipt") {
     const r = await db
-      .select({ url: payment.receiptMediaUrl })
+      .select({ receiptMediaUrl: payment.receiptMediaUrl, contactId: payment.contactId })
       .from(payment)
       .innerJoin(contact, eq(contact.id, payment.contactId))
       .where(and(eq(payment.id, ref.owner.id), eq(contact.companyId, id.me.companyId)))
       .limit(1);
     if (!r[0]) return { ok: false, status: 404, error: NO_FILE };
-    loaded = await loadReceipt(r[0].url);
+    loaded = await loadReceipt(db, r[0], filesBucket());
   } else {
     return { ok: false, status: 404, error: NO_FILE };
   }
@@ -1181,12 +1181,12 @@ async function describeRecordFile(db: DB, id: Identity, ref: FileRef): Promise<{
   }
   if (ref.owner.kind === "payment" && ref.key === "receipt") {
     const r = await db
-      .select({ url: payment.receiptMediaUrl })
+      .select({ receiptMediaUrl: payment.receiptMediaUrl, contactId: payment.contactId })
       .from(payment)
       .innerJoin(contact, eq(contact.id, payment.contactId))
       .where(and(eq(payment.id, ref.owner.id), eq(contact.companyId, id.me.companyId)))
       .limit(1);
-    return r[0] ? describeReceipt(r[0].url) : { mimeType: null, size: null };
+    return r[0] ? describeReceipt(db, r[0], filesBucket()) : { mimeType: null, size: null };
   }
   return { mimeType: null, size: null };
 }

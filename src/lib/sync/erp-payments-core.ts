@@ -51,6 +51,9 @@ export interface ErpSyncState {
   reason?: string | null;
 }
 
+/** After this many tries in a row a payment is stuck, not "being sent": the screen says so. */
+export const PUSH_STUCK_AFTER = 5;
+
 /**
  * Why a payment may no longer be reopened, edited or rejected in Connect, or
  * null when it may (audit 2026-11-28, X2).
@@ -292,7 +295,7 @@ export function buildPaymentBody(input: BuildInput): BuildResult {
 }
 
 export type ErpOutcome =
-  | { kind: "synced"; erpStatus: string | null; erpPaymentRef: string | null; soNo: string | null; idempotent: boolean }
+  | { kind: "synced"; erpStatus: string | null; erpPaymentRef: string | null; soNo: string | null; idempotent: boolean; reason: string | null }
   | { kind: "pending"; reason: string } // transient — retry with the same id
   | { kind: "blocked"; reason: string }; // payload / auth — surface, do not retry
 
@@ -323,6 +326,7 @@ export function interpretErpResponse(httpStatus: number, json: ErpResponseJson |
       erpPaymentRef: j.erp_payment_ref ?? null,
       soNo: j.so_no ?? null,
       idempotent: j.idempotent === true,
+      reason,
     };
   }
   if (httpStatus === 401) return { kind: "blocked", reason: "The ERP did not accept the link from Connect. Ask IT." };
