@@ -2,7 +2,7 @@
 
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql, inArray } from "drizzle-orm";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { isAccessRemoved, roleOverride } from "@/lib/team-access";
 import { getDb } from "@/db/client";
@@ -210,7 +210,7 @@ export async function login(
   };
   if (removed) return refuseRemoved();
   const found = await db
-    .select({ id: member.id, erpUserId: member.erpUserId, companyName: company.name, companyCode: company.code, companyId: member.companyId })
+    .select({ id: member.id, erpUserId: member.erpUserId, companyName: company.name, companyCode: company.code, companyId: member.companyId, status: member.status })
     .from(member)
     .innerJoin(company, eq(company.id, member.companyId))
     // Fresh (db/fresh.ts): access given or taken a moment ago must count now.
@@ -220,7 +220,8 @@ export async function login(
   const marks = await memberLogins(db, found.map((r) => r.id));
   const all = found.map((r) => ({ ...r, loginSystem: marks.get(r.id)?.loginSystem ?? null }));
   // Only the rows the ERP that checked the password opens (review of #277, M3; owner decision 2026-12-16).
-  const m = pickLoginRow(rowsForSystem(all, verifiedBy), host);
+  const opened = rowsForSystem(all, verifiedBy);
+  const m = pickLoginRow(opened, host);
   if (!m) {
     await signInRefused(db, email, all.length ? `no company of ${verifiedBy}` : "no company access", verifiedBy);
     return { error: all.length ? noCompanyFor(verifiedBy) : "Your account has no company access in Connect yet. Ask a Super Admin." };
@@ -238,6 +239,9 @@ export async function login(
     return { error: "Your ERP account could not be checked. Try again in a moment, or ask an admin." };
   }
   await actAs(db, { kind: "member", memberId: m.id, name: who.name, email, companyId: m.companyId, via: "web" });
+  // Their ERP has just let them in, so a row it had switched off is on again.
+  const off = opened.filter((r) => r.status === "disabled").map((r) => r.id);
+  if (off.length) await db.update(member).set({ status: "active" }).where(inArray(member.id, off));
 
   // A row synced from the Houzs ERP follows it. A manual grant keeps the role set on it.
   if (who.houzs && m.erpUserId != null) {

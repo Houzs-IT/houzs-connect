@@ -29,7 +29,7 @@ import { photoSrcs } from "@/lib/member-photo";
 import { isAdminRole } from "@/lib/permissions";
 import { removeAccessRefusal, restoreAccessRefusal } from "@/lib/team-scope";
 import { companyErp, type LoginSystem } from "@/lib/login-erp";
-import { memberLogins, setLoginSystem } from "@/lib/member-login";
+import { memberLogins, setLoginSystem, signOutEverywhere } from "@/lib/member-login";
 
 const GRANTABLE = ["ADMIN", "MANAGER", "AGENT", "SALES", "VIEWER", "DRIVER"] as const;
 type Grantable = (typeof GRANTABLE)[number];
@@ -55,6 +55,8 @@ export interface PersonAccess {
   role: string;
   /** From the ERP grant (locked here) vs a manual grant (removable here). */
   fromErp: boolean;
+  /** Their ERP switched them off: this row lets nobody in. */
+  switchedOff: boolean;
   /** "houzs" when a Super Admin allowed this Hookka / Conts row to open with a Houzs ERP account. */
   loginSystem: LoginSystem | null;
 }
@@ -124,6 +126,7 @@ export async function fetchTeam(): Promise<TeamView> {
         managerId: true,
         departmentId: true,
         title: true,
+        status: true,
       },
       where: bypassReadCache(),
     }),
@@ -203,6 +206,7 @@ export async function fetchTeam(): Promise<TeamView> {
         memberId: m.id,
         role: m.role,
         fromErp: m.erpUserId != null,
+        switchedOff: m.status === "disabled",
         loginSystem: marks.get(m.id)?.loginSystem ?? null,
       };
     }
@@ -415,9 +419,22 @@ export async function removeAccess(email: string): Promise<{ ok: boolean; error?
       removed_by_member_id = excluded.removed_by_member_id, removed_at = now()
   `);
   await db.update(member).set({ active: false }).where(sql`lower(${member.email}) = ${target} or ${member.erpUserId} = ${erpId}::int`);
+  // Their open sessions and AI apps end for good: a later Restore does not bring them back.
+  await signOutEverywhere(db, { email: target, erpUserId: erpId });
   revalidatePath("/settings/team");
   revalidatePath("/inbox");
   return { ok: true };
+}
+
+/** "Sign out everywhere" for one person (a lost phone, a shared computer). Super Admin only; their access stays. */
+export async function signOutPerson(email: string): Promise<{ ok: boolean; error?: string }> {
+  const me = await getCurrentMember();
+  if (!me || me.role !== "SUPER_ADMIN") return { ok: false, error: "Only a Super Admin can do this." };
+  const target = email.trim().toLowerCase();
+  if (!target) return { ok: false, error: "Not found." };
+  const db = getDb();
+  const n = await signOutEverywhere(db, { email: target, erpUserId: await erpIdOfEmail(db, target) });
+  return n ? { ok: true } : { ok: false, error: "Not found." };
 }
 
 /**

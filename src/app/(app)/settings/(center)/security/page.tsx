@@ -2,6 +2,7 @@ import { PageChrome } from "@/components/PageChrome";
 import { getDict } from "@/lib/i18n/server";
 import { logout } from "@/app/login/actions";
 import { SetCard, SettingsHead } from "../ui";
+import { SignOutAll } from "./SignOutAll";
 
 /** Sign-in is the Houzs ERP account; nothing here stores a password. */
 export default async function SecurityPage() {
@@ -27,6 +28,7 @@ export default async function SecurityPage() {
             </form>
           }
         />
+        <SetCard icon="⚿" tone="orange" title={L.signOutAll} sub={L.signOutAllSelfSub} right={<SignOutAll />} />
       </div>
     </PageChrome>
   );

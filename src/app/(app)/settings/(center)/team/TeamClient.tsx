@@ -6,6 +6,7 @@ import { restoreAccess, setHouzsLogin, toggleAccess, type Person, type RemovedPe
 import { syncFromErp } from "../sync-actions";
 import { OrgEdit } from "./OrgEdit";
 import { RemoveAccess } from "./RemoveAccess";
+import { SignOutPerson } from "./SignOutPerson";
 import { RoleSelect } from "./RoleSelect";
 import { TeamPhoto } from "./TeamPhoto";
 
@@ -49,7 +50,7 @@ export function TeamClient({
     { key: "division", label: L.division },
     { key: "reportsTo", label: L.reportsTo },
     ...companies.map((c) => ({ key: `co:${c.id}`, label: c.name, align: "center" as const, className: "max-w-[130px]" })),
-    { key: "actions", label: "", sort: false, filter: false, align: "right" as const, className: "w-[72px]" },
+    { key: "actions", label: "", sort: false, filter: false, align: "right" as const, className: "w-[150px]" },
   ];
   const rows: DataRow[] = people.map((p) => {
     const c = tint(p.email);
@@ -98,6 +99,11 @@ export function TeamClient({
             <span className="min-w-0">
               <span className="block truncate font-semibold text-[var(--color-ink)]">{p.name}</span>
               <span className="block truncate font-code text-[11px] text-[var(--color-faint)]">{p.email}</span>
+              {Object.values(p.access).some((a) => a.switchedOff) && (
+                <span title={L.switchedOffHint} className="mt-0.5 inline-block rounded-[5px] bg-[var(--color-danger-soft)] px-1.5 text-[10.5px] font-semibold text-[var(--color-danger)]">
+                  {L.switchedOff}
+                </span>
+              )}
             </span>
           </div>
         ),
@@ -124,7 +130,10 @@ export function TeamClient({
         ...Object.fromEntries(companies.map((co) => [`co:${co.id}`, accessCell(p, co, L, canManage)])),
         actions:
           p.email.toLowerCase() === meEmail.toLowerCase() || (p.role === "SUPER_ADMIN" && !canSuper) ? null : (
-            <RemoveAccess email={p.email} name={p.name} />
+            <span className="inline-flex flex-col items-end gap-0.5">
+              {canSuper && <SignOutPerson email={p.email} name={p.name} />}
+              <RemoveAccess email={p.email} name={p.name} />
+            </span>
           ),
       },
     };

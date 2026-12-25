@@ -1,4 +1,5 @@
 import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
+import { memberLogins } from "@/lib/member-login";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
@@ -66,6 +67,9 @@ async function syncOne(env: Parameters<typeof configuredErps>[0], erp: OtherErp,
     .from(member)
     .where(and(eq(member.companyId, co.id), bypassReadCache()));
   const plan = planDirectory(users, rows);
+  // A row a Super Admin opened to the Houzs ERP account is not this ERP's to switch off.
+  const marks = await memberLogins(db, plan.disable.map((d) => d.id));
+  plan.disable = plan.disable.filter((d) => marks.get(d.id)?.loginSystem !== "houzs");
   if (disableBlocked(plan.disable.length)) return { blocked: true, wouldDisable: plan.disable.map((d) => d.email) };
 
   if (plan.add.length) {

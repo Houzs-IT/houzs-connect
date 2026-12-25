@@ -3,6 +3,7 @@
 // the token endpoint (authorization_code + PKCE S256, rotating refresh tokens).
 // The route files under src/app/api/mcp/oauth/* are thin wrappers over these.
 
+import { mayUse } from "@/lib/member-login";
 import type { DB } from "@/db/client";
 import type { CurrentMember } from "@/lib/current-member";
 import { CORS_HEADERS, REDIRECT_HOSTS, appLabel, isInternalClient, isLoopbackRedirect, knownApp, esc, pkceS256, validCodeChallenge, validCodeVerifier, validRedirectUri } from "./core";
@@ -263,8 +264,8 @@ export async function handleToken(db: DB, req: Request): Promise<Response> {
 
 /** The member a code / refresh token belongs to, if they may still connect. */
 async function liveMember(db: DB, memberId: string, connectedAt: IssuedAt): Promise<{ id: string; email: string } | null | "unknown"> {
-  const m = await db.query.member.findFirst({ where: and(eq(member.id, memberId), bypassReadCache()), columns: { id: true, email: true, role: true, active: true, erpUserId: true } });
-  if (!m || !m.active) return null;
+  const m = await db.query.member.findFirst({ where: and(eq(member.id, memberId), bypassReadCache()), columns: { id: true, email: true, role: true, active: true, status: true, erpUserId: true } });
+  if (!m || !mayUse(m)) return null;
   const removed = await isAccessRemoved(db, m.email, m.erpUserId).catch(() => "unknown" as const);
   if (removed) return removed === "unknown" ? "unknown" : null;
   // Connected before their ERP password changed, or the ERP account is off: connect again.

@@ -194,6 +194,7 @@ const STAGING = "(app)/settings/(center)/team/staging-login-actions.ts";
 const TEMPL = "(app)/templates/actions.ts";
 const COMPANY = "company-actions.ts";
 const LOGIN = "login/actions.ts";
+const SECURITY = "(app)/settings/(center)/security/actions.ts";
 const LOGINREQ = "login/request-actions.ts";
 const NOTIFY = "notify-actions.ts";
 const PRESENCE = "presence-actions.ts";
@@ -358,6 +359,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(TEAM, "toggleAccess", "toggle_company_access", "settings", "Give or take away a person's access to a company.", NO_PAGE_TO_READ),
   act(TEAM, "setRoleForm", "set_member_role", "settings", "high", "update", "Change a person's role (their role decides what they may do).", "Owner / Admin; granting or removing Super Admin is a Super Admin's call; the last Super Admin stays.", { email: "email!", role: "str!" }, { target: "email", read: "/settings/team[people:email]", role: "admin" }),
   no(TEAM, "setHouzsLogin", "set_houzs_login", "settings", "Allow or stop one person's Hookka / Conts row opening with their Houzs ERP account (ends that row's sessions).", SIGN_IN_RULE),
+  no(TEAM, "signOutPerson", "sign_out_person", "settings", "Sign one person out on every device and AI app.", SIGN_IN_RULE),
   act(TEAM, "removeAccess", "remove_member_access", "settings", "high", "update", "Take away a person's access to Houzs Connect (they are signed out everywhere).", "Super Admin; an owner / admin only for someone wholly in their own company, never a Super Admin.", { email: "email!" }, { target: "email", read: "/settings/team[people:email]", role: "admin", removal: { what: "this person's access to Houzs Connect — every session of theirs ends at once and they cannot sign in again", part: "Their record stays on the Team page, and nothing they wrote is deleted", undo: "give it back with restore_member_access", typed: "email" } }),
   act(TEAM, "restoreAccess", "restore_member_access", "settings", "high", "update", "Give a removed person their access back.", "Super Admin; an owner / admin only for someone wholly in their own company, never a Super Admin or a Super Admin's removal.", { email: "email!" }, { target: "email", read: "/settings/team[people:email]", role: "admin" }),
   act(TEAM, "setOrg", "set_member_org", "settings", "high", "update", "Change a person's department, division or manager (decides which chats they and their managers see).", "Super Admin only; ERP-synced people are changed in the ERP.", { email: "email!", department: "str", division: "str", reportsTo: "str" }, { target: "email", read: "/settings/team[people:email]", role: "super" }),
@@ -446,6 +448,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(COMPANY, "createCompany", "create_company", "system", "Create a company and switch into it.", "Creates a new company (another tenant, outside the company the person connected from) and signs the creator into it: a sign-in / session change. A Super Admin does it from the company switcher."),
   no(LOGIN, "login", "login", "system", "Sign in.", "Sign-in endpoint."),
   no(LOGIN, "logout", "logout", "system", "Sign out.", "Sign-out endpoint."),
+  no(SECURITY, "signOutAll", "sign_out_everywhere", "system", "Sign me out on every device and AI app.", "Sign-out endpoint."),
   no(LOGINREQ, "submitAccessRequest", "submit_access_request", "system", "Ask for an account (before sign-in).", "Public sign-up request, made before sign-in."),
 
   // ── Route handlers (src/app/api) ──
