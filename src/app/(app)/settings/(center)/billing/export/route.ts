@@ -1,12 +1,14 @@
 import { getCurrentMember } from "@/lib/current-member";
 import { isAdminRole } from "@/lib/permissions";
 import { loadBilling, pickMonth } from "@/lib/billing";
+import { recordExport } from "@/lib/export-log";
+import { NOT_ALLOWED, SIGNED_OUT } from "@/lib/plain-answers";
 
 /** Billing → Export: the month's Meta charges per company, number and category. Admins only: it shows every company. */
 export async function GET(req: Request) {
   const me = await getCurrentMember();
-  if (!me) return new Response("Unauthorized", { status: 401 });
-  if (!isAdminRole(me.role)) return new Response("Forbidden", { status: 403 });
+  if (!me) return new Response(SIGNED_OUT, { status: 401 });
+  if (!isAdminRole(me.role)) return new Response(NOT_ALLOWED, { status: 403 });
   const { month } = pickMonth(new URL(req.url).searchParams.get("month") ?? undefined);
   const { bill, companies } = await loadBilling(month);
   // A refusal must not download as an empty bill that looks like nothing was charged.
@@ -26,6 +28,7 @@ export async function GET(req: Request) {
     ),
     ...bill.unassigned.map((r) => line(month, "Not assigned to a company", "", "", "", r.category, r.volume, r.cost.toFixed(2), bill.currency)),
   ];
+  await recordExport(me, "billing", lines.length - 1, { month });
   return new Response("﻿" + lines.join("\r\n"), {
     headers: {
       "content-type": "text/csv; charset=utf-8",

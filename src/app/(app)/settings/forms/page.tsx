@@ -7,6 +7,7 @@ import { DataTable, type CellValue, type DataColumn, type DataRow } from "@/comp
 import { PageChrome } from "@/components/PageChrome";
 import { stamp } from "@/lib/format";
 import { getCurrentMember } from "@/lib/current-member";
+import { can } from "@/lib/permissions";
 import { fmt } from "@/lib/i18n/dict";
 import { agoLabel } from "@/lib/i18n/ago";
 import { getDict } from "@/lib/i18n/server";
@@ -30,6 +31,8 @@ export default async function FormsPage({ searchParams }: { searchParams: Promis
   const db = getDb();
   const t = await getDict();
   const L = t.tf;
+  // forms/actions.ts refuses the change anyway.
+  const canEdit = await can(me, "settings");
   const sp = await searchParams;
   const status = one(sp.status);
   const tab = one(sp.tab);
@@ -112,19 +115,19 @@ export default async function FormsPage({ searchParams }: { searchParams: Promis
       section="templates"
       page="forms"
       actions={
-        <form action={createForm}>
+        canEdit ? <form action={createForm}>
           <input type="hidden" name="name" value={L.newFormName} />
           <button className="flex h-[34px] items-center gap-1.5 rounded-[8px] bg-[var(--color-accent)] px-3.5 text-[13px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)]">
             <span className="text-[16px] leading-none">+</span>
             {L.newForm}
           </button>
-        </form>
+        </form> : undefined
       }
     >
-      <div className="flex min-h-full">
-        <div className="w-[300px] shrink-0 border-r border-[var(--color-border)] bg-[var(--color-surface-2)] p-3.5">
+      <div className="flex min-h-full flex-col md:flex-row">
+        <div className="shrink-0 border-b border-[var(--color-border)] bg-[var(--color-surface-2)] p-3.5 md:w-[300px] md:border-b-0 md:border-r">
           {forms.length === 0 && (
-            <p className="px-2 py-6 text-center text-[12.5px] text-[var(--color-faint)]">{rows.length ? L.noFormsMatch : L.noForms}</p>
+            <p className="px-2 py-6 text-center text-[12.5px] text-[var(--color-faint)]">{rows.length ? L.noFormsMatch : canEdit ? L.noForms : L.noFormsLook}</p>
           )}
           <div className="flex flex-col gap-2.5">
             {forms.map((f, i) => {
@@ -168,7 +171,7 @@ export default async function FormsPage({ searchParams }: { searchParams: Promis
         </div>
 
         {!selected ? (
-          <p className="p-6 text-[13px] text-[var(--color-faint)]">{L.selectForm}</p>
+          rows.length > 0 && <p className="p-6 text-[13px] text-[var(--color-faint)]">{canEdit ? L.selectForm : L.selectFormLook}</p>
         ) : tab === "answers" ? (
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex items-center gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-5 py-3.5">
@@ -194,16 +197,20 @@ export default async function FormsPage({ searchParams }: { searchParams: Promis
             </div>
           </div>
         ) : (
-          <FormBuilder
-            key={selected.id}
-            id={selected.id}
-            initialName={selected.name}
-            initialFields={selected.questions}
-            published={selected.status === "published"}
-            responses={selected.responses}
-            sub={`${fmt(L.questionsN, { n: selected.questions.length })} · ${fmt(L.made, { when: agoLabel(t, selected.createdAt) })}`}
-            answersHref={href({ f: selected.id, tab: "answers" })}
-          />
+          <div className="flex min-w-0 flex-1 flex-col">
+            {!canEdit && <p className="px-5 py-2 text-[12.5px] text-[var(--color-muted)]">{L.formsLookOnly}</p>}
+            <FormBuilder
+              key={selected.id}
+              id={selected.id}
+              initialName={selected.name}
+              initialFields={selected.questions}
+              published={selected.status === "published"}
+              responses={selected.responses}
+              sub={`${fmt(L.questionsN, { n: selected.questions.length })} · ${fmt(L.made, { when: agoLabel(t, selected.createdAt) })}`}
+              answersHref={href({ f: selected.id, tab: "answers" })}
+              canEdit={canEdit}
+            />
+          </div>
         )}
       </div>
     </PageChrome>

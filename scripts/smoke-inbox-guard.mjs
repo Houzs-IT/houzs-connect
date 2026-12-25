@@ -51,12 +51,13 @@ assert(!G.conversationVisible(driver, salesQueue), "a driver sees only chats ass
 
 // ── the Roles switches ──
 const all = { reply: true, assign: true };
-assert(G.inboxWriteRefusal("reply", true, all) === null, "visible + Reply to customers → may reply");
-assert(G.inboxWriteRefusal("reply", false, all) === G.NOT_VISIBLE, "invisible → refused, even with every switch");
-assert(G.inboxWriteRefusal("assign", false, all) === G.NOT_VISIBLE && G.inboxWriteRefusal("other", false, all) === G.NOT_VISIBLE, "invisible → no assign, no status/notes either");
-assert(G.inboxWriteRefusal("reply", true, { reply: false, assign: true }) === G.NO_REPLY, "Reply to customers off → reply refused");
-assert(G.inboxWriteRefusal("assign", true, { reply: true, assign: false }) === G.NO_ASSIGN, "Assign chats off → assign refused");
-assert(G.inboxWriteRefusal("other", true, { reply: false, assign: false }) === null, "status / note / tag need visibility only");
+assert(G.inboxWriteRefusal("reply", true, all, "AGENT") === null, "visible + Reply to customers → may reply");
+assert(G.inboxWriteRefusal("reply", false, all, "AGENT") === G.NOT_VISIBLE, "invisible → refused, even with every switch");
+assert(G.inboxWriteRefusal("assign", false, all, "AGENT") === G.NOT_VISIBLE && G.inboxWriteRefusal("other", false, all, "AGENT") === G.NOT_VISIBLE, "invisible → no assign, no status/notes either");
+assert(G.inboxWriteRefusal("reply", true, { reply: false, assign: true }, "AGENT") === G.NO_REPLY, "Reply to customers off → reply refused");
+assert(G.inboxWriteRefusal("assign", true, { reply: true, assign: false }, "AGENT") === G.NO_ASSIGN, "Assign chats off → assign refused");
+assert(G.inboxWriteRefusal("other", true, { reply: false, assign: false }, "AGENT") === null, "status / note / tag need visibility only");
+assert(G.inboxWriteRefusal("other", true, { reply: false, assign: false }, "VIEWER") === G.VIEWER_READ_ONLY && G.inboxWriteRefusal("read", true, { reply: false, assign: false }, "VIEWER") === null, "a viewer only reads");
 assert(G.NO_REPLY.includes("Reply to customers") && G.NO_ASSIGN.includes("Assign chats"), "refusals name the Roles page's own labels");
 
 // ── the actions actually ask for the right write (source pins) ──

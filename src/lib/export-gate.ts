@@ -8,6 +8,7 @@ import { myModules } from "@/lib/full-access";
 import { can } from "@/lib/permissions";
 import { ACCESS_UNREAD, AccessUnreadError } from "@/lib/saved-access";
 import { EXPORTS, exportRefusal, type ExportKind } from "@/lib/export-rule";
+import { NOT_ALLOWED, SIGNED_OUT } from "@/lib/plain-answers";
 
 type Me = NonNullable<Awaited<ReturnType<typeof getCurrentMember>>>;
 
@@ -23,8 +24,8 @@ export async function mayExport(me: Me | null, kind: ExportKind): Promise<boolea
 export async function exportGate(kind: ExportKind): Promise<{ me: Me } | { res: Response }> {
   try {
     const me = await getCurrentMember();
-    if (!me) return { res: new Response("Unauthorized", { status: 401 }) };
-    if (!(await mayExport(me, kind))) return { res: new Response("Forbidden", { status: 403 }) };
+    if (!me) return { res: new Response(SIGNED_OUT, { status: 401 }) };
+    if (!(await mayExport(me, kind))) return { res: new Response(NOT_ALLOWED, { status: 403 }) };
     return { me };
   } catch (e) {
     if (e instanceof AccessUnreadError) return { res: new Response(ACCESS_UNREAD, { status: 503 }) };

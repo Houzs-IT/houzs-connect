@@ -31,12 +31,15 @@ export function ConversationMenu({
   pending,
   drips = [],
   canAssign = true,
+  readOnly = false,
 }: {
   conversationId: string;
   /** A Pending chat offers "Remove from pending" (back to Open) in place of "Mark as pending". */
   pending: boolean;
   /** The Roles page's "Assign chats": without it there is no Unassign (lib/inbox-guard.ts). */
   canAssign?: boolean;
+  /** A viewer: only the export is offered (lib/inbox-guard.ts). */
+  readOnly?: boolean;
   /** Live drips the agent can enrol this contact into (inbox menu). */
   drips?: { id: string; name: string }[];
 }) {
@@ -60,7 +63,7 @@ export function ConversationMenu({
     }
   }
 
-  const items: { label: string; run: (fd: FormData) => Promise<void> }[] = [
+  const items: { label: string; run: (fd: FormData) => Promise<void> }[] = readOnly ? [] : [
     { label: s.markUnread, run: markConversationUnread },
     { label: s[pendingToggle(pending).label], run: (fd) => setPendingStatus(fd, pendingToggle(pending).status) },
     { label: s.pushQueue, run: pushConversationToQueue },
@@ -142,7 +145,7 @@ export function ConversationMenu({
                 )}
               </button>
             </div>
-            {drips.length > 0 && (
+            {!readOnly && drips.length > 0 && (
               <div className="border-t border-[var(--color-border)] pt-1">
                 <div className="px-3 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">
                   {t.drip.addToDrip}

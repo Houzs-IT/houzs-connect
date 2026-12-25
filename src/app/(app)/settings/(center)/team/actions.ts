@@ -24,6 +24,7 @@ import { getDb } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
 import { company, department, member } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
+import { readerCompanyIds } from "@/lib/companies";
 import { knownErpRole, roleFromErp } from "@/lib/erp-auth";
 import { photoSrcs } from "@/lib/member-photo";
 import { isAdminRole } from "@/lib/permissions";
@@ -150,6 +151,9 @@ export async function fetchTeam(): Promise<TeamView> {
       { id: string; division: string }[]
     >,
   ]);
+  // An admin sees the people and columns of the companies they work for; a Super Admin, all.
+  const mine = me.role === "SUPER_ADMIN" ? null : await readerCompanyIds(db, me);
+  const inView = mine ? members.filter((m) => mine.has(m.companyId)) : members;
   const divisionOf = new Map(divisions.map((d) => [d.id, d.division]));
   const marks = await memberLogins(db, members.filter((m) => m.active).map((m) => m.id));
 
@@ -161,7 +165,7 @@ export async function fetchTeam(): Promise<TeamView> {
   // same identity the sign-in upsert and sync reconcile on.
   const byKey = new Map<string, Person>();
   const activeEmails = new Set(members.filter((m) => m.active).map((m) => m.email.toLowerCase()));
-  for (const m of members) {
+  for (const m of inView) {
     // Someone whose last company was unticked here stays listed with no ticks,
     // so a Super Admin can tick them back. ERP rows the sync switched off, and
     // people removed from Connect (listed further down), stay out.
@@ -231,7 +235,7 @@ export async function fetchTeam(): Promise<TeamView> {
   const photos = await photoSrcs(people.map(anyRow), { fresh: true });
   for (const p of people) p.photo = photos.get(anyRow(p) ?? "") ?? null;
 
-  const removed = removedRows.map((r) => ({
+  const removed = removedRows.filter((r) => !mine || inView.some((m) => aboutThem([r], m.email, m.erpUserId).length > 0)).map((r) => ({
     email: r.email,
     // Kept under their ERP id (lib/team-access.ts): show the address they have now.
     address: r.email.startsWith(KEPT) ? members.find((m) => m.erpUserId === r.erp_user_id && !m.email.startsWith(LEFT))?.email ?? r.name ?? "" : r.email,
@@ -245,7 +249,7 @@ export async function fetchTeam(): Promise<TeamView> {
   }));
   return {
     permitted: true,
-    companies: companies.map((c) => ({ id: c.id, name: c.name, erp: companyErp({ code: c.code, name: c.name }) })),
+    companies: companies.filter((c) => !mine || mine.has(c.id)).map((c) => ({ id: c.id, name: c.name, erp: companyErp({ code: c.code, name: c.name }) })),
     people,
     removed,
   };
@@ -324,8 +328,8 @@ export async function setRoleForm(formData: FormData): Promise<Said> {
   // choices is saved (OWNER comes from the ERP only).
   if (raw === String(formData.get("was") ?? "")) return DONE;
   if (raw !== "ERP" && raw !== "SUPER_ADMIN" && !(GRANTABLE as readonly string[]).includes(raw)) return DONE;
-  // Roles are a Super Admin's call. Naming the very first one is checked below.
-  if (me.role !== "SUPER_ADMIN" && raw !== "SUPER_ADMIN") return refused("superOnly");
+  // Roles are a Super Admin's call. The first Super Admin is set in the database by IT.
+  if (me.role !== "SUPER_ADMIN") return refused("superOnly");
   const db = getDb();
   // SUPER_ADMIN is added to the Role enum by migration 0013 (or here, at runtime);
   // role_override by 0021.
@@ -355,11 +359,6 @@ export async function setRoleForm(formData: FormData): Promise<Said> {
   const theirs = sql`${member.email} = ${email} or (${member.erpUserId} = ${erpId}::int and ${member.email} like ${`${LEFT}%`})`;
 
   if (raw === "SUPER_ADMIN" || wasSuper) {
-    // Granting or removing SUPER_ADMIN is a Super Admin's call. The one
-    // exception is the very first: with none in the system, an owner or admin
-    // may name one, or nobody ever could.
-    const allowed = me.role === "SUPER_ADMIN" || (raw === "SUPER_ADMIN" && superEmails.size === 0);
-    if (!allowed) return refused("superOnly");
     // Never leave the system without one. A leftover row is nobody who can sign in.
     if (wasSuper && raw !== "SUPER_ADMIN" && [...superEmails].filter((e) => !e.startsWith(LEFT)).length <= 1) return refused("lastSuper");
     // SUPER_ADMIN is held on every one of the person's rows, ERP-synced ones

@@ -1,9 +1,11 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, ne } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
 import { can } from "@/lib/permissions";
+import { NO_REPLY } from "@/lib/inbox-guard";
+import { authorizeInboxWrite } from "@/lib/inbox-writes";
 import { getDb } from "@/db/client";
 import { channel, contact, conversation } from "@/db/schema";
 import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport";
@@ -20,7 +22,7 @@ export async function startConversation(formData: FormData): Promise<{ ok: true;
   if (!me) return { ok: false, error: "forbidden" };
   // It sends a template to the customer: the Roles page's "Reply to customers"
   // (lib/inbox-guard.ts), like every other send from the inbox.
-  if (!(await can(me, "reply"))) return { ok: false, error: "forbidden" };
+  if (!(await can(me, "reply"))) return { ok: false, error: NO_REPLY };
   const contactId = String(formData.get("contactId") ?? "");
   const templateName = String(formData.get("templateName") ?? "").trim();
   const language = String(formData.get("language") ?? "en").trim() || "en";
@@ -46,9 +48,20 @@ export async function startConversation(formData: FormData): Promise<{ ok: true;
   });
   if (!ch) return { ok: false, error: "no_channel" };
 
+  // An open chat somebody holds is a reply into it: the same rule as the composer.
+  const open = await db.query.conversation.findFirst({
+    where: and(eq(conversation.channelId, ch.id), eq(conversation.contactId, contactId), ne(conversation.status, "CLOSED")),
+    orderBy: desc(conversation.createdAt),
+    columns: { id: true, assignedAgentId: true, assignedDepartmentId: true },
+  });
+  if (open && (open.assignedAgentId || open.assignedDepartmentId)) {
+    const auth = await authorizeInboxWrite(db, me, open.id, "reply");
+    if (!auth.ok) return { ok: false, error: auth.error };
+  }
   const convo = await getOrCreateConversation(ch.id, contactId);
-  // A new conversation started by an agent is theirs to follow up.
-  if (!convo.assignedAgentId) {
+  // A new conversation started by an agent is theirs to follow up. Taking one a
+  // department holds is assigning it.
+  if (!convo.assignedAgentId && (!convo.assignedDepartmentId || (await can(me, "assign")))) {
     await db.update(conversation).set({ assignedAgentId: me.id }).where(eq(conversation.id, convo.id));
   }
   const sent = await sendOutbound(convo.id, preview || `[template: ${templateName}]`, {

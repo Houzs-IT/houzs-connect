@@ -10,6 +10,7 @@
 // Meta by media id (receipt-intake.ts stores only the id).
 
 import { downloadMedia, mediaIdOf, mediaInfo } from "@/lib/whatsapp/download";
+import { NO_FILE } from "@/lib/plain-answers";
 
 export type R2Like = {
   get: (key: string) => Promise<{ body: ReadableStream; size?: number; httpMetadata?: { contentType?: string } } | null>;
@@ -42,7 +43,7 @@ export async function loadMessageMedia(row: { interactivePayload: unknown; media
     }
   }
   const mediaId = (typeof payload.mediaId === "string" && payload.mediaId) || mediaIdOf(row.mediaUrl);
-  if (!mediaId) return { ok: false, status: 404, error: "No file" };
+  if (!mediaId) return { ok: false, status: 404, error: NO_FILE };
   const file = await downloadMedia(mediaId);
   if (!file.ok) return file;
   return { ok: true, body: file.bytes, mimeType: file.mimeType, size: file.bytes.byteLength };
@@ -51,7 +52,7 @@ export async function loadMessageMedia(row: { interactivePayload: unknown; media
 /** A payment's slip image, from Meta. */
 export async function loadReceipt(receiptMediaUrl: string | null): Promise<LoadedFile> {
   const mediaId = mediaIdOf(receiptMediaUrl);
-  if (!mediaId) return { ok: false, status: 404, error: "No image" };
+  if (!mediaId) return { ok: false, status: 404, error: NO_FILE };
   const file = await downloadMedia(mediaId);
   if (!file.ok) return file;
   return { ok: true, body: file.bytes, mimeType: file.mimeType, size: file.bytes.byteLength };

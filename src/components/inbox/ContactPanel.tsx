@@ -94,6 +94,7 @@ export async function ContactPanel({
   payments,
   automation,
   canAssign = true,
+  readOnly = false,
   pending,
 }: {
   conversationId: string;
@@ -123,6 +124,8 @@ export async function ContactPanel({
   automation: AutomationProgress | null;
   /** The Roles page's "Assign chats"; without it the agent / department show as text (lib/inbox-guard.ts). */
   canAssign?: boolean;
+  /** A viewer: the overview shows what is there as text, without the controls that change it. */
+  readOnly?: boolean;
 }) {
   const t = await getDict();
   const s = t.service;
@@ -204,18 +207,20 @@ export async function ContactPanel({
                     <input type="hidden" name="conversationId" value={conversationId} />
                     <input type="hidden" name="memberId" value={m.id} />
                     <span title={m.addedBy ? `${m.addedBy} · ${m.addedAt}` : m.addedAt}>{m.name}</span>
-                    <button
-                      type="submit"
-                      aria-label={`${t.shell.close}: ${m.name}`}
-                      className="rounded px-0.5 leading-none text-[var(--color-accent)] hover:text-[var(--color-danger)]"
-                    >
-                      ×
-                    </button>
+                    {!readOnly && (
+                      <button
+                        type="submit"
+                        aria-label={`${t.shell.close}: ${m.name}`}
+                        className="rounded px-0.5 leading-none text-[var(--color-accent)] hover:text-[var(--color-danger)]"
+                      >
+                        ×
+                      </button>
+                    )}
                   </form>
                 ))}
               </div>
             )}
-            {candidates.length > 0 && (
+            {!readOnly && candidates.length > 0 && (
               <form action={addChatMember} className="flex items-center gap-1.5">
                 {chatMembers.length === 0 && <span className="text-[var(--color-faint)]">·</span>}
                 <SubmitSelect
@@ -237,13 +242,19 @@ export async function ContactPanel({
       </section>
 
       {automation && (
-        <AutomationCard automation={automation} conversationId={conversationId} s={s} />
+        <AutomationCard automation={automation} conversationId={conversationId} s={s} readOnly={readOnly} />
       )}
 
       <section>
         <div className={`mb-2 ${EYEBROW}`}>{s.tags}</div>
         <div className="flex flex-wrap items-center gap-1.5">
-          {tags.map((tg) => (
+          {readOnly && tags.length === 0 && <span className="text-[12.5px] text-[var(--color-faint)]">{s.none}</span>}
+          {readOnly && tags.map((tg) => (
+            <span key={tg.id} className="rounded-[6px] px-2 py-[3px] text-[11.5px] font-medium" style={{ background: `${tg.color}22`, color: tg.color }}>
+              {tg.name}
+            </span>
+          ))}
+          {!readOnly && tags.map((tg) => (
             <form key={tg.id} action={toggleConversationTag}>
               <input type="hidden" name="conversationId" value={conversationId} />
               <input type="hidden" name="tagId" value={tg.id} />
@@ -258,7 +269,7 @@ export async function ContactPanel({
               </button>
             </form>
           ))}
-          {addableTags.length > 0 && (
+          {!readOnly && addableTags.length > 0 && (
             <form action={toggleConversationTag}>
               <input type="hidden" name="conversationId" value={conversationId} />
               <input type="hidden" name="remove" value="0" />
@@ -280,26 +291,37 @@ export async function ContactPanel({
 
       <section>
         <div className={`mb-2 ${EYEBROW}`}>{s.remarks}</div>
-        <RemarksBox contactId={contactId} value={remarks} />
+        {readOnly ? (
+          <p className={`whitespace-pre-wrap text-[12.5px] leading-relaxed ${remarks ? "text-[var(--color-ink)]" : "text-[var(--color-faint)]"}`}>{remarks || s.none}</p>
+        ) : (
+          <RemarksBox contactId={contactId} value={remarks} />
+        )}
       </section>
 
       {/* A real switch: campaigns filter their audience on this column. */}
-      <form action={setContactMarketingOptIn} className="flex items-center justify-between text-[12.5px] text-[var(--color-muted)]">
-        <input type="hidden" name="conversationId" value={conversationId} />
-        <input type="hidden" name="optIn" value={marketingOptIn ? "0" : "1"} />
-        {s.optIn}
-        <button
-          type="submit"
-          role="switch"
-          aria-checked={marketingOptIn}
-          aria-label={s.optIn}
-          className={`h-5 w-9 rounded-full p-0.5 transition-colors ${
-            marketingOptIn ? "bg-[var(--color-accent)]" : "bg-[var(--color-border-strong)]"
-          }`}
-        >
-          <span className={`block h-4 w-4 rounded-full bg-white transition-transform ${marketingOptIn ? "translate-x-4" : ""}`} />
-        </button>
-      </form>
+      {readOnly ? (
+        <div className="flex items-center justify-between text-[12.5px] text-[var(--color-muted)]">
+          {s.optIn}
+          <span className="text-[var(--color-ink)]">{marketingOptIn ? s.yes : s.no}</span>
+        </div>
+      ) : (
+        <form action={setContactMarketingOptIn} className="flex items-center justify-between text-[12.5px] text-[var(--color-muted)]">
+          <input type="hidden" name="conversationId" value={conversationId} />
+          <input type="hidden" name="optIn" value={marketingOptIn ? "0" : "1"} />
+          {s.optIn}
+          <button
+            type="submit"
+            role="switch"
+            aria-checked={marketingOptIn}
+            aria-label={s.optIn}
+            className={`h-5 w-9 rounded-full p-0.5 transition-colors ${
+              marketingOptIn ? "bg-[var(--color-accent)]" : "bg-[var(--color-border-strong)]"
+            }`}
+          >
+            <span className={`block h-4 w-4 rounded-full bg-white transition-transform ${marketingOptIn ? "translate-x-4" : ""}`} />
+          </button>
+        </form>
+      )}
     </>
   );
 
@@ -475,7 +497,7 @@ export async function ContactPanel({
             <ContactNameToggle className="min-w-0 truncate text-left text-[15px] font-semibold text-[var(--color-ink)] transition-colors hover:text-[var(--color-accent-ink)] xl:cursor-pointer">
               {contactName}
             </ContactNameToggle>
-            <ProfileEditor contactId={contactId} name={contactName} email={email} phone={id.isPhone ? phone : undefined} starred={starred} />
+            {!readOnly && <ProfileEditor contactId={contactId} name={contactName} email={email} phone={id.isPhone ? phone : undefined} starred={starred} />}
           </div>
           <div className="flex items-center gap-1.5 text-[12px] tabular-nums text-[var(--color-muted)]" title={id.label}>
             <span className="truncate">{id.text}</span>
@@ -483,7 +505,7 @@ export async function ContactPanel({
           </div>
           {!id.isPhone && <div className="text-[10.5px] text-[var(--color-faint)]">{s.usernameOnly}</div>}
         </div>
-        <ConversationMenu conversationId={conversationId} pending={pending} canAssign={canAssign} />
+        <ConversationMenu conversationId={conversationId} pending={pending} canAssign={canAssign} readOnly={readOnly} />
       </div>
 
       <PanelTabs
@@ -506,10 +528,12 @@ function AutomationCard({
   automation: a,
   conversationId,
   s,
+  readOnly,
 }: {
   automation: AutomationProgress;
   conversationId: string;
   s: Dict["service"];
+  readOnly: boolean;
 }) {
   const statusKey =
     a.status === "waiting" && a.waitingFor ? `waiting_${a.waitingFor}` : a.status;
@@ -521,7 +545,7 @@ function AutomationCard({
         : a.status === "waiting"
           ? "warning"
           : "primary";
-  const canToggle = a.status === "waiting" || a.status === "paused";
+  const canToggle = !readOnly && (a.status === "waiting" || a.status === "paused");
   return (
     <section className="overflow-hidden rounded-[10px] border border-[var(--color-border)]">
       <div className="flex items-center justify-between border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-2)] px-3 py-2">

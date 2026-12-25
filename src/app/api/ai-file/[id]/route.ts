@@ -1,7 +1,7 @@
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
 import { approvalFile } from "@/lib/ai-drafts";
-import { contentDisposition } from "@/lib/whatsapp/media-limits";
+import { contentDisposition, sandboxHeaders } from "@/lib/whatsapp/media-limits";
 
 const notFound = () => new Response("Not found", { status: 404, headers: { "cache-control": "private, no-store" } });
 
@@ -23,6 +23,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
         "content-disposition": contentDisposition("inline", f.name),
         "cache-control": "private, no-store",
         "x-content-type-options": "nosniff",
+        ...sandboxHeaders(f.mime),
       },
     });
   } catch (e) {

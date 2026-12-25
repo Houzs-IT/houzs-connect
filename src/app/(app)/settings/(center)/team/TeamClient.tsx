@@ -110,7 +110,7 @@ export function TeamClient({
         ),
         role: (
           <span className="flex flex-col items-start gap-0.5">
-            <RoleSelect email={p.email} name={p.name} role={p.role} canSuper={canSuper} canManage={canManage} erpRole={p.erpRole} setHere={p.roleSetHere} />
+            <RoleSelect email={p.email} name={p.name} role={p.role} canManage={canManage} erpRole={p.erpRole} setHere={p.roleSetHere} />
             {p.erpRoleUnknown && <span className="max-w-[180px] whitespace-normal text-[10.5px] leading-snug text-[var(--color-danger)]">{L.erpRoleUnknown}</span>}
           </span>
         ),

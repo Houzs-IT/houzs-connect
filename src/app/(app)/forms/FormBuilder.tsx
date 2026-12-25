@@ -44,6 +44,7 @@ export function FormBuilder({
   responses,
   sub,
   answersHref,
+  canEdit,
 }: {
   id: string;
   initialName: string;
@@ -53,6 +54,8 @@ export function FormBuilder({
   /** "4 questions · made 2 weeks ago", already in the viewer's language. */
   sub: string;
   answersHref: string;
+  /** False for someone who may only look: the form is shown as text, without its buttons. */
+  canEdit: boolean;
 }) {
   const router = useRouter();
   const { t } = useShell();
@@ -118,21 +121,26 @@ export function FormBuilder({
       router.refresh();
     });
 
+  const state = <span className={published ? "text-[var(--color-success)]" : "text-[var(--color-muted)]"}>{published ? L.inUse : L.draft}</span>;
   const preview = rows.filter((r) => r.label.trim() || r.key.trim());
 
   return (
     <div className="flex min-h-full flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-5 py-3.5">
         <div className="min-w-0 flex-1">
-          <input
-            value={name}
-            onChange={(e) => {
-              setName(e.target.value);
-              touch();
-            }}
-            aria-label={L.formName}
-            className="w-full max-w-[420px] rounded-[6px] bg-transparent text-[17px] font-semibold text-[var(--color-ink)] outline-none hover:bg-[var(--color-surface-2)] focus:bg-[var(--color-surface-2)]"
-          />
+          {canEdit ? (
+            <input
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value);
+                touch();
+              }}
+              aria-label={L.formName}
+              className="w-full max-w-[420px] rounded-[6px] bg-transparent text-[17px] font-semibold text-[var(--color-ink)] outline-none hover:bg-[var(--color-surface-2)] focus:bg-[var(--color-surface-2)]"
+            />
+          ) : (
+            <div className="text-[17px] font-semibold text-[var(--color-ink)]">{name}</div>
+          )}
           <div className="text-[12px] text-[var(--color-faint)]">{sub}</div>
         </div>
         {dirty && <span className="text-[12px] text-[var(--color-warning)]">{L.notSaved}</span>}
@@ -146,19 +154,23 @@ export function FormBuilder({
             {L.save}
           </button>
         )}
-        <button type="button" onClick={toggle} disabled={pending} className="flex items-center gap-2 text-[13px] font-semibold disabled:opacity-60">
-          <span className={`relative h-[22px] w-[38px] rounded-full transition-colors ${published ? "bg-[var(--color-accent)]" : "bg-[var(--color-border-strong)]"}`}>
-            <span className={`absolute top-[3px] h-4 w-4 rounded-full bg-white shadow transition-all ${published ? "left-[19px]" : "left-[3px]"}`} />
-          </span>
-          <span className={published ? "text-[var(--color-success)]" : "text-[var(--color-muted)]"}>{published ? L.inUse : L.draft}</span>
-        </button>
+        {canEdit ? (
+          <button type="button" onClick={toggle} disabled={pending} className="flex items-center gap-2 text-[13px] font-semibold disabled:opacity-60">
+            <span className={`relative h-[22px] w-[38px] rounded-full transition-colors ${published ? "bg-[var(--color-accent)]" : "bg-[var(--color-border-strong)]"}`}>
+              <span className={`absolute top-[3px] h-4 w-4 rounded-full bg-white shadow transition-all ${published ? "left-[19px]" : "left-[3px]"}`} />
+            </span>
+            {state}
+          </button>
+        ) : (
+          <span className="text-[13px] font-semibold">{state}</span>
+        )}
         <Link
           href={answersHref}
           className="flex h-[34px] items-center rounded-[8px] border border-[var(--color-border)] px-3 text-[13px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
         >
           {L.answers}·{responses}
         </Link>
-        <div className="relative">
+        {canEdit && <div className="relative">
           <button
             type="button"
             aria-label="More"
@@ -197,7 +209,7 @@ export function FormBuilder({
               </div>
             </>
           )}
-        </div>
+        </div>}
       </div>
 
       <div className="flex flex-1 flex-col gap-4 p-4 xl:flex-row xl:items-start">
@@ -207,7 +219,7 @@ export function FormBuilder({
           )}
           {rows.length === 0 && (
             <p className="mb-3 rounded-[12px] border border-dashed border-[var(--color-border-strong)] px-4 py-8 text-center text-[12.5px] text-[var(--color-muted)]">
-              {L.noQuestions}
+              {canEdit ? L.noQuestions : L.noQuestionsLook}
             </p>
           )}
           <div className="flex flex-col gap-2.5">
@@ -217,10 +229,10 @@ export function FormBuilder({
               return (
                 <div key={r.uid} className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)]">
                   <div
-                    className="grid cursor-pointer grid-cols-[16px_36px_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)_30px] items-center gap-3 px-3 py-3"
-                    onClick={() => setOpen(expanded ? null : r.uid)}
+                    className={`grid items-center gap-3 px-3 py-3 ${canEdit ? "cursor-pointer grid-cols-[16px_36px_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)_30px]" : "grid-cols-[36px_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)]"}`}
+                    onClick={canEdit ? () => setOpen(expanded ? null : r.uid) : undefined}
                   >
-                    <span className="text-[13px] text-[var(--color-border-strong)]">⠿</span>
+                    {canEdit && <span className="text-[13px] text-[var(--color-border-strong)]">⠿</span>}
                     <span
                       className="grid h-8 w-8 place-items-center rounded-full text-[12px] font-bold"
                       style={{ background: `var(--color-pastel-${tone})`, color: `var(--color-pastel-${tone}-ink)` }}
@@ -241,7 +253,7 @@ export function FormBuilder({
                         {r.key.trim() || keyFromLabel(r.label) || "—"}
                       </span>
                     </span>
-                    <span className="relative" onClick={(e) => e.stopPropagation()}>
+                    {canEdit && <span className="relative" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
                         aria-label="Actions"
@@ -284,7 +296,7 @@ export function FormBuilder({
                           </div>
                         </>
                       )}
-                    </span>
+                    </span>}
                   </div>
                   {expanded && (
                     <div className="grid gap-2 border-t border-[var(--color-border-subtle)] px-3 py-3 md:grid-cols-[1.6fr_1fr_1fr]">
@@ -302,13 +314,15 @@ export function FormBuilder({
               );
             })}
           </div>
-          <button
-            type="button"
-            onClick={add}
-            className="mt-2.5 h-[44px] w-full rounded-[12px] border border-dashed border-[var(--color-border-strong)] text-[13px] font-semibold text-[var(--color-accent)] hover:bg-[var(--color-surface)]"
-          >
-            + {L.addQuestion}
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={add}
+              className="mt-2.5 h-[44px] w-full rounded-[12px] border border-dashed border-[var(--color-border-strong)] text-[13px] font-semibold text-[var(--color-accent)] hover:bg-[var(--color-surface)]"
+            >
+              + {L.addQuestion}
+            </button>
+          )}
           <p className="mt-3 text-[12px] text-[var(--color-faint)]">{L.formNote}</p>
         </div>
 

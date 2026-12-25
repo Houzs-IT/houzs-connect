@@ -78,6 +78,7 @@ import { aiFileContent, aiFileMeta, storeAiFile } from "./ai-files";
 import { catalogEntry, entryModules, WRITE_CATALOG, type WriteEntry } from "./write-catalog";
 import { planWrapper, WRAPPER_ACTION } from "./write-actions";
 import { connectExec } from "./write-exec";
+import { NO_FILE } from "@/lib/plain-answers";
 import { recordAuditEvent } from "@/lib/audit-trail";
 import { HOWTO_INSTRUCTIONS, HOWTO_PROMPT_TOOL, HOWTO_PROMPTS, HOWTO_TOOLS, howtoPromptText, isHowtoTool, runHowtoTool } from "./howto";
 import { capsFor, type Viewer } from "./howto-types";
@@ -1125,7 +1126,7 @@ async function fetchRecordFile(db: DB, id: Identity, ref: FileRef, max: number):
       where: and(eq(message.id, ref.key.slice(4)), eq(message.conversationId, ref.owner.id)),
       columns: { interactivePayload: true, mediaUrl: true },
     });
-    if (!row) return { ok: false, status: 404, error: "No file" };
+    if (!row) return { ok: false, status: 404, error: NO_FILE };
     loaded = await loadMessageMedia(row, filesBucket());
   } else if (ref.owner.kind === "payment" && ref.key === "receipt") {
     const r = await db
@@ -1134,10 +1135,10 @@ async function fetchRecordFile(db: DB, id: Identity, ref: FileRef, max: number):
       .innerJoin(contact, eq(contact.id, payment.contactId))
       .where(and(eq(payment.id, ref.owner.id), eq(contact.companyId, id.me.companyId)))
       .limit(1);
-    if (!r[0]) return { ok: false, status: 404, error: "No image" };
+    if (!r[0]) return { ok: false, status: 404, error: NO_FILE };
     loaded = await loadReceipt(r[0].url);
   } else {
-    return { ok: false, status: 404, error: "No file" };
+    return { ok: false, status: 404, error: NO_FILE };
   }
   if (!loaded.ok) return loaded;
   if (loaded.size !== null && loaded.size > max) {

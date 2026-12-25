@@ -1,4 +1,5 @@
 import { hubFetch, hubFor, IT_UNAVAILABLE, itJson } from "@/lib/it-support/hub";
+import { sandboxHeaders } from "@/lib/whatsapp/media-limits";
 
 /**
  * GET /api/it-support/attachments/:id — a file on one of my requests, streamed
@@ -22,5 +23,6 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   headers.set("content-type", res.headers.get("content-type") ?? "application/octet-stream");
   const disposition = res.headers.get("content-disposition");
   if (disposition) headers.set("content-disposition", disposition);
+  for (const [k, v] of Object.entries(sandboxHeaders(headers.get("content-type")!))) headers.set(k, v);
   return new Response(res.body, { status: 200, headers });
 }

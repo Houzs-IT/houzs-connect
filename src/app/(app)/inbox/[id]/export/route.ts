@@ -8,6 +8,7 @@ import { mediaPayloadOf, payloadFileName } from "@/lib/chat-files";
 import { contentDisposition } from "@/lib/whatsapp/media-limits";
 import { displayName } from "@/lib/format";
 import { logActivity } from "@/lib/activity";
+import { recordExport } from "@/lib/export-log";
 import { getLang } from "@/lib/i18n/server";
 import { buildZip } from "@/lib/zip";
 import {
@@ -19,6 +20,7 @@ import {
   type ExportMedia,
   type ExportMessage,
 } from "@/lib/chat-export";
+import { NOT_ALLOWED, NOT_FOUND, SIGNED_OUT } from "@/lib/plain-answers";
 
 const MEDIA_KINDS = new Set(["IMAGE", "DOCUMENT", "AUDIO", "VIDEO"]);
 
@@ -40,12 +42,12 @@ const MEDIA_KINDS = new Set(["IMAGE", "DOCUMENT", "AUDIO", "VIDEO"]);
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const me = await getCurrentMember();
-  if (!me) return new Response("Unauthorized", { status: 401 });
-  if (!(await myModules()).includes("inbox")) return new Response("Forbidden", { status: 403 });
+  if (!me) return new Response(SIGNED_OUT, { status: 401 });
+  if (!(await myModules()).includes("inbox")) return new Response(NOT_ALLOWED, { status: 403 });
   const { id } = await params;
   const db = getDb();
-  const auth = await authorizeInboxWrite(db, me, id, "other");
-  if (!auth.ok) return auth.unread ? new Response(auth.error, { status: 503 }) : new Response("Not found", { status: 404 });
+  const auth = await authorizeInboxWrite(db, me, id, "read");
+  if (!auth.ok) return auth.unread ? new Response(auth.error, { status: 503 }) : new Response(NOT_FOUND, { status: 404 });
   const convo = auth.convo;
   const q = new URL(req.url).searchParams;
   // format=png: the bubble page only, as JSON, for the browser to draw as PNG pages
@@ -144,6 +146,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     action: "exported",
     detail: { messages: String(messages.length), format: forPng ? "png" : "text" },
   });
+  await recordExport({ companyId: convo.contact.companyId }, "chat", messages.length, { conversationId: convo.id });
   const html = chatHtml(contactName, messages, lang);
   // JSON, not text/html: the page is customer text, and it must never render on our origin.
   if (forPng) return Response.json({ html, base }, { headers: { "cache-control": "private, no-store" } });

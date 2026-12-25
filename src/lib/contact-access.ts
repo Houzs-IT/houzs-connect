@@ -48,7 +48,7 @@ export async function contactEditFacts(db: DB, me: Editor & { name: string }, co
   if (!contactsModule) {
     const convos = await db.query.conversation.findMany({ columns: { id: true }, where: eq(conversation.contactId, contactId), limit: 50 });
     for (const c of convos) {
-      if ((await authorizeInboxWrite(db, me, c.id, "other")).ok) {
+      if ((await authorizeInboxWrite(db, me, c.id, "read")).ok) {
         visibleConversation = true;
         break;
       }

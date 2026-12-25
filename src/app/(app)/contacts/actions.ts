@@ -18,13 +18,14 @@ import {
   tag,
 } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
+import { can } from "@/lib/permissions";
 import { contactEditFacts, contactInScope, mayDeleteContacts } from "@/lib/contact-access";
 import { contactIdsInScope, contactScope } from "@/lib/contact-scope";
-import { CONTACT_NOT_VISIBLE, contactEditRefusal, mergeRefusal, waDigits } from "@/lib/contact-edit-guard";
-import { can } from "@/lib/permissions";
+import { CONTACT_NOT_VISIBLE, readOnlyRefusal, contactEditRefusal, mergeRefusal, waDigits } from "@/lib/contact-edit-guard";
 import { recordAuditEvent } from "@/lib/audit-trail";
 import { myModules } from "@/lib/full-access";
 import { logActivity } from "@/lib/activity";
+import { recordExport } from "@/lib/export-log";
 import { saveContactRemarksCore } from "@/lib/inbox-writes";
 import { saveMemberContactCols } from "@/lib/member-prefs";
 import { attrs, formatPhone } from "@/lib/format";
@@ -52,8 +53,15 @@ async function ctx() {
  * (lib/contact-edit-guard.ts). Returns the refusal, or null.
  */
 async function editRefusal(c: NonNullable<Awaited<ReturnType<typeof ctx>>>, contactId: string, phoneChange: boolean): Promise<string | null> {
+  const viewer = await viewerRefusal(c);
+  if (viewer) return viewer;
   const facts = await contactEditFacts(c.db, c.me, contactId);
   return facts ? contactEditRefusal(facts, phoneChange) : CONTACT_NOT_VISIBLE;
+}
+
+/** A viewer changes nothing (lib/contact-edit-guard.ts). */
+async function viewerRefusal(c: NonNullable<Awaited<ReturnType<typeof ctx>>>): Promise<string | null> {
+  return readOnlyRefusal(c.me.role, await can(c.me, "settings"));
 }
 
 /** For the Contacts page's own actions: also the Contacts module, the page's gate
@@ -118,6 +126,8 @@ export async function addContact(
 ): Promise<AddContactState> {
   const c = await pageCtx();
   if (!c) return { error: "Your session has expired. Sign in again." };
+  const viewer = await viewerRefusal(c);
+  if (viewer) return { error: viewer };
   const rawPhone = String(formData.get("phone") ?? "").trim();
   const name = String(formData.get("name") ?? "").trim();
   const email = String(formData.get("email") ?? "").trim();
@@ -157,7 +167,7 @@ export async function addContact(
 /** Block / unblock — Seampify's "Mark as Block". */
 export async function setContactBlocked(formData: FormData): Promise<void> {
   const c = await pageCtx();
-  if (!c) return;
+  if (!c || (await viewerRefusal(c))) return;
   const id = String(formData.get("contactId") ?? "");
   const blocked = String(formData.get("blocked") ?? "") === "1";
   if (!id) return;
@@ -287,6 +297,8 @@ export async function setContactRemarks(formData: FormData) {
 export async function mergeContacts(formData: FormData) {
   const c = await pageCtx();
   if (!c) return { ok: false, error: "Not signed in." };
+  const viewer = await viewerRefusal(c);
+  if (viewer) return { ok: false, error: viewer };
   const keepId = String(formData.get("keepId") ?? "");
   const mergeId = String(formData.get("mergeId") ?? "");
   if (!keepId || !mergeId) return { ok: false, error: "Pick two contacts." };
@@ -583,6 +595,8 @@ export async function importContactsChunk(
   if (!c) {
     return { ok: false, error: "Your session has expired. Sign in again, then re-run the import." };
   }
+  const viewer = await viewerRefusal(c);
+  if (viewer) return { ok: false, error: viewer };
   if ((await contactScope(c.db, c.me)) !== undefined) {
     return { ok: false, error: "Importing a list is for admins: a file can overwrite any customer by phone number." };
   }
@@ -726,7 +740,7 @@ export async function importContactsChunk(
 /** Bulk "Add tag" from the Contacts selection bar. Only this company's rows/tag. */
 export async function bulkTagContacts(ids: string[], tagId: string): Promise<{ ok: boolean }> {
   const c = await pageCtx();
-  if (!c || !tagId || !Array.isArray(ids) || ids.length === 0 || ids.length > 500) return { ok: false };
+  if (!c || !tagId || !Array.isArray(ids) || ids.length === 0 || ids.length > 500 || (await viewerRefusal(c))) return { ok: false };
   const t = await c.db.query.tag.findFirst({ where: and(eq(tag.id, tagId), eq(tag.companyId, await tagCompanyId(c.db, c.companyId))) });
   if (!t) return { ok: false };
   const allowed = await contactIdsInScope(c.db, c.me, ids);
@@ -744,7 +758,7 @@ export async function bulkTagContacts(ids: string[], tagId: string): Promise<{ o
 /** Bulk Block / Unblock from the Contacts selection bar. */
 export async function bulkBlockContacts(ids: string[], blocked: boolean): Promise<{ ok: boolean }> {
   const c = await pageCtx();
-  if (!c || !Array.isArray(ids) || ids.length === 0 || ids.length > 500) return { ok: false };
+  if (!c || !Array.isArray(ids) || ids.length === 0 || ids.length > 500 || (await viewerRefusal(c))) return { ok: false };
   await ensureContactColumns();
   const allowed = await contactIdsInScope(c.db, c.me, ids);
   if (allowed.length === 0) return { ok: true };
@@ -755,4 +769,11 @@ export async function bulkBlockContacts(ids: string[], blocked: boolean): Promis
   revalidatePath("/contacts");
   revalidatePath("/inbox");
   return { ok: true };
+}
+
+/** The log row for the contact list the screen saved as an Excel file. */
+export async function recordContactsExport(rows: number): Promise<void> {
+  const me = await getCurrentMember();
+  if (!me || !Number.isInteger(rows) || rows < 1) return;
+  await recordExport(me, "contacts", rows);
 }

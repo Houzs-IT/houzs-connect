@@ -14,8 +14,9 @@ import { ensureMemberPhotoTable } from "@/db/ensure-member-photo";
 import { base64ToBytes, photoKey } from "@/lib/member-photo";
 import { storedHeaderFile } from "@/lib/whatsapp/templateMedia";
 import type { FetchedFile, FileRef } from "./get-document";
+import { NO_FILE } from "@/lib/plain-answers";
 
-const NONE: FetchedFile = { ok: false, status: 404, error: "No file" };
+const NONE: FetchedFile = { ok: false, status: 404, error: NO_FILE };
 
 function capped(bytes: Uint8Array, mimeType: string, max: number): FetchedFile {
   return { ok: true, mimeType, size: bytes.byteLength, body: bytes.byteLength > max ? null : bytes };

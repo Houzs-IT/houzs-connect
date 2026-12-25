@@ -2,6 +2,7 @@ import { desc, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { contact, payment } from "@/db/schema";
 import { exportGate } from "@/lib/export-gate";
+import { recordExport } from "@/lib/export-log";
 
 /** Payments → Export: every receipt of the member's company as CSV. */
 export async function GET() {
@@ -37,6 +38,7 @@ export async function GET() {
       line(r.createdAt.toISOString(), r.name, r.phone, r.amount, r.currency, r.method, r.referenceNo, r.orderRef, r.status)
     ),
   ];
+  await recordExport(me, "payments", rows.length);
   return new Response("﻿" + lines.join("\r\n"), {
     headers: {
       "content-type": "text/csv; charset=utf-8",

@@ -19,7 +19,9 @@ import { ContactNameToggle } from "@/components/inbox/ContactNameToggle";
 import { DemoReplyBar } from "@/components/inbox/DemoReplyBar";
 import { WindowTimer } from "@/components/inbox/WindowTimer";
 import { getCurrentMember } from "@/lib/current-member";
+import { chatIsOfCompany } from "@/lib/file-access";
 import { can } from "@/lib/permissions";
+import { viewerReadOnly } from "@/lib/inbox-guard";
 import { photoSrcs } from "@/lib/member-photo";
 import { PersonAvatar } from "@/components/PersonAvatar";
 import { ensureConversationMemberTable } from "@/db/ensure-conversation-member";
@@ -85,7 +87,7 @@ export default async function ConversationPage({
   // could read another tenant's thread, phone number and order attributes.
   if (!convo) notFound();
   const scopes = await getInboxScopes();
-  if (convo.contact.companyId !== me.companyId) {
+  if (!chatIsOfCompany(me, convo.contact.companyId)) {
     // Another company of this person's unified inbox (a bookmarked link, or the
     // rail of the company they just left): switch into it, then come back here.
     // Anything else is another tenant's thread and stays a 404.
@@ -98,6 +100,7 @@ export default async function ConversationPage({
   // The Roles page's switches decide which controls show; the server actions
   // refuse the write anyway (lib/inbox-guard.ts).
   const [canReply, canAssign] = await Promise.all([can(me, "reply"), can(me, "assign")]);
+  const readOnly = viewerReadOnly(me.role, { reply: canReply, assign: canAssign });
   const ownScope = scopes.find((sc) => sc.companyId === convo.channel.companyId);
   const lineCount = (await scopeChannels(db, scopes)).length;
   const origin =
@@ -332,7 +335,8 @@ export default async function ConversationPage({
       <EscToClose />
       {/* Center: thread */}
       <div className="flex min-w-0 flex-1 flex-col bg-[var(--color-canvas)]">
-        <div className="flex h-[60px] shrink-0 items-center gap-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 md:gap-3 md:px-4">
+        <div className="@container/head flex min-h-[60px] shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-2 md:gap-x-3 md:px-4">
+          {/* The buttons take a second line when they would cover the name. */}
           {/* Back to the conversation list. On a phone the rail and the thread
               never share the screen, so this is the only way back to it; above
               md the rail is always visible and the control is hidden. */}
@@ -349,19 +353,19 @@ export default async function ConversationPage({
               control: clicking anywhere in it puts the panel away or brings it
               back (wide screens), in step with the header's PanelToggle. The
               name's hover tint follows the group so the block reads as tappable. */}
-          <ContactNameToggle className="group flex min-w-0 flex-1 items-center gap-2.5 text-left md:gap-3 xl:cursor-pointer">
+          <ContactNameToggle className="group flex min-w-0 flex-1 basis-[180px] items-center gap-2.5 text-left md:gap-3 xl:cursor-pointer">
             <span
               className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-full text-[12px] font-semibold text-white md:h-9 md:w-9"
               style={{ background: tint(name) }}
             >
               {initials(name).toUpperCase()}
             </span>
-            <div className="min-w-0 flex-1 md:flex-none">
+            <div className="min-w-0 flex-1 md:flex-initial">
               <div className="flex items-center gap-1.5">
                 <span className="min-w-0 truncate text-[14.5px] font-semibold text-[var(--color-ink)] transition-colors group-hover:text-[var(--color-accent-ink)]">
                   {name}
                 </span>
-                <span className={`hidden whitespace-nowrap rounded-full px-[7px] py-px text-[10px] font-semibold uppercase tracking-[0.06em] md:inline ${statusTone[convo.status] ?? statusTone.CLOSED}`}>
+                <span className={`hidden whitespace-nowrap rounded-full px-[7px] py-px text-[10px] font-semibold uppercase tracking-[0.06em] @2xl/head:inline ${statusTone[convo.status] ?? statusTone.CLOSED}`}>
                   {s.statusLabel[convo.status] ?? convo.status}
                 </span>
                 {origin && (
@@ -370,11 +374,11 @@ export default async function ConversationPage({
                   </span>
                 )}
               </div>
-              {/* Phone: the window as a line of text. Desktop: number · order. */}
-              <div className="md:hidden">
+              {/* Narrow (a phone, or the customer panel open on a laptop): the window as a line of text, so the name keeps its room. Wide: number · order. */}
+              <div className="@2xl/head:hidden">
                 <WindowTimer expiresAt={convo.windowExpiresAt?.toISOString() ?? null} plain />
               </div>
-              <div className="hidden truncate text-[11.5px] tabular-nums text-[var(--color-muted)] md:block" title={ident.label}>
+              <div className="hidden truncate text-[11.5px] tabular-nums text-[var(--color-muted)] @2xl/head:block" title={ident.label}>
                 {ident.text}
                 {orderRef && (
                   <>
@@ -408,7 +412,7 @@ export default async function ConversationPage({
                 ))}
               </div>
             )}
-            <div className="hidden md:block">
+            <div className="hidden @2xl/head:block">
               <WindowTimer expiresAt={convo.windowExpiresAt?.toISOString() ?? null} />
             </div>
             {canAssign && (
@@ -426,14 +430,16 @@ export default async function ConversationPage({
               <RemindButton conversationId={convo.id} remindAt={remindAt?.toISOString() ?? null} />
             </div>
             {/* A phone keeps the header to name + menu, like the design. */}
+            {!readOnly && (
             <div className="hidden md:block">
               <ResolveButton conversationId={convo.id} closed={convo.status === "CLOSED"} />
             </div>
+            )}
             {/* Put the customer panel away / bring it back (wide screens). */}
             <PanelToggle />
             {/* The panel (and its menu) is hidden below xl or when put away; keep the actions. */}
             <MenuWithoutPanel>
-              <ConversationMenu conversationId={convo.id} pending={convo.status === "PENDING"} drips={liveDrips} canAssign={canAssign} />
+              <ConversationMenu conversationId={convo.id} pending={convo.status === "PENDING"} drips={liveDrips} canAssign={canAssign} readOnly={readOnly} />
             </MenuWithoutPanel>
           </div>
         </div>
@@ -466,16 +472,22 @@ export default async function ConversationPage({
           </div>
         )}
         <AiDrafts drafts={draftViews} canDecide={canDecideDrafts} />
-        <Composer
-          conversationId={convo.id}
-          // The expiry, not a boolean: comparing it to the clock is the client's
-          // job, exactly as WindowTimer does it. Deciding here would both call an
-          // impure function during render and freeze the answer at render time,
-          // so a composer left open past the deadline would still invite a reply.
-          windowExpiresAt={convo.windowExpiresAt?.toISOString() ?? null}
-          templateVars={templateVars}
-          canReply={canReply}
-        />
+        {readOnly ? (
+          <p className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 text-[12.5px] text-[var(--color-muted)]">
+            {s.viewerOnly}
+          </p>
+        ) : (
+          <Composer
+            conversationId={convo.id}
+            // The expiry, not a boolean: comparing it to the clock is the client's
+            // job, exactly as WindowTimer does it. Deciding here would both call an
+            // impure function during render and freeze the answer at render time,
+            // so a composer left open past the deadline would still invite a reply.
+            windowExpiresAt={convo.windowExpiresAt?.toISOString() ?? null}
+            templateVars={templateVars}
+            canReply={canReply}
+          />
+        )}
         </PendingSendsProvider>
       </div>
 
@@ -513,6 +525,7 @@ export default async function ConversationPage({
         }))}
         automation={automation}
         canAssign={canAssign}
+        readOnly={readOnly}
       />
       </PanelGate>
     </div>

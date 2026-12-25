@@ -15,6 +15,7 @@ import { revalidatePath } from "next/cache";
 import { and, asc, eq, ilike, or } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
+import { can } from "@/lib/permissions";
 import { getDb } from "@/db/client";
 import { contact, conversation, message } from "@/db/schema";
 import { isLive } from "@/lib/whatsapp/cloud-api";
@@ -241,7 +242,8 @@ export async function listInboxContacts(
   query = ""
 ): Promise<{ id: string; name: string | null; phone: string; email: string | null }[]> {
   const me = await getCurrentMember();
-  if (!me) return [];
+  // Every use of the picker sends something to a customer.
+  if (!me || !(await can(me, "reply"))) return [];
   const db = getDb();
 
   // Strip the LIKE wildcards so a typed "%" searches for a literal %, not

@@ -381,6 +381,36 @@ jobs:
       - name: Module access smoke test (pure, no DB)
         run: node scripts/smoke-module-access.mjs
 
+      # A chat picture, receipt or settings file opens for the people who may open
+      # the screen it is on, and is served so that it cannot run as a page.
+      - name: File access smoke test (real Postgres)
+        run: node scripts/smoke-file-access.mjs
+
+      # The inbox and contact actions check the same right the screen shows; a
+      # viewer reads and exports only.
+      - name: Action rights smoke test (real Postgres)
+        run: node scripts/smoke-action-rights.mjs
+
+      # Follow-up series, the team list and staff photos stay within a company.
+      - name: Company people smoke test (real Postgres)
+        run: node scripts/smoke-company-people.mjs
+
+      # Forms and template fields need "Manage settings"; number ids are digits.
+      - name: Settings rights smoke test (real Postgres)
+        run: node scripts/smoke-settings-rights.mjs
+
+      # Sign-in tries are limited per address and at the two-step code.
+      - name: Sign-in tries smoke test (real Postgres)
+        run: node scripts/smoke-signin-tries.mjs
+
+      # A company's daily limit on reading receipts with AI; the receipt is kept.
+      - name: Receipt limit smoke test (real Postgres)
+        run: node scripts/smoke-receipt-limit.mjs
+
+      # Browser headers on every page, and a log row for every export.
+      - name: Browser headers and export log smoke test (real Postgres)
+        run: node scripts/smoke-browser-headers.mjs
+
       # Hermetic: every endpoint it calls is a loopback server the script itself
       # starts, so CI never hits the owner's real Apps Script webhooks.
       - name: call_rest_api smoke test (loopback only, no internet)

@@ -14,7 +14,7 @@
 // A Super Admin is deliberately NOT let into an ERP company the ERP has not granted:
 // that grant is the ERP's call, not Connect's.
 
-import { and, asc, eq, ne } from "drizzle-orm";
+import { and, asc, eq, ne, sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
 import { company, member } from "@/db/schema";
@@ -88,4 +88,21 @@ export async function companyChoices(db: DB, me: Who): Promise<CompanyChoice[]> 
       code: c.code ?? null,
       system: systemOf(c),
     }));
+}
+
+/** The companies a person works for: the one they are in, and each with an active member row for their email. */
+export async function readerCompanyIds(db: DB, me: { email: string; companyId: string }): Promise<Set<string>> {
+  const rows = await db.query.member.findMany({
+    columns: { companyId: true },
+    where: and(sql`lower(${member.email}) = ${me.email.toLowerCase()}`, eq(member.active, true), ne(member.status, "disabled"), bypassReadCache()),
+  });
+  return new Set([me.companyId, ...rows.map((r) => r.companyId)]);
+}
+
+/** May this person see the one behind this email on Team and in photos? A Super Admin: anyone. */
+export async function inReadersCompanies(db: DB, me: { email: string; role: string; companyId: string }, email: string): Promise<boolean> {
+  if (isSuperAdmin(me.role)) return true;
+  const mine = await readerCompanyIds(db, me);
+  const rows = await db.query.member.findMany({ columns: { companyId: true }, where: and(sql`lower(trim(${member.email})) = ${email.trim().toLowerCase()}`, bypassReadCache()) });
+  return rows.some((r) => mine.has(r.companyId));
 }

@@ -1,8 +1,5 @@
 import { notFound } from "next/navigation";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { sql } from "drizzle-orm";
-import { getDb } from "@/db/client";
-import { member } from "@/db/schema";
 import { ReadFailed } from "@/components/ReadFailed";
 import { PageChrome } from "@/components/PageChrome";
 import { getCurrentMember } from "@/lib/current-member";
@@ -25,15 +22,13 @@ export default async function TeamPage() {
   if (!me) notFound();
   const t = await getDict();
   const L = t.set;
-  const [view, canDept, canFinal, requests, supers] = await Promise.all([
+  const [view, canDept, canFinal, requests] = await Promise.all([
     fetchTeam(),
     can(me, "approveDept"),
     can(me, "approveFinal"),
     openRequests(me.id, true).catch(() => null),
-    getDb().query.member.findFirst({ columns: { id: true }, where: sql`${member.role}::text = 'SUPER_ADMIN'` }),
   ]);
-  // The first Super Admin can be named by an owner or admin; after that only a Super Admin can.
-  const canSuper = me.role === "SUPER_ADMIN" || (!supers && isAdminRole(me.role));
+  const canSuper = me.role === "SUPER_ADMIN";
   const block =
     (canDept || canFinal) && !requests ? (
       <ReadFailed text={L.notRead} />

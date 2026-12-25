@@ -1955,7 +1955,7 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
       { id: "zz-t2", name: "zztest_gone", language: "en", category: "UTILITY", status: "APPROVED", components: [{ type: "BODY", text: "ZZ going" }] },
       { id: "zz-t3", name: "zztest_photo", language: "en", category: "UTILITY", status: "APPROVED", components: [{ type: "HEADER", format: "IMAGE" }, { type: "BODY", text: "ZZ photo body" }] },
     ];
-    const number = { id: "zz-n1", display_phone_number: "+60 10-000 0009", verified_name: "ZZTEST Number", status: "CONNECTED" };
+    const number = { id: "9900000000001", display_phone_number: "+60 10-000 0009", verified_name: "ZZTEST Number", status: "CONNECTED" };
     const ok = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
     const stub = async (u, init = {}) => {
       const url = String(u);
@@ -1967,16 +1967,16 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
         assert(headers.get("authorization") === "Bearer zztest-token", "Meta is called with the token from the settings");
         if (method !== "GET" && (typeof refuse === "function" ? refuse(body) : refuse)) return ok({ error: { message: "(#100) Invalid parameter", error_user_msg: "ZZTEST Meta says no", code: 100 } }, 400);
         const path = url.slice(META.length).split("?")[0];
-        if (path === "/zz-waba/phone_numbers") return method === "GET" ? ok({ data: [number] }) : ok({ id: "zz-n2" });
-        if (path === "/zz-n1/deregister") return ok({ success: true });
-        if (path === "/zz-n1/whatsapp_business_profile") {
+        if (path === "/zz-waba/phone_numbers") return method === "GET" ? ok({ data: [number] }) : ok({ id: "9900000000002" });
+        if (path === "/9900000000001/deregister") return ok({ success: true });
+        if (path === "/9900000000001/whatsapp_business_profile") {
           if (method === "GET") return ok({ data: [profile] });
           const { messaging_product, ...rest } = body;
           assert(messaging_product === "whatsapp", "a profile write names the product");
           profile = { ...profile, ...rest };
           return ok({ success: true });
         }
-        if (path === "/zz-n1") return method === "GET" ? ok(number) : ok({ success: true });
+        if (path === "/9900000000001") return method === "GET" ? ok(number) : ok({ success: true });
         if (path === "/zz-waba/message_templates") {
           if (method === "GET") return ok({ data: tpls });
           if (method === "DELETE") {
@@ -2012,9 +2012,9 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
     // action, target, changes, what Meta or the hub must receive, typed confirmation
     const PLAN = [
       ["add_phone_number", undefined, { cc: "+60", phoneNumber: "011-1000 0008", verifiedName: "ZZTEST New" }, (c) => c.url === `${META}/zz-waba/phone_numbers` && c.body.cc === "60" && c.body.phone_number === "1110000008" && c.body.verified_name === "ZZTEST New"],
-      ["release_number_cloud_api", "zz-n1", {}, (c) => c.url === `${META}/zz-n1/deregister` && c.method === "POST"],
-      ["submit_display_name", "zz-n1", { name: "ZZTEST Renamed" }, (c) => c.url === `${META}/zz-n1` && c.body.new_display_name === "ZZTEST Renamed"],
-      ["save_business_profile", "zz-n1", { description: "ZZTEST new words" }, (c) => c.url === `${META}/zz-n1/whatsapp_business_profile` && c.body.description === "ZZTEST new words"],
+      ["release_number_cloud_api", "9900000000001", {}, (c) => c.url === `${META}/9900000000001/deregister` && c.method === "POST"],
+      ["submit_display_name", "9900000000001", { name: "ZZTEST Renamed" }, (c) => c.url === `${META}/9900000000001` && c.body.new_display_name === "ZZTEST Renamed"],
+      ["save_business_profile", "9900000000001", { description: "ZZTEST new words" }, (c) => c.url === `${META}/9900000000001/whatsapp_business_profile` && c.body.description === "ZZTEST new words"],
       ["submit_template", undefined, { draft }, (c) => c.url === `${TPL}/zz-waba/message_templates` && c.body.name === "zztest_new_one" && c.body.components[0].example.body_text[0][0] === "Ali"],
       ["submit_template_with_binding", undefined, { payload }, (c) => c.body.name === "zztest_bound" && c.body.components.some((x) => x.type === "BUTTONS" && x.buttons[0].text === "ZZ ok")],
       ["edit_template", "zz-t1", { body: "ZZ new body {{1}}" }, (c) => c.url === `${TPL}/zz-t1` && c.body.components.find((x) => x.type === "BODY").text === "ZZ new body {{1}}"],
@@ -2075,12 +2075,12 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
       // The two whose answer is read back rather than sent.
       const sync = await run("sync_templates", undefined, {});
       if (!sync.ok) wrong.push(`sync_templates: told as failed: ${sync.text.slice(0, 160)}`);
-      const as = await run("assign_number_to_company", "zz-n1", { target: { companyId: id("co") } });
-      const row = (await sql.unsafe(`select company_id from connect.channel where phone_number_id = 'zz-n1'`))[0];
+      const as = await run("assign_number_to_company", "9900000000001", { target: { companyId: id("co") } });
+      const row = (await sql.unsafe(`select company_id from connect.channel where phone_number_id = '9900000000001'`))[0];
       if (!as.ok || row?.company_id !== id("co")) wrong.push(`assign_number_to_company: ${as.text} ${JSON.stringify(row)}`);
       if (!/company: \(?[^→]* → /.test(as.card) || !as.card.includes((await sql.unsafe(`select name from connect.company where id = '${id("co")}'`))[0].name)) wrong.push(`assign_number_to_company: the card does not name the company: ${as.card}`);
       const nums = JSON.parse((await wcall(ownerTry.access_token, "connect_get", { path: "/settings/numbers" })).content[0].text);
-      if (!nums.numbers.some((x) => x.phoneId === "zz-n1")) wrong.push("the numbers page does not give the AI the id the number actions take");
+      if (!nums.numbers.some((x) => x.phoneId === "9900000000001")) wrong.push("the numbers page does not give the AI the id the number actions take");
       assert(wrong.length === 0, `Meta and IT Hub actions:\n  ${wrong.join("\n  ")}`);
       const ed = J(await wcall(ownerTry.access_token, "propose_change", { action_id: "edit_template", target: "zz-t1", changes: { body: "ZZ new body {{1}}", footer: "" } }));
       assert(/body: "ZZ old body \{\{1\}\}" → "ZZ new body \{\{1\}\}"/.test(ed.summary) && /footer: "?ZZ footer"? → /.test(ed.summary) && !/header:/.test(ed.summary), `edit_template's card shows each part before and after (${ed.summary})`);
@@ -2109,14 +2109,14 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
         ["submit_template", undefined, { draft: { ...draft, bindings: [row1] } }, /submit_template_with_binding/],
         ["submit_template", undefined, { draft: { ...draft, examples: [{ v: 1 }] } }, /examples must/],
         ["submit_template", undefined, { draft: { ...draft, examples: [] } }, /give examples/],
-        ["save_business_profile", "zz-n1", { websites: [{ url: "https://new.example.com" }] }, /websites must/],
-        ["save_business_profile", "zz-n1", { vertical: "" }, /category/],
-        ["save_business_profile", "zz-n1", { about: "" }, /about line/],
+        ["save_business_profile", "9900000000001", { websites: [{ url: "https://new.example.com" }] }, /websites must/],
+        ["save_business_profile", "9900000000001", { vertical: "" }, /category/],
+        ["save_business_profile", "9900000000001", { about: "" }, /about line/],
         ["edit_template", "zz-t1", { bindings: [{ index: 1, key: "full_name", builtIn: true }] }, /bindings must/],
         ["edit_template", "zz-t1", { bindings: [{ index: 1, source: ["literal"], value: "AI TEXT" }] }, /fixed text/],
         ["edit_template", "zz-t1", { body: "Now {{1}} and {{2}}" }, /give examples/],
         ["save_template_binding", "zztest_edit", { language: "en", bindings: [{ index: 1, source: "contact", key: "full_name" }] }, /bindings must/],
-        ["assign_number_to_company", "zz-n1", { target: { companyId: "zz-nobody" } }, /companyId/],
+        ["assign_number_to_company", "9900000000001", { target: { companyId: "zz-nobody" } }, /companyId/],
       ]) {
         const no = await wcall(ownerTry.access_token, "propose_change", { action_id, target, changes });
         assert(no.isError && re.test(no.content[0].text), `${action_id} ${JSON.stringify(changes)} is refused before a card is made (${no.content[0].text.slice(0, 200)})`);
@@ -2132,7 +2132,7 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
       const readAs = async (path) => {
         const ep = ENDPOINTS.find((x) => x.path === path);
         try {
-          return { ok: true, v: await ep.run({ db: appDb, me: adm2, modules: ["settings"], memo: new Map() }, { id: "zz-n1" }, {}) };
+          return { ok: true, v: await ep.run({ db: appDb, me: adm2, modules: ["settings"], memo: new Map() }, { id: "9900000000001" }, {}) };
         } catch (e) {
           return { ok: false, e: e.message };
         }
@@ -2140,14 +2140,14 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
       const r1 = await readAs("/settings/numbers/:id");
       assert(!r1.ok && /not assigned to your company/.test(r1.e), `another company's admin cannot read this number (${JSON.stringify(r1).slice(0, 200)})`);
       const r2 = await readAs("/settings/numbers");
-      assert(r2.ok && !JSON.stringify(r2.v).includes("zz-n1"), "nor is it on their numbers list");
+      assert(r2.ok && !JSON.stringify(r2.v).includes("9900000000001"), "nor is it on their numbers list");
       const { releaseFromCloudApi } = await import("../src/app/(app)/settings/(center)/numbers/actions.ts");
       const { submitDisplayName, saveBusinessProfile } = await import("../src/app/(app)/settings/(center)/numbers/profile-actions.ts");
       const n2 = calls.length;
       for (const [what, fn] of [
-        ["release", () => releaseFromCloudApi("zz-n1")],
-        ["rename", () => submitDisplayName("zz-n1", "ZZTEST Taken")],
-        ["profile", () => saveBusinessProfile("zz-n1", { about: "x", address: "", description: "", email: "", websites: [], vertical: "" })],
+        ["release", () => releaseFromCloudApi("9900000000001")],
+        ["rename", () => submitDisplayName("9900000000001", "ZZTEST Taken")],
+        ["profile", () => saveBusinessProfile("9900000000001", { about: "x", address: "", description: "", email: "", websites: [], vertical: "" })],
       ]) {
         const no = await runAsMember(as2, fn);
         assert(!no.ok && /not assigned to your company/.test(no.error), `another company's admin cannot ${what} this number, for that reason (${no.error})`);
@@ -2171,7 +2171,7 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
       delete cfEnv.IT_HUB_URL;
       delete cfEnv.IT_HUB_API_KEY;
       for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
-      await sql.unsafe(`delete from connect.channel where phone_number_id = 'zz-n1'`);
+      await sql.unsafe(`delete from connect.channel where phone_number_id = '9900000000001'`);
     }
   }
 

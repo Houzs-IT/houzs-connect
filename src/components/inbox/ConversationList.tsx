@@ -216,6 +216,7 @@ export function ConversationList({
   items,
   hasMore,
   me,
+  canStart,
   homeCompanyId,
   showOrigin = false,
 }: {
@@ -228,6 +229,8 @@ export function ConversationList({
    *  unified inbox they are a different member in each, and "Mine" / "Watching"
    *  must count all of them. Defaults to just `id`. */
   me: { id: string; departmentId: string | null; memberIds?: string[] };
+  /** "Reply to customers": without it there is no New conversation. */
+  canStart: boolean;
   /** The rail spans more than one number, so each row says which it came in on. */
   showOrigin?: boolean;
 }) {
@@ -664,7 +667,7 @@ export function ConversationList({
           </div>
         )}
       </div>
-      <NewConversation />
+      {canStart && <NewConversation />}
     </div>
   );
 }

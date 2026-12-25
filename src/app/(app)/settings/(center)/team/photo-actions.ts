@@ -5,6 +5,7 @@ import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
+import { inReadersCompanies } from "@/lib/companies";
 import { deletePhoto, photoKey, savePhoto } from "@/lib/member-photo";
 import type { PhotoResult } from "@/lib/member-photo-limits";
 import { isAdminRole } from "@/lib/permissions";
@@ -22,12 +23,12 @@ async function target(email: string): Promise<{ key: string; byId: string } | Ph
   if (!isAdminRole(me.role)) return { ok: false, error: "forbidden" };
   const key = photoKey(email);
   if (!key) return { ok: false, error: "forbidden" };
-  // Any company: Team lists people across all of them.
   const who = await getDb().query.member.findFirst({
     where: sql`lower(trim(${member.email})) = ${key}`,
     columns: { id: true },
   });
-  return who ? { key, byId: me.id } : { ok: false, error: "forbidden" };
+  // Only someone this admin's Team page lists (lib/companies.ts).
+  return who && (await inReadersCompanies(getDb(), me, key)) ? { key, byId: me.id } : { ok: false, error: "forbidden" };
 }
 
 export async function uploadPhotoFor(formData: FormData): Promise<PhotoResult> {

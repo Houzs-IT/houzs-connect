@@ -381,8 +381,9 @@ export async function saveBindingAction(
   language: string,
   bindings: VarBinding[]
 ): Promise<{ ok: boolean; error?: string }> {
-  const me = await requireMember();
-  if (!me) return { ok: false, error: NO_ACCESS };
+  const gate = await requireManager();
+  if ("error" in gate) return { ok: false, error: gate.error };
+  const { me } = gate;
   if (!templateName || !language) return { ok: false, error: "Missing template name or language." };
   await saveTemplateBinding(me.companyId, templateName, language, asBindings(bindings));
   revalidatePath("/settings/templates");

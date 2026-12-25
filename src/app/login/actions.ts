@@ -17,7 +17,22 @@ import { erpAccountState, retireSession, spendToken } from "@/lib/session-ends";
 import { MCP_RETURN_COOKIE } from "@/lib/mcp/core";
 import { actAs, recordAuditEvent } from "@/lib/audit-trail";
 import { getCurrentMember } from "@/lib/current-member";
-import { CHOOSE_NEW_PASSWORD, houzsCodeStep, houzsPasswordStep, isLockedOut, recentFailedSignIns, TOO_MANY_ATTEMPTS, WRONG_CODE_REASON, type HouzsStep } from "@/lib/houzs-login";
+import {
+  challengeTag,
+  CHOOSE_NEW_PASSWORD,
+  CODE_MAX_PER_CHALLENGE,
+  houzsCodeStep,
+  houzsPasswordStep,
+  isIpLockedOut,
+  isLockedOut,
+  recentFailedFromIp,
+  recentFailedSignIns,
+  reserveAttempt,
+  TOO_MANY_ATTEMPTS,
+  TOO_MANY_CODES,
+  WRONG_CODE_REASON,
+  type HouzsStep,
+} from "@/lib/houzs-login";
 import {
   roleFromErp,
   signHandoff,
@@ -106,6 +121,11 @@ export async function login(
   const challenge = String(formData.get("challenge") ?? "");
   const system = String(formData.get("system") ?? "") as OtherErp | "houzs";
   const ip = (await headers()).get("cf-connecting-ip");
+  // One address that keeps failing is stopped at every step (lib/houzs-login.ts).
+  if (isIpLockedOut(await recentFailedFromIp(db, ip))) {
+    await signInBlocked(db, String(formData.get("email") ?? "").trim().toLowerCase(), "too many failed sign-ins from one address");
+    return { error: TOO_MANY_ATTEMPTS };
+  }
   if (challenge && system === "houzs") {
     // The Houzs code step (lib/houzs-login.ts): Connect's own signed proof of the password, then the ERP's TOTP.
     const code = String(formData.get("code") ?? "").trim();
@@ -125,12 +145,18 @@ export async function login(
     if (system === "houzs" || !(system in OTHER_ERPS)) return { error: "Enter your email and password again." };
     const code = String(formData.get("code") ?? "").trim();
     if (!code) return { error: "Enter the code from your authenticator app.", twoStep: prev.twoStep };
+    // Each sign-in gets the same number of codes as a Houzs one before the ERP is asked no more.
+    const tag = await challengeTag(challenge);
+    if (!(await reserveAttempt(db, `x:${system}:${tag}`, CODE_MAX_PER_CHALLENGE))) {
+      await signInRefused(db, "", "too many wrong codes for one sign-in", system, { challenge: tag });
+      return { error: TOO_MANY_CODES };
+    }
     const a = await askErp(env, system, { challenge, code }, ip);
     if (a.kind === "ok") {
       who = { email: a.email, name: a.name, houzs: null };
       verifiedBy = system;
     } else if (a.kind === "wrong") {
-      await signInRefused(db, "", "wrong two-step code", system);
+      await signInRefused(db, "", WRONG_CODE_REASON, system, { challenge: tag });
       return { error: a.message || "That code is not right.", twoStep: prev.twoStep };
     }
     else if (a.kind === "stopped") return { error: a.message };

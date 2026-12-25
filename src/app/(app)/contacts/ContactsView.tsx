@@ -8,7 +8,7 @@ import { useShell } from "@/components/shell/ShellProvider";
 import { IconClose, IconSearch } from "@/components/icons";
 import { RowMenu } from "@/components/RowMenu";
 import { ColumnsList, DataCount, DataHead, DataMenus, WrapButton, useColumnLayout, useDataTable, type DataColumn, type DataRow } from "@/components/DataTable";
-import { bulkBlockContacts, bulkTagContacts, mergeContacts, setContactBlocked, setContactCols } from "./actions";
+import { bulkBlockContacts, bulkTagContacts, mergeContacts, setContactBlocked, setContactCols, recordContactsExport } from "./actions";
 import { DeleteContactButton } from "./DeleteContactButton";
 import { SearchableSelect } from "@/components/SearchableSelect";
 
@@ -136,6 +136,7 @@ export function ContactsView({
   activeId,
   initialColsRaw,
   canDelete = false,
+  readOnly = false,
 }: {
   rows: ContactRow[];
   total: number;
@@ -154,6 +155,8 @@ export function ContactsView({
   initialColsRaw: string;
   /** contacts/actions.ts mayDeleteContacts — the server refuses anyway. */
   canDelete?: boolean;
+  /** A viewer: no tagging, blocking or merging. */
+  readOnly?: boolean;
 }) {
   const { t } = useShell();
   const s = t.contacts;
@@ -240,6 +243,8 @@ export function ContactsView({
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Contacts");
     XLSX.writeFile(wb, `contacts-${pick.length}.xlsx`);
+    // The file is built in the browser, so the screen reports it. A lost report never stops the download.
+    await recordContactsExport(pick.length).catch(() => {});
   }
 
   const colLabel: Record<OptCol, string> = {
@@ -387,9 +392,11 @@ export function ContactsView({
           <p className="flex-1 text-[var(--color-warning)]">
             <b className="font-semibold">{fmt(s.dupTitle, { n: duplicates.length })}</b> {s.dupBody}
           </p>
+          {!readOnly && (
           <button type="button" onClick={() => setDupOpen(true)} className="shrink-0 font-semibold text-[var(--color-warning)] hover:underline">
             {s.review}
           </button>
+          )}
         </div>
       )}
 
@@ -398,23 +405,29 @@ export function ContactsView({
         {selected.size > 0 && (
           <div className="relative flex items-center gap-1 bg-[var(--color-ink)] px-3 py-2.5 text-[13px] font-semibold text-white">
             <span className="mr-3 border-r border-white/20 pr-4">{fmt(s.selected, { n: selected.size })}</span>
-            <button type="button" onClick={() => setBulk(bulk === "tag" ? null : "tag")} className="rounded-[6px] px-2.5 py-1 hover:bg-white/10">
-              {s.addTag}
-            </button>
-            <button type="button" onClick={() => setBulk(bulk === "campaign" ? null : "campaign")} className="rounded-[6px] px-2.5 py-1 hover:bg-white/10">
-              {s.addToCampaign}
-            </button>
+            {!readOnly && (
+              <>
+                <button type="button" onClick={() => setBulk(bulk === "tag" ? null : "tag")} className="rounded-[6px] px-2.5 py-1 hover:bg-white/10">
+                  {s.addTag}
+                </button>
+                <button type="button" onClick={() => setBulk(bulk === "campaign" ? null : "campaign")} className="rounded-[6px] px-2.5 py-1 hover:bg-white/10">
+                  {s.addToCampaign}
+                </button>
+              </>
+            )}
             <button type="button" onClick={() => void exportSelected()} className="rounded-[6px] px-2.5 py-1 hover:bg-white/10">
               {s.export}
             </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void runBulk(() => bulkBlockContacts(ids, true))}
-              className="rounded-[6px] px-2.5 py-1 hover:bg-white/10"
-            >
-              {s.block}
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void runBulk(() => bulkBlockContacts(ids, true))}
+                className="rounded-[6px] px-2.5 py-1 hover:bg-white/10"
+              >
+                {s.block}
+              </button>
+            )}
             <button type="button" onClick={() => setSelected(new Set())} className="ml-auto font-medium text-white/60 hover:text-white">
               {s.clear}
             </button>
@@ -515,7 +528,7 @@ export function ContactsView({
                     })}
                     {cw.fixed && <td className="p-0" />}
                     <td className="px-2" onClick={(e) => e.stopPropagation()}>
-                      <ContactRowMenu row={r} onMerge={() => setMergeKeep(r)} canDelete={canDelete} />
+                      {!readOnly && <ContactRowMenu row={r} onMerge={() => setMergeKeep(r)} canDelete={canDelete} />}
                     </td>
                   </tr>
                 );

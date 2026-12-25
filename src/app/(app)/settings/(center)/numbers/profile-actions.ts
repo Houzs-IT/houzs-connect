@@ -13,6 +13,7 @@
 
 import { revalidatePath } from "next/cache";
 import { getCurrentMember } from "@/lib/current-member";
+import { BAD_PHONE_ID, isPhoneNumberId } from "@/lib/whatsapp/graph";
 import { recordNumberEvent } from "@/lib/whatsapp/number-events";
 import { getNumber, wabaConfig } from "@/lib/whatsapp/numbers";
 import {
@@ -41,6 +42,8 @@ import { numberRefusal } from "@/lib/whatsapp/number-scope";
  * profile, photo or display name. Returns the refusal, or null.
  */
 async function numberGate(phoneId: string): Promise<string | null> {
+  // uploadBusinessPhoto asks for the number itself when none was sent.
+  if (phoneId && !isPhoneNumberId(phoneId)) return BAD_PHONE_ID;
   const me = await getCurrentMember();
   if (me?.role === "SUPER_ADMIN") return null;
   const owner = me && isAdminRole(me.role) ? channelForNumber(await loadRoutingTable(getDb()), phoneId)?.channel.companyId ?? null : null;

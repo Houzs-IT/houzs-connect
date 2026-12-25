@@ -7,6 +7,7 @@ import { getDb } from "@/db/client";
 import { channel, company } from "@/db/schema";
 import { isLive } from "@/lib/whatsapp/cloud-api";
 import { getCurrentMember } from "@/lib/current-member";
+import { BAD_PHONE_ID, isPhoneNumberId } from "@/lib/whatsapp/graph";
 import { channelForNumber, loadRoutingTable } from "@/lib/whatsapp/channels";
 import { assignNumber, type AssignTarget } from "@/lib/whatsapp/number-assignment";
 import { recordNumberEvent, recordStatusSnapshot } from "@/lib/whatsapp/number-events";
@@ -47,6 +48,7 @@ async function requireAdmin(): Promise<boolean> {
  * company's admin deregister or re-verify another company's number.
  */
 async function numberGate(phoneId: string): Promise<ActionResult | null> {
+  if (!isPhoneNumberId(phoneId)) return { ok: false, error: BAD_PHONE_ID };
   const me = await getCurrentMember();
   if (me?.role === "SUPER_ADMIN") return null;
   const owner = me && isAdminRole(me.role) ? channelForNumber(await loadRoutingTable(getDb()), phoneId)?.channel.companyId ?? null : null;
@@ -327,6 +329,7 @@ export async function assignNumberToCompany(
 ): Promise<ActionResult> {
   const denied = await wabaGate();
   if (denied) return denied;
+  if (!isPhoneNumberId(phoneId)) return { ok: false, error: BAD_PHONE_ID };
   const cfg = wabaConfig();
   if (!cfg) return UNCONFIGURED;
 

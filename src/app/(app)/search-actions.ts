@@ -2,6 +2,7 @@
 
 import { and, desc, eq, type SQL } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
+import { myModules } from "@/lib/full-access";
 import { getDb } from "@/db/client";
 import { contact } from "@/db/schema";
 import { contactsWhere } from "./contacts/queries";
@@ -43,7 +44,8 @@ export async function globalSearch(term: string): Promise<GlobalSearchResult> {
 
   const [convos, contacts] = await Promise.allSettled([
     searchConversations(cleaned),
-    searchContacts(db, me.companyId, cleaned, await contactScope(db, me)),
+    // Contact hits are the Contacts page's records: only for people who have that page.
+    (async () => ((await myModules()).includes("contacts") ? searchContacts(db, me.companyId, cleaned, await contactScope(db, me)) : []))(),
   ]);
 
   const degraded: string[] = [];
