@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useShell } from "@/components/shell/ShellProvider";
 import { updateContactProfile } from "@/app/(app)/contacts/actions";
 
 const LABEL = "text-[10.5px] uppercase tracking-wide text-[var(--color-faint)]";
@@ -32,6 +33,7 @@ export function ContactProfileForm({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const L = useShell().t.contactForm;
 
   return (
     <form
@@ -47,16 +49,16 @@ export function ContactProfileForm({
     >
       <input type="hidden" name="contactId" value={contactId} />
       <div>
-        <label className={LABEL}>Name</label>
-        <input name="name" defaultValue={name} placeholder="e.g. Wong — Dunlopillo, Penang" className={INPUT} />
+        <label className={LABEL}>{L.name}</label>
+        <input name="name" defaultValue={name} placeholder={L.namePlaceholder} className={INPUT} />
       </div>
       <div>
-        <label className={LABEL}>Email</label>
+        <label className={LABEL}>{L.email}</label>
         <input name="email" type="email" defaultValue={email} placeholder="name@example.com" className={INPUT} />
       </div>
       {phone !== undefined && (
         <div>
-          <label className={LABEL}>Phone</label>
+          <label className={LABEL}>{L.phone}</label>
           <input
             name="phone"
             type="tel"
@@ -67,7 +69,7 @@ export function ContactProfileForm({
             className={`${INPUT} tabular-nums`}
           />
           <p className="mt-1 text-[10.5px] leading-snug text-[var(--color-faint)]">
-            Start with the country code (+60 Malaysia, +65 Singapore, +62 Indonesia). Messages to this customer go to this number.
+            {L.phoneHint}
           </p>
         </div>
       )}
@@ -81,7 +83,7 @@ export function ContactProfileForm({
         disabled={busy}
         className="w-full rounded-lg bg-[var(--color-accent)] px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-60"
       >
-        {busy ? "Saving…" : "Save"}
+        {busy ? L.saving : L.save}
       </button>
     </form>
   );

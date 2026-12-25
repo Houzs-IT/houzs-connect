@@ -29,7 +29,7 @@ export const newDeliveryFlow: SeedFlow = {
   // nothing runs. Keep the two in lockstep if either is renamed.
   name: "New Delivery Follow-up",
   description:
-    "WS-A single-order delivery-date flow: confirm or amend, balance nudge, Property Details form, per-company disposal/bank/signature, confirm-lock, ERP callback.",
+    "Delivery date for one order: the customer confirms or changes it, balance reminder, property form, disposal, bank and signature by company, the date is then locked and the ERP is told.",
   triggerType: "WEBHOOK",
   triggerConfig: { source: "erp", event: "order_ready" },
   forms: SHARED_FORMS,

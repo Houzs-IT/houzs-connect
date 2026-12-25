@@ -55,7 +55,7 @@ export const postponeFlow: SeedFlow = {
   key: "postpone",
   name: "Postpone",
   description:
-    "ERP-initiated postponement: propose a revised date (hc_order_postpone_reason), confirm or amend, with the shared tail, confirm-lock and ERP callback.",
+    "A delay asked for by the ERP: offer a new date (hc_order_postpone_reason), the customer confirms or changes it, the date is then locked and the ERP is told.",
   triggerType: "WEBHOOK",
   triggerConfig: { source: "erp", event: "postpone" },
   forms: SHARED_FORMS,
@@ -75,7 +75,7 @@ export const postponeServiceFlow: SeedFlow = {
   key: "postpone",
   name: "Postpone",
   description:
-    "ERP-initiated postponement, job-type-aware: a Service Case leg (service_job set) uses the service opener (hc_service_postpone) + leg callback; a normal SO delivery keeps the delivery postpone unchanged.",
+    "A delay asked for by the ERP: a Service Case visit gets the service message (hc_service_postpone); a normal order delivery gets the usual delivery delay message.",
   triggerType: "WEBHOOK",
   triggerConfig: { source: "erp", event: "postpone" },
   forms: SHARED_FORMS,
@@ -137,7 +137,7 @@ export const servicePostponeFlow: SeedFlow = {
   key: "service_postpone",
   name: serviceLineName(postponeServiceFlow.name),
   description:
-    "Service Case leg postponement, sent from the after-sales line: hc_service_postpone opener, confirm or amend, ERP callback with the leg.",
+    "A delayed Service Case visit, sent from the after-sales number (hc_service_postpone): the customer confirms or changes the date and the ERP is told.",
   triggerType: "WEBHOOK",
   triggerConfig: { source: "erp", event: "postpone" },
   forms: SHARED_FORMS.filter((f) => f.key === DATE_FORM_KEY),

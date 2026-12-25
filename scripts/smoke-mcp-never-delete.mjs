@@ -73,13 +73,13 @@ for (const e of CAT.WRITE_CATALOG.filter((x) => CAT.isDeleteEntry({ ...x, remova
 }
 
 // ── 4. The run-time refusal: method, path words, body flags, never values ──
-assert(/method DELETE/.test(CAT.neverDeleteRefusal("DELETE", "/api/x") ?? ""), "method DELETE");
+assert(/^Not done: /.test(CAT.neverDeleteRefusal("DELETE", "/api/x") ?? ""), "method DELETE");
 for (const path of ["action:(app)/x/actions.ts#deleteThing", "action:x.ts#removeThing", "/api/x/trash", "/api/x/discard", "/api/x/archive", "/api/x/hide", "/api/x/purge"]) {
-  assert(/in the path/.test(CAT.neverDeleteRefusal("POST", path) ?? ""), `a delete word in the path: ${path}`);
+  assert(/^Not done: /.test(CAT.neverDeleteRefusal("POST", path) ?? ""), `a delete word in the path: ${path}`);
 }
 assert(CAT.neverDeleteRefusal("POST", "/api/x/unarchive") === null, "unarchive brings a record back");
 for (const body of [{ deleted: true }, { trashed: true }, { is_deleted: 1 }, { archivedAt: "2026-12-15" }, { hidden: true }, { remove: true }, { visible: false }, { status: "deleted" }, { state: "Archived" }, { steps: [{ deleted: true }] }, { spec: { trashed: "yes" } }]) {
-  assert(/in the changes/.test(CAT.neverDeleteRefusal("POST", "action:x.ts#saveThing", body) ?? ""), `a delete flag in the body: ${JSON.stringify(body)}`);
+  assert(/^Not done: /.test(CAT.neverDeleteRefusal("POST", "action:x.ts#saveThing", body) ?? ""), `a delete flag in the body: ${JSON.stringify(body)}`);
 }
 for (const body of [{ deleted: false }, { status: "CLOSED" }, { blocked: true }, { visible: true }, { remarks: "ZZTEST delete me later" }]) {
   assert(CAT.neverDeleteRefusal("POST", "action:x.ts#saveThing", body) === null, `not a delete: ${JSON.stringify(body)}`);

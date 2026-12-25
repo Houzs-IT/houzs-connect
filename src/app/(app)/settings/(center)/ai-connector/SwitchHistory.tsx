@@ -1,5 +1,7 @@
 "use client";
 
+import { useShell } from "@/components/shell/ShellProvider";
+import { failWords } from "@/lib/failure-words";
 import { useEffect, useState } from "react";
 import type { SwitchHistoryPage } from "@/lib/mcp/admin";
 import { Empty, Section } from "./connector-section";
@@ -16,6 +18,7 @@ export function SwitchHistory({ version }: { version: string }) {
   const [page, setPage] = useState(1);
   const [data, setData] = useState<SwitchHistoryPage | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const failText = useShell().t.fail;
 
   useEffect(() => {
     const ctl = new AbortController();
@@ -35,7 +38,7 @@ export function SwitchHistory({ version }: { version: string }) {
   const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
   return (
     <Section testId="ai-section-history" title="Change history" sub="Every AI action switch change, newest first: who, when, which switch, before and after.">
-      {err && <p className="px-4 py-3 text-[13px] text-[var(--color-danger)] sm:px-5">{err}</p>}
+      {err && <p className="px-4 py-3 text-[13px] text-[var(--color-danger)] sm:px-5">{failWords(failText, err)}</p>}
       {!err && !data && <Empty>Loading…</Empty>}
       {data && data.changes.length === 0 && <Empty>No switch has been changed yet.</Empty>}
       {data && data.changes.length > 0 && (

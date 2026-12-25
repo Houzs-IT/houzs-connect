@@ -123,9 +123,9 @@ export function PaymentReview({
       <div className="w-full max-w-[260px] -rotate-2 rounded-[10px] bg-white p-4 shadow-[0_8px_24px_-8px_rgba(17,23,34,0.25)]">
         <div className="flex items-center gap-2">
           <span className="grid h-6 w-6 place-items-center rounded-[6px] bg-[var(--color-pastel-orange)] text-[9px] font-bold text-[var(--color-pastel-orange-ink)]">
-            {(f.method || "?").slice(0, 2).toUpperCase()}
+            {(L.methods[f.method] ?? f.method ?? "").slice(0, 2).toUpperCase() || "?"}
           </span>
-          <span className="text-[12.5px] font-semibold text-[var(--color-ink)]">{f.method || L.unknown}</span>
+          <span className="text-[12.5px] font-semibold text-[var(--color-ink)]">{f.method ? (L.methods[f.method] ?? f.method.replace(/_/g, " ")) : L.unknown}</span>
         </div>
         <div className="mt-3 text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--color-faint)]">{L.transfer}</div>
         <div className="mt-1.5 text-[22px] font-semibold text-[var(--color-ink)]">{f.amount ? money(Number(f.amount) || 0, p.currency) : "—"}</div>

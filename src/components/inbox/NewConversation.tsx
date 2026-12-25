@@ -1,5 +1,6 @@
 "use client";
 
+import { failWords } from "@/lib/failure-words";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { listSendableTemplates } from "@/app/actions";
@@ -74,7 +75,7 @@ export function NewConversation() {
     const res = await startConversation(fd);
     setBusy(false);
     if (!res.ok) {
-      setError(res.unknown ? res.error : fmt(s.startFailed, { e: res.error }));
+      setError(res.unknown ? res.error : fmt(s.startFailed, { e: failWords(t.fail, res.error) }));
       return;
     }
     setOpen(false);

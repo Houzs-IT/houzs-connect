@@ -253,7 +253,7 @@ export const serviceArrangementFlow: SeedFlow = {
   // (Houzs-ERP backend/src/scm/lib/delivery-message-kinds.ts).
   name: "Service Arrangement",
   description:
-    "ASSR (after-sales) date conversation: one Service Case leg (service item pickup / inspection visit / service item delivery), confirm or amend, ERP callback with the leg.",
+    "Arranging an after-sales date (ASSR): pickup, inspection visit or delivery of the service item. The customer confirms or changes it and the ERP is told.",
   triggerType: "WEBHOOK",
   triggerConfig: { source: "erp", event: "service_arrangement" },
   forms: SHARED_FORMS.filter((f) => f.key === DATE_FORM_KEY),

@@ -37,6 +37,9 @@ function Person({ name, sub }: { name: string; sub: string }) {
   );
 }
 
+/** A lookup's own name, written as words ("daily_brief" is "daily brief"). */
+const plain = (name: string) => name.replace(/_/g, " ");
+
 export function AiConnectorClient({
   connectorUrl,
   me,
@@ -232,8 +235,8 @@ export function AiConnectorClient({
                     {k.name || "—"} · {k.app}
                   </span>
                   <span className="min-w-0 flex-1 break-all font-code text-[12px] text-[var(--color-muted)]">
-                    {k.tool}
-                    {k.target ? ` ${k.target}` : ""}
+                    {plain(k.tool)}
+                    {k.target ? ` · ${plain(k.target)}` : ""}
                   </span>
                   <span
                     className={`shrink-0 rounded-full px-2 py-px text-[10.5px] font-semibold ${k.ok ? "bg-[var(--color-pastel-green)] text-[var(--color-pastel-green-ink)]" : "bg-[var(--color-danger-soft)] text-[var(--color-danger)]"}`}
@@ -256,7 +259,7 @@ export function AiConnectorClient({
               {o.gaps.map((g) => (
                 <div key={`${g.tool}:${g.question}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-[var(--color-border-subtle)] px-4 py-2 text-[12.5px] last:border-b-0">
                   <span className="w-[110px] shrink-0 text-[var(--color-faint)]">{when(g.lastAt)}</span>
-                  <span className="shrink-0 font-code text-[12px] text-[var(--color-muted)]">{g.tool}</span>
+                  <span className="shrink-0 font-code text-[12px] text-[var(--color-muted)]">{plain(g.tool)}</span>
                   <span className="min-w-0 flex-1 break-words text-[var(--color-ink)]">{g.question}</span>
                   <span className="shrink-0 rounded-full bg-[var(--color-surface-2)] px-2 py-px text-[10.5px] font-semibold text-[var(--color-muted)]">×{g.times}</span>
                 </div>
@@ -272,7 +275,7 @@ export function AiConnectorClient({
           icon="⚲"
           tone="pink"
           title="Leak check"
-          sub="Reads every list as one approved staff account and shows which money / people field NAMES reach it — never the values. The temporary token is revoked afterwards."
+          sub="Reads every list as one approved staff account and shows which money / people field NAMES reach it — never the values. The temporary sign-in it uses is switched off afterwards."
         >
           <div className={rowCls}>
             <select

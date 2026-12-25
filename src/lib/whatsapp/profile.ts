@@ -89,7 +89,7 @@ async function appId(cfg: WabaConfig): Promise<GraphResult<string>> {
   if (process.env.WHATSAPP_APP_ID) return { ok: true, data: process.env.WHATSAPP_APP_ID };
   const res = await graph<{ id?: string }>(`${GRAPH}/app`, cfg.token);
   if (!res.ok) return res;
-  return res.data.id ? { ok: true, data: res.data.id } : { ok: false, error: "Meta did not say which app this token belongs to." };
+  return res.data.id ? { ok: true, data: res.data.id } : { ok: false, error: "Meta did not say which app Connect is signed in as. Ask IT to check the WhatsApp set-up." };
 }
 
 /**
@@ -141,7 +141,7 @@ export async function uploadProfilePicture(
   if (!res.ok || !json.h) {
     return {
       ok: false,
-      error: json.error?.error_user_msg ?? json.error?.message ?? (text.slice(0, 300) || `Meta returned HTTP ${res.status}.`),
+      error: json.error?.error_user_msg ?? json.error?.message ?? (text.slice(0, 300) || `Meta answered with an error (${res.status}.`),
     };
   }
   return { ok: true, data: json.h };

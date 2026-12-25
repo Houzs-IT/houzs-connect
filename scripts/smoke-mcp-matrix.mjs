@@ -52,6 +52,7 @@ await (await load("../src/db/ensure-access.ts")).ensureAccessTables(appDb);
 await (await load("../src/db/ensure-mcp.ts")).ensureMcpTables(appDb);
 await (await load("../src/db/ensure-audit-trail.ts")).ensureAuditTrail(appDb);
 const cat = await load("../src/lib/mcp/write-catalog.ts");
+const { label } = await load("../src/lib/mcp/words.ts");
 const ca = await load("../src/lib/mcp/catalog-actions.ts");
 const server = await load("../src/lib/mcp/server.ts");
 const drafts = await load("../src/lib/ai-drafts.ts");
@@ -384,12 +385,12 @@ for (const e of ENTRIES) {
       await run("missing field", async (say) => {
         const { args, w } = await start();
         delete args[k];
-        return refused(await propose(deps, e, args), w, say, new RegExp(k));
+        return refused(await propose(deps, e, args), w, say, new RegExp(label(k), "i"));
       });
     }
     await run("unknown field", async (say) => {
       const { args, w } = await start();
-      return refused(await propose(deps, e, { ...args, zzUnknown: 1 }), w, say, /zzUnknown/);
+      return refused(await propose(deps, e, { ...args, zzUnknown: 1 }), w, say, new RegExp(label("zzUnknown")));
     });
     for (const k of Object.keys(e.body)) {
       await run("unreadable value", async (say) => {

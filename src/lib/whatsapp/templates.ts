@@ -367,7 +367,7 @@ function buildComponents(
     return {
       ok: false,
       error:
-        "A header cannot contain a variable here. Meta numbers header parameters separately from body parameters, so a {{1}} in the header would change what the body's {{1}} means. Keep the header as fixed text.",
+        "The header cannot have a blank like {{1}}. Write the header as fixed words and put the blanks in the message.",
     };
   }
 
@@ -613,7 +613,7 @@ function classifyAnalyticsError(detail: string): AnalyticsRefusal {
       kind: "NO_PERMISSION",
       detail,
       message:
-        "The access token this Worker uses is not allowed to read template analytics. Meta requires the whatsapp_business_analytics permission on the system user, and this token does not carry it. Delivered and read counts stay blank until someone grants it in Meta Business Settings and issues a new token — nothing here can grant it, and nothing was changed at Meta.",
+        "Connect is not allowed to read these numbers, so delivered and read stay blank. IT can switch this on in Meta Business Settings (the whatsapp_business_analytics right). Nothing was changed at Meta.",
     };
   }
 
@@ -628,7 +628,7 @@ function classifyAnalyticsError(detail: string): AnalyticsRefusal {
       kind: "NOT_ENABLED",
       detail,
       message:
-        "Analytics is switched off for this WhatsApp Business Account, so Meta holds no delivered or read counts to give. Turning it on is a one-way change to the WABA itself and is deliberately not done from here — an admin has to enable it in WhatsApp Manager, after which counts start accruing from that moment (it is not backfilled).",
+        "Analytics is switched off for this WhatsApp Business Account, so Meta holds no delivered or read counts to give. An admin can switch it on in WhatsApp Manager (it cannot be switched off again). Counting starts from that day; older messages are not counted.",
     };
   }
 
@@ -643,7 +643,7 @@ function classifyAnalyticsError(detail: string): AnalyticsRefusal {
       kind: "UNSUPPORTED",
       detail,
       message:
-        "Meta says this WhatsApp Business Account has no template_analytics endpoint to read — which is what it answers both when the edge is unavailable to the account and when the token cannot see the account at all. No counts can be shown until Meta answers that call.",
+        "Meta does not give delivered and read numbers for this WhatsApp account, or Connect is not allowed to see it. Nothing can be shown until Meta does. Ask IT if this stays.",
     };
   }
 
@@ -652,7 +652,7 @@ function classifyAnalyticsError(detail: string): AnalyticsRefusal {
       kind: "RATE_LIMITED",
       detail,
       message:
-        "Meta is rate-limiting this account's analytics calls, so the counts could not be read this time. This is temporary — reload in a few minutes. The numbers are not zero; they are unknown.",
+        "Meta was asked too many times just now, so the numbers could not be read. This is temporary — reload in a few minutes. The numbers are not zero; they are unknown.",
     };
   }
 

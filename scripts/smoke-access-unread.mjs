@@ -109,7 +109,7 @@ try {
   await client.unsafe(`insert into connect.module_access (company_id, email, module, allowed) values ('${CO}', '${EMAIL}', 'contacts', false), ('${CO}', '${EMAIL}', 'inbox', false), ('${CO}', '${EMAIL}', 'campaigns', true)`);
 
   console.error = console.warn = () => {};
-  assert((await can(me, "reply")) === false && (await outcome(requireModule("contacts"))) === "sent to /internal", "closed while everything reads");
+  assert((await can(me, "reply")) === false && (await outcome(requireModule("contacts"))) === "sent to /no-access?page=contacts", "closed while everything reads");
 
   const cap = await unread("role_permission", "allowed", () => outcome(can(me, "reply")));
   assert(cap === "failed", `a capability taken away does not come back while it cannot be read (got ${cap})`);

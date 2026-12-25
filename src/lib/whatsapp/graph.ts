@@ -62,7 +62,7 @@ export async function graph<T>(
         g?.error?.error_user_msg ||
         g?.error?.message ||
         text.slice(0, 300) ||
-        `HTTP ${res.status}`,
+        `Meta answered with an error (${res.status}).`,
     };
   }
   return { ok: true, data: (json ?? {}) as T };

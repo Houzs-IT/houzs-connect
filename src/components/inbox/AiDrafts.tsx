@@ -8,6 +8,8 @@
 // checks again). Expired, rejected and sent drafts stay listed so nobody wonders
 // where a reply went.
 
+import { useShell } from "@/components/shell/ShellProvider";
+import { failWords } from "@/lib/failure-words";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { approveAiDraft, rejectAiDraft } from "@/app/(app)/inbox/ai-draft-actions";
@@ -61,6 +63,7 @@ function DraftCard({ d, canDecide }: { d: AiDraftView; canDecide: boolean }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(d.text);
   const [error, setError] = useState<string | null>(null);
+  const { t } = useShell();
   const [newer, setNewer] = useState<NewerMessage[]>([]);
   const [hidden, setHidden] = useState(0);
   const seen = newer.at(-1)?.id ?? null;
@@ -72,7 +75,7 @@ function DraftCard({ d, canDecide }: { d: AiDraftView; canDecide: boolean }) {
       setError(null);
       const r = await fn();
       if (!r.ok) {
-        setError(r.error ?? "Not done.");
+        setError(failWords(t.fail, r.error));
         if (r.newer?.length) {
           setNewer(r.newer);
           setHidden(r.hidden ?? 0);

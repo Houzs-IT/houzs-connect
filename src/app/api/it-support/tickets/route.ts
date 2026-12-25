@@ -21,7 +21,7 @@ export async function POST(req: Request) {
   const hub = await hubFor();
   if (hub instanceof Response) return hub;
   const input = await readForm(req);
-  if (!input) return itJson({ error: "Invalid request body" }, 400);
+  if (!input) return itJson({ error: "What was sent could not be read. Reload the page and try again." }, 400);
   const f = input.fields;
   if (!f.title?.trim()) return itJson({ error: "Say in a few words what the problem is." }, 400);
   if (f.type && !(IT_KINDS as readonly string[]).includes(f.type)) return itJson({ error: "Unknown kind of request" }, 400);

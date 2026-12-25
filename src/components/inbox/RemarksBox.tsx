@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useShell } from "@/components/shell/ShellProvider";
 import { setContactRemarks } from "@/app/(app)/contacts/actions";
 
 /**
@@ -23,6 +24,7 @@ export function RemarksBox({
   const [text, setText] = useState(value);
   const [saving, setSaving] = useState(false);
   const dirty = text !== value;
+  const L = useShell().t.remarks;
 
   return (
     <form
@@ -40,7 +42,7 @@ export function RemarksBox({
         onChange={(e) => setText(e.target.value)}
         rows={3}
         maxLength={2000}
-        placeholder="Anything the next person should know — delivery notes, preferences, history…"
+        placeholder={L.placeholder}
         className="w-full resize-y rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2.5 py-2 text-[12.5px] leading-relaxed text-[var(--color-ink)] outline-none transition-colors placeholder:text-[var(--color-faint)] focus:border-[var(--color-accent)]"
       />
       {dirty && (
@@ -50,14 +52,14 @@ export function RemarksBox({
             disabled={saving}
             className="rounded-md bg-[var(--color-accent)] px-2.5 py-1 text-[11.5px] font-medium text-white disabled:opacity-60"
           >
-            {saving ? "Saving…" : "Save remark"}
+            {saving ? L.saving : L.save}
           </button>
           <button
             type="button"
             onClick={() => setText(value)}
             className="rounded-md px-2 py-1 text-[11.5px] font-medium text-[var(--color-muted)] hover:text-[var(--color-ink)]"
           >
-            Cancel
+            {L.cancel}
           </button>
         </div>
       )}

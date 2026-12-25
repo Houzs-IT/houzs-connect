@@ -62,6 +62,8 @@ import {
 } from "@/app/(app)/automations/copy";
 import { ActionConfirm } from "@/components/ActionConfirm";
 import { SearchableSelect } from "@/components/SearchableSelect";
+import { useShell } from "@/components/shell/ShellProvider";
+import { fmt, type Dict } from "@/lib/i18n/dict";
 import type { RunStats } from "@/lib/automation/run-stats";
 
 /** The "Run data" layer: on/off and the last-7-days counts per node. */
@@ -111,45 +113,44 @@ type HcData = {
   [k: string]: unknown;
 };
 
-const TRIGGER_EVENTS: { value: TriggerEvent; label: string }[] = [
-  { value: "NEW_INCOMING_MESSAGE", label: "New message received" },
-  { value: "WEBHOOK", label: "Webhook received (ERP)" },
-  { value: "TAG_ADDED", label: "When a tag is added" },
-  { value: "ACTION_CALLBACK", label: "Action callback id matches" },
-];
+const TRIGGER_EVENTS: TriggerEvent[] = ["NEW_INCOMING_MESSAGE", "WEBHOOK", "TAG_ADDED", "ACTION_CALLBACK"];
+const OPERATORS: CriteriaRule["op"][] = ["eq", "neq", "contains", "set", "unset"];
 
-const OPERATORS: { value: CriteriaRule["op"]; label: string }[] = [
-  { value: "eq", label: "equals" },
-  { value: "neq", label: "does not equal" },
-  { value: "contains", label: "contains" },
-  { value: "set", label: "is set" },
-  { value: "unset", label: "is not set" },
-];
+type Words = Dict["flow"];
+
+function useWords(): Words {
+  return useShell().t.flow;
+}
+
+/** A step's name and one-line hint in the reader's language. */
+function stepWords(L: Words, type: string): { label: string; hint: string } {
+  const meta = nodeMeta(type);
+  return L.nodes[type] ?? { label: meta.label, hint: meta.hint };
+}
 
 /** Does this node type fan out to multiple, branch-labelled outputs? */
-function branchesOf(d: HcData): { id: string; label: string }[] | null {
+function branchesOf(L: Words, d: HcData): { id: string; label: string }[] | null {
   if (d.nodeType === "criteria_router") {
     const rules = d.rules ?? [];
     return [
-      ...rules.map((r, i) => ({ id: r.branch, label: `Rule ${i + 1}` })),
-      { id: "default", label: "Else" },
+      ...rules.map((r, i) => ({ id: r.branch, label: fmt(L.ruleN, { n: i + 1 }) })),
+      { id: "default", label: L.otherwise },
     ];
   }
   if (d.nodeType === "ask_buttons") {
     const btns = d.buttons ?? [];
     return [
       ...btns.map((b) => ({ id: b.id, label: b.label || b.id })),
-      { id: "default", label: "No reply" },
+      { id: "default", label: L.noReply },
     ];
   }
   return null;
 }
 
-function summarize(d: HcData): string {
+function summarize(L: Words, d: HcData): string {
   switch (d.nodeType) {
     case "trigger": {
-      const ev = TRIGGER_EVENTS.find((e) => e.value === d.event);
-      const base = ev?.label ?? "New message received";
+      const base = L.events[d.event ?? ""] ?? L.events.NEW_INCOMING_MESSAGE ?? "";
       if (d.event !== "ACTION_CALLBACK") return base;
       // Prefer the single callbackId; fall back to the legacy keywords list.
       const match = d.callbackId?.trim() || (d.keywords?.length ? d.keywords.join(", ") : "");
@@ -175,15 +176,18 @@ function summarize(d: HcData): string {
     case "remove_from_drip":
       return d.campaignName ?? "";
     case "google_sheets":
-      return d.sheetTab ? `Sheet · ${d.sheetTab}` : d.sheetId ?? "";
+      return d.sheetTab ? `${L.sheet} · ${d.sheetTab}` : d.sheetId ?? "";
     case "eval":
       return d.expression ?? "";
     case "call_rest_api":
-      return `${d.method ?? "POST"} ${d.url ?? ""}`;
+      return d.url ? `${d.method ?? "POST"} ${d.url}` : "";
     case "set_status":
-      return d.status ?? "";
+      return d.status ? (L.statuses[d.status] ?? d.status) : "";
     case "delay":
-      return d.amount ? `${d.amount} ${d.unit ?? "minutes"}` : "";
+      {
+      const unit = L.units[d.unit ?? "minutes"] ?? d.unit ?? "";
+      return d.amount ? `${d.amount} ${Number(d.amount) === 1 ? unit.replace(/s$/, "") : unit}` : "";
+    }
     default:
       return "";
   }
@@ -193,11 +197,13 @@ function summarize(d: HcData): string {
 
 function HcNode({ id, data, selected }: NodeProps) {
   const d = data as HcData;
+  const L = useWords();
   const meta = nodeMeta(d.nodeType);
+  const words = stepWords(L, d.nodeType);
   const isTrigger = d.nodeType === "trigger";
   const isEnd = d.nodeType === "end";
-  const branches = branchesOf(d);
-  const sum = summarize(d);
+  const branches = branchesOf(L, d);
+  const sum = summarize(L, d);
   const run = useContext(RunCtx);
   const stat = run.on ? run.stats?.perNode[id] : undefined;
   // A step customers are parked on is the one to look at first.
@@ -227,11 +233,11 @@ function HcNode({ id, data, selected }: NodeProps) {
           {meta.glyph}
         </span>
         <span className="min-w-0 flex-1 truncate text-[10.5px] font-semibold uppercase tracking-[0.1em] text-[var(--color-muted)]">
-          {meta.label}
+          {words.label}
         </span>
         {run.on && (
           <span
-            title={stat?.waiting ? `${stat.waiting} waiting here now` : undefined}
+            title={stat?.waiting ? fmt(L.waitingHere, { n: stat.waiting }) : undefined}
             className={`rounded-full px-1.5 text-[10px] font-semibold tabular-nums ${
               stuck
                 ? "bg-[var(--color-warning-soft)] text-[var(--color-warning)]"
@@ -245,9 +251,9 @@ function HcNode({ id, data, selected }: NodeProps) {
 
       <div className="px-2.5 pb-2.5 pt-1 text-[13px] font-medium leading-snug text-[var(--color-ink)]">
         {sum || isEnd ? (
-          <span className="block truncate">{sum || meta.label}</span>
+          <span className="block truncate">{sum || words.label}</span>
         ) : (
-          <span className="text-[12px] font-normal text-[var(--color-faint)]">Not configured</span>
+          <span className="text-[12px] font-normal text-[var(--color-faint)]">{L.notConfigured}</span>
         )}
       </div>
 
@@ -297,9 +303,10 @@ function ButtonEdge({
     sourcePosition,
     targetPosition,
   });
+  const L = useWords();
   // A branch's name rides on its line, the way the flow reads top-down.
   const src = useNodesData(source);
-  const branch = src ? branchesOf(src.data as HcData)?.find((b) => b.id === sourceHandleId) : undefined;
+  const branch = src ? branchesOf(L, src.data as HcData)?.find((b) => b.id === sourceHandleId) : undefined;
   const label = branch?.label;
   const fallback = sourceHandleId === "default";
   return (
@@ -342,7 +349,7 @@ function ButtonEdge({
                 edgeCtxRef.current.onDelete(id);
               }}
               className="grid h-4 w-4 place-items-center rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[10px] leading-none text-[var(--color-faint)] shadow-sm hover:border-[var(--color-danger)] hover:text-[var(--color-danger)]"
-              aria-label="Delete connection"
+              aria-label={L.deleteConnection}
             >
               ×
             </button>
@@ -473,8 +480,6 @@ function fromFlow(nodes: Node[], edges: Edge[]): FlowGraph {
 
 // ────────────────────────────── palette ──────────────────────────────
 
-const CATEGORY_NAME: Partial<Record<NodeCategory, string>> = { "Customer Interaction": "Customer" };
-
 function NodePalette({
   onAdd,
   hasTrigger,
@@ -484,6 +489,7 @@ function NodePalette({
   hasTrigger: boolean;
   disabled: boolean;
 }) {
+  const L = useWords();
   const [q, setQ] = useState("");
   const query = q.trim().toLowerCase();
 
@@ -491,12 +497,13 @@ function NodePalette({
     const out: Partial<Record<NodeCategory, typeof NODE_CATALOG>> = {};
     for (const entry of NODE_CATALOG) {
       if (entry.type === "trigger" && hasTrigger) continue; // one trigger per flow
-      const hay = [entry.label, entry.hint, ...entry.keywords].join(" ").toLowerCase();
+      const shown = stepWords(L, entry.type);
+      const hay = [shown.label, shown.hint, entry.label, entry.hint, ...entry.keywords].join(" ").toLowerCase();
       if (query && !hay.includes(query)) continue;
       (out[entry.category] ??= []).push(entry);
     }
     return out;
-  }, [query, hasTrigger]);
+  }, [L, query, hasTrigger]);
 
   const anyResult = CATEGORY_ORDER.some((c) => (grouped[c]?.length ?? 0) > 0);
 
@@ -511,7 +518,7 @@ function NodePalette({
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search steps"
+            placeholder={L.searchSteps}
             className="w-full bg-transparent text-[12.5px] outline-none placeholder:text-[var(--color-faint)]"
           />
         </label>
@@ -523,7 +530,7 @@ function NodePalette({
           return (
             <div key={cat} className="mb-3">
               <div className="px-2 pb-1.5 pt-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-[var(--color-faint)]">
-                {CATEGORY_NAME[cat] ?? cat}
+                {L.categories[cat] ?? cat}
               </div>
               <div className="flex flex-col gap-0.5">
                 {items.map((n) => (
@@ -531,7 +538,7 @@ function NodePalette({
                     key={n.type}
                     type="button"
                     disabled={disabled}
-                    title={disabled ? "Exit the snapshot preview to edit this flow." : n.hint}
+                    title={disabled ? L.previewLocked : stepWords(L, n.type).hint}
                     onClick={() => onAdd(n.type)}
                     className="flex items-center gap-2.5 rounded-[8px] px-2 py-1.5 text-left hover:bg-[var(--color-surface-2)] disabled:cursor-not-allowed disabled:opacity-50"
                   >
@@ -543,10 +550,10 @@ function NodePalette({
                     </span>
                     <span className="min-w-0">
                       <span className="block truncate text-[13px] font-medium text-[var(--color-ink)]">
-                        {n.label}
+                        {stepWords(L, n.type).label}
                       </span>
                       <span className="block truncate text-[11px] text-[var(--color-faint)]">
-                        {n.hint}
+                        {stepWords(L, n.type).hint}
                       </span>
                     </span>
                   </button>
@@ -557,7 +564,7 @@ function NodePalette({
         })}
         {!anyResult && (
           <p className="px-1 py-4 text-center text-[11.5px] text-[var(--color-faint)]">
-            No nodes match “{q}”.
+            {fmt(L.noMatch, { q })}
           </p>
         )}
       </div>
@@ -588,6 +595,7 @@ function HistoryDialog({
   onPreview: (graph: FlowGraph, version: number) => void;
   onRestore: (versionId: string) => void;
 }) {
+  const L = useWords();
   const [rows, setRows] = useState<VersionRow[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -613,16 +621,16 @@ function HistoryDialog({
         <div className="flex items-center justify-between border-b border-[var(--color-border)] px-4 py-3">
           <div>
             <h2 className="text-[13.5px] font-semibold text-[var(--color-ink)]">
-              Version history
+              {L.history}
             </h2>
             <p className="text-[11px] text-[var(--color-faint)]">
-              Last 10 saves · preview or restore any snapshot
+              {L.historySub}
             </p>
           </div>
           <button
             onClick={onClose}
             className="grid h-7 w-7 place-items-center rounded-md text-[var(--color-faint)] hover:bg-[var(--color-surface-2)]"
-            aria-label="Close"
+            aria-label={L.close}
           >
             ×
           </button>
@@ -630,11 +638,11 @@ function HistoryDialog({
         <div className="scroll-thin flex-1 overflow-y-auto p-2">
           {rows == null ? (
             <p className="px-2 py-6 text-center text-[12px] text-[var(--color-faint)]">
-              Loading…
+              {L.loading}
             </p>
           ) : rows.length === 0 ? (
             <p className="px-2 py-6 text-center text-[12px] text-[var(--color-faint)]">
-              No snapshots yet. Save the flow to create one.
+              {L.noVersions}
             </p>
           ) : (
             <ul className="flex flex-col gap-1">
@@ -654,11 +662,11 @@ function HistoryDialog({
                           : "bg-[var(--color-surface-2)] text-[var(--color-faint)]"
                       }`}
                     >
-                      {r.status === "PUBLISHED" ? "Live" : "Draft"}
+                      {r.status === "PUBLISHED" ? L.live : L.draft}
                     </span>
                   </div>
                   <div className="mt-0.5 font-mono text-[10.5px] text-[var(--color-faint)]">
-                    {new Date(r.createdAt).toLocaleString()} · {r.nodeCount} nodes
+                    {new Date(r.createdAt).toLocaleString()} · {fmt(L.stepCount, { n: r.nodeCount })}
                   </div>
                   <div className="mt-2 flex gap-1.5">
                     <button
@@ -666,19 +674,19 @@ function HistoryDialog({
                       onClick={() => onPreview(r.graph, r.version)}
                       className="rounded-md border border-[var(--color-border)] px-2.5 py-1 text-[11.5px] text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
                     >
-                      Preview
+                      {L.preview}
                     </button>
                     <button
                       type="button"
                       disabled={busy === r.id}
-                      title={busy === r.id ? "Restoring this snapshot…" : undefined}
+                      title={busy === r.id ? L.restoring : undefined}
                       onClick={() => {
                         setBusy(r.id);
                         onRestore(r.id);
                       }}
                       className="rounded-md bg-[var(--color-accent)] px-2.5 py-1 text-[11.5px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-60"
                     >
-                      {busy === r.id ? "Restoring…" : "Restore"}
+                      {busy === r.id ? L.restoring : L.restore}
                     </button>
                   </div>
                 </li>
@@ -699,19 +707,20 @@ const noSubscribe = () => () => {};
 function ZoomBar() {
   const { zoomIn, zoomOut, fitView } = useReactFlow();
   const { zoom } = useViewport();
+  const L = useWords();
   const btn = "grid h-8 w-8 place-items-center text-[15px] text-[var(--color-muted)] hover:text-[var(--color-ink)]";
   return (
     <div className="absolute bottom-4 left-4 z-10 flex items-center rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] px-1 shadow-[0_1px_2px_rgba(17,24,16,0.06)]">
-      <button type="button" aria-label="Zoom out" onClick={() => zoomOut()} className={btn}>
+      <button type="button" aria-label={L.zoomOut} onClick={() => zoomOut()} className={btn}>
         –
       </button>
       <span className="w-12 text-center text-[12px] font-semibold tabular-nums text-[var(--color-ink)]">{Math.round(zoom * 100)}%</span>
-      <button type="button" aria-label="Zoom in" onClick={() => zoomIn()} className={btn}>
+      <button type="button" aria-label={L.zoomIn} onClick={() => zoomIn()} className={btn}>
         +
       </button>
       <span className="mx-1 h-4 w-px bg-[var(--color-border)]" />
       <button type="button" onClick={() => fitView({ padding: 0.15 })} className="px-2 text-[12px] font-semibold text-[var(--color-ink)]">
-        Fit
+        {L.fit}
       </button>
     </div>
   );
@@ -758,6 +767,7 @@ function FlowCanvasInner(props: CanvasProps) {
   const [edges, setEdges, onEdgesChange] = useEdgesState(initial.edges);
   const [selected, setSelected] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const L = useWords();
   const [saved, setSaved] = useState<"live" | "draft" | null>(null);
   const [live, setLive] = useState(props.initialEnabled);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -795,6 +805,7 @@ function FlowCanvasInner(props: CanvasProps) {
     .filter((g) => g.severity === "stops")
     .reduce((n, g) => n + g.count, 0);
 
+  const { lang } = useShell();
   const triggerData = nodes.find(
     (n) => (n.data as HcData).nodeType === "trigger"
   )?.data as HcData | undefined;
@@ -805,7 +816,8 @@ function FlowCanvasInner(props: CanvasProps) {
       event: triggerData?.event,
       callbackId: triggerData?.callbackId,
       keywords: triggerData?.keywords,
-    }
+    },
+    lang
   );
 
   const deleteEdge = useCallback(
@@ -995,7 +1007,7 @@ function FlowCanvasInner(props: CanvasProps) {
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
                 <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />
               </svg>
-              Run data
+              {L.runData}
             </button>,
             slots.run
           )}
@@ -1006,7 +1018,7 @@ function FlowCanvasInner(props: CanvasProps) {
                 onClick={() => setHistoryOpen(true)}
                 className="h-[34px] rounded-[8px] border border-[var(--color-border)] px-3 text-[12.5px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
               >
-                Versions
+                {L.versions}
               </button>
               {/* A draft can be saved as it is; a live flow is only ever saved
                   live (saving it as a draft would switch it off — the list's
@@ -1016,10 +1028,10 @@ function FlowCanvasInner(props: CanvasProps) {
                   type="button"
                   onClick={() => doSave(false)}
                   disabled={pending || readOnly}
-                  title={readOnly ? "You are previewing an old snapshot — exit the preview to edit and save." : undefined}
+                  title={readOnly ? L.previewSave : undefined}
                   className="h-[34px] rounded-[8px] border border-[var(--color-border)] px-3 text-[12.5px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)] disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  {pending && saved == null ? "Saving…" : "Save draft"}
+                  {pending && saved == null ? L.saving : L.saveDraft}
                 </button>
               )}
               <button
@@ -1031,14 +1043,14 @@ function FlowCanvasInner(props: CanvasProps) {
                 disabled={pending || readOnly}
                 title={
                   readOnly
-                    ? "You are previewing an old snapshot — exit the preview to edit and publish."
+                    ? L.previewPublish
                     : pending
-                      ? "Saving…"
+                      ? L.saving
                       : undefined
                 }
                 className="h-[34px] rounded-[8px] bg-[var(--color-accent)] px-3.5 text-[12.5px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)] disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {pending ? "Saving…" : `Publish v${(props.version ?? 0) + 1}`}
+                {pending ? L.saving : fmt(L.publish, { n: (props.version ?? 0) + 1 })}
               </button>
             </>,
             slots.save
@@ -1046,12 +1058,12 @@ function FlowCanvasInner(props: CanvasProps) {
 
         {preview != null && (
           <div className="flex items-center gap-3 border-b border-[var(--color-border)] bg-[var(--color-brand-soft)] px-3 py-1.5 text-[11.5px] text-[var(--color-brand-ink)]">
-            <span>Previewing snapshot v{preview} (read-only).</span>
+            <span>{fmt(L.previewing, { n: preview })}</span>
             <button
               onClick={exitPreview}
               className="rounded-md border border-[var(--color-brand)] px-2 py-0.5 text-[var(--color-brand-ink)]"
             >
-              Exit preview
+              {L.exitPreview}
             </button>
           </div>
         )}
@@ -1061,9 +1073,9 @@ function FlowCanvasInner(props: CanvasProps) {
             transition names the trigger and counts what the flow will do. */}
         <ActionConfirm
           open={confirm === "publish"}
-          title="Save and publish to real customers?"
-          confirmLabel="Yes, publish live"
-          busyLabel="Publishing…"
+          title={L.publishTitle}
+          confirmLabel={L.publishYes}
+          busyLabel={L.publishing}
           busy={pending}
           onCancel={() => setConfirm(null)}
           onConfirm={() => {
@@ -1072,32 +1084,16 @@ function FlowCanvasInner(props: CanvasProps) {
           }}
         >
           <p className="text-[var(--color-ink)]">
-            This saves the flow as it is on the canvas and switches it on. From
-            then it runs <strong className="font-semibold">{sentence}</strong>.
+            {L.publishIntro} <strong className="font-semibold">{sentence}</strong>.
           </p>
           <ul className="mt-3 flex list-disc flex-col gap-1 pl-4">
-            <li>
-              {sends.messageSteps}{" "}
-              {sends.messageSteps === 1 ? "step sends" : "steps send"} a WhatsApp
-              message to the customer.
-            </li>
-            {sends.apiSteps > 0 && (
-              <li>
-                {sends.apiSteps}{" "}
-                {sends.apiSteps === 1 ? "step calls" : "steps call"} an outside
-                system (ERP / Google Script) for real.
-              </li>
-            )}
-            <li>Nobody approves each message before it goes out.</li>
+            <li>{fmt(sends.messageSteps === 1 ? L.stepSendsOne : L.stepSendsMany, { n: sends.messageSteps })}</li>
+            {sends.apiSteps > 0 && <li>{fmt(sends.apiSteps === 1 ? L.stepCallsOne : L.stepCallsMany, { n: sends.apiSteps })}</li>}
+            <li>{L.noApprove}</li>
           </ul>
           {gapCount > 0 && (
             <p className="mt-3 rounded-lg bg-[var(--color-surface-2)] px-2.5 py-2 text-[11.5px] text-[var(--color-faint)]">
-              {gapCount} step{gapCount === 1 ? "" : "s"} on this canvas do not do
-              the real thing yet
-              {stopCount > 0
-                ? `, and ${stopCount} of them stop the flow dead so nothing wired after them ever runs.`
-                : "."}{" "}
-              Click the step to read what it actually does.
+              {stopCount > 0 ? fmt(L.gapsStop, { n: gapCount, stop: stopCount }) : fmt(L.gaps, { n: gapCount })} {L.clickStep}
             </p>
           )}
         </ActionConfirm>
@@ -1107,22 +1103,22 @@ function FlowCanvasInner(props: CanvasProps) {
         <div className="relative min-h-0 flex-1 bg-[var(--color-canvas)]">
           {saved && (
             <div className="absolute left-1/2 top-4 z-10 -translate-x-1/2 rounded-full bg-[var(--color-ink)] px-3 py-1 text-[11.5px] font-medium text-white shadow-[var(--shadow-popover)]">
-              Saved {saved === "live" ? "and published live" : "as draft"} · snapshot added to history
+              {saved === "live" ? L.savedLive : L.savedDraft}
             </div>
           )}
           {runOn && props.runStats && (
             <div className="absolute right-4 top-4 z-10 w-[240px] rounded-[12px] border border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-4 py-3 shadow-[var(--shadow-popover)]">
               <div className="flex items-center justify-between">
-                <span className="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[var(--color-muted)]">Last 7 days</span>
+                <span className="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[var(--color-muted)]">{L.last7}</span>
                 <a href="/logs" className="text-[11.5px] font-semibold text-[var(--color-accent)] hover:underline">
-                  Run logs →
+                  {L.runLogs}
                 </a>
               </div>
               <div className="mt-2 grid grid-cols-3 gap-2">
                 {[
-                  [props.runStats.started, "Started", "text-[var(--color-ink)]"],
-                  [props.runStats.finished, "Finished", "text-[var(--color-success)]"],
-                  [props.runStats.waiting, "Waiting", "text-[var(--color-brand)]"],
+                  [props.runStats.started, L.started, "text-[var(--color-ink)]"],
+                  [props.runStats.finished, L.finished, "text-[var(--color-success)]"],
+                  [props.runStats.waiting, L.waiting, "text-[var(--color-brand)]"],
                 ].map(([v, l, c]) => (
                   <div key={l as string}>
                     <div className={`text-[22px] font-medium tabular-nums ${c}`}>{v as number}</div>
@@ -1132,7 +1128,7 @@ function FlowCanvasInner(props: CanvasProps) {
               </div>
               {props.runStats.waiting > 0 && (
                 <p className="mt-2 border-t border-[var(--color-border-subtle)] pt-2 text-[11.5px] leading-snug text-[var(--color-muted)]">
-                  {props.runStats.waiting} {props.runStats.waiting === 1 ? "customer is" : "customers are"} waiting on a step right now.
+                  {fmt(props.runStats.waiting === 1 ? L.waitingOne : L.waitingMany, { n: props.runStats.waiting })}
                 </p>
               )}
             </div>
@@ -1158,7 +1154,7 @@ function FlowCanvasInner(props: CanvasProps) {
           <ZoomBar />
           <span className="absolute bottom-4 right-4 z-10 flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-[11.5px] text-[var(--color-muted)] shadow-[0_1px_2px_rgba(17,24,16,0.06)]">
             <span className={`h-1.5 w-1.5 rounded-full ${gapCount ? "bg-[var(--color-warning)]" : "bg-[var(--color-success)]"}`} />
-            {gapCount ? `${gapCount} step${gapCount === 1 ? "" : "s"} need checking` : "All steps configured"}
+            {gapCount ? fmt(L.needChecking, { n: gapCount }) : L.allSet}
           </span>
 
           {historyOpen && (
@@ -1186,10 +1182,10 @@ function FlowCanvasInner(props: CanvasProps) {
             </span>
             <span className="min-w-0">
               <span className="block text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--color-faint)]">
-                {nodeMeta(d.nodeType).label}
+                {stepWords(L, d.nodeType).label}
               </span>
               <span className="block truncate text-[14px] font-semibold text-[var(--color-ink)]">
-                {summarize(d) || nodeMeta(d.nodeType).label}
+                {summarize(L, d) || stepWords(L, d.nodeType).label}
               </span>
             </span>
           </div>
@@ -1208,13 +1204,13 @@ function FlowCanvasInner(props: CanvasProps) {
                 onClick={duplicateSelected}
                 className="h-9 flex-1 rounded-[8px] border border-[var(--color-border)] text-[13px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
               >
-                Duplicate
+                {L.duplicate}
               </button>
               <button
                 onClick={deleteSelected}
                 className="h-9 flex-1 rounded-[8px] bg-[var(--color-danger-soft)] text-[13px] font-semibold text-[var(--color-danger)] hover:brightness-95"
               >
-                Delete
+                {L.delete}
               </button>
             </div>
           )}
@@ -1237,44 +1233,42 @@ function Inspector({
   automations: Opt[];
   campaigns: Opt[];
 }) {
+  const L = useWords();
   const t = d.nodeType;
 
   if (t === "trigger") {
     return (
       <>
-        <Field label="Event">
+        <Field label={L.event}>
           <SearchableSelect
             value={d.event ?? "NEW_INCOMING_MESSAGE"}
             onChange={(v) => patch({ event: v as TriggerEvent })}
             className={inputCls}
-            aria-label="Event"
-            options={TRIGGER_EVENTS.map((e) => ({ value: e.value, label: e.label }))}
+            aria-label={L.event}
+            options={TRIGGER_EVENTS.map((e) => ({ value: e, label: L.events[e] ?? e }))}
           />
         </Field>
         {d.event === "ACTION_CALLBACK" && (
-          <Field label="Action Callback Id Matches">
+          <Field label={L.actionName}>
             <input
               value={d.callbackId ?? ""}
               onChange={(e) => patch({ callbackId: e.target.value })}
-              placeholder="e.g. To Send Delivery Date"
+              placeholder={L.actionPlaceholder}
               className={inputCls}
             />
           </Field>
         )}
         {d.event === "ACTION_CALLBACK" && (
-          <Note>
-            Fires when the ERP posts this exact Action Callback Id to the webhook
-            (Seampify&apos;s &ldquo;Action Callback Id Matches&rdquo;).
-          </Note>
+          <Note>{L.actionNote}</Note>
         )}
-        <Note>The trigger is the flow entry — one per automation.</Note>
+        <Note>{L.triggerNote}</Note>
       </>
     );
   }
 
   if (t === "send_text" || t === "ai_agent_reply") {
     return (
-      <Field label={t === "ai_agent_reply" ? "System prompt (optional)" : "Message"}>
+      <Field label={t === "ai_agent_reply" ? L.aiPrompt : L.message}>
         <VarTextarea value={d.message ?? ""} onChange={(v) => patch({ message: v })} />
       </Field>
     );
@@ -1283,14 +1277,14 @@ function Inspector({
   if (t === "collect_input") {
     return (
       <>
-        <Field label="Prompt message">
+        <Field label={L.promptMessage}>
           <VarTextarea value={d.message ?? ""} onChange={(v) => patch({ message: v })} />
         </Field>
-        <Field label="Save answer to attribute">
+        <Field label={L.saveAnswer}>
           <input
             value={d.saveTo ?? ""}
             onChange={(e) => patch({ saveTo: e.target.value })}
-            placeholder="e.g. delivery_address"
+            placeholder={L.saveAnswerPlaceholder}
             className={inputCls}
           />
         </Field>
@@ -1302,10 +1296,10 @@ function Inspector({
     const buttons = d.buttons ?? [];
     return (
       <>
-        <Field label="Message">
+        <Field label={L.message}>
           <VarTextarea value={d.message ?? ""} onChange={(v) => patch({ message: v })} />
         </Field>
-        <Field label="Buttons">
+        <Field label={L.buttons}>
           <div className="flex flex-col gap-1.5">
             {buttons.map((b, i) => (
               <div key={b.id} className="flex gap-1">
@@ -1317,12 +1311,12 @@ function Inspector({
                     patch({ buttons: next });
                   }}
                   className={inputCls}
-                  placeholder={`Button ${i + 1}`}
+                  placeholder={fmt(L.buttonN, { n: i + 1 })}
                 />
                 <button
                   onClick={() => patch({ buttons: buttons.filter((_, j) => j !== i) })}
                   className="shrink-0 rounded-lg border border-[var(--color-border)] px-2 text-[13px] text-[var(--color-faint)] hover:text-[var(--color-danger)]"
-                  aria-label="Remove button"
+                  aria-label={L.removeButton}
                 >
                   ×
                 </button>
@@ -1339,11 +1333,11 @@ function Inspector({
               }
               className="rounded-lg border border-dashed border-[var(--color-border-strong)] px-2 py-1 text-[11.5px] text-[var(--color-muted)] hover:bg-[var(--color-surface-2)]"
             >
-              + Add button
+              {L.addButton}
             </button>
           </div>
         </Field>
-        <Note>Each button (and Fallback) is a separate output — connect it to the next node.</Note>
+        <Note>{L.buttonsNote}</Note>
       </>
     );
   }
@@ -1352,18 +1346,18 @@ function Inspector({
     const rules = d.rules ?? [];
     return (
       <>
-        <div className="mb-1 text-[11px] text-[var(--color-muted)]">Rules</div>
+        <div className="mb-1 text-[11px] text-[var(--color-muted)]">{L.rules}</div>
         <div className="flex flex-col gap-2">
           {rules.map((r, i) => (
             <div key={r.branch} className="rounded-lg border border-[var(--color-border)] p-2">
               <div className="mb-1 flex items-center justify-between">
                 <span className="text-[11px] font-medium text-[var(--color-ink)]">
-                  Rule {i + 1}
+                  {fmt(L.ruleN, { n: i + 1 })}
                 </span>
                 <button
                   onClick={() => patch({ rules: rules.filter((_, j) => j !== i) })}
                   className="text-[13px] text-[var(--color-faint)] hover:text-[var(--color-danger)]"
-                  aria-label="Delete rule"
+                  aria-label={L.deleteRule}
                 >
                   ×
                 </button>
@@ -1375,7 +1369,7 @@ function Inspector({
                   next[i] = { ...r, field: e.target.value };
                   patch({ rules: next });
                 }}
-                placeholder="Field (attribute key / full_name / phone)"
+                placeholder={L.ruleField}
                 className={`${inputCls} mb-1`}
               />
               <SearchableSelect
@@ -1386,8 +1380,8 @@ function Inspector({
                   patch({ rules: next });
                 }}
                 className={`${inputCls} mb-1`}
-                aria-label="Operator"
-                options={OPERATORS.map((o) => ({ value: o.value, label: o.label }))}
+                aria-label={L.operator}
+                options={OPERATORS.map((o) => ({ value: o, label: L.ops[o] ?? o }))}
               />
               {r.op !== "set" && r.op !== "unset" && (
                 <input
@@ -1397,7 +1391,7 @@ function Inspector({
                     next[i] = { ...r, value: e.target.value };
                     patch({ rules: next });
                   }}
-                  placeholder="Value"
+                  placeholder={L.value}
                   className={inputCls}
                 />
               )}
@@ -1414,10 +1408,10 @@ function Inspector({
             }
             className="rounded-lg border border-dashed border-[var(--color-border-strong)] px-2 py-1 text-[11.5px] text-[var(--color-muted)] hover:bg-[var(--color-surface-2)]"
           >
-            + Add rule
+            {L.addRule}
           </button>
         </div>
-        <Note>Rules match top-to-bottom. The “Else” output fires when no rule matches.</Note>
+        <Note>{L.rulesNote}</Note>
       </>
     );
   }
@@ -1425,10 +1419,10 @@ function Inspector({
   if (t === "set_attribute") {
     return (
       <>
-        <Field label="Attribute key">
+        <Field label={L.fieldName}>
           <input value={d.key ?? ""} onChange={(e) => patch({ key: e.target.value })} className={inputCls} />
         </Field>
-        <Field label="Value">
+        <Field label={L.value}>
           <input value={d.value ?? ""} onChange={(e) => patch({ value: e.target.value })} className={inputCls} />
         </Field>
       </>
@@ -1437,7 +1431,7 @@ function Inspector({
 
   if (t === "add_tag" || t === "remove_tag") {
     return (
-      <Field label="Tag">
+      <Field label={L.tag}>
         <input value={d.tag ?? ""} onChange={(e) => patch({ tag: e.target.value })} className={inputCls} />
       </Field>
     );
@@ -1445,7 +1439,7 @@ function Inspector({
 
   if (t === "jump_to_automation") {
     return (
-      <Field label="Target automation">
+      <Field label={L.targetAutomation}>
         <SearchableSelect
           value={d.targetAutomationId ?? ""}
           onChange={(v) => {
@@ -1453,9 +1447,9 @@ function Inspector({
             patch({ targetAutomationId: v, targetAutomationName: opt?.name });
           }}
           className={inputCls}
-          aria-label="Target automation"
+          aria-label={L.targetAutomation}
           options={[
-            { value: "", label: "Select…" },
+            { value: "", label: L.select },
             ...automations.map((a) => ({ value: a.id, label: a.name })),
           ]}
         />
@@ -1465,7 +1459,7 @@ function Inspector({
 
   if (t === "add_to_drip" || t === "remove_from_drip") {
     return (
-      <Field label="Drip campaign">
+      <Field label={L.dripCampaign}>
         <SearchableSelect
           value={d.campaignId ?? ""}
           onChange={(v) => {
@@ -1473,9 +1467,9 @@ function Inspector({
             patch({ campaignId: v, campaignName: opt?.name });
           }}
           className={inputCls}
-          aria-label="Drip campaign"
+          aria-label={L.dripCampaign}
           options={[
-            { value: "", label: "Select…" },
+            { value: "", label: L.select },
             ...campaigns.map((c) => ({ value: c.id, label: c.name })),
           ]}
         />
@@ -1485,26 +1479,23 @@ function Inspector({
 
   if (t === "opt_in" || t === "opt_out") {
     return (
-      <Note>
-        Marks the contact as marketing {t === "opt_in" ? "opted-in" : "opted-out"} when the
-        flow reaches this node.
-      </Note>
+      <Note>{t === "opt_in" ? L.optInNote : L.optOutNote}</Note>
     );
   }
 
   if (t === "google_sheets") {
     return (
       <>
-        <Field label="Spreadsheet ID">
+        <Field label={L.spreadsheetId}>
           <input value={d.sheetId ?? ""} onChange={(e) => patch({ sheetId: e.target.value })} className={inputCls} />
         </Field>
-        <Field label="Tab name">
+        <Field label={L.tabName}>
           <input value={d.sheetTab ?? ""} onChange={(e) => patch({ sheetTab: e.target.value })} className={inputCls} />
         </Field>
-        <Field label="Columns (comma-separated, supports {{vars}})">
+        <Field label={L.columns}>
           <input value={d.columns ?? ""} onChange={(e) => patch({ columns: e.target.value })} className={inputCls} />
         </Field>
-        <Note>Config-only for now — the row append is not executed yet.</Note>
+        <Note>{L.sheetsNote}</Note>
       </>
     );
   }
@@ -1512,10 +1503,10 @@ function Inspector({
   if (t === "eval") {
     return (
       <>
-        <Field label="Expression">
+        <Field label={L.expression}>
           <VarTextarea value={d.expression ?? ""} onChange={(v) => patch({ expression: v })} />
         </Field>
-        <Note>Config-only for now — the expression is not evaluated yet.</Note>
+        <Note>{L.evalNote}</Note>
       </>
     );
   }
@@ -1523,7 +1514,7 @@ function Inspector({
   if (t === "delay") {
     return (
       <>
-        <Field label="Wait amount">
+        <Field label={L.waitAmount}>
           <input
             type="number"
             value={d.amount ?? ""}
@@ -1531,24 +1522,18 @@ function Inspector({
             className={inputCls}
           />
         </Field>
-        <Field label="Unit">
+        <Field label={L.unit}>
           <SearchableSelect
             value={d.unit ?? "minutes"}
             onChange={(v) => patch({ unit: v })}
             className={inputCls}
-            aria-label="Unit"
+            aria-label={L.unit}
             options={[
-              { value: "minutes", label: "minutes" },
-              { value: "hours", label: "hours" },
-              { value: "days", label: "days" },
+              ...["minutes", "hours", "days"].map((u) => ({ value: u, label: L.units[u] ?? u })),
             ]}
           />
         </Field>
-        <Note>
-          The run pauses here and there is no scheduler to wake it up yet, so
-          anything wired after this node will not run. Put Delay at the end of a
-          branch until the timer is built.
-        </Note>
+        <Note>{L.delayNote}</Note>
       </>
     );
   }
@@ -1556,13 +1541,13 @@ function Inspector({
   if (t === "call_rest_api") {
     return (
       <>
-        <Field label="Method">
+        <Field label={L.method}>
           <input value={d.method ?? "POST"} onChange={(e) => patch({ method: e.target.value })} className={inputCls} />
         </Field>
-        <Field label="URL">
+        <Field label={L.url}>
           <input value={d.url ?? ""} onChange={(e) => patch({ url: e.target.value })} className={inputCls} />
         </Field>
-        <Field label="Headers">
+        <Field label={L.headers}>
           <textarea
             value={d.headers ?? ""}
             onChange={(e) => patch({ headers: e.target.value })}
@@ -1571,10 +1556,10 @@ function Inspector({
             className="w-full resize-none rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-2 font-code text-[11.5px] outline-none focus:border-[var(--color-accent)]"
           />
         </Field>
-        <Field label="Body">
+        <Field label={L.body}>
           <VarTextarea value={d.body ?? ""} onChange={(v) => patch({ body: v })} />
         </Field>
-        <Field label="Save response to attribute (optional)">
+        <Field label={L.saveResponse}>
           <input
             value={d.saveResponseTo ?? ""}
             onChange={(e) => patch({ saveResponseTo: e.target.value })}
@@ -1582,10 +1567,7 @@ function Inspector({
             className={inputCls}
           />
         </Field>
-        <Note>
-          Called for real when the flow runs. Variables resolve in the URL, headers and body. A
-          failed call is recorded in the run log and the flow continues.
-        </Note>
+        <Note>{L.apiNote}</Note>
       </>
     );
   }
@@ -1593,10 +1575,10 @@ function Inspector({
   if (t === "assign") {
     return (
       <>
-        <Field label="Assign to member id">
+        <Field label={L.memberId}>
           <input value={d.memberId ?? ""} onChange={(e) => patch({ memberId: e.target.value })} className={inputCls} />
         </Field>
-        <Field label="Or department id">
+        <Field label={L.departmentId}>
           <input value={d.departmentId ?? ""} onChange={(e) => patch({ departmentId: e.target.value })} className={inputCls} />
         </Field>
       </>
@@ -1605,24 +1587,21 @@ function Inspector({
 
   if (t === "set_status") {
     return (
-      <Field label="Status">
+      <Field label={L.status}>
         <SearchableSelect
           value={d.status ?? "OPEN"}
           onChange={(v) => patch({ status: v })}
           className={inputCls}
-          aria-label="Status"
+          aria-label={L.status}
           options={[
-            { value: "OPEN", label: "OPEN" },
-            { value: "PENDING", label: "PENDING" },
-            { value: "QUEUE", label: "QUEUE" },
-            { value: "CLOSED", label: "CLOSED" },
+            ...["OPEN", "PENDING", "QUEUE", "CLOSED"].map((v) => ({ value: v, label: L.statuses[v] ?? v })),
           ]}
         />
       </Field>
     );
   }
 
-  return <Note>This node has no configuration.</Note>;
+  return <Note>{L.noConfig}</Note>;
 }
 
 // ────────────────────────────── small helpers ──────────────────────────────

@@ -30,13 +30,17 @@ export function NewChat({ people }: { people: Person[] }) {
   useEffect(() => {
     if (!open || tab !== "dm") return;
     let stale = false;
-    searchPeople(filter).then((r) => {
-      if (!stale) setFound(r);
-    });
+    searchPeople(filter)
+      .then((r) => {
+        if (!stale) setFound(r);
+      })
+      .catch(() => {
+        if (!stale) setError(t.fail.general);
+      });
     return () => {
       stale = true;
     };
-  }, [open, tab, filter]);
+  }, [open, tab, filter, t.fail.general]);
 
   const go = (res: { ok: boolean; id?: string; error?: string }) => {
     if (!res.ok || !res.id) return setError(res.error ?? "Could not open it.");

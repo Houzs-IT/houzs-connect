@@ -6,6 +6,11 @@
 // disclosure, because when something IS being debugged it is the only thing
 // that helps.
 
+import type { Lang } from "@/lib/i18n/dict";
+
+type Say = (en: string, zh: string) => string;
+const sayIn = (lang: Lang): Say => (en, zh) => (lang === "zh" ? zh : en);
+
 export interface WebhookSummary {
   /** One sentence: who did what. */
   headline: string;
@@ -35,88 +40,90 @@ interface WaValue {
   metadata?: { display_phone_number?: string };
 }
 
-function describeMessage(m: WaMessage): string {
+function describeMessage(m: WaMessage, say: Say): string {
   if (m.text?.body) return `“${m.text.body.slice(0, 120)}”`;
   const tapped = m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title;
-  if (tapped) return `tapped “${tapped}”`;
-  if (m.type === "image") return m.image?.caption ? `sent an image — “${m.image.caption}”` : "sent an image";
-  if (m.type === "document") return `sent a file${m.document?.filename ? ` (${m.document.filename})` : ""}`;
-  if (m.type === "audio") return "sent a voice note";
-  if (m.type === "video") return "sent a video";
-  return `sent a ${m.type ?? "message"}`;
+  if (tapped) return say(`tapped “${tapped}”`, `点了“${tapped}”`);
+  if (m.type === "image") return m.image?.caption ? say(`sent a picture: “${m.image.caption}”`, `发了图片：“${m.image.caption}”`) : say("sent a picture", "发了图片");
+  if (m.type === "document") return say("sent a file", "发了文件") + (m.document?.filename ? ` (${m.document.filename})` : "");
+  if (m.type === "audio") return say("sent a voice note", "发了语音");
+  if (m.type === "video") return say("sent a video", "发了视频");
+  return say("sent a message", "发了消息");
 }
 
 /** What our handler recorded it did — stored in eventType. */
-function describeOutcome(eventType: string | null, processed: boolean): Pick<WebhookSummary, "outcome" | "tone"> {
+function describeOutcome(eventType: string | null, processed: boolean, say: Say): Pick<WebhookSummary, "outcome" | "tone"> {
   // The signature verdict rides after "|sig:"; the outcome is what comes before.
   const t = (eventType ?? "").split("|sig:")[0];
   if (t === "rejected:signature-unconfigured") {
-    return { outcome: "Refused — WHATSAPP_APP_SECRET is not set on the Worker, so no delivery can be verified. Nothing was saved.", tone: "bad" };
+    return { outcome: say("Turned away: Connect cannot check that it came from Meta, so nothing was saved. Ask IT to set WHATSAPP_APP_SECRET.", "已拒收：系统无法核对它是否来自 Meta，所以什么都没保存。请叫 IT 设置 WHATSAPP_APP_SECRET。"), tone: "bad" };
   }
   if (t.startsWith("rejected:signature-")) {
     return {
-      outcome: "Refused — it did not carry Meta's signature, so it was not from WhatsApp. Nothing was saved.",
+      outcome: say("Turned away: it was not from WhatsApp. Nothing was saved.", "已拒收：这不是 WhatsApp 发来的。什么都没保存。"),
       tone: "bad",
     };
   }
   if (t.startsWith("handled:")) {
     const n = t.match(/handled:(\d+)/)?.[1];
     if (t.includes("status-only")) {
-      return { outcome: "Delivery status updated.", tone: "ok" };
+      return { outcome: say("Message status updated.", "消息状态已更新。"), tone: "ok" };
     }
     return {
-      outcome: n ? `Saved to the inbox (${n} message${n === "1" ? "" : "s"}).` : "Saved to the inbox.",
+      outcome: n ? say(`Saved to the inbox (${n} message${n === "1" ? "" : "s"}).`, `已存进收件箱（${n} 条消息）。`) : say("Saved to the inbox.", "已存进收件箱。"),
       tone: "ok",
     };
   }
   if (t.startsWith("dropped:number-not-assigned")) {
     return {
       outcome:
-        "Not filed — the WhatsApp number this was sent to is not assigned to a company yet. Assign it on Settings → Phone numbers; the message itself is kept here.",
+        say("Not put in the inbox: this WhatsApp number does not belong to a company yet. Set it in Settings → Phone numbers. The message is kept here.", "没有进收件箱：这个 WhatsApp 号码还没有指定公司。请到 设置 → 电话号码 指定。消息保留在这里。"),
       tone: "bad",
     };
   }
   if (t === "failed:routing-table-unreadable") {
     return {
-      outcome: "Not filed — we could not read which company owns the number, so WhatsApp was asked to send it again.",
+      outcome: say("Not put in the inbox: we could not find out which company owns the number, so WhatsApp was asked to send it again.", "没有进收件箱：暂时查不到号码属于哪家公司，已请 WhatsApp 再发一次。"),
       tone: "bad",
     };
   }
   if (t.startsWith("numbers:")) {
     const ok = t.endsWith(":ok");
     return {
-      outcome: ok ? "Meta accepted it." : "Meta refused it — the reason is below.",
+      outcome: ok ? say("Meta accepted it.", "Meta 已接受。") : say("Meta refused it. The reason is below.", "Meta 拒绝了，原因见下面。"),
       tone: ok ? "ok" : "bad",
     };
   }
   if (t === "dropped:no-channel-for-company") {
     return {
-      outcome: "Discarded — this company has no WhatsApp channel set up, so there was nowhere to file it.",
+      outcome: say("Thrown away: this company has no WhatsApp number set up, so there was nowhere to put it.", "已丢弃：这家公司还没设置 WhatsApp 号码，没有地方可放。"),
       tone: "bad",
     };
   }
   if (t === "dropped:no-company") {
-    return { outcome: "Discarded — no company is configured.", tone: "bad" };
+    return { outcome: say("Thrown away: no company is set up.", "已丢弃：还没有设置公司。"), tone: "bad" };
   }
   if (t === "ignored:no-entry") {
-    return { outcome: "Ignored — the delivery carried nothing we act on.", tone: "warn" };
+    return { outcome: say("Nothing to do: it held nothing we use.", "无需处理：里面没有要用的内容。"), tone: "warn" };
   }
   if (!processed) {
     return {
-      outcome: "Received but not finished — the handler stopped before it could file this.",
+      outcome: say("Received, but it stopped before this was saved. Tell IT.", "已收到，但还没保存就中断了。请告诉 IT。"),
       tone: "bad",
     };
   }
-  return { outcome: "Processed.", tone: "ok" };
+  return { outcome: say("Done.", "已处理。"), tone: "ok" };
 }
 
 export function summarise(
   source: string,
   eventType: string | null,
   processed: boolean,
-  payload: unknown
+  payload: unknown,
+  lang: Lang = "en"
 ): WebhookSummary {
-  const { outcome, tone } = describeOutcome(eventType, processed);
+  const say = sayIn(lang);
+  const { outcome, tone } = describeOutcome(eventType, processed, say);
 
   if (source === "numbers") {
     // What an owner or admin did to a number on Settings → Phone numbers, and
@@ -125,9 +132,9 @@ export function summarise(
     const snap = (payload as { numbers?: { display?: string; name?: string | null; connection?: string | null }[] } | null)?.numbers;
     if (Array.isArray(snap)) {
       return {
-        headline: "Phone number status, as Meta reported it when the Phone numbers page was opened",
-        details: snap.map((n) => `${n.display ?? "?"}${n.name ? ` ${n.name}` : ""}: ${n.connection ?? "unknown"}`),
-        outcome: "Read from Meta.",
+        headline: say("Phone number status, as Meta reported it when the Phone numbers page was opened", "打开电话号码页面时，Meta 回报的号码状态"),
+        details: snap.map((n) => `${n.display ?? "?"}${n.name ? ` ${n.name}` : ""}: ${n.connection ?? say("unknown", "未知")}`),
+        outcome: say("Read from Meta.", "从 Meta 读取。"),
         tone: "ok",
       };
     }
@@ -147,18 +154,18 @@ export function summarise(
     const stopped =
       p.stage === "connect"
         ? ok
-          ? { outcome: "Nothing sent to Meta — no field had changed.", tone: "ok" as const }
-          : { outcome: "Not sent to Meta — Connect stopped it, and the reason is below.", tone: "bad" as const }
+          ? { outcome: say("Nothing sent to Meta: no field had changed.", "没有发给 Meta：内容没有改动。"), tone: "ok" as const }
+          : { outcome: say("Not sent to Meta: Connect stopped it. The reason is below.", "没有发给 Meta：系统拦下了，原因见下面。"), tone: "bad" as const }
         : p.stage === "read" && !ok
-          ? { outcome: "Meta did not return the current profile, so nothing was sent.", tone: "bad" as const }
+          ? { outcome: say("Meta did not return the current profile, so nothing was sent.", "Meta 没有返回目前的资料，所以什么都没发。"), tone: "bad" as const }
           : null;
     return {
-      headline: `Phone number ${p.number ?? "unknown"}: ${p.action ?? "change"}`,
+      headline: say(`Phone number ${p.number ?? "unknown"}: ${(p.action ?? "change").replace(/[-_]/g, " ")}`, `电话号码 ${p.number ?? "未知"}：${(p.action ?? "改动").replace(/[-_]/g, " ")}`),
       details: [
-        p.statusAfter ? `Meta now reports ${p.statusAfter}` : "",
-        p.company ? `company: ${p.company}` : "",
-        Array.isArray(p.fields) && p.fields.length ? `fields: ${p.fields.join(", ")}` : "",
-        p.error ? `${p.stage === "connect" ? "Reason" : "Meta said"}: ${p.error}` : "",
+        p.statusAfter ? say(`Meta now reports ${p.statusAfter}`, `Meta 现在回报 ${p.statusAfter}`) : "",
+        p.company ? say(`company: ${p.company}`, `公司：${p.company}`) : "",
+        Array.isArray(p.fields) && p.fields.length ? say(`fields: ${p.fields.join(", ")}`, `项目：${p.fields.join(", ")}`) : "",
+        p.error ? `${p.stage === "connect" ? say("Reason", "原因") : say("Meta said", "Meta 说")}: ${p.error}` : "",
       ].filter(Boolean),
       outcome: stopped?.outcome ?? outcome,
       tone: stopped?.tone ?? tone,
@@ -168,12 +175,15 @@ export function summarise(
   if (source !== "whatsapp") {
     // ERP / driver webhooks carry a flat payload with a phone and attributes.
     const p = (payload ?? {}) as { phone?: string; name?: string; automation?: string; event?: string };
-    const who = p.name ? `${p.name} (${p.phone ?? "no number"})` : (p.phone ?? "unknown contact");
+    const who = p.name ? `${p.name} (${p.phone ?? say("no number", "没有号码")})` : (p.phone ?? say("a customer", "某位顾客"));
+    const from = source === "driver" ? say("The driver app", "司机应用") : source === "erp-org" ? say("The ERP staff list", "ERP 员工名单") : source.toUpperCase();
     return {
       headline: p.event
-        ? `Driver update for ${who}: ${p.event.toLowerCase().replace(/_/g, " ")}`
-        : `${source.toUpperCase()} sent an order update for ${who}`,
-      details: [p.automation ? `flow: ${p.automation}` : ""].filter(Boolean),
+        ? say(`Driver update for ${who}: ${p.event.toLowerCase().replace(/_/g, " ")}`, `${who} 的送货更新：${p.event.toLowerCase().replace(/_/g, " ")}`)
+        : source === "erp-org"
+          ? say("Staff list copied from the ERP", "从 ERP 复制员工名单")
+          : say(`${from} sent an order update for ${who}`, `${from} 发来 ${who} 的订单更新`),
+      details: [p.automation ? say(`automation: ${p.automation}`, `自动化：${p.automation}`) : ""].filter(Boolean),
       outcome,
       tone,
     };
@@ -185,19 +195,19 @@ export function summarise(
   ) as WaValue;
 
   const sigState = (eventType ?? "").split("|sig:")[1];
-  const sigChip = sigState ? `signature ${sigState === "valid" ? "verified" : sigState}` : "";
+  const sigChip = !sigState ? "" : sigState === "valid" ? say("checked as from WhatsApp", "已核对来自 WhatsApp") : say("not checked as from WhatsApp", "未能核对来源");
 
   const person =
     value.contacts?.[0]?.profile?.name ??
     value.contacts?.[0]?.profile?.username ??
     value.contacts?.[0]?.wa_id ??
-    "A customer";
+    say("A customer", "顾客");
 
   if (value.statuses?.length) {
     const s = value.statuses[0];
     return {
-      headline: `Delivery receipt from WhatsApp — a message was marked ${s.status ?? "updated"}`,
-      details: [s.recipient_id ? `to ${s.recipient_id}` : "", sigChip].filter(Boolean),
+      headline: say(`WhatsApp says a message was ${s.status ?? "updated"}`, `WhatsApp 回报：消息${({ sent: "已发出", delivered: "已送到", read: "已读", failed: "发送失败" } as Record<string, string>)[s.status ?? ""] ?? "状态已更新"}`),
+      details: [s.recipient_id ? say(`to ${s.recipient_id}`, `发给 ${s.recipient_id}`) : "", sigChip].filter(Boolean),
       outcome,
       tone,
     };
@@ -205,12 +215,12 @@ export function summarise(
 
   if (value.messages?.length) {
     const first = value.messages[0];
-    const extra = value.messages.length > 1 ? ` (+${value.messages.length - 1} more)` : "";
+    const extra = value.messages.length > 1 ? say(` (+${value.messages.length - 1} more)`, `（还有 ${value.messages.length - 1} 条）`) : "";
     return {
-      headline: `${person} ${describeMessage(first)}${extra}`,
+      headline: `${person} ${describeMessage(first, say)}${extra}`,
       details: [
-        value.metadata?.display_phone_number ? `to +${value.metadata.display_phone_number}` : "",
-        value.contacts?.[0]?.wa_id ? `from +${value.contacts[0].wa_id}` : "",
+        value.metadata?.display_phone_number ? say(`to +${value.metadata.display_phone_number}`, `发到 +${value.metadata.display_phone_number}`) : "",
+        value.contacts?.[0]?.wa_id ? say(`from +${value.contacts[0].wa_id}`, `来自 +${value.contacts[0].wa_id}`) : "",
         sigChip,
       ].filter(Boolean),
       outcome,
@@ -218,5 +228,5 @@ export function summarise(
     };
   }
 
-  return { headline: "WhatsApp sent an update", details: [], outcome, tone };
+  return { headline: say("WhatsApp sent an update", "WhatsApp 发来更新"), details: [], outcome, tone };
 }

@@ -59,7 +59,7 @@ export function BriefSettings({ s }: { s: MyBriefSettings }) {
       if (r.ok && r.html) {
         setPreview({ subject: r.subject ?? "", html: r.html });
         setFlash(null);
-      } else say(false, r.error ?? "Could not build the brief.");
+      } else say(false, r.error ?? "Could not prepare the brief. Try again.");
     });
   // Arriving from the "Your morning brief is ready" notice.
   const fromNotice = useSearchParams().get("brief") === "1";

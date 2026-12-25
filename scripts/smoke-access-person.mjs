@@ -521,7 +521,7 @@ try {
   };
   const enter = async (k) => {
     jar.clear();
-    return (await login({}, form({ email: at(k), password: "ZZTEST-pass-1" })).catch((e) => e)).to === "/inbox";
+    return (await login({}, form({ email: at(k), password: "ZZTEST-pass-1" })).catch((e) => e)).to === "/";
   };
   for (const [what, go] of Object.entries(ways)) assert(await go(), `${what} works before`);
   // Removed under the earlier address, and the row still marked active.
@@ -631,7 +631,7 @@ try {
     jar.clear();
     return login({}, form({ email: address, password: "ZZTEST-pass-1" })).catch((e) => e);
   };
-  assert((await signIn(at("moved"))).to === "/inbox", "sign-in finds them by their ERP person number");
+  assert((await signIn(at("moved"))).to === "/", "sign-in finds them by their ERP person number");
   await client`delete from connect.member where erp_user_id = ${P1}`;
   const none = await signIn(at("moved"));
   assert(none.canRequest?.email === at("moved") && /Request access/.test(none.error), "a right password with no access is offered the request form");

@@ -20,7 +20,8 @@ import {
 import { testRunAutomation } from "../actions";
 import { runStats } from "@/lib/automation/run-stats";
 import { relTime } from "@/lib/format";
-import { getDict } from "@/lib/i18n/server";
+import { getDict, getLang } from "@/lib/i18n/server";
+import { fmt } from "@/lib/i18n/dict";
 import { DesktopOnlyNotice } from "./DesktopOnlyNotice";
 
 export default async function AutomationDetail({
@@ -82,7 +83,8 @@ export default async function AutomationDetail({
   const sentence = triggerSentence(
     automation.triggerType,
     automation.name,
-    triggerConfig
+    triggerConfig,
+    await getLang()
   );
 
   // Server action bound to this automation for the header "Test run" button.
@@ -116,14 +118,14 @@ export default async function AutomationDetail({
                   : "bg-[var(--color-surface-2)] text-[var(--color-muted)]"
               }`}
             >
-              {automation.enabled ? "Live" : "Draft"}
+              {automation.enabled ? L.badgeLive : L.badgeDraft}
             </span>
             <span className="shrink-0 text-[11.5px] text-[var(--color-faint)]">
-              v{automation.version} · Saved {/^\d+[mhd]$/.test(relTime(automation.updatedAt)) ? `${relTime(automation.updatedAt)} ago` : relTime(automation.updatedAt)}
+              {fmt(L.savedAt, { v: automation.version, t: /^\d+[mhd]$/.test(relTime(automation.updatedAt)) ? fmt(L.ago, { t: relTime(automation.updatedAt) }) : relTime(automation.updatedAt) })}
             </span>
           </div>
           <p className="truncate text-[11.5px] text-[var(--color-muted)]">
-            Runs {sentence} · {automation.channel.displayName}
+            {fmt(L.runsLine, { when: sentence })} · {automation.channel.displayName}
           </p>
         </div>
 
@@ -143,11 +145,11 @@ export default async function AutomationDetail({
           <form action={runTest}>
             <button
               type="submit"
-              title="Runs this flow once against the built-in test contact, not a real customer."
+              title={L.testRunHint}
               className="flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[var(--color-border)] px-3 text-[12.5px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
             >
               <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4l14 8-14 8z" /></svg>
-              Test run
+              {L.testRun}
             </button>
           </form>
           <div id="flow-save-slot" className="contents" />

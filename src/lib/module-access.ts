@@ -64,3 +64,11 @@ export const MODULE_HREF: Record<Module, string> = {
 export function homeFor(modules: Module[]): string {
   return modules[0] ? MODULE_HREF[modules[0]] : "/settings/profile";
 }
+
+/** After a company switch: the section the person was on, unless it belongs to a module they do not hold there; then
+ *  "/", which opens the first page they may. */
+export function afterSwitch(section: string, modules: Module[]): string {
+  const href = section ? `/${section}` : "/";
+  const gated = MODULES.find((m) => MODULE_HREF[m] === href);
+  return gated && !modules.includes(gated) ? "/" : href;
+}

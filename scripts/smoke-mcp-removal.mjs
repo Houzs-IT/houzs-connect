@@ -41,8 +41,8 @@ const entry = (id) => {
   const before = { id: "t1", name: "ZZTEST VIP", color: "#ff0000", contacts: 42 };
   const lines = K.diffLines(e, { id: "t1" }, before);
   assert(lines.some((l) => l.includes("ZZTEST VIP")), "the removal card names the tag it removes");
-  assert(lines.some((l) => /contacts: 42/.test(l)), "the removal card shows how many contacts carry it");
-  assert(lines.filter((l) => l.includes("(removed)")).length >= 4, "every own field of the row is marked (removed)");
+  assert(lines.some((l) => /Contacts: 42/.test(l)), "the removal card shows how many contacts carry it");
+  assert(lines.filter((l) => l.endsWith(" (removed)")).length >= 3 && !lines.some((l) => /^(- |ID:|Record:)/.test(l)), "each field a person reads is marked (removed), with no id and no bullet of its own");
   assert(lines.some((l) => /cannot be undone/i.test(l)), "the card says it cannot be undone");
   assert(!lines.some((l) => /exists → deleted/.test(l)), "the old one-line card is gone");
 }
@@ -134,7 +134,7 @@ const entry = (id) => {
   const want = R.typedConfirmation(e, before, { contactId: "c1" });
   assert(want?.field === "name" && want.value === "ZZTEST Wong", "a contact delete asks for the contact's own name");
   assert(R.typedConfirmation(entry("delete_quick_reply"), { id: "q1", shortcut: "/hi" }, { id: "q1" }) === null, "an undoable removal asks for nothing");
-  assert(R.removalLines(e, { contactId: "c1" }, before).some((l) => /you must type name/i.test(l)), "the card says what has to be typed");
+  assert(R.removalLines(e, { contactId: "c1" }, before).some((l) => /must type the name/i.test(l)), "the card says what has to be typed");
   // Typing is asked for exactly where one wrong click is worst: a removal that
   // cannot be undone, or one that ends a person's access everywhere.
   const TYPED = { delete_contact: "none", merge_contacts: "none", remove_template: "none", remove_member_access: "ends every session of that person at once" };
@@ -170,8 +170,8 @@ const entry = (id) => {
   assert(lines.every((l) => !l.includes("(removed)")), "a partial removal marks no field (removed)");
   // With no name for the part that goes, no field may be marked a flat
   // "(stays)": the colleague being cut out sits inside one of them (C4).
-  assert(lines.filter((l) => /apart from the part named above/.test(l)).length >= 4, "its fields say the record stays apart from that part");
-  assert(lines.some((l) => /Sends memberId: "m2"/.test(l)), "and it shows the colleague it takes off");
+  assert(lines.filter((l) => /apart from the part named above/.test(l)).length === 1, "that the rest stays is said once, above the fields");
+  assert(lines.some((l) => /Also: Colleague: "m2"/.test(l)), "and it shows the colleague it takes off");
   // The whole-record removals say the opposite.
   const whole = R.removalLines(entry("delete_channel"), { id: "ch1" }, { id: "ch1", name: "ZZTEST ops" });
   assert(whole.some((l) => /The record itself goes/.test(l)), "a whole removal says the record goes");
@@ -185,7 +185,7 @@ const entry = (id) => {
   assert(e.target === "mergeId", "the record read and shown is the duplicate, not the one kept");
   assert(e.read === "/contacts/:mergeId", "and the read is of the duplicate");
   const lines = R.removalLines(e, { mergeId: "c2", keepId: "c1" }, { id: "c2", name: "ZZTEST Wong (dup)", phone: "+60000000001" });
-  assert(lines.some((l) => /Sends keepId: "c1"/.test(l)), "the card shows which customer is KEPT");
+  assert(lines.some((l) => /Also: Is kept: "c1"/.test(l)), "the card shows which customer is KEPT");
   assert(lines.some((l) => /DUPLICATE/.test(l)), "and says the record shown is the duplicate");
 }
 
@@ -253,7 +253,7 @@ const entry = (id) => {
   const refused = R.removalReadRefusal(e, { contactId: "c2" }, "/contacts/c2", blank);
   assert(refused && /nothing to type/.test(refused), "a contact with no name is refused, not offered without its gate");
   assert(!R.removalLines(e, { contactId: "c2" }, blank).some((l) => /you must type/.test(l)), "and no card claims a gate that is not there");
-  assert(R.removalLines(e, { contactId: "c1" }, named).some((l) => /you must type name/.test(l)), "the card asks for it where it exists");
+  assert(R.removalLines(e, { contactId: "c1" }, named).some((l) => /must type the name/.test(l)), "the card asks for it where it exists");
   for (const y of CAT.WRITE_CATALOG.filter((x) => x.removal?.typed)) {
     const empty = R.removalReadRefusal(y, { [y.target ?? "id"]: "x1" }, "/x", { [y.removal.typed]: "" });
     assert(empty && /nothing to type/.test(empty), `${y.id} is refused when its ${y.removal.typed} is empty`);
@@ -296,9 +296,9 @@ const entry = (id) => {
   const changes = { conversationId: "v1", tagId: "tg1", remove: true };
   const lines = K.diffLines(e, changes, before, { tagId: 'remove tag "ZZTEST VIP"' });
   assert(lines[0].includes('"ZZTEST VIP"'), "the removal card names the tag it takes off");
-  assert(lines.some((l) => /tags: .*\(the part that goes, "ZZTEST VIP", is in here\)/.test(l)), "the field holding it is not marked (stays)");
-  assert(lines.some((l) => /customer: "ZZTEST Wong" \(stays\)/.test(l)), "the fields that really do stay are still marked (stays)");
-  assert(lines.some((l) => /Sends tagId: remove tag "ZZTEST VIP"/.test(l)), "and what it sends is named, not a raw id");
+  assert(lines.some((l) => /Tags: .*\(the part that goes, "ZZTEST VIP", is in here\)/.test(l)), "the field holding it is not marked (stays)");
+  assert(lines.some((l) => /\(the rest stays\)/.test(l)) && lines.includes('Customer: "ZZTEST Wong"'), "that the other fields stay is said once, above them");
+  assert(lines.some((l) => /Also: Tag: remove tag "ZZTEST VIP"/.test(l)), "and what it sends is named, not a raw id");
   // With no label there is no name, so no field may claim to be untouched.
   const blind = K.diffLines(e, changes, before, {});
   assert(blind.every((l) => !/\(stays\)$/.test(l)), "with no name, no field is marked a flat (stays)");

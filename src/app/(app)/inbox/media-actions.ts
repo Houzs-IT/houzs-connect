@@ -107,7 +107,7 @@ export async function sendAttachment(
       ok: false,
       error:
         "WhatsApp is not connected (DEMO mode), so there is nowhere to upload the file. " +
-        "Attachments need WHATSAPP_MODE=LIVE with the phone number id and token set.",
+        "Files cannot be sent here: WhatsApp is not switched on for this system. Ask IT.",
     };
   }
 
@@ -183,7 +183,7 @@ export async function sendVoiceNote(
       ok: false,
       error:
         "WhatsApp is not connected (DEMO mode), so there is nowhere to upload the recording. " +
-        "Voice notes need WHATSAPP_MODE=LIVE with the phone number id and token set.",
+        "Voice notes cannot be sent here: WhatsApp is not switched on for this system. Ask IT.",
     };
   }
 

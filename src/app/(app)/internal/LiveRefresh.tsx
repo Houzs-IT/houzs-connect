@@ -12,7 +12,7 @@ import { markChannelRead } from "./actions";
 export function LiveRefresh({ channelId, count, everyMs = 8000 }: { channelId: string; count: number; everyMs?: number }) {
   const router = useRouter();
   useEffect(() => {
-    void markChannelRead(channelId);
+    markChannelRead(channelId).catch(() => {}); // stays unread; opening it again retries
   }, [channelId, count]);
   useEffect(() => {
     const timer = setInterval(() => {

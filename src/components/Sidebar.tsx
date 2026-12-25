@@ -104,7 +104,7 @@ export function Sidebar({
       <div className="pointer-events-none absolute right-0 top-0 h-full w-px bg-gradient-to-b from-transparent via-[rgba(161,106,46,0.35)] to-transparent" />
 
       <Link
-        href="/inbox"
+        href="/"
         aria-label="Houzs Connect"
         className="mb-3.5 grid h-10 w-10 place-items-center rounded-[8px]"
       >

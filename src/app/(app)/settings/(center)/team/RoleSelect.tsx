@@ -46,12 +46,12 @@ export function RoleSelect({
   const L = t.set;
   const shape = `rounded-full px-3 text-[11px] font-semibold uppercase tracking-[0.04em] ${PILL[role] ?? PILL.VIEWER}`;
   const erpSays = setHere && erpRole && erpRole !== role && (
-    <span className="pl-3 text-[10px] text-[var(--color-faint)]">{fmt(L.roleErpWas, { r: erpRole })}</span>
+    <span className="pl-3 text-[10px] text-[var(--color-faint)]">{fmt(L.roleErpWas, { r: t.role[erpRole] ?? erpRole })}</span>
   );
   if (!canManage) {
     return (
       <span className="flex flex-col items-start gap-0.5">
-        <span className={`flex h-[28px] items-center ${shape}`}>{role.replace("_", " ")}</span>
+        <span className={`flex h-[28px] items-center ${shape}`}>{t.role[role] ?? role.replace("_", " ")}</span>
         {erpSays}
       </span>
     );
@@ -67,13 +67,13 @@ export function RoleSelect({
         name="role"
         defaultValue={role}
         submitOnChange
-        aria-label={`Role for ${name}`}
+        aria-label={`${L.role}: ${name}`}
         className={`h-[28px] w-[128px] cursor-pointer appearance-none border-0 bg-[length:10px] bg-[right_10px_center] bg-no-repeat outline-none focus:shadow-[0_0_0_3px_var(--color-accent-ring)] ${shape}`}
         options={[
-          { value: "SUPER_ADMIN", label: "SUPER ADMIN" },
-          ...(role === "OWNER" ? [{ value: "OWNER", label: "OWNER" }] : []),
-          ...ROLE_OPTIONS.map((r) => ({ value: r, label: r })),
-          ...(setHere && erpRole ? [{ value: "ERP", label: fmt(L.useErpRole, { r: erpRole }) }] : []),
+          { value: "SUPER_ADMIN", label: t.role.SUPER_ADMIN ?? "SUPER ADMIN" },
+          ...(role === "OWNER" ? [{ value: "OWNER", label: t.role.OWNER ?? "OWNER" }] : []),
+          ...ROLE_OPTIONS.map((r) => ({ value: r, label: t.role[r] ?? r })),
+          ...(setHere && erpRole ? [{ value: "ERP", label: fmt(L.useErpRole, { r: t.role[erpRole] ?? erpRole }) }] : []),
         ]}
       />
       {erpSays}

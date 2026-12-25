@@ -58,7 +58,7 @@ function graphError(text: string, status: number): string {
   // error_user_msg is the sentence Meta shows in its own UI; `message` is
   // usually "(#100) Invalid parameter", which helps nobody.
   return (
-    g?.error?.error_user_msg || g?.error?.message || text.slice(0, 300) || `HTTP ${status}`
+    g?.error?.error_user_msg || g?.error?.message || text.slice(0, 300) || `Meta answered with an error (${status}).`
   );
 }
 

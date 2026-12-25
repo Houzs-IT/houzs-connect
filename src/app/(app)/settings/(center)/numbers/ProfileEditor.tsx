@@ -16,11 +16,12 @@
 
 import { useEffect, useRef, useState, useTransition } from "react";
 import { SearchableSelect } from "@/components/SearchableSelect";
+import { useShell } from "@/components/shell/ShellProvider";
+import { fmt, type Dict } from "@/lib/i18n/dict";
 import type { WabaNumber } from "@/lib/whatsapp/numbers";
 import {
   PHOTO_MAX_BYTES,
   PHOTO_TYPES,
-  PROFILE_FIELD_LABELS,
   PROFILE_LIMITS,
   VERTICALS,
   type BusinessProfile,
@@ -45,14 +46,6 @@ const ghostBtnCls =
 type NoteValue = { ok: boolean; text: string } | null;
 type Doing = "load" | "save" | "photo" | "name";
 
-/**
- * When the action itself cannot be reached (connection dropped, or the app was
- * updated since the page was opened), say so here instead of letting the throw
- * take the whole page down.
- */
-const UNREACHABLE =
-  "Connect could not be reached, so nothing was changed. Check the internet connection and try again — if it keeps happening, reload the page.";
-
 function Note({ r }: { r: NoteValue }) {
   if (!r) return null;
   return (
@@ -75,10 +68,10 @@ function Counter({ value, max }: { value: string; max: number }) {
 }
 
 /** "the about line", "the about line and address", "the about line, address and email". */
-function fieldList(fields: (keyof ProfileInput)[]): string {
-  const names = fields.map((f) => PROFILE_FIELD_LABELS[f]);
-  if (names.length <= 1) return `the ${names[0] ?? "profile"}`;
-  return `the ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+function fieldList(L: Dict["numProfile"], fields: (keyof ProfileInput)[]): string {
+  const names = fields.map((f) => L.fields[f] ?? f);
+  const list = names.length <= 1 ? (names[0] ?? L.profile) : `${names.slice(0, -1).join(L.listSep)}${L.listAnd}${names[names.length - 1]}`;
+  return fmt(L.listOne, { list });
 }
 
 export function ProfileEditor({
@@ -89,6 +82,7 @@ export function ProfileEditor({
   /** Tells the number card the photo Meta holds, so its avatar matches this section. */
   onPhoto?: (url: string | null) => void;
 }) {
+  const L = useShell().t.numProfile;
   const [open, setOpen] = useState(false);
   const [profile, setProfile] = useState<BusinessProfile | null>(null);
   const [about, setAbout] = useState("");
@@ -138,7 +132,9 @@ export function ProfileEditor({
       try {
         await fn();
       } catch {
-        note({ ok: false, text: UNREACHABLE });
+        // Connection dropped, or the app was updated since the page opened: say so
+        // here instead of letting the throw take the whole page down.
+        note({ ok: false, text: L.unreachable });
       }
     });
   }
@@ -148,7 +144,7 @@ export function ProfileEditor({
     act("load", setLoadNote, async () => {
       const r = await loadBusinessProfile(n.id);
       if (r.ok && r.profile) fill(r.profile);
-      else setLoadNote({ ok: false, text: r.error ?? "Meta did not return this number's profile." });
+      else setLoadNote({ ok: false, text: r.error ?? L.noProfile });
     });
   }
 
@@ -164,13 +160,13 @@ export function ProfileEditor({
     e.target.value = "";
     if (!file) return;
     if (!PHOTO_TYPES.includes(file.type)) {
-      setPhotoNote({ ok: false, text: "That file is not a JPEG or PNG photo. Choose a .jpg or .png." });
+      setPhotoNote({ ok: false, text: L.notPhoto });
       return;
     }
     if (file.size > PHOTO_MAX_BYTES) {
       setPhotoNote({
         ok: false,
-        text: `That photo is ${(file.size / 1048576).toFixed(1)} MB. It must be 5 MB or smaller.`,
+        text: fmt(L.tooBig, { mb: (file.size / 1048576).toFixed(1) }),
       });
       return;
     }
@@ -187,8 +183,8 @@ export function ProfileEditor({
         showPreview(r.ok && !r.profile?.profilePictureUrl ? local : null);
         setPhotoNote(
           r.ok
-            ? { ok: true, text: "Photo updated on WhatsApp. Customers see it the next time they open this business." }
-            : { ok: false, text: r.error ?? "Meta refused the photo and gave no reason." }
+            ? { ok: true, text: L.photoDone }
+            : { ok: false, text: r.error ?? L.photoRefused }
         );
       } catch (err) {
         showPreview(null);
@@ -200,13 +196,12 @@ export function ProfileEditor({
   if (!open) {
     return (
       <div className="mt-3 border-t border-[var(--color-border)] pt-3">
-        <label className={labelCls}>Business profile</label>
+        <label className={labelCls}>{L.title}</label>
         <p className="mt-1 text-[12.5px] text-[var(--color-muted)]">
-          The photo, about line, description, address, email, websites and category customers see
-          when they open this business in WhatsApp.
+          {L.intro}
         </p>
         <button type="button" className={`${ghostBtnCls} mt-2`} onClick={openEditor}>
-          Edit business profile
+          {L.edit}
         </button>
       </div>
     );
@@ -217,13 +212,13 @@ export function ProfileEditor({
   return (
     <div className="mt-3 space-y-4 border-t border-[var(--color-border)] pt-3">
       <div className="flex items-baseline justify-between gap-3">
-        <label className={labelCls}>Business profile — what customers see</label>
+        <label className={labelCls}>{L.heading}</label>
         <button type="button" className="text-[12px] text-[var(--color-muted)] hover:text-[var(--color-ink)]" onClick={() => setOpen(false)}>
-          Close
+          {L.close}
         </button>
       </div>
 
-      {busy === "load" && !profile && <p className="text-[12.5px] text-[var(--color-muted)]">Asking Meta for the current profile…</p>}
+      {busy === "load" && !profile && <p className="text-[12.5px] text-[var(--color-muted)]">{L.asking}</p>}
       <Note r={loadNote} />
 
       {profile && (
@@ -235,19 +230,18 @@ export function ProfileEditor({
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={photoUrl}
-                alt="Profile photo"
+                alt={L.photoAlt}
                 className={`h-16 w-16 rounded-full border border-[var(--color-border)] object-cover ${busy === "photo" ? "opacity-60" : ""}`}
               />
             ) : (
               <div className="grid h-16 w-16 place-items-center rounded-full border border-dashed border-[var(--color-border)] text-[11px] text-[var(--color-faint)]">
-                no photo
+                {L.noPhoto}
               </div>
             )}
             <div>
-              <label className={labelCls}>Profile photo</label>
+              <label className={labelCls}>{L.photo}</label>
               <p className="mt-1 text-[11px] text-[var(--color-faint)]">
-                JPEG or PNG, up to 5 MB. A square image at least 640 × 640 looks best; WhatsApp crops it to a circle.
-                The photo you choose is sent to WhatsApp straight away.
+                {L.photoHint}
               </p>
               <input
                 ref={photoInput}
@@ -264,7 +258,7 @@ export function ProfileEditor({
                 disabled={pending}
                 onClick={() => photoInput.current?.click()}
               >
-                {busy === "photo" ? "Uploading…" : profile.profilePictureUrl ? "Change photo…" : "Choose photo…"}
+                {busy === "photo" ? L.uploading : profile.profilePictureUrl ? L.changePhoto : L.choosePhoto}
               </button>
               <Note r={photoNote} />
             </div>
@@ -274,48 +268,48 @@ export function ProfileEditor({
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="sm:col-span-2">
               <div className="flex items-baseline justify-between">
-                <label className={labelCls}>About</label>
+                <label className={labelCls}>{L.about}</label>
                 <Counter value={about} max={PROFILE_LIMITS.about} />
               </div>
-              <input className={`${inputCls} mt-1`} value={about} onChange={(e) => setAbout(e.target.value)} placeholder="One short line, e.g. Furniture & home living" />
+              <input className={`${inputCls} mt-1`} value={about} onChange={(e) => setAbout(e.target.value)} placeholder={L.aboutPlaceholder} />
             </div>
             <div className="sm:col-span-2">
               <div className="flex items-baseline justify-between">
-                <label className={labelCls}>Description</label>
+                <label className={labelCls}>{L.description}</label>
                 <Counter value={description} max={PROFILE_LIMITS.description} />
               </div>
-              <textarea className={`${inputCls} mt-1 min-h-20`} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What the business does, in a few sentences" />
+              <textarea className={`${inputCls} mt-1 min-h-20`} value={description} onChange={(e) => setDescription(e.target.value)} placeholder={L.descriptionPlaceholder} />
             </div>
             <div className="sm:col-span-2">
               <div className="flex items-baseline justify-between">
-                <label className={labelCls}>Address</label>
+                <label className={labelCls}>{L.address}</label>
                 <Counter value={address} max={PROFILE_LIMITS.address} />
               </div>
               <textarea className={`${inputCls} mt-1 min-h-14`} value={address} onChange={(e) => setAddress(e.target.value)} />
             </div>
             <div>
-              <label className={labelCls}>Email</label>
+              <label className={labelCls}>{L.email}</label>
               <input className={`${inputCls} mt-1`} type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
             </div>
             <div>
-              <label className={labelCls}>Category</label>
+              <label className={labelCls}>{L.category}</label>
               <SearchableSelect
                 className={`${inputCls} mt-1`}
                 value={vertical}
                 onChange={(v) => setVertical(v)}
-                aria-label="Category"
+                aria-label={L.category}
                 options={[
-                  { value: "", label: "Not set" },
-                  ...VERTICALS.map((v) => ({ value: v.value, label: v.label })),
+                  { value: "", label: L.notSet },
+                  ...VERTICALS.map((v) => ({ value: v.value, label: L.verticals[v.value] ?? v.label })),
                 ]}
               />
             </div>
             <div>
-              <label className={labelCls}>Website 1</label>
+              <label className={labelCls}>{fmt(L.website, { n: 1 })}</label>
               <input className={`${inputCls} mt-1`} value={site1} onChange={(e) => setSite1(e.target.value)} placeholder="https://" />
             </div>
             <div>
-              <label className={labelCls}>Website 2</label>
+              <label className={labelCls}>{fmt(L.website, { n: 2 })}</label>
               <input className={`${inputCls} mt-1`} value={site2} onChange={(e) => setSite2(e.target.value)} placeholder="https://" />
             </div>
           </div>
@@ -337,42 +331,41 @@ export function ProfileEditor({
                   if (r.ok && r.profile) fill(r.profile);
                   setSaveNote(
                     !r.ok
-                      ? { ok: false, text: r.error ?? "Meta refused and gave no reason." }
+                      ? { ok: false, text: r.error ?? L.refused }
                       : r.changed?.length
-                        ? { ok: true, text: `Saved ${fieldList(r.changed)}. This is now what customers see for this number.` }
-                        : { ok: true, text: "Nothing to save — every field already matches what customers see." }
+                        ? { ok: true, text: fmt(L.saved, { list: fieldList(L, r.changed) }) }
+                        : { ok: true, text: L.nothingToSave }
                   );
                 })
               }
             >
-              {busy === "save" ? "Saving…" : "Save profile"}
+              {busy === "save" ? L.saving : L.save}
             </button>
             <p className="mt-1 text-[11px] text-[var(--color-faint)]">
-              Only the fields you change are sent to WhatsApp; the rest stay as they are.
+              {L.onlyChanged}
             </p>
             <Note r={saveNote} />
           </div>
 
           {/* Display name */}
           <div className="rounded-lg border border-[var(--color-border)] px-3 py-3">
-            <label className={labelCls}>Display name</label>
+            <label className={labelCls}>{L.displayName}</label>
             <p className="mt-1 text-[12.5px] text-[var(--color-muted)]">
-              Customers see <strong className="text-[var(--color-ink)]">{n.verifiedName ?? "no name"}</strong>
+              {L.customersSee} <strong className="text-[var(--color-ink)]">{n.verifiedName ?? L.noName}</strong>
               {n.nameStatus ? ` (${n.nameStatus})` : ""}.
               {pendingName.name && (
                 <>
                   {" "}
-                  Waiting for Meta: <strong className="text-[var(--color-ink)]">{pendingName.name}</strong>
+                  {L.waiting} <strong className="text-[var(--color-ink)]">{pendingName.name}</strong>
                   {pendingName.status ? ` (${pendingName.status})` : ""}.
                 </>
               )}
             </p>
             <p className="mt-1 text-[11px] leading-relaxed text-[var(--color-faint)]">
-              A new name is reviewed by Meta before it shows. Once approved, the number must be registered again with its
-              PIN within 14 days for the new name to take effect. Meta allows 10 name changes per 30 days.
+              {L.nameRules}
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
-              <input className={`${inputCls} max-w-xs`} value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="New display name" />
+              <input className={`${inputCls} max-w-xs`} value={newName} onChange={(e) => setNewName(e.target.value)} placeholder={L.newName} />
               <button
                 type="button"
                 className={ghostBtnCls}
@@ -384,13 +377,15 @@ export function ProfileEditor({
                     setNameNote({
                       ok: r.ok,
                       text: r.ok
-                        ? `Submitted for review${r.newNameStatus ? ` — Meta reports ${r.newNameStatus}` : ""}.`
-                        : (r.error ?? "Meta refused and gave no reason."),
+                        ? r.newNameStatus
+                          ? fmt(L.submittedWith, { status: r.newNameStatus })
+                          : L.submitted
+                        : (r.error ?? L.refused),
                     });
                   })
                 }
               >
-                {busy === "name" ? "Submitting…" : "Submit for review"}
+                {busy === "name" ? L.submitting : L.submit}
               </button>
             </div>
             <Note r={nameNote} />

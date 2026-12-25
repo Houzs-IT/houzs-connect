@@ -8,7 +8,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ code: s
   const { code } = await params;
   if (!IT_CODE.test(code)) return itJson({ error: "Not found" }, 404);
   const input = await readForm(req);
-  if (!input) return itJson({ error: "Invalid request body" }, 400);
+  if (!input) return itJson({ error: "What was sent could not be read. Reload the page and try again." }, 400);
   const body = (input.fields.body ?? "").trim();
   if (!body && input.files.length === 0) return itJson({ error: "Write a reply or attach a file." }, 400);
   const files = itAddFiles([], input.files);

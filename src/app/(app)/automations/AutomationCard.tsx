@@ -171,6 +171,7 @@ export function AutomationActions({ a }: { a: AutomationCardData }) {
   const [draftNote, setDraftNote] = useState(a.note);
   const { t } = useShell();
   const L = t.autos;
+  const C = t.autoCard;
 
   const close = () => {
     setMode("none");
@@ -186,13 +187,13 @@ export function AutomationActions({ a }: { a: AutomationCardData }) {
       switch (which) {
         case "delete": {
           const res = await deleteAutomation(a.id);
-          if (!res.ok) return setError("Could not delete this automation.");
+          if (!res.ok) return setError(C.deleteFailed);
           break;
         }
         case "edit": {
           const res = await renameAutomation(a.id, draftName, draftNote);
-          if (!res.ok) return setError(res.error ?? "Could not save.");
-          setFlash("Saved.");
+          if (!res.ok) return setError(res.error ?? C.saveFailed);
+          setFlash(C.saved);
           break;
         }
         default:
@@ -208,8 +209,8 @@ export function AutomationActions({ a }: { a: AutomationCardData }) {
     setFlash(null);
     startTransition(async () => {
       const res = await duplicateAutomation(a.id);
-      if (!res.ok) return setError("Could not copy this automation.");
-      setFlash("Copied. The copy is a draft — find it at the top of this list.");
+      if (!res.ok) return setError(C.copyFailed);
+      setFlash(C.copied);
       router.refresh();
     });
   };
@@ -223,7 +224,7 @@ export function AutomationActions({ a }: { a: AutomationCardData }) {
 
   return (
     <Cell className="relative">
-      <RowMenu label="Actions">
+      <RowMenu label={C.actions}>
         {(close) => (
           <>
             <OpenBuilderLink id={a.id} onBlocked={() => { close(); setDesktopNotice(true); }} className="block px-3 py-2 text-[13px] text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]">
@@ -258,7 +259,7 @@ export function AutomationActions({ a }: { a: AutomationCardData }) {
           <span className={error ? "text-[var(--color-danger)]" : "text-[var(--color-muted)]"}>{error ?? flash}</span>
           <button
             type="button"
-            aria-label="Dismiss"
+            aria-label={C.dismiss}
             onClick={() => {
               setError(null);
               setFlash(null);
@@ -275,27 +276,25 @@ export function AutomationActions({ a }: { a: AutomationCardData }) {
       {/* ── Delete ──────────────────────────────────────────────── */}
       <ActionConfirm
         open={mode === "delete"}
-        title={`Delete “${a.name}”?`}
-        confirmLabel="Delete it"
-        busyLabel="Deleting…"
+        title={fmt(C.deleteTitle, { name: a.name })}
+        confirmLabel={C.deleteConfirm}
+        busyLabel={C.deleting}
         busy={pending}
         danger
         onCancel={close}
         onConfirm={() => run("delete")}
       >
-        <p className="text-[var(--color-ink)]">This cannot be undone.</p>
+        <p className="text-[var(--color-ink)]">{C.cannotUndo}</p>
         <p className="mt-2">
-          The flow, all {a.nodeCount} of its steps, its {a.runCount} recorded runs and
-          its whole version history are removed. There is no restore.
+          {fmt(C.removed, { steps: a.nodeCount, runs: a.runCount })}
         </p>
         {a.enabled && (
           <p className="mt-2 text-[var(--color-danger)]">
-            This automation is live right now. Deleting it stops it {a.triggerSentence}.
+            {fmt(C.liveNow, { when: a.triggerSentence })}
           </p>
         )}
         <p className="mt-2">
-          If you only want it to stop running, press Cancel and use “Switch off”
-          instead.
+          {C.keepIt}
         </p>
         {error && <p className="mt-2 text-[11.5px] text-[var(--color-danger)]">{error}</p>}
       </ActionConfirm>
@@ -303,18 +302,18 @@ export function AutomationActions({ a }: { a: AutomationCardData }) {
       {/* ── Rename / note ───────────────────────────────────────── */}
       <ActionDialog
         open={mode === "edit"}
-        title="Edit name and note"
-        subtitle="Only the label — the flow itself is edited in the builder."
+        title={C.editTitle}
+        subtitle={C.editSub}
         onClose={close}
       >
-        <label className="mb-1 block text-[11px] text-[var(--color-muted)]">Name</label>
+        <label className="mb-1 block text-[11px] text-[var(--color-muted)]">{C.name}</label>
         <input
           value={draftName}
           onChange={(e) => setDraftName(e.target.value)}
           className="mb-3 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2.5 py-1.5 text-[13px] max-sm:min-h-11 max-sm:text-[16px] text-[var(--color-ink)] outline-none focus:border-[var(--color-accent)]"
         />
         <label className="mb-1 block text-[11px] text-[var(--color-muted)]">
-          Note (optional — what this flow is for)
+          {C.noteLabel}
         </label>
         <textarea
           value={draftNote}
@@ -324,8 +323,7 @@ export function AutomationActions({ a }: { a: AutomationCardData }) {
         />
         {a.imported && (
           <p className="mb-3 rounded-lg bg-[var(--color-surface-2)] px-2.5 py-2 text-[11px] text-[var(--color-faint)]">
-            The import note that used to sit here is not shown as text any more — it is
-            explained under “steps need checking”. Saving an empty note is fine.
+            {C.importNote}
           </p>
         )}
         {error && (
@@ -337,7 +335,7 @@ export function AutomationActions({ a }: { a: AutomationCardData }) {
             onClick={close}
             className="rounded-lg border border-[var(--color-border)] px-3 py-1.5 text-[12.5px] text-[var(--color-ink)] hover:bg-[var(--color-surface-2)] max-sm:min-h-11"
           >
-            Cancel
+            {C.cancel}
           </button>
           <button
             type="button"
@@ -345,7 +343,7 @@ export function AutomationActions({ a }: { a: AutomationCardData }) {
             disabled={pending}
             className="rounded-lg bg-[var(--color-accent)] px-3 py-1.5 text-[12.5px] font-medium text-white disabled:opacity-60 max-sm:min-h-11"
           >
-            {pending ? "Saving…" : "Save"}
+            {pending ? C.saving : C.save}
           </button>
         </div>
       </ActionDialog>

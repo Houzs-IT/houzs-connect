@@ -176,7 +176,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
             title: L.paidBy,
             items: methods.map((m, i) => ({
               href: `/payments?status=all&method=${encodeURIComponent(m.method ?? "")}`,
-              label: m.method ?? L.unknown,
+              label: m.method ? (L.methods[m.method] ?? m.method.replace(/_/g, " ")) : L.unknown,
               count: m.n,
               dot: METHOD_DOT[i % METHOD_DOT.length],
             })),
@@ -330,7 +330,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
                         </span>
                         <span className="mt-0.5 flex items-baseline justify-between gap-2 text-[11.5px]">
                           <span className="truncate text-[var(--color-faint)]">
-                            <b className="font-semibold text-[var(--color-brand)]">{r.orderRef ?? "—"}</b> · {r.method ?? L.unknown}
+                            <b className="font-semibold text-[var(--color-brand)]">{r.orderRef ?? "—"}</b> · {r.method ? (L.methods[r.method] ?? r.method.replace(/_/g, " ")) : L.unknown}
                           </span>
                           <span className="shrink-0 text-[var(--color-faint)]">{shortWhen(r.createdAt, L.yesterday)}</span>
                         </span>

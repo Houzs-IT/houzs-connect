@@ -120,8 +120,7 @@ function AddWizard({ onDone }: { onDone: () => void }) {
     <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-4">
       <h3 className="text-[13px] font-semibold text-[var(--color-ink)]">Add a number</h3>
       <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--color-faint)]">
-        The number must not be in use on the WhatsApp Business app — a number lives on the app or
-        on the Cloud API, never both. Delete it there first, or use a fresh SIM.
+        The number must not be in use on the WhatsApp Business app — a number can be on the phone app or connected to a system like this one, never both. Delete it there first, or use a fresh SIM.
       </p>
 
       <div className="mt-4 space-y-4">
@@ -251,7 +250,7 @@ function AddWizard({ onDone }: { onDone: () => void }) {
 
         <Step
           n={3}
-          title="Register for Cloud API"
+          title="Connect this number"
           state={stage > 3 ? "done" : stage === 3 ? "current" : "todo"}
         >
           <p className="text-[11px] leading-relaxed text-[var(--color-faint)]">
@@ -296,9 +295,9 @@ function AddWizard({ onDone }: { onDone: () => void }) {
       {finished && (
         <div className="mt-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] px-3 py-2">
           <p className="text-[12px] text-[var(--color-muted)]">
-            To send FROM this number, point{" "}
-            <span className="font-mono">WHATSAPP_PHONE_NUMBER_ID</span> at{" "}
-            <span className="font-mono">{newId}</span> on the Worker. Adding a number does not
+            To send FROM this number, ask IT to set{" "}
+            <span className="font-mono">WHATSAPP_PHONE_NUMBER_ID</span> to{" "}
+            <span className="font-mono">{newId}</span>. Adding a number does not
             change which one the app sends from.
           </p>
           <button
@@ -427,7 +426,7 @@ function NumberActions({ n, managerUrl }: { n: WabaNumber; managerUrl: string | 
 
       {verified && !connected && (
         <div>
-          <label className={labelCls}>Register for Cloud API</label>
+          <label className={labelCls}>Connect this number</label>
           <p className="mt-1 text-[11px] leading-relaxed text-[var(--color-faint)]">
             Six-digit two-step PIN. Sets the PIN if this number has never had one.
           </p>
@@ -488,11 +487,11 @@ function NumberActions({ n, managerUrl }: { n: WabaNumber; managerUrl: string | 
         onCancel={() => setConfirmRelease(false)}
         onConfirm={() => {
           setConfirmRelease(false);
-          run(() => releaseFromCloudApi(n.id), "Released from Cloud API.");
+          run(() => releaseFromCloudApi(n.id), "The number is disconnected.");
         }}
       >
         <p>
-          This deregisters the number from the Cloud API. It stops sending and receiving through
+          This disconnects the number from WhatsApp. It stops sending and receiving through
           Connect immediately, and any automation or campaign pointed at it stops with it.
         </p>
         <p className="mt-2">
@@ -501,8 +500,7 @@ function NumberActions({ n, managerUrl }: { n: WabaNumber; managerUrl: string | 
           the number — that only happens in WhatsApp Manager, and cannot be undone.
         </p>
         <p className="mt-2">
-          Meta allows 10 register/deregister calls per number per 72 hours, so this is not
-          something to toggle repeatedly.
+          Meta allows 10 connects or disconnects per number in 72 hours, so do not do this again and again.
         </p>
       </ActionConfirm>
     </div>
@@ -879,8 +877,7 @@ export function NumbersClient({
       )}
 
       <p className="text-[11px] leading-relaxed text-[var(--color-faint)]">
-        Deleting a number permanently is not possible through Meta&apos;s API — it only happens in
-        WhatsApp Manager, which asks for your Meta password. Deletion also removes the number&apos;s
+        A number cannot be deleted for good from here. That is done only in Meta&apos;s WhatsApp Manager, which asks for your Meta password. Deletion also removes the number&apos;s
         message history, and Meta refuses it for any number that has sent paid messages in the last
         30 days.
       </p>

@@ -454,7 +454,7 @@ export const ERRORS: ErrorEntry[] = [
   },
   {
     id: "ai-bad-values",
-    match: ["changes must be an object of field: value", "It takes: ", "Give one of companyId and newCompanyName", "Give target { companyId }", "Say what to change: name, email and/or phone", "Give the amount.", "Write the note.", "Give the contact (name, phone or id)", "Give the payment (its id, reference", "Give the tag's name.", "Give the approved template's name.", "Write the reply (text).", "status must be open, pending or resolved", "One change per proposal", "That messageId cannot be read"],
+    match: ["Say what to change and its new value", "It takes: ", "Give one of companyId and newCompanyName", "Say which company the number goes to", "Say what to change: name, email and/or phone", "Give the amount.", "Write the note.", "Give the contact (name, phone or id)", "Give the payment (its id, reference", "Give the tag's name.", "Give the approved template's name.", "Write the reply (text).", "status must be open, pending or resolved", "One change per proposal", "That messageId cannot be read"],
     module: "AI Connector",
     meaning: "Something needed is missing or not in a form the AI Connector can read. Nothing was done.",
     cause: "The AI left out a value or gave it in the wrong form.",
@@ -472,7 +472,7 @@ export const ERRORS: ErrorEntry[] = [
   },
   {
     id: "ai-file-gone",
-    match: ["That fileId is not a file you attached in the last 24 hours", "The attached file is no longer held"],
+    match: ["That is not a file you attached in the last 24 hours", "The attached file is no longer held"],
     module: "AI Connector",
     meaning: "The AI no longer has the file.",
     cause: "Attached files are kept for 24 hours, for the person who attached them.",

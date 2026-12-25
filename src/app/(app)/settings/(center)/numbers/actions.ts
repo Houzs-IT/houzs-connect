@@ -187,7 +187,7 @@ const DENIED: ActionResult = {
 };
 const UNCONFIGURED: ActionResult = {
   ok: false,
-  error: "WhatsApp is not connected — WHATSAPP_WABA_ID and WHATSAPP_TOKEN are not set on this Worker.",
+  error: "WhatsApp is not connected yet. Ask IT to finish setting it up.",
 };
 
 /** Step 1 — put a new number on the WABA. */
@@ -308,7 +308,7 @@ export async function releaseFromCloudApi(phoneId: string): Promise<ActionResult
     return {
       ok: false,
       error:
-        "This is the number the app sends from. Point WHATSAPP_PHONE_NUMBER_ID at another number before releasing it.",
+        "Connect sends from this number. Ask IT to change the sending number first, then release this one.",
     };
   }
   const res = await deregisterNumber(cfg, phoneId);

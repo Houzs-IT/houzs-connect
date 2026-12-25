@@ -12,7 +12,7 @@ import { getDb } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
 import { getCurrentMember } from "@/lib/current-member";
 import { actingMember } from "@/lib/acting-member";
-import { homeFor, resolveModules, type Module } from "@/lib/module-access";
+import { resolveModules, type Module } from "@/lib/module-access";
 import { isAdminRole } from "@/lib/permissions";
 import { accessTablesReady, readSavedAccess } from "@/lib/saved-access";
 import { isAboutPerson } from "@/lib/team-access";
@@ -50,15 +50,15 @@ export async function myModules(): Promise<Module[]> {
 /** Settings → Roles, Team and Access: owners, admins and Super Admins only, and only with the company's settings. */
 export async function requireAdmin() {
   const me = await requireModule("settings");
-  if (!isAdminRole(me.role)) redirect("/settings/profile");
+  if (!isAdminRole(me.role)) redirect("/no-access?page=admin");
   return me;
 }
 
-/** For the layout or page of a module: someone without it goes to the first module they have. */
+/** For the layout or page of a module: someone without it is told the page's name and whom to ask. */
 export async function requireModule(module: Module) {
   const me = await getCurrentMember();
   if (!me) redirect("/login");
   const mine = await myModules();
-  if (!mine.includes(module)) redirect(homeFor(mine));
+  if (!mine.includes(module)) redirect(`/no-access?page=${module}`);
   return me;
 }

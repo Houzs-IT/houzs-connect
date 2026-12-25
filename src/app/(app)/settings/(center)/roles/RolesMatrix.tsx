@@ -62,7 +62,7 @@ export function RolesMatrix({
               <th className="px-4 py-3 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--color-faint)]">{L.capability}</th>
               {roles.map((r) => (
                 <th key={r} className="px-2 py-3 text-center">
-                  <span className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-[0.04em] ${PILL[r]}`}>{r.replace("_", " ")}</span>
+                  <span className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-[0.04em] ${PILL[r]}`}>{t.role[r] ?? r}</span>
                 </th>
               ))}
             </tr>

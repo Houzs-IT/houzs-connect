@@ -44,9 +44,9 @@ export default async function NumbersPage() {
           </p>
         ) : !view.configured ? (
           <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 text-[12.5px] text-[var(--color-muted)]">
-            WhatsApp is not connected yet. Set{" "}
+            WhatsApp is not connected yet. Ask IT to set{" "}
             <span className="font-mono">WHATSAPP_WABA_ID</span> and{" "}
-            <span className="font-mono">WHATSAPP_TOKEN</span> on the Worker to manage numbers here.
+            <span className="font-mono">WHATSAPP_TOKEN</span>, then you can manage numbers here.
           </div>
         ) : view.error ? (
           <div className="rounded-xl border border-[color-mix(in_srgb,var(--color-danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_6%,transparent)] px-4 py-3">
@@ -54,8 +54,7 @@ export default async function NumbersPage() {
               Meta would not list this account&apos;s numbers: {view.error}
             </p>
             <p className="mt-1 text-[11px] text-[var(--color-faint)]">
-              A token that has expired, or one without{" "}
-              <span className="font-mono">whatsapp_business_management</span>, fails exactly here.
+              This usually means the WhatsApp sign-in Connect uses has run out. Ask IT (it needs the <span className="font-mono">whatsapp_business_management</span> right).
             </p>
           </div>
         ) : (

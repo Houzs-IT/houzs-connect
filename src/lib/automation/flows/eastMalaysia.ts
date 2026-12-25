@@ -114,7 +114,7 @@ export const eastMyPrepFlow: SeedFlow = {
   key: "eastmy_prep",
   name: "East Malaysia Prep Notice",
   description:
-    "East-MY touchpoint 1: tags Delivery · EM Order + assigns to Syasya at blast-out, then prep/sea-freight timeline + Noted/Question fork, collect delivery details (name/phone/address), in-window balance request, ERP callback.",
+    "East Malaysia, first step: tags the order and gives it to Syasya when it is sent, follows the sea-freight timeline, collects the delivery name, phone and address, asks for the balance while the chat is open, and tells the ERP the answer.",
   triggerType: "WEBHOOK",
   triggerConfig: { source: "erp", event: "eastmy_prep" },
   forms: EASTMY_FORMS,
