@@ -11,7 +11,7 @@ function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERT FAILED: ${msg}`);
 }
 
-const { readAnswer, erpOrder, configuredErps } = await import("../src/lib/erp-logins.ts");
+const { readAnswer, erpOrder, configuredErps, askErp } = await import("../src/lib/erp-logins.ts");
 
 // Success, and the email is lower-cased.
 let a = readAnswer(200, { ok: true, user: { email: "Ali@Hookka.com", name: "Ali", role: "admin" } });
@@ -56,5 +56,16 @@ assert(
   "a URL without a key is not configured"
 );
 assert(configuredErps({}).length === 0, "nothing set, nothing asked");
+
+// The person's network address goes to The Conts only.
+const env = { CONTS_LOGIN_URL: "https://c.test", CONTS_LOGIN_KEY: "k", HOOKKA_LOGIN_URL: "https://h.test", HOOKKA_LOGIN_KEY: "k" };
+const sent = [];
+globalThis.fetch = async (_url, init) => {
+  sent.push(init.headers["x-client-ip"]);
+  return Response.json({}, { status: 401 });
+};
+for (const erp of ["conts", "hookka"]) await askErp(env, erp, { email: "a@b.c", password: "x" }, "203.0.113.7");
+await askErp(env, "conts", { challenge: "c", code: "1" }, null);
+assert(sent.join() === "203.0.113.7,,", "x-client-ip: The Conts only, and only when known");
 
 console.log("smoke-erp-logins: ok");

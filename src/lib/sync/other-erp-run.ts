@@ -1,4 +1,5 @@
 import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
+import { memberLogins } from "@/lib/member-login";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
@@ -49,15 +50,24 @@ export async function sweepOtherErpDirectories(): Promise<Record<string, unknown
   return report;
 }
 
-async function syncOne(env: Parameters<typeof configuredErps>[0], erp: OtherErp, companies: { id: string; name: string }[]) {
-  const co = companies.find((c) => brandKeyForCompany(c.name) === erp);
-  if (!co) return { skipped: "no such company in Connect" };
+/** An ERP's user list. null: not set up here, or it has no list yet. Throws when the answer is not one. */
+export async function fetchDirectory(env: Parameters<typeof configuredErps>[0], erp: OtherErp) {
+  if (!configuredErps(env).includes(erp)) return null;
   const base = (env[OTHER_ERPS[erp].urlVar] ?? "").trim().replace(/\/+$/, "");
   const key = (env[OTHER_ERPS[erp].keyVar] ?? "").trim();
   const res = await fetch(`${base}/api/connect/users`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) });
-  if (res.status === 404) return { skipped: "the ERP has no user list yet" };
+  if (res.status === 404) return null;
   const users = readDirectory(res.status, await res.json().catch(() => null));
   if (!users) throw new Error(`${OTHER_ERPS[erp].name} answered ${res.status} and not a user list`);
+  return users;
+}
+
+async function syncOne(env: Parameters<typeof configuredErps>[0], erp: OtherErp, companies: { id: string; name: string }[]) {
+  const co = companies.find((c) => brandKeyForCompany(c.name) === erp);
+  if (!co) return { skipped: "no such company in Connect" };
+  if (!configuredErps(env).includes(erp)) return { skipped: "not set up" };
+  const users = await fetchDirectory(env, erp);
+  if (!users) return { skipped: "the ERP has no user list yet" };
   if (users.length === 0) throw new Error(`${OTHER_ERPS[erp].name} returned no users; nothing was applied.`);
 
   const db = getDb();
@@ -66,6 +76,9 @@ async function syncOne(env: Parameters<typeof configuredErps>[0], erp: OtherErp,
     .from(member)
     .where(and(eq(member.companyId, co.id), bypassReadCache()));
   const plan = planDirectory(users, rows);
+  // A row a Super Admin opened to the Houzs ERP account is not this ERP's to switch off.
+  const marks = await memberLogins(db, plan.disable.map((d) => d.id));
+  plan.disable = plan.disable.filter((d) => marks.get(d.id)?.loginSystem !== "houzs");
   if (disableBlocked(plan.disable.length)) return { blocked: true, wouldDisable: plan.disable.map((d) => d.email) };
 
   if (plan.add.length) {

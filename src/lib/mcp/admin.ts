@@ -34,6 +34,8 @@ export type MyConnector = {
   allowed: boolean;
   isAdmin: boolean;
   pendingSince: string | null;
+  /** The last request was turned down (and they have no access since). */
+  declinedOn: string | null;
   apps: { tokenId: string; app: string; connectedAt: string | null; lastUsedAt: string | null }[];
 };
 
@@ -42,7 +44,7 @@ export async function myConnector(db: DB, me: { email: string; role: string }): 
   const email = me.email.toLowerCase();
   const [allowed, pending, apps] = await Promise.all([
     hasMcpAccess(db, email, me.role),
-    q(db, sql`select created_at from connect.mcp_access_requests where email = ${email} and status = 'pending' and now() is not null order by created_at desc limit 1`),
+    q(db, sql`select status, created_at, decided_at from connect.mcp_access_requests where email = ${email} and now() is not null order by created_at desc limit 1`),
     q(db, sql`
       select t.id, t.created_at, t.last_used_at, c.client_name, c.redirect_uris
       from connect.mcp_tokens t left join connect.mcp_oauth_clients c on c.client_id = t.client_id
@@ -53,7 +55,8 @@ export async function myConnector(db: DB, me: { email: string; role: string }): 
   return {
     allowed,
     isAdmin: isMcpAdminRole(me.role),
-    pendingSince: pending[0] ? iso(pending[0].created_at) : null,
+    pendingSince: pending[0]?.status === "pending" ? iso(pending[0].created_at) : null,
+    declinedOn: !allowed && pending[0]?.status === "rejected" ? iso(pending[0].decided_at) : null,
     apps: apps.map((r) => ({ tokenId: s(r, "id"), app: appLabel(s(r, "client_name"), uriList(r.redirect_uris)), connectedAt: iso(r.created_at), lastUsedAt: iso(r.last_used_at) })),
   };
 }

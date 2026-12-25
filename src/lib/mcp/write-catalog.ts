@@ -194,6 +194,7 @@ const STAGING = "(app)/settings/(center)/team/staging-login-actions.ts";
 const TEMPL = "(app)/templates/actions.ts";
 const COMPANY = "company-actions.ts";
 const LOGIN = "login/actions.ts";
+const SECURITY = "(app)/settings/(center)/security/actions.ts";
 const LOGINREQ = "login/request-actions.ts";
 const NOTIFY = "notify-actions.ts";
 const PRESENCE = "presence-actions.ts";
@@ -358,6 +359,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(TEAM, "toggleAccess", "toggle_company_access", "settings", "Give or take away a person's access to a company.", NO_PAGE_TO_READ),
   act(TEAM, "setRoleForm", "set_member_role", "settings", "high", "update", "Change a person's role (their role decides what they may do).", "Owner / Admin; granting or removing Super Admin is a Super Admin's call; the last Super Admin stays.", { email: "email!", role: "str!" }, { target: "email", read: "/settings/team[people:email]", role: "admin" }),
   no(TEAM, "setHouzsLogin", "set_houzs_login", "settings", "Allow or stop one person's Hookka / Conts row opening with their Houzs ERP account (ends that row's sessions).", SIGN_IN_RULE),
+  no(TEAM, "signOutPerson", "sign_out_person", "settings", "Sign one person out on every device and AI app.", SIGN_IN_RULE),
   act(TEAM, "removeAccess", "remove_member_access", "settings", "high", "update", "Take away a person's access to Houzs Connect (they are signed out everywhere).", "Super Admin; an owner / admin only for someone wholly in their own company, never a Super Admin.", { email: "email!" }, { target: "email", read: "/settings/team[people:email]", role: "admin", removal: { what: "this person's access to Houzs Connect — every session of theirs ends at once and they cannot sign in again", part: "Their record stays on the Team page, and nothing they wrote is deleted", undo: "give it back with restore_member_access", typed: "email" } }),
   act(TEAM, "restoreAccess", "restore_member_access", "settings", "high", "update", "Give a removed person their access back.", "Super Admin; an owner / admin only for someone wholly in their own company, never a Super Admin or a Super Admin's removal.", { email: "email!" }, { target: "email", read: "/settings/team[people:email]", role: "admin" }),
   act(TEAM, "setOrg", "set_member_org", "settings", "high", "update", "Change a person's department, division or manager (decides which chats they and their managers see).", "Super Admin only; ERP-synced people are changed in the ERP.", { email: "email!", department: "str", division: "str", reportsTo: "str" }, { target: "email", read: "/settings/team[people:email]", role: "super" }),
@@ -430,7 +432,6 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(AIC, "leakCheck", "mcp_leak_check", "system", "Run the AI Connector leak check.", CONNECTOR),
   no(AIC, "saveMyBriefSettings", "save_my_brief_settings", "system", "My morning brief / alerts settings.", CONNECTOR),
   no(AIC, "previewMyBrief", "preview_my_brief", "system", "Preview my morning brief.", CONNECTOR),
-  no(AIC, "sendMyTestBrief", "send_my_test_brief", "system", "Email me a test brief.", CONNECTOR),
 
   // ── The person's own settings ──
   act(MYPHOTO, "uploadMyPhoto", "upload_my_photo", "account", "high", "update", "Set my own photo; it replaces the one I have.", "Signed in (the person's own profile).", { fileId: "id!" }, { read: "/settings/profile", file: { use: "photo" } }),
@@ -446,6 +447,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(COMPANY, "createCompany", "create_company", "system", "Create a company and switch into it.", "Creates a new company (another tenant, outside the company the person connected from) and signs the creator into it: a sign-in / session change. A Super Admin does it from the company switcher."),
   no(LOGIN, "login", "login", "system", "Sign in.", "Sign-in endpoint."),
   no(LOGIN, "logout", "logout", "system", "Sign out.", "Sign-out endpoint."),
+  no(SECURITY, "signOutAll", "sign_out_everywhere", "system", "Sign me out on every device and AI app.", "Sign-out endpoint."),
   no(LOGINREQ, "submitAccessRequest", "submit_access_request", "system", "Ask for an account (before sign-in).", "Public sign-up request, made before sign-in."),
 
   // ── Route handlers (src/app/api) ──
@@ -461,7 +463,6 @@ export const WRITE_CATALOG: WriteEntry[] = [
   route("POST", "/api/mcp/oauth/token", "api_mcp_oauth_token", "system", "excluded", "none", "AI Connector tokens (OAuth).", "-", {}, { reason: "Token endpoint of the connector itself." }),
   route("POST", "/api/mcp", "api_mcp", "system", "excluded", "none", "The AI Connector (MCP) itself.", "Connector token.", {}, { reason: "The MCP endpoint itself." }),
   route("DELETE", "/api/mcp", "api_mcp_delete", "system", "excluded", "none", "The AI Connector (MCP) session end (always 405).", "-", {}, { reason: "The MCP endpoint itself." }),
-  route("POST", "/api/mcp/unsubscribe", "api_mcp_unsubscribe", "system", "excluded", "none", "Unsubscribe from the brief emails by link.", "The link's token.", {}, { reason: "Connector email unsubscribe link (token, no session)." }),
   route("POST", "/api/v1/messages", "api_v1_messages", "system", "excluded", "none", "Send a template through the REST API.", "A company API key (hc_).", {}, { reason: "API-key integration endpoint, not a person's session; the same send is send_template_message / start_conversation." }),
   route("POST", "/api/webhooks/driver", "api_webhook_driver", "system", "excluded", "none", "Driver app webhook.", "Shared secret.", {}, { reason: "Third-party webhook." }),
   route("POST", "/api/webhooks/erp", "api_webhook_erp", "system", "excluded", "none", "ERP webhook.", "Shared secret.", {}, { reason: "Third-party webhook." }),

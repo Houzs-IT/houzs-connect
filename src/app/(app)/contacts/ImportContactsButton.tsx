@@ -271,14 +271,14 @@ export function ImportContactsButton({
       <div
         role="presentation"
         onClick={() => !busy && dismiss()}
-        className="fixed inset-0 z-50 grid place-items-center bg-[color-mix(in_srgb,var(--color-ink)_38%,transparent)] p-6"
+        className="fixed inset-0 z-50 flex overflow-y-auto bg-[color-mix(in_srgb,var(--color-ink)_38%,transparent)] p-3 sm:p-6"
       >
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Import contacts from a CSV file"
           onClick={(e) => e.stopPropagation()}
-          className="flex max-h-[86vh] w-[880px] max-w-full flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-card"
+          className="m-auto flex max-h-[86dvh] w-[880px] max-w-full flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-card"
         >
           <div className="border-b border-[var(--color-border)] px-5 py-4">
             <h2 className="text-[14px] font-semibold text-[var(--color-ink)]">

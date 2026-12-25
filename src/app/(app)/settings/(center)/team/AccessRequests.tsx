@@ -7,6 +7,7 @@ import { useShell } from "@/components/shell/ShellProvider";
 import { initials, tint } from "@/lib/format";
 import { fmt } from "@/lib/i18n/dict";
 import type { AccessRequest } from "@/lib/access-requests";
+import type { ErpAccount } from "@/lib/access-accounts";
 import { approveAsManager, approveFinal, rejectRequest } from "./access-actions";
 
 const ROLES = ["AGENT", "SALES", "MANAGER", "ADMIN", "VIEWER", "DRIVER"];
@@ -33,13 +34,28 @@ export function AccessRequests({
   const [role, setRole] = useState("AGENT");
   const [picked, setPicked] = useState<string[]>([]);
   const [reason, setReason] = useState("");
+  // What to tell the person: nothing is sent to them, the admin copies it.
+  const [told, setTold] = useState<{ message: string; warnings: string[] } | null>(null);
+  const [copied, setCopied] = useState(false);
 
-  const run = (fn: () => Promise<{ ok: boolean; error?: string }>, done?: () => void) =>
+  const approved = (r: AccessRequest, accounts: ErpAccount[]) => {
+    setCopied(false);
+    setTold({
+      message: [fmt(L.msgApproved, { name: r.name, url: `${window.location.origin}/login`, email: r.email }), ...accounts.map((a) => fmt(L.msgPassword, { company: a.company, erp: a.erp }))].join("\n"),
+      warnings: accounts.flatMap((a) => [
+        ...(a.found === false ? [fmt(L.noAccount, { erp: a.erp, company: a.company })] : []),
+        ...(a.found === null ? [fmt(L.notChecked, { erp: a.erp })] : []),
+        ...(a.houzsInstead ? [fmt(L.pressHouzs, { company: a.company })] : []),
+      ]),
+    });
+  };
+
+  const run = <R extends { ok: boolean; error?: string }>(fn: () => Promise<R>, done?: (res: R) => void) =>
     start(async () => {
       setError(null);
       const res = await fn();
       if (!res.ok) return setError(res.error ?? "Could not do that.");
-      done?.();
+      done?.(res);
       router.refresh();
     });
 
@@ -58,6 +74,8 @@ export function AccessRequests({
   );
 
   return (
+    <>
+    {requests.length > 0 && (
     <section className="overflow-hidden rounded-[12px] border border-[#f0dcb4] bg-[var(--color-surface)]">
       <div className="flex items-center gap-3 bg-[linear-gradient(90deg,#ffffff,#fdf6ea)] px-4 py-3.5">
         <span className="grid h-8 w-8 place-items-center rounded-full bg-[var(--color-pastel-orange)] text-[14px] font-bold text-[var(--color-pastel-orange-ink)]">+</span>
@@ -171,7 +189,16 @@ export function AccessRequests({
             <button
               type="button"
               disabled={pending || !picked.length}
-              onClick={() => setting && run(() => approveFinal(setting.id, role, picked), () => setSetting(null))}
+              onClick={() =>
+                setting &&
+                run(
+                  () => approveFinal(setting.id, role, picked),
+                  (res) => {
+                    approved(setting, res.accounts ?? []);
+                    setSetting(null);
+                  }
+                )
+              }
               className="h-[34px] rounded-[8px] bg-[var(--color-accent)] px-3.5 text-[13px] font-semibold text-white disabled:opacity-40"
             >
               {L.approveSet}
@@ -199,6 +226,8 @@ export function AccessRequests({
               run(
                 () => rejectRequest(rejecting.id, reason),
                 () => {
+                  setCopied(false);
+                  setTold({ message: [fmt(L.msgRejected, { name: rejecting.name }), ...(reason.trim() ? [fmt(L.msgReason, { reason: reason.trim() })] : [])].join("\n"), warnings: [] });
                   setRejecting(null);
                   setReason("");
                 }
@@ -211,5 +240,41 @@ export function AccessRequests({
         </div>
       </ActionDialog>
     </section>
+    )}
+      <ActionDialog open={!!told} title={L.tellTitle} onClose={() => setTold(null)}>
+        <div className="flex flex-col gap-3">
+          {told?.warnings.map((w) => (
+            <p key={w} className="rounded-[8px] bg-[var(--color-danger-soft)] px-3 py-2 text-[12.5px] leading-snug text-[var(--color-danger)]">
+              {w}
+            </p>
+          ))}
+          <p className="text-[12.5px] leading-snug text-[var(--color-muted)]">{L.tellBody}</p>
+          <textarea
+            readOnly
+            rows={5}
+            value={told?.message ?? ""}
+            onFocus={(e) => e.currentTarget.select()}
+            className="w-full rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-3 py-2 text-[13px] text-[var(--color-ink)] outline-none"
+          />
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setTold(null)} className="h-[34px] rounded-[8px] border border-[var(--color-border)] px-3 text-[13px] font-semibold">
+              {L.tellClose}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(told?.message ?? "");
+                  setCopied(true);
+                } catch {}
+              }}
+              className="h-[34px] rounded-[8px] bg-[var(--color-accent)] px-3.5 text-[13px] font-semibold text-white"
+            >
+              {copied ? L.inviteCopied : L.tellCopy}
+            </button>
+          </div>
+        </div>
+      </ActionDialog>
+    </>
   );
 }

@@ -14,7 +14,7 @@
 // A Super Admin is deliberately NOT let into an ERP company the ERP has not granted:
 // that grant is the ERP's call, not Connect's.
 
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, ne } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
 import { company, member } from "@/db/schema";
@@ -57,7 +57,7 @@ export async function companyChoices(db: DB, me: Who): Promise<CompanyChoice[]> 
     }),
     db.query.member.findMany({
       columns: { id: true, companyId: true },
-      where: and(eq(member.email, me.email), eq(member.active, true), bypassReadCache()),
+      where: and(eq(member.email, me.email), eq(member.active, true), ne(member.status, "disabled"), bypassReadCache()),
     }),
   ]);
   const rowIn = new Map(rows.map((r) => [r.companyId, r.id]));

@@ -91,10 +91,10 @@ export async function POST(req: NextRequest) {
   }
 
   // AI Connector round 4d: morning briefs + urgent alerts, each read AS the person.
-  // Bounded per tick; does nothing while RESEND_API_KEY / BRIEF_MAIL_FROM are unset.
+  // Bounded per tick. Shown in the app (the notification bell); nothing is emailed.
   try {
     summary.proactive = await withEgressCaller("cron:proactive", () =>
-      runProactiveTick(getDb(), env, originFor(req.headers.get("host"), req.url))
+      runProactiveTick(getDb(), originFor(req.headers.get("host"), req.url))
     );
   } catch (e) {
     errors.proactive = e instanceof Error ? e.message : String(e);

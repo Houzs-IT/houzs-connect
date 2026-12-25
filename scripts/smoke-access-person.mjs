@@ -74,7 +74,7 @@ const SAVED = ["access_removed", "role_override", "module_access"];
 const wipe = async () => {
   for (const q of [
     ...SAVED.map((t) => `delete from connect.${t} where email like 'zz-person-%' or email like 'erp:99500%'`),
-    "delete from connect.mcp_access where email like 'zz-person-%'", "delete from connect.access_request where email like 'zz-person-%'", "delete from connect.mcp_tokens where email like 'zz-person-%'", "delete from connect.mcp_oauth_clients where client_id = 'zz-person-client'",
+    "delete from connect.department where id = 'zz-person-dept'", "delete from connect.mcp_access where email like 'zz-person-%'", "delete from connect.access_request where email like 'zz-person-%'", "delete from connect.mcp_tokens where email like 'zz-person-%'", "delete from connect.mcp_oauth_clients where client_id = 'zz-person-client'",
     "delete from connect.member where email like 'zz-person-%' or erp_user_id between 995001 and 995003",
   ]) await client.unsafe(q);
 };
@@ -562,6 +562,102 @@ try {
   assert((await team.fetchTeam()).removed.filter((x) => x.canRestore).length === 0, "and the Team page offers no Restore for them");
   await team.restoreAccess(form({ email: at("a") }));
   assert(await closed(P1), "a Super Admin's removal of the same person is not undone with their own");
+
+  // ── Roles: the picker, a company added, an approval ──
+  await start(sales(P1, "a"));
+  const overrides = async (k) => (await client`select role from connect.role_override where email = ${at(k)}`).map((r) => r.role).join();
+  await team.setRoleForm(form({ email: at("a"), role: "SALES", was: "SALES" }));
+  assert((await overrides("a")) === "" && (await roleNow(P1)) === "SALES", "picking the role they already have changes nothing");
+  await client`update connect.member set role = 'OWNER' where erp_user_id = ${P1}`;
+  await setRole("a", "OWNER");
+  assert((await roleNow(P1)) === "OWNER" && (await overrides("a")) === "", "picking Owner again does not turn an Owner into staff");
+  await team.toggleAccess(form({ email: at("a"), name: "ZZ One", role: "OWNER", companyId: Y, on: "0" }));
+  assert((await roleNow(P1)) === "OWNER" && (await client`select role::text as role from connect.member where email = ${at("a")} and company_id = ${Y}`)[0]?.role === "OWNER", "a company added for an Owner keeps Owner");
+  await client`insert into connect.access_request (id, company_id, name, email, status) values ('zz-person-role', ${X}, 'ZZ New', ${at("new")}, 'pending_final')`;
+  assert((await approveFinal("zz-person-role", "MANAGER", [X])).ok && (await overrides("new")) === "MANAGER", "the role chosen at approval is Connect's own choice");
+  await client`update connect.member set erp_user_id = ${P2} where email = ${at("new")}`;
+  await sync(sales(P1, "a"), sales(P2, "new"));
+  assert((await roleNow(P2)) === "MANAGER", "so the nightly copy keeps it");
+  await client`update connect.member set erp_user_id = null, title = null where email = ${at("new")}`;
+  const unknown = async (title) => {
+    await client`update connect.member set erp_user_id = ${P2}, title = ${title}, role = 'VIEWER' where email = ${at("new")}`;
+    return (await team.fetchTeam()).people.find((p) => p.email === at("new"))?.erpRoleUnknown;
+  };
+  assert((await unknown("Zz Unheard Of")) === false, "a role picked here needs no note");
+  await client`delete from connect.role_override where email = ${at("new")}`;
+  assert((await unknown("Zz Unheard Of")) === true && (await unknown("Viewer")) === false, "an ERP role Connect does not know is marked; a real viewer is not");
+
+  // ── Who sees which access request ──
+  await start(sales(P1, "a"));
+  const { openRequests } = require("../src/lib/access-requests.ts");
+  await client`insert into connect.department (id, company_id, name) values ('zz-person-dept', ${Y}, 'ZZ Delivery')`;
+  await client`insert into connect.member (id, company_id, name, email, role, department_id, erp_user_id) values
+    ('zz-person-mgr', ${Y}, 'ZZ Mgr', ${at("two")}, 'MANAGER', 'zz-person-dept', ${P2})`;
+  await client`insert into connect.access_request (id, company_id, name, email, department, status) values
+    ('zz-person-r1', ${X}, 'ZZ R1', ${at("r1")}, ' zz delivery ', 'pending_manager'),
+    ('zz-person-r2', ${X}, 'ZZ R2', ${at("r2")}, 'ZZ Accounts', 'pending_manager')`;
+  const seen = async (who, all) => (await openRequests(who, all)).map((r) => r.id).filter((x) => x.startsWith("zz-person-r")).sort().join();
+  assert((await seen("zz-person-mgr", false)) === "zz-person-r1", "a manager sees their department's requests, whichever company they are in");
+  assert((await seen(BOSS, true)) === "zz-person-r1,zz-person-r2", "an admin sees them all");
+  const { approveAsManager } = require("../src/app/(app)/settings/(center)/team/access-actions.ts");
+  jar.set("hc_session", await auth.signSession("zz-person-mgr", SECRET));
+  assert((await approveAsManager("zz-person-r2")).ok === false && (await approveAsManager("zz-person-r1")).ok === true, "and decides only those");
+  jar.set("hc_session", await auth.signSession(BOSS, SECRET));
+  const decided = await approveFinal("zz-person-r1", "AGENT", [X]);
+  assert(decided.ok && decided.accounts.length === 1 && decided.accounts[0].erp === "Houzs ERP" && decided.accounts[0].found === false, "approval says when the ERP has no account for the address");
+
+  // ── A refused tick says why; a turned-down AI request is said, and alerts only its approver ──
+  await start(sales(P1, "a"));
+  assert((await team.toggleAccess(form({ email: at("boss"), companyId: X, on: "1" }))).why === "ownCompany", "no leaving your own company");
+  assert((await access.toggleModule(form({ email: "", module: "contacts", on: "1" }))).ok === false, "a tick for nobody is refused");
+  const store = require("../src/lib/mcp/store.ts");
+  const { myConnector } = require("../src/lib/mcp/admin.ts");
+  const { getDb } = require("../src/db/client.ts");
+  const { noticesSince } = require("../src/lib/notifications.ts");
+  await myConnector(getDb(), { email: at("a"), role: "SALES" });
+  await store.requestAccess(getDb(), { id: "zz", email: at("a"), companyId: X, name: "ZZ A" }, "");
+  const [adm] = await client`select id, company_id as "companyId", role, email from connect.member where id = ${BOSS}`;
+  const alerts = async (aiAdmin) => (await noticesSince(adm, new Date(Date.now() - 60_000), { approver: true, aiAdmin })).filter((n) => n.href === "/settings/ai-connector");
+  assert((await alerts(true)).length === 1 && (await alerts(false)).length === 0, "the AI request alerts its approver only");
+  const [asked] = await client`select id from connect.mcp_access_requests where email = ${at("a")} and status = 'pending'`;
+  await store.decideRequest(getDb(), asked.id, false, BOSS);
+  assert((await myConnector(getDb(), { email: at("a"), role: "SALES" })).declinedOn, "the person is told it was turned down");
+  await client`delete from connect.mcp_access_requests where email = ${at("a")}`;
+
+  // ── An address changed in the ERP, before the next copy ──
+  await start(sales(P1, "a"));
+  await client`update public.users set email = ${at("moved")} where id = ${P1}`;
+  const signIn = (address) => {
+    jar.clear();
+    return login({}, form({ email: address, password: "ZZTEST-pass-1" })).catch((e) => e);
+  };
+  assert((await signIn(at("moved"))).to === "/inbox", "sign-in finds them by their ERP person number");
+  await client`delete from connect.member where erp_user_id = ${P1}`;
+  const none = await signIn(at("moved"));
+  assert(none.canRequest?.email === at("moved") && /Request access/.test(none.error), "a right password with no access is offered the request form");
+  assert(!(await login({}, form({ email: at("moved"), password: "wrong" }))).canRequest, "a wrong password is not");
+  await client`update public.users set email = ${at("one")} where id = ${P1}`;
+
+  // ── The Sync button keeps the nightly copy's limits ──
+  await start();
+  for (let i = 0; i < 11; i++) await client`insert into connect.member (id, company_id, name, email, erp_user_id) values (${`zz-person-bulk${i}`}, ${X}, 'ZZ', ${at(`bulk${i}`)}, ${996000 + i})`;
+  const { syncFromErp } = require("../src/app/(app)/settings/(center)/sync-actions.ts");
+  const env = globalThis[Symbol.for("__cloudflare-context__")].env;
+  assert((await syncFromErp()).kind === "notSetUp", "with no service key it says so");
+  env.ERP_SERVICE_TOKEN = "zztest";
+  const realFetch = globalThis.fetch;
+  let users = [];
+  globalThis.fetch = async (u) => Response.json(/companies$/.test(String(u)) && !/users/.test(String(u)) ? { companies: [] } : /\/api\/users$/.test(String(u)) ? { users } : { companies: [] });
+  const stillOn = async () => Number((await client`select count(*)::int as n from connect.member where id like 'zz-person-bulk%' and active`)[0].n);
+  assert((await syncFromErp()).kind === "failed" && (await stillOn()) === 11, "an empty user list changes nothing");
+  users = [{ id: P2, email: at("two"), name: "ZZ Two", status: "active", role_name: "Sales" }];
+  const held = await syncFromErp();
+  assert(held.kind === "held" && held.wouldSwitchOff >= 11 && (await stillOn()) === 11, `more than the limit: held back (${held.kind})`);
+  globalThis.fetch = realFetch;
+  delete env.ERP_SERVICE_TOKEN;
+  await client`delete from connect.member where id like 'zz-person-bulk%' or id = 'zz-person-mgr'`;
+  await client`delete from connect.department where id = 'zz-person-dept'`;
+  await client`delete from connect.webhook_event where source = 'erp-org'`;
 
   // ── The Team page and a sync at the same moment ──
   await start(sales(P1, "a"));

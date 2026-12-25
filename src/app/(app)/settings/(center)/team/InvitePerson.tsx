@@ -43,7 +43,7 @@ export function InvitePerson() {
         + {L.invite}
       </button>
       {open && (
-        <div className="absolute right-0 z-40 mt-1 w-[320px] rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] p-3.5 shadow-[var(--shadow-popover)]">
+        <div className="absolute right-0 z-40 mt-1 w-[320px] max-md:fixed max-md:inset-x-3 max-md:top-14 max-md:w-auto rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] p-3.5 shadow-[var(--shadow-popover)]">
           <p className="text-[12.5px] leading-snug text-[var(--color-muted)]">{L.inviteBody}</p>
           <div className="mt-2.5 flex items-center gap-2">
             <input

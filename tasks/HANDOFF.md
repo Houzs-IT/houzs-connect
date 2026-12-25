@@ -356,7 +356,7 @@ works on a phone).
   - **Schedule:** the existing cron (`cron-worker/`, every 2 min → `POST /api/cron`) now also
     calls `runProactiveTick`. Bounded: ≤ 5 briefs + ≤ 5 alert checks per tick, 10 s budget,
     one person at a time; one brief per person per day (key `brief`), at most 3 attempts.
-  - **Email:** Connect had no sender; new `src/lib/mail.ts` (Resend, as HRIS PR #115). Needs
+  - **Email (removed 25 Dec 2026: briefs and alerts are now notices in the bell):** Connect had no sender; new `src/lib/mail.ts` (Resend, as HRIS PR #115). Needs
     the `RESEND_API_KEY` secret on the Worker (`wrangler secret put RESEND_API_KEY`);
     `BRIEF_MAIL_FROM` is in `wrangler.toml`. Without the key: nothing is sent, the tick skips
     before any query, the settings card says so. Staging (`CONNECT_PREVIEW=1`) never sends.

@@ -5,7 +5,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
 import { SESSION_COOKIE, sessionIssuedAt, verifySession } from "@/lib/erp-auth";
-import { sessionStillValidFor } from "@/lib/member-login";
+import { mayUse, sessionStillValidFor } from "@/lib/member-login";
 import { erpAccountAllows, isTokenSpent } from "@/lib/session-ends";
 import { isAccessRemoved } from "@/lib/team-access";
 import { actAs, memberActor } from "@/lib/audit-trail";
@@ -40,8 +40,8 @@ const sessionMember = cache(async () => {
     where: eq(member.id, memberId),
     with: { department: true },
   });
-  // Company access taken away on the Team page ends a session standing in it.
-  if (!m || !m.active) return null;
+  // Company access taken away on the Team page, or switched off in their ERP, ends a session standing in it.
+  if (!m || !mayUse(m)) return null;
   // A sign-in rule changed for this row since the session was signed (its
   // login_system marker, lib/member-login.ts): signed out.
   // Fails closed: a cut-off that cannot be read ends the session.
@@ -66,7 +66,7 @@ async function actingAs(a: ActingMember) {
     where: eq(member.id, a.memberId),
     with: { department: true },
   });
-  if (!m || !m.active) return null;
+  if (!m || !mayUse(m)) return null;
   if (await isAccessRemoved(db, m.email, m.erpUserId)) return null;
   // The ERP account behind them must be active now (the token or session that confirmed was checked when it was used).
   if (!(await erpAccountAllows(db, m.id, "now"))) return null;

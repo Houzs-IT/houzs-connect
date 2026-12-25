@@ -67,4 +67,8 @@ assert(/set\(\{ active: false \}\)\.where\(sql`lower\(\$\{member\.email\}\) = \$
 assert(/update connect\.member set active = true\s+where \(lower\(email\) = \$\{target\} or \(erp_user_id = \$\{saved\.id\}::int and email not like/.test(rs), "restoreAccess reactivates by lower(email) and ERP id");
 assert(!/^\s*["']use server["']/m.test(readFileSync(new URL("../src/lib/team-scope.ts", import.meta.url), "utf8")), "the scope rule is not itself a public server action");
 
+// A refused choice is not left standing on the picker: the form starts over from what is saved.
+const said = readFileSync(new URL("../src/components/SaidForm.tsx", import.meta.url), "utf8");
+assert(/if \(!r\.ok\) setRefusals\(/.test(said) && /<Fragment key=\{refusals\}>\{children\}<\/Fragment>/.test(said), "a refused settings form goes back to the saved values");
+
 console.log(`smoke-team-scope: ok (${n} assertions)`);

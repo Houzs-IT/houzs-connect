@@ -174,8 +174,8 @@ async function stillAllowed(db: DB, d: Draft): Promise<string | null> {
   if (!e) return "That action is from an older version of the connector. Propose it again.";
   const off = switchRefusal(await readSwitches(db), e);
   if (off) return off;
-  const who = (await rows(db, sql`select email, role, active from connect.member where id = ${d.draftedById}`))[0];
-  if (!who || who.active !== true || !(await hasMcpAccess(db, str(who.email), str(who.role)))) {
+  const who = (await rows(db, sql`select email, role, active, status from connect.member where id = ${d.draftedById}`))[0];
+  if (!who || who.active !== true || who.status === "disabled" || !(await hasMcpAccess(db, str(who.email), str(who.role)))) {
     return `${d.draftedByName}'s AI Connector access was removed, so this AI proposal can no longer be carried out.`;
   }
   return null;

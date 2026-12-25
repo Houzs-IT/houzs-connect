@@ -14,6 +14,7 @@ import { bypassReadCache } from "@/db/fresh";
 import { ensureAccessTables } from "@/db/ensure-access";
 import { member } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
+import { DONE, refused, type Said } from "@/lib/said";
 import { myModules } from "@/lib/full-access";
 import { aboutThem, erpIdOfEmail, isAboutPerson, keepForFormerHolder, ticksOf } from "@/lib/team-access";
 import { isModule, resolveModules, roleModules, type Module } from "@/lib/module-access";
@@ -83,13 +84,13 @@ async function editor() {
  * scripts/smoke-mcp-db.mjs drives both directions against real rows and will
  * fail if only one side moves.
  */
-export async function toggleModule(formData: FormData): Promise<void> {
+export async function toggleModule(formData: FormData): Promise<Said> {
   const me = await editor();
-  if (!me) return;
+  if (!me) return refused("superOnly");
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const mod = String(formData.get("module") ?? "");
   const on = String(formData.get("on") ?? "") === "1";
-  if (!email || !isModule(mod)) return;
+  if (!email || !isModule(mod)) return refused("gone");
   const db = getDb();
   await ensureAccessTables(db);
   const target = await db.query.member.findFirst({
@@ -97,7 +98,7 @@ export async function toggleModule(formData: FormData): Promise<void> {
     where: and(eq(member.companyId, me.companyId), sql`lower(${member.email}) = ${email}`, eq(member.active, true)),
   });
   // Super Admins always keep everything.
-  if (!target || target.role === "SUPER_ADMIN") return;
+  if (!target || target.role === "SUPER_ADMIN") return refused("gone");
   const want = !on;
   // The person's ERP id, whichever of their rows carries it: this one may be a manual grant.
   const erpId = await erpIdOfEmail(db, email);
@@ -113,18 +114,20 @@ export async function toggleModule(formData: FormData): Promise<void> {
     `);
   }
   revalidatePath("/settings/access");
+  return DONE;
 }
 
 /** "Use role": forget this person's ticks in this company. */
-export async function resetAccess(formData: FormData): Promise<void> {
+export async function resetAccess(formData: FormData): Promise<Said> {
   const me = await editor();
-  if (!me) return;
+  if (!me) return refused("superOnly");
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
-  if (!email) return;
+  if (!email) return refused("gone");
   const db = getDb();
   await ensureAccessTables(db);
   const erpId = await erpIdOfEmail(db, email);
   await keepForFormerHolder(db, "module_access", email, erpId, sql`r.company_id = ${me.companyId}`);
   await db.execute(sql`delete from connect.module_access r where r.company_id = ${me.companyId} and ${isAboutPerson("r", email, erpId)}`);
   revalidatePath("/settings/access");
+  return DONE;
 }

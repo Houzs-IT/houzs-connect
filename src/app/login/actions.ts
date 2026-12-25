@@ -2,7 +2,7 @@
 
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql, inArray } from "drizzle-orm";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { isAccessRemoved, roleOverride } from "@/lib/team-access";
 import { getDb } from "@/db/client";
@@ -65,8 +65,11 @@ async function signInBlocked(db: ReturnType<typeof getDb>, email: string, reason
   });
 }
 
+const NO_ACCESS = "Your account has no access to Connect yet. Request access below, or ask an admin to press Sync from ERP on the Team page.";
+
 type LoginState = {
   error?: string;
+  canRequest?: { email: string; name: string };
   /** The ERP wants its two-step code: the next submit carries the code and this challenge. */
   twoStep?: { system: OtherErp | "houzs"; systemName: string; challenge: string };
   /** Signed in, on another company's address: the browser goes here (LoginView). */
@@ -74,7 +77,7 @@ type LoginState = {
 };
 
 /** Who the password belongs to. houzs carries the Houzs ERP role, which its synced rows follow. */
-type Verified = { email: string; name: string; houzs: { roleName: string | null } | null };
+type Verified = { email: string; name: string; houzs: { id: number; roleName: string | null } | null };
 
 /**
  * Log in with a Houzs ERP, Hookka ERP or Conts ERP account (CONNECT-0003).
@@ -92,7 +95,7 @@ export async function login(
 ): Promise<LoginState> {
   const { env } = getCloudflareContext();
   const secret = env.SESSION_SECRET;
-  if (!secret) return { error: "Login is not configured yet (missing SESSION_SECRET)." };
+  if (!secret) return { error: "Sign-in is not set up yet. Ask IT." };
 
   const db = getDb();
   const host = (await headers()).get("host");
@@ -109,7 +112,7 @@ export async function login(
     if (!code) return { error: "Enter the code from your authenticator app.", twoStep: prev.twoStep };
     const a = await houzsCodeStep(db, { challenge, code, ip }, secret, env.TOTP_ENCRYPTION_KEY);
     if (a.kind === "ok") {
-      who = { email: a.who.email, name: a.who.name, houzs: { roleName: a.who.roleName } };
+      who = { email: a.who.email, name: a.who.name, houzs: { id: a.who.id, roleName: a.who.roleName } };
       verifiedBy = "houzs";
     }
     else if (a.kind === "wrongCode") {
@@ -122,7 +125,7 @@ export async function login(
     if (system === "houzs" || !(system in OTHER_ERPS)) return { error: "Enter your email and password again." };
     const code = String(formData.get("code") ?? "").trim();
     if (!code) return { error: "Enter the code from your authenticator app.", twoStep: prev.twoStep };
-    const a = await askErp(env, system, { challenge, code });
+    const a = await askErp(env, system, { challenge, code }, ip);
     if (a.kind === "ok") {
       who = { email: a.email, name: a.name, houzs: null };
       verifiedBy = system;
@@ -162,7 +165,7 @@ export async function login(
       if (k === "houzs") {
         const h = await houzsPasswordStep(db, { email, password, ip }, secret);
         if (h.kind === "ok") {
-          who = { email, name: h.who.name, houzs: { roleName: h.who.roleName } };
+          who = { email, name: h.who.name, houzs: { id: h.who.id, roleName: h.who.roleName } };
           verifiedBy = "houzs";
           break;
         }
@@ -174,7 +177,7 @@ export async function login(
         if (h.kind !== "notHouzs") return houzsStopped(db, h);
         continue;
       }
-      const a = await askErp(env, k, { email, password });
+      const a = await askErp(env, k, { email, password }, ip);
       if (a.kind === "ok") {
         who = { email: a.email, name: a.name, houzs: null };
         verifiedBy = k;
@@ -210,20 +213,25 @@ export async function login(
   };
   if (removed) return refuseRemoved();
   const found = await db
-    .select({ id: member.id, erpUserId: member.erpUserId, companyName: company.name, companyCode: company.code, companyId: member.companyId })
+    .select({ id: member.id, erpUserId: member.erpUserId, companyName: company.name, companyCode: company.code, companyId: member.companyId, status: member.status })
     .from(member)
     .innerJoin(company, eq(company.id, member.companyId))
     // Fresh (db/fresh.ts): access given or taken a moment ago must count now.
-    .where(and(sql`lower(${member.email}) = ${email}`, eq(member.active, true), eq(company.active, true), bypassReadCache()))
+    // By address, and for a Houzs account by its ERP person number too: an address changed
+    // in the ERP reaches Connect only with the next copy.
+    .where(and(who.houzs ? sql`(lower(${member.email}) = ${email} or ${member.erpUserId} = ${who.houzs.id}::int)` : sql`lower(${member.email}) = ${email}`, eq(member.active, true), eq(company.active, true), bypassReadCache()))
     .orderBy(asc(company.createdAt));
   // Each row's marker (lib/member-login.ts): a Hookka / Conts row a Super Admin marked "houzs".
   const marks = await memberLogins(db, found.map((r) => r.id));
   const all = found.map((r) => ({ ...r, loginSystem: marks.get(r.id)?.loginSystem ?? null }));
   // Only the rows the ERP that checked the password opens (review of #277, M3; owner decision 2026-12-16).
-  const m = pickLoginRow(rowsForSystem(all, verifiedBy), host);
+  const opened = rowsForSystem(all, verifiedBy);
+  const m = pickLoginRow(opened, host);
   if (!m) {
     await signInRefused(db, email, all.length ? `no company of ${verifiedBy}` : "no company access", verifiedBy);
-    return { error: all.length ? noCompanyFor(verifiedBy) : "Your account has no company access in Connect yet. Ask a Super Admin." };
+    if (all.length) return { error: noCompanyFor(verifiedBy) };
+    // The password was right and there is nothing of theirs here: offer the request form.
+    return { error: NO_ACCESS, canRequest: { email, name: who.name } };
   }
   // Removed under an address the ERP has since changed.
   const removedBefore = await isAccessRemoved(db, email, m.erpUserId).catch(() => null);
@@ -238,6 +246,9 @@ export async function login(
     return { error: "Your ERP account could not be checked. Try again in a moment, or ask an admin." };
   }
   await actAs(db, { kind: "member", memberId: m.id, name: who.name, email, companyId: m.companyId, via: "web" });
+  // Their ERP has just let them in, so a row it had switched off is on again.
+  const off = opened.filter((r) => r.status === "disabled").map((r) => r.id);
+  if (off.length) await db.update(member).set({ status: "active" }).where(inArray(member.id, off));
 
   // A row synced from the Houzs ERP follows it. A manual grant keeps the role set on it.
   if (who.houzs && m.erpUserId != null) {
@@ -269,19 +280,17 @@ export async function login(
   const origin = companyOrigin(brandForCompany(m.companyName).key, host, env.COMPANY_DOMAINS_LIVE === "1");
   // Returned rather than redirected: an action's redirect to another address is
   // followed in the background and the page never moves.
-  if (origin) return { go: `${origin}/api/session/handoff?t=${encodeURIComponent(await signHandoff(m.id, secret))}&next=%2Finbox` };
+  // Signed in to approve an AI app (AI Connector, api/mcp/oauth/authorize): back to its Allow page, on either address.
+  const jar = await cookies();
+  const mcpReturn = jar.get(MCP_RETURN_COOKIE)?.value ?? "";
+  const mcp = /^mcpa_[A-Za-z0-9_-]{10,64}$/.test(mcpReturn) ? mcpReturn : "";
+  if (mcpReturn) jar.delete(MCP_RETURN_COOKIE);
+  if (origin) return { go: `${origin}/api/session/handoff?t=${encodeURIComponent(await signHandoff(m.id, secret))}&next=%2Finbox${mcp ? `&mcp=${mcp}` : ""}` };
 
   const token = await signSession(m.id, secret);
-  const jar = await cookies();
   await retireSession(db, jar.get(SESSION_COOKIE)?.value, secret);
   jar.set(SESSION_COOKIE, token, SESSION_COOKIE_OPTIONS);
-  // Signed in to approve an AI app (AI Connector, api/mcp/oauth/authorize): back to its Allow page.
-  const mcpReturn = jar.get(MCP_RETURN_COOKIE)?.value ?? "";
-  if (mcpReturn) {
-    jar.delete(MCP_RETURN_COOKIE);
-    if (/^mcpa_[A-Za-z0-9_-]{10,64}$/.test(mcpReturn)) redirect(`/api/mcp/oauth/authorize?request=${mcpReturn}`);
-  }
-  redirect("/inbox");
+  redirect(mcp ? `/api/mcp/oauth/authorize?request=${mcp}` : "/inbox");
 }
 
 export async function logout() {

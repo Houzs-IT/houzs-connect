@@ -136,8 +136,8 @@ jobs:
 
       # AI Connector round 4d: opt-in off by default, brief due times, bounded
       # ticks, alerts per role (agents never get supervisor alerts), the once-a-day
-      # debounce, the email HTML (escaped, no phone numbers, unsubscribe link) and
-      # the mail switch (nothing is sent without RESEND_API_KEY or on a preview copy).
+      # debounce, the brief's HTML (escaped, no phone numbers) and what the
+      # notification bell is told. Nothing is emailed.
       - name: AI Connector proactive smoke test (pure, no DB, no network)
         run: node scripts/smoke-mcp-proactive.mjs
 

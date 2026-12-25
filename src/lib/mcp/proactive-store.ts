@@ -2,16 +2,15 @@
 // 0029, self-applied by src/db/ensure-mcp.ts. Pure logic lives in proactive.ts.
 //
 //   mcp_brief_subscriptions  one row per member (a person in one company) who
-//                            saved the settings; the random token in each
-//                            email's unsubscribe link; the last alert check.
+//                            saved the settings; the last alert check.
 //   mcp_proactive_keys       the debounce / idempotency ledger: member + key +
 //                            Malaysia day. "brief" is a key too, so a second
-//                            tick cannot send a second brief (INSERT ... ON
+//                            tick cannot announce a second brief (INSERT ... ON
 //                            CONFLICT DO NOTHING RETURNING = the claim).
-//   mcp_proactive_sends      the send log — who, which kind, how many items, the
-//                            provider's message id, status. NEVER the body.
+//   mcp_proactive_sends      what the bell was told — who, which kind, how many
+//                            items, status. NEVER the content.
 //
-// Every read that decides who gets mail compares against now() so Hyperdrive
+// Every read that decides who is told compares against now() so Hyperdrive
 // never answers it from its read cache (src/db/fresh.ts), like store.ts.
 
 import { isAbout } from "@/lib/team-access";
@@ -29,9 +28,6 @@ const iso = (v: unknown): string => (v == null ? "" : v instanceof Date ? v.toIS
 
 export { PROACTIVE_CLIENT_ID };
 
-/** An unsubscribe token can only ever be one of ours: base64url, the length randomToken(24) makes. */
-export const UNSUB_TOKEN_RE = /^[A-Za-z0-9_-]{32}$/;
-
 // ── subscriptions ───────────────────────────────────────────────────────────
 
 export async function getSubscription(db: DB, memberId: string): Promise<Subscription | null> {
@@ -40,7 +36,7 @@ export async function getSubscription(db: DB, memberId: string): Promise<Subscri
   return r ? subscriptionFromRow(r) : null;
 }
 
-/** Insert or update; the unsubscribe token is made once and kept. */
+/** Insert or update. The table still asks for a token from the days of email; nothing reads it. */
 export async function saveSubscription(db: DB, sub: Subscription, email: string): Promise<void> {
   await ensureMcpTables(db);
   await db.execute(sql`
@@ -49,27 +45,6 @@ export async function saveSubscription(db: DB, sub: Subscription, email: string)
     on conflict (member_id) do update set email = excluded.email, brief_enabled = excluded.brief_enabled, brief_time = excluded.brief_time,
       brief_days = excluded.brief_days, alerts_enabled = excluded.alerts_enabled, updated_at = now()
   `);
-}
-
-/** The token in this person's unsubscribe link (made on first save). */
-export async function unsubscribeToken(db: DB, memberId: string): Promise<string> {
-  await ensureMcpTables(db);
-  return s((await rows(db, sql`select unsub_token from connect.mcp_brief_subscriptions where member_id = ${memberId} and now() is not null`))[0], "unsub_token");
-}
-
-/**
- * The unsubscribe link: brief AND alerts off for whoever holds this token (the
- * token alone identifies the person — no member id in the link). Returns
- * { memberId, email }, or null for an unknown / malformed token.
- */
-export async function unsubscribeWithToken(db: DB, token: string): Promise<{ memberId: string; email: string } | null> {
-  if (!UNSUB_TOKEN_RE.test(token)) return null;
-  await ensureMcpTables(db);
-  const r = (await rows(db, sql`
-    update connect.mcp_brief_subscriptions set brief_enabled = false, alerts_enabled = false, updated_at = now()
-    where unsub_token = ${token} returning member_id, email
-  `))[0];
-  return r ? { memberId: s(r, "member_id"), email: s(r, "email") } : null;
 }
 
 /** Who already holds `key` for `day` — one query (e.g. who got today's brief). */
@@ -157,7 +132,7 @@ export async function releaseKeys(db: DB, memberId: string, keys: string[], day:
 
 // ── the send log (never the body) ───────────────────────────────────────────
 
-export type SendKind = "brief" | "brief_test" | "alert" | "unsubscribe";
+export type SendKind = "brief" | "alert";
 export type SendStatus = "sent" | "failed" | "skipped";
 
 export async function logSend(db: DB, x: { memberId: string; email: string; kind: SendKind; day: string; items: number; providerId: string | null; status: SendStatus; note?: string }): Promise<void> {
@@ -181,11 +156,4 @@ export async function recentSends(db: DB, memberId: string, limit = 10): Promise
     where member_id = ${memberId} and now() is not null order by created_at desc limit ${limit}
   `);
   return r.map((x) => ({ at: iso(x.created_at), kind: s(x, "kind"), items: Number(s(x, "items")) || 0, status: s(x, "status"), note: s(x, "note") }));
-}
-
-/** For the admin: how many proactive emails went out in the last 24 hours. */
-export async function sendsToday(db: DB): Promise<number> {
-  await ensureMcpTables(db);
-  const r = await rows(db, sql`select count(*) as n from connect.mcp_proactive_sends where status = 'sent' and created_at > now() - interval '1 day'`);
-  return Number(r[0]?.n ?? 0);
 }

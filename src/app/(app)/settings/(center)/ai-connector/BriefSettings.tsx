@@ -1,10 +1,10 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useState, useTransition } from "react";
 import type { MyBriefSettings } from "@/lib/mcp/proactive-run";
 import { SetCard } from "../ui";
-import { previewMyBrief, saveMyBriefSettings, sendMyTestBrief } from "./actions";
+import { previewMyBrief, saveMyBriefSettings } from "./actions";
 
 // Settings → AI Connector → "Morning brief & alerts" (round 4d). Each person's
 // own opt-in, OFF by default. The thresholds are shown read-only: they live in
@@ -17,7 +17,7 @@ const rowCls = "flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-[var
 const field = "h-[34px] rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[13px] text-[var(--color-ink)]";
 
 const TIMES = Array.from({ length: 48 }, (_, i) => `${String(Math.floor(i / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`);
-const KIND: Record<string, string> = { brief: "Morning brief", brief_test: "Test brief", alert: "Urgent alert", unsubscribe: "Unsubscribed by link" };
+const KIND: Record<string, string> = { brief: "Morning brief", alert: "Urgent alert" };
 
 const when = (v: string) =>
   v ? new Date(v).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kuala_Lumpur" }).replace("Sept", "Sep") : "—";
@@ -59,27 +59,22 @@ export function BriefSettings({ s }: { s: MyBriefSettings }) {
       if (r.ok && r.html) {
         setPreview({ subject: r.subject ?? "", html: r.html });
         setFlash(null);
-      } else say(false, r.error ?? "Could not build the preview.");
+      } else say(false, r.error ?? "Could not build the brief.");
     });
-  const doTest = () =>
-    start(async () => {
-      const r = await sendMyTestBrief();
-      say(r.ok, r.ok ? (r.message ?? "Sent.") : (r.error ?? "Could not send."));
-      router.refresh();
-    });
+  // Arriving from the "Your morning brief is ready" notice.
+  const fromNotice = useSearchParams().get("brief") === "1";
+  useEffect(() => {
+    if (fromNotice) doPreview();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fromNotice]);
 
   return (
     <SetCard
       icon="✉"
       tone="green"
       title="Morning brief & alerts"
-      sub={`Email to ${s.email || "your Connect email"}. Off until you turn it on. Built as you, so it shows only what you can see in Houzs Connect.`}
+      sub="Shown in your notifications (the bell). Off until you turn it on. Built as you, so it shows only what you can see in Houzs Connect."
     >
-      {s.mailOff && (
-        <div role="status" className="border-t border-[var(--color-border-subtle)] bg-[var(--color-pastel-orange)] px-4 py-2.5 text-[12.5px] text-[var(--color-pastel-orange-ink)]">
-          {s.mailOff} Your settings are kept and start working once email is set up.
-        </div>
-      )}
       {flash && (
         <div
           role="status"
@@ -140,10 +135,7 @@ export function BriefSettings({ s }: { s: MyBriefSettings }) {
           Save
         </button>
         <button type="button" disabled={pending} onClick={doPreview} className={soft}>
-          Preview my brief
-        </button>
-        <button type="button" disabled={pending || !!s.mailOff} onClick={doTest} className={soft} title={s.mailOff ?? "Sends to your own email only; at most once every 10 minutes"}>
-          Send me a test brief
+          Show my brief now
         </button>
         <span className="text-[12px] text-[var(--color-faint)]">{s.schedule}</span>
       </div>
@@ -152,14 +144,14 @@ export function BriefSettings({ s }: { s: MyBriefSettings }) {
         <div className="border-t border-[var(--color-border-subtle)] px-4 py-3">
           <div className="mb-2 flex items-center gap-2">
             <div className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--color-muted)]">
-              Preview (not sent): <b className="text-[var(--color-ink)]">{preview.subject}</b>
+              <b className="text-[var(--color-ink)]">{preview.subject}</b>
             </div>
             <button type="button" onClick={() => setPreview(null)} className={soft}>
               Close
             </button>
           </div>
-          {/* The email's own HTML, sandboxed: no scripts, links open in a new tab. */}
-          <iframe title="Brief preview" sandbox="allow-popups allow-popups-to-escape-sandbox" srcDoc={preview.html.replace("<head>", '<head><base target="_blank">')} className="h-[520px] w-full rounded-[8px] border border-[var(--color-border)] bg-white" />
+          {/* The brief's own HTML, sandboxed: no scripts, links open in a new tab. */}
+          <iframe title="Morning brief" sandbox="allow-popups allow-popups-to-escape-sandbox" srcDoc={preview.html.replace("<head>", '<head><base target="_blank">')} className="h-[520px] w-full rounded-[8px] border border-[var(--color-border)] bg-white" />
         </div>
       )}
 
@@ -176,7 +168,7 @@ export function BriefSettings({ s }: { s: MyBriefSettings }) {
       </details>
 
       <div className="border-t border-[var(--color-border-subtle)] px-4 py-3">
-        <div className="mb-1 text-[12.5px] font-semibold text-[var(--color-ink)]">Emails sent to you</div>
+        <div className="mb-1 text-[12.5px] font-semibold text-[var(--color-ink)]">Earlier notices</div>
         {s.recent.length === 0 ? (
           <div className="text-[12.5px] text-[var(--color-faint)]">None yet.</div>
         ) : (
@@ -185,7 +177,7 @@ export function BriefSettings({ s }: { s: MyBriefSettings }) {
               <li key={i} className="flex flex-wrap gap-x-2 text-[var(--color-muted)]">
                 <span className="text-[var(--color-ink)]">{KIND[r.kind] ?? r.kind}</span>
                 <span>{when(r.at)}</span>
-                <span>{r.status}</span>
+                {r.status === "failed" && <span>failed</span>}
                 {r.items > 0 && <span>{r.items} item{r.items === 1 ? "" : "s"}</span>}
                 {r.status === "failed" && r.note && <span className="text-[var(--color-danger)]">{r.note}</span>}
               </li>

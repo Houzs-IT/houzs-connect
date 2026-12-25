@@ -255,7 +255,7 @@ export const GLOSSARY: GlossaryTerm[] = [
     term: "Morning brief",
     aliases: ["brief", "urgent alerts", "daily brief"],
     keywords: ["早报", "简报"],
-    definition: "An opt-in email each morning with your waiting chats, customers waiting, payments to check and failed messages; urgent alerts email when someone waits too long. Set on Settings → AI Connector.",
+    definition: "A notice in the app each morning, if you turn it on, about your waiting chats, customers waiting, payments to check and failed messages; urgent alerts when someone waits too long.",
     seeAlso: ["AI actions"],
     page: "/settings/ai-connector",
   },

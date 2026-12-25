@@ -4,6 +4,7 @@
 // never retried at Hookka or Conts.
 
 import { readFileSync } from "node:fs";
+import { resetLinks } from "../src/lib/reset-links.ts";
 import { register as registerCjs } from "tsx/cjs/api";
 import { register as registerEsm } from "tsx/esm/api";
 
@@ -80,7 +81,7 @@ assert(E.markerRefusal(sup, { companyName: "Hookka" }, "conts") === E.MARKER_NOT
 // The actions apply it.
 const src = (p) => readFileSync(new URL(p, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const login = src("../src/app/login/actions.ts");
-assert(login.includes("pickLoginRow(rowsForSystem(all, verifiedBy), host)") && /loginSystem: marks\.get\(r\.id\)\?\.loginSystem/.test(login), "login() picks only among the verifying ERP's rows, markers included");
+assert(login.includes("const opened = rowsForSystem(all, verifiedBy);") && login.includes("pickLoginRow(opened, host)") && /loginSystem: marks\.get\(r\.id\)\?\.loginSystem/.test(login), "login() picks only among the verifying ERP's rows, markers included");
 assert(!/pickLoginRow\(rows, host\)|pickLoginRow\(all, host\)/.test(login), "never among all of the email's rows");
 assert(login.includes('h.kind === "wrongPassword"') && /wrongPassword"\) \{[\s\S]{0,200}return \{ error: "Wrong email or password\." \}/.test(login), "an active Houzs account's wrong password ends the sign-in");
 assert(login.includes("loginOrder(brandForHost(host).key, configuredErps(env))"), "the ERPs are asked in loginOrder");
@@ -108,4 +109,12 @@ assert(/sessionStillValidFor\(db, m\.id, sessionIssuedAt\(token\)\)/.test(cm), "
 assert(/sessionStillValidFor\(db, m\.id, handoffIssuedAt\(pass\)\)/.test(src("../src/app/api/session/handoff/route.ts")), "and so is a handoff pass");
 assert(!/\.catch\(\(\) => undefined\)/.test(ml) && /pgCode\(e\) !== "42P01"\) throw e/.test(ml) && /db\.transaction\(/.test(ml) && /insertAuditEvent\(t,/.test(ml), "setLoginSystem: one transaction, audit inside it, only a missing table passed over");
 
+
+// The AI app's Allow step survives the hand-over, and each ERP's reset page is linked.
+const links = resetLinks({ ERP_API_BASE: "https://h.test/", HOOKKA_LOGIN_URL: "https://k.test" }).map((r) => r.href);
+assert(links.join() === "https://h.test/#forgot,https://k.test/forgot-password,https://erp.theconts.com/", "one reset page per ERP");
+
+const signIn = src("../src/app/login/actions.ts");
+assert(signIn.includes("&mcp=${mcp}") && signIn.indexOf("MCP_RETURN_COOKIE)?.value") < signIn.indexOf("if (origin) return"), "the Allow step is read before the hand-over");
+assert(src("../src/app/api/session/handoff/route.ts").includes("/api/mcp/oauth/authorize?request=${mcp}"), "and the hand-over goes on to it");
 console.log(`smoke-login-erp: ok (${n} assertions)`);

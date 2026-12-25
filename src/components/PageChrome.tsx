@@ -6,6 +6,7 @@ import { getMyPhotoSrc } from "@/lib/member-photo";
 import type { Dict } from "@/lib/i18n/dict";
 import type { NavKey } from "./shell/nav";
 import { Topbar, type Crumb } from "./Topbar";
+import { SettingsBack } from "./shell/SettingsBack";
 
 /**
  * Server wrapper: one page column — Topbar (breadcrumbs + current member) over
@@ -43,6 +44,7 @@ export async function PageChrome({
         canCreateCompany={isSuperAdmin(me.role)}
       />
       <main className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+        {section === "settings" && <SettingsBack />}
         {children}
       </main>
     </div>

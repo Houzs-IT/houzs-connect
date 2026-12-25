@@ -253,7 +253,7 @@ export async function checkAccessToken(db: DB, token: string): Promise<McpTokenC
       returning id, member_id, client_id, created_at
     )
     select t.id, t.member_id, t.client_id, t.created_at,
-      coalesce(m.active, false) as active,
+      coalesce(m.active and m.status <> 'disabled', false) as active,
       exists (select 1 from connect.access_removed ar where ${isAbout("ar", "m")}) as removed,
       exists (select 1 from connect.mcp_access a where a.email = lower(m.email)) as approved,
       coalesce((

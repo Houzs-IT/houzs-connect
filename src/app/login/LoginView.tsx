@@ -18,9 +18,15 @@ import { submitAccessRequest } from "./request-actions";
 const ZH_ERRORS: Record<string, string> = {
   "Verification failed. Please try again.": "人机验证未通过，请重试。",
   "Wrong email or password.": "邮箱或密码错误。",
+  "Sign-in is not set up yet. Ask IT.": "登录功能尚未设置好，请联系 IT。",
+  "Your access to Houzs Connect was removed. Ask an admin to restore it.": "您的 Houzs Connect 权限已被移除，请让管理员恢复。",
+  "Your access could not be checked just now. Try again in a moment.": "暂时无法检查您的权限，请稍后再试。",
+  "Your ERP account could not be checked. Try again in a moment, or ask an admin.": "无法检查您的 ERP 账号，请稍后再试，或联系管理员。",
+  "This account cannot sign in right now.": "此账号目前无法登录。",
   "Enter your email and password.": "请输入邮箱和密码。",
   "Cannot reach the staff directory. Ask IT to grant access.": "无法连接员工目录，请联系 IT。",
-  "Your account has no company access in Connect yet. Ask a Super Admin.": "您的账号尚未获得 Connect 的公司权限，请联系超级管理员。",
+  "Your account has no access to Connect yet. Request access below, or ask an admin to press Sync from ERP on the Team page.":
+    "您的账号还没有 Connect 权限。请在下面申请，或请管理员在团队页面点「从 ERP 同步」。",
   "Your Houzs ERP account opens no company in Connect. Sign in with the ERP account of the company you work in, or ask a Super Admin.":
     "您的 Houzs ERP 账号无法进入 Connect 的任何公司。请用您所在公司的 ERP 账号登录，或联系超级管理员。",
   "Your Hookka ERP account opens no company in Connect. Sign in with the ERP account of the company you work in, or ask a Super Admin.":
@@ -37,6 +43,20 @@ const ZH_ERRORS: Record<string, string> = {
   "Enter the 6-digit code from your authenticator app. Backup codes work on the Houzs ERP only.": "请输入验证器 App 上的 6 位验证码。备用码只能在 Houzs ERP 使用。",
   "Choose a new password in the Houzs ERP first, then sign in here with it.": "请先到 Houzs ERP 设置新密码，再用新密码在这里登录。",
   "Two-step sign-in cannot be checked here right now. Sign in to the Houzs ERP, or ask IT.": "目前无法在此验证两步登录。请登录 Houzs ERP，或联系 IT。",
+};
+
+/** The sentences that name an ERP. */
+const ZH_PATTERNS: [RegExp, (erp: string) => string][] = [
+  [/^Cannot reach (.+) right now\. Try again in a moment\.$/, (erp) => `暂时连不上 ${erp}，请稍后再试。`],
+  [/^Wrong email or password, or (.+) could not be reached\. Try again in a moment\.$/, (erp) => `邮箱或密码错误，或暂时连不上 ${erp}。请稍后再试。`],
+];
+const inChinese = (message: string): string => {
+  if (ZH_ERRORS[message]) return ZH_ERRORS[message];
+  for (const [pattern, say] of ZH_PATTERNS) {
+    const m = message.match(pattern);
+    if (m) return say(m[1]);
+  }
+  return message;
 };
 
 function Eye({ off }: { off: boolean }) {
@@ -79,7 +99,9 @@ const COMPANIES: { src: string; name: string; w: number; h: number }[] = [
 // handoff's per-logo sizes; the row/tagline widths scale with it (400 → 520).
 const LOGO_SCALE = 1.3;
 
-export function LoginView({ openRequest = false }: { openRequest?: boolean }) {
+export type ResetLink = { name: string; href: string };
+
+export function LoginView({ openRequest = false, resetLinks }: { openRequest?: boolean; resetLinks: ResetLink[] }) {
   const { t, lang, setLang } = useShell();
   const L = t.login;
   const [state, formAction, pending] = useActionState(login, {});
@@ -95,14 +117,15 @@ export function LoginView({ openRequest = false }: { openRequest?: boolean }) {
   const sendRequest = async () => {
     setReqBusy(true);
     setReqErr(null);
-    const res = await submitAccessRequest(req);
+    const res = await submitAccessRequest(req).catch(() => null);
     setReqBusy(false);
+    if (!res) return setReqErr(L.errSend);
     if (res.ok) return setPanel("sent");
     setReqErr(res.error === "email" ? L.errEmail : res.error === "rate" ? L.errRate : res.error === "closed" ? L.errClosed : L.errName);
   };
   const plainInput =
     "h-[44px] w-full rounded-[10px] border border-[var(--color-border)] bg-white px-3.5 text-[14px] text-[var(--color-ink)] outline-none placeholder:text-[var(--color-faint)] focus:border-[var(--color-accent)] focus:shadow-[0_0_0_3px_var(--color-accent-ring)]";
-  const error = state.error ? (lang === "zh" ? (ZH_ERRORS[state.error] ?? state.error) : state.error) : null;
+  const error = state.error ? (lang === "zh" ? inChinese(state.error) : state.error) : null;
 
   const input = `h-[44px] w-full rounded-[10px] border bg-white px-3.5 text-[14px] text-[var(--color-ink)] outline-none transition-shadow placeholder:text-[var(--color-faint)] focus:shadow-[0_0_0_3px_var(--color-accent-ring)] ${
     error ? "border-[var(--color-danger)] focus:border-[var(--color-danger)]" : "border-[var(--color-border)] focus:border-[var(--color-accent)]"
@@ -205,7 +228,7 @@ export function LoginView({ openRequest = false }: { openRequest?: boolean }) {
               <form action={formAction} className="mt-6 flex flex-col gap-4">
                 <div className="rounded-[12px] border border-[var(--color-border)] bg-white p-4">
                   <div className="mb-1.5 text-[13.5px] font-semibold text-[var(--color-ink)]">{L.twoStepTitle}</div>
-                  <p className="text-[13px] leading-relaxed text-[var(--color-muted)]">{fmt(L.twoStepBody, { system: state.twoStep.systemName })}</p>
+                  <p className="text-[13px] leading-relaxed text-[var(--color-muted)]">{fmt(state.twoStep.system === "houzs" ? L.twoStepBodyHouzs : L.twoStepBody, { system: state.twoStep.systemName })}</p>
                 </div>
                 <input type="hidden" name="system" value={state.twoStep.system} />
                 <input type="hidden" name="challenge" value={state.twoStep.challenge} />
@@ -213,7 +236,7 @@ export function LoginView({ openRequest = false }: { openRequest?: boolean }) {
                   <label className={label} htmlFor="code">
                     {L.code}
                   </label>
-                  <input id="code" name="code" inputMode="numeric" autoComplete="one-time-code" required autoFocus placeholder="123456" className={input} />
+                  <input id="code" name="code" inputMode={state.twoStep.system === "houzs" ? "numeric" : "text"} autoComplete="one-time-code" required autoFocus placeholder="123456" className={input} />
                 </div>
                 {error && (
                   <p role="alert" className="flex items-center gap-2 rounded-[8px] bg-[var(--color-danger-soft)] px-3 py-2 text-[12.5px] font-medium text-[var(--color-danger)]">
@@ -276,6 +299,18 @@ export function LoginView({ openRequest = false }: { openRequest?: boolean }) {
                     {error}
                   </p>
                 )}
+                {state.canRequest && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReq((r) => ({ ...r, email: state.canRequest!.email, name: state.canRequest!.name }));
+                      setPanel("request");
+                    }}
+                    className="h-[40px] w-full rounded-[10px] border border-[var(--color-accent)] bg-white text-[13.5px] font-semibold text-[var(--color-accent)]"
+                  >
+                    {L.requestAccess}
+                  </button>
+                )}
                 {/* Bot check — gates sign-in; injects cf-turnstile-response into this form. */}
                 <TurnstileWidget resetSignal={state} className="min-h-[65px]" />
                 <button
@@ -290,12 +325,23 @@ export function LoginView({ openRequest = false }: { openRequest?: boolean }) {
                 <button type="button" onClick={() => setPanel("forgot")} className="text-[13px] font-semibold text-[var(--color-accent)] sm:hidden">
                   {L.forgot}
                 </button>
+                <p className="text-center text-[12.5px] text-[var(--color-muted)]">{L.newHere}</p>
               </form>
             ) : panel === "forgot" ? (
               <div className="mt-6">
                 <div className="rounded-[12px] border border-[var(--color-border)] bg-white p-4">
                   <div className="mb-1.5 text-[13.5px] font-semibold text-[var(--color-ink)]">{L.forgot}</div>
                   <p className="text-[13px] leading-relaxed text-[var(--color-muted)]">{L.forgotBody}</p>
+                  <ul className="mt-3 flex flex-col gap-1">
+                    {resetLinks.map((r) => (
+                      <li key={r.name}>
+                        <a href={r.href} target="_blank" rel="noreferrer" className="flex min-h-9 items-center text-[13.5px] font-semibold text-[var(--color-accent)] hover:underline">
+                          {r.name} →
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mt-2 text-[13px] leading-relaxed text-[var(--color-muted)]">{L.forgotAsk}</p>
                 </div>
                 <button
                   type="button"

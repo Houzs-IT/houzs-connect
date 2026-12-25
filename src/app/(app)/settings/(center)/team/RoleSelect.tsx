@@ -3,6 +3,7 @@
 import { useShell } from "@/components/shell/ShellProvider";
 import { SearchableSelect } from "@/components/SearchableSelect";
 import { fmt } from "@/lib/i18n/dict";
+import { SaidForm } from "@/components/SaidForm";
 import { setRoleForm } from "./actions";
 
 export const ROLE_OPTIONS = ["ADMIN", "MANAGER", "AGENT", "SALES", "VIEWER", "DRIVER"] as const;
@@ -47,8 +48,9 @@ export function RoleSelect({
   const { t } = useShell();
   const L = t.set;
   return (
-    <form action={setRoleForm} className="flex flex-col items-start gap-0.5">
+    <SaidForm action={setRoleForm} className="flex flex-col items-start gap-0.5">
       <input type="hidden" name="email" value={email} />
+      <input type="hidden" name="was" value={role} />
       {/* Keyed by the saved role: after the form action React resets the form, which
           put the select back on the role it first rendered with until a reload. */}
       <SearchableSelect
@@ -69,6 +71,6 @@ export function RoleSelect({
       {setHere && erpRole && erpRole !== role && (
         <span className="pl-3 text-[10px] text-[var(--color-faint)]">{fmt(L.roleErpWas, { r: erpRole })}</span>
       )}
-    </form>
+    </SaidForm>
   );
 }

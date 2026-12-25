@@ -4,8 +4,9 @@ import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { ensureSettingsExtras } from "@/db/ensure-settings-extras";
 import { getCurrentMember } from "@/lib/current-member";
+import { isMcpAdminRole } from "@/lib/mcp/core";
 import { NOTIFY_KINDS, noticesSince, type Notice } from "@/lib/notifications";
-import { can } from "@/lib/permissions";
+import { can, isAdminRole } from "@/lib/permissions";
 
 /** What happened for me since `since` (ISO), for the browser alerts. */
 export async function checkNotices(since: string): Promise<Notice[]> {
@@ -15,8 +16,10 @@ export async function checkNotices(since: string): Promise<Notice[]> {
   // Never reach further back than ten minutes — a tab left asleep should not
   // replay the whole afternoon.
   const floor = new Date(Date.now() - 10 * 60_000);
-  const approver = (await can(me, "approveDept")) || (await can(me, "approveFinal"));
-  return noticesSince(me, Number.isNaN(from.getTime()) || from < floor ? floor : from, { approver });
+  const final = await can(me, "approveFinal");
+  const approver = final || (await can(me, "approveDept"));
+  const allRequests = final || isAdminRole(me.role);
+  return noticesSince(me, Number.isNaN(from.getTime()) || from < floor ? floor : from, { approver, allRequests, aiAdmin: isMcpAdminRole(me.role) });
 }
 
 /** The bell in the top bar: the last day of everything, newest first, and whether part of it could not be read. */
@@ -24,8 +27,10 @@ export async function recentNotices(): Promise<{ items: Notice[]; unread: boolea
   const me = await getCurrentMember();
   if (!me) return { items: [], unread: false };
   let unread = false;
-  const approver = (await can(me, "approveDept")) || (await can(me, "approveFinal"));
-  const items = await noticesSince(me, new Date(Date.now() - 86_400_000), { approver, all: true, onUnread: () => (unread = true) });
+  const final = await can(me, "approveFinal");
+  const approver = final || (await can(me, "approveDept"));
+  const allRequests = final || isAdminRole(me.role);
+  const items = await noticesSince(me, new Date(Date.now() - 86_400_000), { approver, allRequests, aiAdmin: isMcpAdminRole(me.role), all: true, onUnread: () => (unread = true) });
   return { items: items.slice(0, 12), unread };
 }
 

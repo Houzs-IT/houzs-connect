@@ -3,10 +3,12 @@ import { initials, tint } from "@/lib/format";
 import type { Dict } from "@/lib/i18n/dict";
 import { fmt } from "@/lib/i18n/dict";
 import { restoreAccess, setHouzsLogin, toggleAccess, type Person, type RemovedPerson, type TeamCompany } from "./actions";
-import { syncFromErp } from "../sync-actions";
 import { OrgEdit } from "./OrgEdit";
+import { SaidForm } from "@/components/SaidForm";
 import { RemoveAccess } from "./RemoveAccess";
+import { SignOutPerson } from "./SignOutPerson";
 import { RoleSelect } from "./RoleSelect";
+import { SyncButton } from "./SyncButton";
 import { TeamPhoto } from "./TeamPhoto";
 
 /** Highest first when sorting by role. */
@@ -49,7 +51,7 @@ export function TeamClient({
     { key: "division", label: L.division },
     { key: "reportsTo", label: L.reportsTo },
     ...companies.map((c) => ({ key: `co:${c.id}`, label: c.name, align: "center" as const, className: "max-w-[130px]" })),
-    { key: "actions", label: "", sort: false, filter: false, align: "right" as const, className: "w-[72px]" },
+    { key: "actions", label: "", sort: false, filter: false, align: "right" as const, className: "w-[150px]" },
   ];
   const rows: DataRow[] = people.map((p) => {
     const c = tint(p.email);
@@ -98,10 +100,20 @@ export function TeamClient({
             <span className="min-w-0">
               <span className="block truncate font-semibold text-[var(--color-ink)]">{p.name}</span>
               <span className="block truncate font-code text-[11px] text-[var(--color-faint)]">{p.email}</span>
+              {Object.values(p.access).some((a) => a.switchedOff) && (
+                <span title={L.switchedOffHint} className="mt-0.5 inline-block rounded-[5px] bg-[var(--color-danger-soft)] px-1.5 text-[10.5px] font-semibold text-[var(--color-danger)]">
+                  {L.switchedOff}
+                </span>
+              )}
             </span>
           </div>
         ),
-        role: <RoleSelect email={p.email} name={p.name} role={p.role} canSuper={canSuper} canManage={canManage} erpRole={p.erpRole} setHere={p.roleSetHere} />,
+        role: (
+          <span className="flex flex-col items-start gap-0.5">
+            <RoleSelect email={p.email} name={p.name} role={p.role} canSuper={canSuper} canManage={canManage} erpRole={p.erpRole} setHere={p.roleSetHere} />
+            {p.erpRoleUnknown && <span className="max-w-[180px] whitespace-normal text-[10.5px] leading-snug text-[var(--color-danger)]">{L.erpRoleUnknown}</span>}
+          </span>
+        ),
         // Houzs ERP people take these from the ERP; anyone else is set here by a Super Admin.
         department: (
           <span className="flex items-center gap-1.5 text-[var(--color-ink)]">
@@ -124,7 +136,10 @@ export function TeamClient({
         ...Object.fromEntries(companies.map((co) => [`co:${co.id}`, accessCell(p, co, L, canManage)])),
         actions:
           p.email.toLowerCase() === meEmail.toLowerCase() || (p.role === "SUPER_ADMIN" && !canSuper) ? null : (
-            <RemoveAccess email={p.email} name={p.name} />
+            <span className="inline-flex flex-col items-end gap-0.5">
+              {canSuper && <SignOutPerson email={p.email} name={p.name} />}
+              <RemoveAccess email={p.email} name={p.name} />
+            </span>
           ),
       },
     };
@@ -134,16 +149,7 @@ export function TeamClient({
     <div className="flex flex-col gap-4">
       {requests}
 
-      <form action={syncFromErp} className="flex flex-wrap items-center gap-3 rounded-[12px] border border-[#f0dcb4] bg-[#fdf6ea] px-4 py-3">
-        <span className="grid h-8 w-8 place-items-center rounded-full bg-[var(--color-pastel-orange)] text-[14px] font-bold text-[var(--color-pastel-orange-ink)]">⇄</span>
-        <span className="min-w-0 flex-1 text-[13px] text-[var(--color-ink)]">{L.syncNote}</span>
-        <button
-          type="submit"
-          className="h-[34px] rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
-        >
-          ↻ {L.syncNow}
-        </button>
-      </form>
+      <SyncButton />
 
       <DataTable columns={columns} rows={rows} minWidth={960} stateKey="team" searchPlaceholder={L.teamSearch} />
 
@@ -214,7 +220,7 @@ function accessCell(p: Person, co: TeamCompany, L: Dict["set"], canManage: boole
     );
   }
   const tick = (
-    <form action={toggleAccess} className="inline-flex">
+    <SaidForm action={toggleAccess} className="inline-flex">
       <input type="hidden" name="email" value={p.email} />
       <input type="hidden" name="name" value={p.name} />
       <input type="hidden" name="role" value={p.role} />
@@ -231,7 +237,7 @@ function accessCell(p: Person, co: TeamCompany, L: Dict["set"], canManage: boole
       >
         ✓
       </button>
-    </form>
+    </SaidForm>
   );
   // A Hookka / Conts row: a Super Admin may let it open with the person's Houzs ERP
   // account (owner decision 2026-12-16). Audited; ends that row's sessions.

@@ -1,4 +1,4 @@
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import { asc, count, desc, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { channel, company, contactField, member, quickReply, tag } from "@/db/schema";
@@ -8,15 +8,25 @@ import { myModules } from "@/lib/full-access";
 import { formatPhone } from "@/lib/format";
 import { getDict } from "@/lib/i18n/server";
 import { SetCard, SettingsHead } from "./ui";
+import { SettingsMenu } from "./SettingsMenu";
+import { DesktopRedirect } from "./DesktopRedirect";
 import { tagCompanyId } from "@/lib/tag-scope";
 
 /** General settings: this company as Connect knows it, and what it holds. */
 export default async function GeneralSettingsPage() {
   const me = await getCurrentMember();
   if (!me) notFound();
-  // Without the company's settings (Settings → Access), only their own.
-  if (!(await myModules()).includes("settings")) redirect("/settings/profile");
   const t = await getDict();
+  // Without the company's settings (Settings → Access), only their own. A phone
+  // has no menu beside the page, so it gets the list of settings pages here.
+  if (!(await myModules()).includes("settings")) {
+    return (
+      <PageChrome section="settings">
+        <SettingsMenu phoneList />
+        <DesktopRedirect to="/settings/profile" />
+      </PageChrome>
+    );
+  }
   const L = t.set;
   const db = getDb();
   const n = (q: Promise<{ n: number }[]>) => q.then((r) => r[0]?.n ?? 0);
@@ -46,6 +56,8 @@ export default async function GeneralSettingsPage() {
 
   return (
     <PageChrome section="settings" page="general">
+      {/* Phone: the list of settings pages comes first. */}
+      <SettingsMenu phoneList />
       <div className="max-w-[1000px] p-4 md:p-6">
         <SettingsHead title={L.general} sub={L.generalSub} />
         <div className="flex flex-col gap-4">

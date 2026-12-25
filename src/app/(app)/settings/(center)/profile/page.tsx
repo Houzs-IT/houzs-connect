@@ -4,18 +4,21 @@ import { getDb } from "@/db/client";
 import { company, department, member } from "@/db/schema";
 import { PageChrome } from "@/components/PageChrome";
 import { getCurrentMember } from "@/lib/current-member";
+import { fmt } from "@/lib/i18n/dict";
 import { getDict } from "@/lib/i18n/server";
+import { myErp } from "@/lib/my-erp";
 import { getMyPhotoSrc } from "@/lib/member-photo";
 import { SetCard, SettingsHead } from "../ui";
 import { PhotoEditor } from "./PhotoEditor";
 
-/** Who the signed-in person is in Connect — all of it from Houzs ERP. */
+/** Who the signed-in person is in Connect. Houzs ERP people are copied from it; others are set in Connect. */
 export default async function ProfilePage() {
   const me = await getCurrentMember();
   if (!me) notFound();
   const t = await getDict();
   const L = t.set;
   const db = getDb();
+  const erp = await myErp(me);
   const row = await db.query.member.findFirst({ where: eq(member.id, me.id) });
   const [dept, boss, grants, photo] = await Promise.all([
     row?.departmentId ? db.query.department.findFirst({ where: eq(department.id, row.departmentId) }) : null,
@@ -42,7 +45,7 @@ export default async function ProfilePage() {
   return (
     <PageChrome section="settings" crumbs={[L.profile]}>
       <div className="max-w-[880px] p-4 md:p-6">
-        <SettingsHead title={L.profile} sub={L.profileSub} />
+        <SettingsHead title={L.profile} sub={erp.system === "houzs" ? fmt(L.profileSub, { erp: erp.name }) : L.profileSubOwn} />
         <SetCard title={me.name} sub={row?.email}>
           <PhotoEditor name={me.name} photo={photo} />
           <div className="border-t border-[var(--color-border-subtle)] p-4">
@@ -55,7 +58,7 @@ export default async function ProfilePage() {
               ))}
             </dl>
           </div>
-          <p className="border-t border-[var(--color-border-subtle)] bg-[var(--color-surface-2)] px-4 py-3 text-[12px] text-[var(--color-muted)]">{L.erpNote}</p>
+          <p className="border-t border-[var(--color-border-subtle)] bg-[var(--color-surface-2)] px-4 py-3 text-[12px] text-[var(--color-muted)]">{erp.system === "houzs" ? fmt(L.erpNote, { erp: erp.name }) : L.erpNoteOwn}</p>
         </SetCard>
       </div>
     </PageChrome>

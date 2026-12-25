@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { ensureAccessTables } from "@/db/ensure-access";
 
@@ -29,14 +29,29 @@ export async function homeCompanyId(): Promise<string | null> {
   return r[0]?.id ?? null;
 }
 
-export async function openRequests(companyId: string): Promise<AccessRequest[]> {
+/**
+ * Which requests (access_request r) a person may see and decide. Owners, admins
+ * and final approvers: all of them. A department manager: the ones naming their
+ * own department, in whichever company they are (requests carry no real company:
+ * they are filed under the first one). Callers check the approve capability.
+ */
+export function requestScope(memberId: string, all: boolean): SQL {
+  if (all) return sql`true`;
+  return sql`lower(trim(r.department)) in (
+    select lower(trim(d.name)) from connect.member self
+    join connect.member m on lower(m.email) = lower(self.email) and m.active and m.status <> 'disabled'
+    join connect.department d on d.id = m.department_id
+    where self.id = ${memberId})`;
+}
+
+export async function openRequests(memberId: string, all: boolean): Promise<AccessRequest[]> {
   const db = getDb();
   await ensureAccessTables(db);
   const rows = (await db.execute(sql`
     select r.id, r.name, r.email, r.phone, r.department, r.note, r.status, r.created_at, m.name as manager_name
     from connect.access_request r
     left join connect.member m on m.id = r.manager_member_id
-    where r.company_id = ${companyId} and r.status in ('pending_manager', 'pending_final')
+    where r.status in ('pending_manager', 'pending_final') and ${requestScope(memberId, all)}
     order by r.created_at asc
   `)) as unknown as {
     id: string;

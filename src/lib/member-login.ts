@@ -161,3 +161,45 @@ export async function setLoginSystem(
   });
   return { ok: true, changed: true };
 }
+
+/** A member row that lets its person in: not removed here, and not switched off in their ERP. */
+export function mayUse(m: { active: boolean; status: string }): boolean {
+  return m.active && m.status !== "disabled";
+}
+
+/**
+ * "Sign out everywhere" for one person, across every company row they hold (by
+ * address, and by ERP person number when the ERP changed the address): every
+ * web session and switch pass signed before now stops counting, and their AI
+ * app connections and unused sign-in codes end. Who may ask is the caller's to
+ * check. A new sign-in works as before.
+ */
+export async function signOutEverywhere(db: DB, person: { email: string; erpUserId: number | null }): Promise<number> {
+  await ensureMemberLoginColumns(db);
+  const email = person.email.trim().toLowerCase();
+  const rows = await rowsOf<{ id: string }>(
+    db,
+    sql`select id from "connect"."member" where lower(email) = ${email} or erp_user_id = ${person.erpUserId}::int`
+  );
+  if (!rows.length) return 0;
+  const ids = sql.join(rows.map((r) => sql`${r.id}`), sql`, `);
+  // The app's clock, the one sessions are signed with.
+  const now = new Date().toISOString();
+  await db.transaction(async (tx) => {
+    const t = tx as unknown as DB;
+    await t.execute(sql`update "connect"."member" set sessions_valid_after = ${now}::timestamptz where id in (${ids})`);
+    for (const q of [
+      sql`update "connect"."mcp_tokens" set revoked_at = now() where (member_id in (${ids}) or lower(email) = ${email}) and revoked_at is null`,
+      sql`update "connect"."mcp_oauth_codes" set used_at = now() where member_id in (${ids}) and used_at is null`,
+    ]) {
+      try {
+        await tx.transaction(async (sp) => {
+          await (sp as unknown as DB).execute(q);
+        });
+      } catch (e) {
+        if (pgCode(e) !== "42P01") throw e; // no AI Connector tables here: nothing to end
+      }
+    }
+  });
+  return rows.length;
+}

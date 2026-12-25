@@ -29,7 +29,7 @@ export default async function TeamPage() {
     fetchTeam(),
     can(me, "approveDept"),
     can(me, "approveFinal"),
-    openRequests(me.companyId).catch(() => null),
+    openRequests(me.id, true).catch(() => null),
     getDb().query.member.findFirst({ columns: { id: true }, where: sql`${member.role}::text = 'SUPER_ADMIN'` }),
   ]);
   // The first Super Admin can be named by an owner or admin; after that only a Super Admin can.
@@ -37,7 +37,8 @@ export default async function TeamPage() {
   const block =
     (canDept || canFinal) && !requests ? (
       <ReadFailed text={L.notRead} />
-    ) : (canDept || canFinal) && requests && requests.length > 0 ? (
+    ) : (canDept || canFinal) && requests ? (
+      // Stays mounted with none waiting: it holds the message about the last decision.
       <AccessRequests requests={requests} companies={view.companies} canDept={canDept} canFinal={canFinal} />
     ) : null;
 
