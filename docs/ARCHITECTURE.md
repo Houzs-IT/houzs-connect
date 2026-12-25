@@ -98,6 +98,9 @@ The bell, the browser alerts and the number on Inbox. Code: `src/lib/notificatio
 - Past the reply limit (`SLA_MINUTES`): the assignee; unanswered at twice the limit, also
   the assignee's manager, if they may open the chat. A chat nobody has: its department at
   the limit (no department: the approvers), and at twice the limit the approvers too.
+- An access request: the department's approvers first; once they approve, the final
+  approvers (not the one who did the first step). The notice opens it on
+  Settings -> Access requests. "AI Connector" requests have one step (Super Admin).
 
 ## 7. Build phases
 

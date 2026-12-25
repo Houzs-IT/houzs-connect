@@ -88,7 +88,7 @@ export function AccessRequests({
         const c = tint(r.email);
         const managerDone = r.status === "pending_final";
         return (
-          <div key={r.id} className="flex flex-wrap items-center gap-3 border-t border-[var(--color-border-subtle)] px-4 py-3">
+          <div key={r.id} id={`request-${r.id}`} className="flex flex-wrap items-center gap-3 border-t border-[var(--color-border-subtle)] px-4 py-3">
             <span
               className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[11px] font-bold"
               style={{ background: `color-mix(in srgb, ${c} 14%, white)`, color: c }}

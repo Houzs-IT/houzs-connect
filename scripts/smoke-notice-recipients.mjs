@@ -145,7 +145,25 @@ try {
   await chat("w", { agent: "agent" });
   await say("w", 61);
   assert((await told("sla", "w", 2, false)) === "mgr", "the alert at twice the limit reaches the manager; the assignee had theirs earlier");
+
+  // ── An access request, both steps ──
+  await client`delete from connect.access_request where id like 'zz-nr-%'`;
+  await client`insert into connect.access_request (id, company_id, name, email, department, status)
+    values ('zz-nr-r1', ${CO}, 'ZZ Newcomer', 'zz-nr-new@smoke.test', 'ZZ Delivery', 'pending_manager')`;
+  const requests = async (who, final) =>
+    (await noticesSince(viewer(who), new Date(Date.now() - 3600_000), { approver: true, finalApprover: final, allRequests: final, all: true }))
+      .filter((x) => x.href === "/settings/requests#request-zz-nr-r1");
+  assert((await requests("mate", false)).length === 1, "step 1 reaches an approver of the department");
+  await client`update connect.access_request set status = 'pending_final', manager_member_id = 'zz-nr-mate', manager_decided_at = now() where id = 'zz-nr-r1'`;
+  const [waiting] = await requests("boss", true);
+  assert(waiting?.body === "Waiting for your final approval", "step 2 reaches the final approver");
+  assert((await requests("mate", true)).length === 0, "whoever approved step 1 is not told again");
+  assert((await requests("agent", false)).length === 0, "someone who only does step 1 is not told of step 2");
+  assert((await requests("off", true)).length === 0, "a switched-off person is not told");
+  await client`update connect.access_request set status = 'approved' where id = 'zz-nr-r1'`;
+  assert((await requests("boss", true)).length === 0, "decided: gone");
 } finally {
+  await client`delete from connect.access_request where id like 'zz-nr-%'`;
   await cleanup();
   await client.end();
 }

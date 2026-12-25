@@ -77,7 +77,7 @@ export function clearFailureCache(): void {
 export async function noticesSince(
   me: ChatViewer,
   since: Date,
-  opts: { approver: boolean; /** Sees every access request, not only their department's. */ allRequests?: boolean; /** Approves AI Connector requests. */ aiAdmin?: boolean; all?: boolean; /** Called when one kind could not be read; the rest still come back. */ onUnread?: () => void }
+  opts: { approver: boolean; /** Gives the final approval of access requests. */ finalApprover?: boolean; /** Sees every access request, not only their department's. */ allRequests?: boolean; /** Approves AI Connector requests. */ aiAdmin?: boolean; all?: boolean; /** Called when one kind could not be read; the rest still come back. */ onUnread?: () => void }
 ): Promise<Notice[]> {
   const db = getDb();
   const loaded = await loadPrefs(me.id);
@@ -197,13 +197,26 @@ export async function noticesSince(
   }
 
   if (prefs.accessRequest.browser && opts.approver) {
-    const rows = await q<{ name: string; department: string | null; created_at: string }>(sql`
-      select r.name, r.department, r.created_at from connect.access_request r
-      where ${requestScope(me.id, opts.allRequests === true)} and r.created_at > ${since.toISOString()}::timestamptz and r.status = 'pending_manager'
+    // Step 1 reaches whoever can vouch for the department; step 2 reaches the
+    // final approvers, except the person who did step 1.
+    const sinceTs = sql`${since.toISOString()}::timestamptz`;
+    const forFinal = opts.finalApprover
+      ? sql`(r.status = 'pending_final' and r.manager_decided_at > ${sinceTs} and not exists (
+          select 1 from connect.member x join connect.member self on lower(self.email) = lower(x.email)
+          where x.id = r.manager_member_id and self.id = ${me.id}))`
+      : sql`false`;
+    const rows = await q<{ id: string; name: string; department: string | null; status: string; at: string }>(sql`
+      select r.id, r.name, r.department, r.status,
+        case when r.status = 'pending_final' then r.manager_decided_at else r.created_at end as at
+      from connect.access_request r
+      where ((r.status = 'pending_manager' and ${requestScope(me.id, opts.allRequests === true)} and r.created_at > ${sinceTs}) or ${forFinal})
+        and ${stillActive(me.id)}
+      order by at desc
       limit 5
     `);
     for (const r of rows) {
-      out.push({ kind: "accessRequest", title: r.name, body: r.department ?? "", href: "/settings/requests", at: String(r.created_at) });
+      const body = r.status === "pending_final" ? "Waiting for your final approval" : (r.department ?? "");
+      out.push({ kind: "accessRequest", title: r.name, body, href: `/settings/requests#request-${r.id}`, at: String(r.at) });
     }
   }
   if (prefs.accessRequest.browser && opts.aiAdmin) {

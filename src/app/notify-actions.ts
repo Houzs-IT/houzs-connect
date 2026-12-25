@@ -19,7 +19,7 @@ export async function checkNotices(since: string): Promise<Notice[]> {
   const floor = new Date(Date.now() - 10 * 60_000);
   const { viewer, final, approver } = await noticeRights(me);
   const allRequests = final || isAdminRole(me.role);
-  return noticesSince(viewer, Number.isNaN(from.getTime()) || from < floor ? floor : from, { approver, allRequests, aiAdmin: isMcpAdminRole(me.role) });
+  return noticesSince(viewer, Number.isNaN(from.getTime()) || from < floor ? floor : from, { approver, finalApprover: final, allRequests, aiAdmin: isMcpAdminRole(me.role) });
 }
 
 /** The bell in the top bar: the last day of everything, newest first, and whether part of it could not be read. */
@@ -29,7 +29,7 @@ export async function recentNotices(): Promise<{ items: Notice[]; unread: boolea
   let unread = false;
   const { viewer, final, approver } = await noticeRights(me);
   const allRequests = final || isAdminRole(me.role);
-  const items = await noticesSince(viewer, new Date(Date.now() - 86_400_000), { approver, allRequests, aiAdmin: isMcpAdminRole(me.role), all: true, onUnread: () => (unread = true) });
+  const items = await noticesSince(viewer, new Date(Date.now() - 86_400_000), { approver, finalApprover: final, allRequests, aiAdmin: isMcpAdminRole(me.role), all: true, onUnread: () => (unread = true) });
   return { items: items.slice(0, 12), unread };
 }
 
