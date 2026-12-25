@@ -2181,7 +2181,7 @@ const en = {
   /** Settings → Logs → Changes: the audit trail, in words. */
   trail: {
     actions: {
-      create: "added", update: "changed", delete: "removed", reply: "sent", status: "changed the status of", approve: "approved", reject: "rejected",
+      create: "added", update: "changed", delete: "removed", revoke: "ended", reply: "sent", status: "changed the status of", approve: "approved", reject: "rejected",
       sign_in: "signed in", sign_out: "signed out", sign_in_failed: "tried to sign in (wrong details)", sign_in_blocked: "tried to sign in (blocked)", switch_company: "switched company",
       login_system_changed: "changed how somebody signs in", phone_changed: "changed a phone number", export: "exported", exported: "exported", merged: "merged",
       assigned: "assigned", unassigned: "unassigned", watcher_added: "added a watcher to", watcher_removed: "removed a watcher from", queued: "put in the queue",
@@ -2213,7 +2213,7 @@ const en = {
     empty: "(empty)",
     changedOnly: "(changed; too long to show here)",
     more: "+{n} more",
-    via: { mcp: "through the AI app", system: "by the system", api: "through the API", cron: "by the system" } as Record<string, string>,
+    via: { ai_connector: "through the AI app", mcp: "through the AI app", system: "by the system", api: "through the API", cron: "by the system" } as Record<string, string>,
     bySystem: "System",
   },
   /** The pop-up that says which steps of an automation do not really run. */
@@ -4391,7 +4391,7 @@ const zh: Dict = {
   },
   trail: {
     actions: {
-      create: "新增了", update: "修改了", delete: "删除了", reply: "发出了", status: "改了状态：", approve: "批准了", reject: "拒绝了",
+      create: "新增了", update: "修改了", delete: "删除了", revoke: "停用了", reply: "发出了", status: "改了状态：", approve: "批准了", reject: "拒绝了",
       sign_in: "登录", sign_out: "退出登录", sign_in_failed: "登录失败（资料不对）", sign_in_blocked: "登录被挡下", switch_company: "切换了公司",
       login_system_changed: "改了登录方式：", phone_changed: "改了电话号码：", export: "导出了", exported: "导出了", merged: "合并了",
       assigned: "分配了", unassigned: "取消分配：", watcher_added: "添加了关注人：", watcher_removed: "移除了关注人：", queued: "放回排队：",
@@ -4423,7 +4423,7 @@ const zh: Dict = {
     empty: "（空）",
     changedOnly: "（已改；内容太长，这里不显示）",
     more: "还有 {n} 项",
-    via: { mcp: "经 AI 应用", system: "系统自动", api: "经 API", cron: "系统自动" },
+    via: { ai_connector: "经 AI 应用", mcp: "经 AI 应用", system: "系统自动", api: "经 API", cron: "系统自动" },
     bySystem: "系统",
   },
   checks: {
