@@ -4,7 +4,7 @@ import { webhookEvent } from "@/db/schema";
 import { PageChrome } from "@/components/PageChrome";
 import { FilterPill } from "@/components/shell/FilterPill";
 import { getCurrentMember } from "@/lib/current-member";
-import { getDict } from "@/lib/i18n/server";
+import { getDict, getLang } from "@/lib/i18n/server";
 import { isLive } from "@/lib/whatsapp/cloud-api";
 import { shortWhen } from "@/app/(app)/contacts/queries";
 import { summarise } from "../humanise";
@@ -27,6 +27,7 @@ export default async function WebhookDeliveriesPage({ searchParams }: { searchPa
   const me = await getCurrentMember();
   if (!me) return null;
   const t = await getDict();
+  const lang = await getLang();
   const L = t.logs;
   const sp = await searchParams;
   const source = one(sp.source);
@@ -54,7 +55,7 @@ export default async function WebhookDeliveriesPage({ searchParams }: { searchPa
   ]);
   const signatureVerifiedRecently = !verified || verified.length > 0;
   const items = events
-    .map((e) => ({ e, s: summarise(e.source, e.eventType, e.processed, e.payload) }))
+    .map((e) => ({ e, s: summarise(e.source, e.eventType, e.processed, e.payload, lang) }))
     .filter((x) => !toneFilter || x.s.tone === toneFilter);
 
   return (
