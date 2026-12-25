@@ -1,6 +1,6 @@
 "use server";
 
-import { erpIdOfEmail, isAboutPerson, keepForFormerHolder } from "@/lib/team-access";
+import { erpIdOfEmail, isAboutPerson, keepForFormerHolder, saveRoleOverride } from "@/lib/team-access";
 import { revalidatePath } from "next/cache";
 import { createId } from "@paralleldrive/cuid2";
 import { sql } from "drizzle-orm";
@@ -63,9 +63,16 @@ export async function approveFinal(id: string, role: string, companyIds: string[
     await x.db.execute(sql`
       insert into connect.member (id, company_id, name, email, role, active)
       values (${createId()}, ${companyId}, ${x.req.name}, ${x.req.email}, ${role}::"connect"."Role", true)
-      on conflict (company_id, email) do update set role = excluded.role, active = true
+      on conflict (company_id, email) do update
+        set role = case when member.role::text in ('SUPER_ADMIN', 'OWNER') then member.role else excluded.role end, active = true
     `);
   }
+  // The role chosen here is Connect's own choice: the nightly copy and sign-in keep it.
+  // An Owner or Super Admin keeps what they have.
+  const above = (await x.db.execute(sql`
+    select 1 from connect.member where lower(email) = ${x.req.email.toLowerCase()} and role::text in ('SUPER_ADMIN', 'OWNER') limit 1
+  `)) as unknown as unknown[];
+  if (!above.length) await saveRoleOverride(x.db, x.req.email, role, x.me.id, erpId);
   await x.db.execute(sql`
     update connect.access_request
     set status = 'approved', final_member_id = ${x.me.id}, final_decided_at = now(),

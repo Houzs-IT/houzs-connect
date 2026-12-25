@@ -134,6 +134,11 @@ export function roleFromErp(erpRole: string | null | undefined): ConnectRole {
   return ERP_ROLES[(erpRole ?? "").trim().toLowerCase()] ?? "VIEWER";
 }
 
+/** Connect has a role for this ERP role name; any other maps to read only (VIEWER). */
+export function knownErpRole(erpRole: string | null | undefined): boolean {
+  return (erpRole ?? "").trim().toLowerCase() in ERP_ROLES;
+}
+
 export const SESSION_COOKIE = "hc_session";
 
 /** How the session cookie is written. One place, because three paths write it

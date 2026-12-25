@@ -49,6 +49,7 @@ export function RoleSelect({
   return (
     <form action={setRoleForm} className="flex flex-col items-start gap-0.5">
       <input type="hidden" name="email" value={email} />
+      <input type="hidden" name="was" value={role} />
       {/* Keyed by the saved role: after the form action React resets the form, which
           put the select back on the role it first rendered with until a reload. */}
       <SearchableSelect

@@ -126,6 +126,15 @@ export async function keepForFormerHolder(db: DB, table: SavedTable, email: stri
       and not exists (select 1 from connect.member m where m.erp_user_id = r.erp_user_id and lower(m.email) = ${e} and m.active)`);
 }
 
+/** Connect's own role for a person, kept through ERP syncs and sign-ins. */
+export async function saveRoleOverride(db: DB, email: string, role: string, by: string, erpUserId: number | null): Promise<void> {
+  await keepForFormerHolder(db, "role_override", email, erpUserId);
+  await db.execute(sql`
+    insert into connect.role_override (email, role, set_by_member_id, erp_user_id) values (${email.toLowerCase()}, ${role}, ${by}, ${erpUserId})
+    on conflict (email) do update set role = excluded.role, erp_user_id = excluded.erp_user_id, set_by_member_id = excluded.set_by_member_id, set_at = now()
+  `);
+}
+
 /** What the "email" of a row kept that way starts with. */
 export const KEPT = "erp:";
 

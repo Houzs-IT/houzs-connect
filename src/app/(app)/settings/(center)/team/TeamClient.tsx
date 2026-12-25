@@ -107,7 +107,12 @@ export function TeamClient({
             </span>
           </div>
         ),
-        role: <RoleSelect email={p.email} name={p.name} role={p.role} canSuper={canSuper} canManage={canManage} erpRole={p.erpRole} setHere={p.roleSetHere} />,
+        role: (
+          <span className="flex flex-col items-start gap-0.5">
+            <RoleSelect email={p.email} name={p.name} role={p.role} canSuper={canSuper} canManage={canManage} erpRole={p.erpRole} setHere={p.roleSetHere} />
+            {p.erpRoleUnknown && <span className="max-w-[180px] whitespace-normal text-[10.5px] leading-snug text-[var(--color-danger)]">{L.erpRoleUnknown}</span>}
+          </span>
+        ),
         // Houzs ERP people take these from the ERP; anyone else is set here by a Super Admin.
         department: (
           <span className="flex items-center gap-1.5 text-[var(--color-ink)]">

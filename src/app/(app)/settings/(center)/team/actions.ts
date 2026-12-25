@@ -16,7 +16,7 @@
 // (lib/team-access.ts): the role picked here wins over the ERP's, and a person
 // who does not need Connect can be removed (and restored).
 
-import { aboutThem, erpIdOfEmail, isAboutPerson, KEPT, keepForFormerHolder, LEFT } from "@/lib/team-access";
+import { aboutThem, erpIdOfEmail, isAboutPerson, KEPT, keepForFormerHolder, LEFT, saveRoleOverride } from "@/lib/team-access";
 import { revalidatePath } from "next/cache";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { ensureAccessTables } from "@/db/ensure-access";
@@ -24,7 +24,7 @@ import { getDb } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
 import { company, department, member } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
-import { roleFromErp } from "@/lib/erp-auth";
+import { knownErpRole, roleFromErp } from "@/lib/erp-auth";
 import { photoSrcs } from "@/lib/member-photo";
 import { isAdminRole } from "@/lib/permissions";
 import { removeAccessRefusal, restoreAccessRefusal } from "@/lib/team-scope";
@@ -78,6 +78,8 @@ export interface Person {
   photo: string | null;
   /** The role the ERP maps this person to (null when they are not in the ERP). */
   erpRole: string | null;
+  /** Connect has no role for theirs in the ERP, and none was picked here: read only. */
+  erpRoleUnknown: boolean;
   /** The role was set here and wins over the ERP's. */
   roleSetHere: boolean;
 }
@@ -184,12 +186,16 @@ export async function fetchTeam(): Promise<TeamView> {
         access: {},
         photo: null,
         erpRole: null,
+        erpRoleUnknown: false,
         roleSetHere: false,
       };
       byKey.set(key, p);
     }
     p.roleSetHere ||= aboutThem(overrides, m.email, m.erpUserId).length > 0;
-    if (m.erpUserId != null && !p.erpRole) p.erpRole = roleFromErp(m.title);
+    if (m.erpUserId != null && !p.erpRole) {
+      p.erpRole = roleFromErp(m.title);
+      p.erpRoleUnknown = !knownErpRole(m.title);
+    }
     // Prefer a real name and the richest org detail from whichever row has it.
     if ((!p.name || p.name === p.email) && m.name) p.name = m.name;
     // The role dropdown edits manual grants, so a manual row's role wins for display.
@@ -215,6 +221,7 @@ export async function fetchTeam(): Promise<TeamView> {
   // Most access first (Super Admin, Owner, Admin, …), then by name.
   const RANK = ["SUPER_ADMIN", "OWNER", "ADMIN", "MANAGER", "AGENT", "SALES", "DRIVER"];
   const rank = (r: string) => (RANK.indexOf(r) < 0 ? RANK.length : RANK.indexOf(r));
+  for (const p of byKey.values()) p.erpRoleUnknown &&= !p.roleSetHere && p.role === "VIEWER";
   const people = [...byKey.values()].sort((a, b) => rank(a.role) - rank(b.role) || a.name.localeCompare(b.name));
 
   // A photo belongs to the person, so any one of their member rows finds it.
@@ -272,7 +279,7 @@ export async function toggleAccess(formData: FormData): Promise<void> {
   if (me?.role !== "SUPER_ADMIN") return;
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const name = String(formData.get("name") ?? "").trim();
-  const role = cleanRole(String(formData.get("role") ?? "AGENT"));
+  const asked = cleanRole(String(formData.get("role") ?? "AGENT"));
   const companyId = String(formData.get("companyId") ?? "");
   // The row's CURRENT state, submitted with the form: granted -> remove, else add.
   const on = String(formData.get("on") ?? "") === "1";
@@ -288,6 +295,9 @@ export async function toggleAccess(formData: FormData): Promise<void> {
       .set({ active: false })
       .where(and(eq(member.companyId, companyId), eq(member.email, email), isNull(member.erpUserId)));
   } else {
+    // Owner and Super Admin are kept: the picker's list does not hold them.
+    const held = await db.query.member.findMany({ columns: { role: true }, where: and(eq(member.email, email), eq(member.active, true), bypassReadCache()) });
+    const role = held.some((r) => r.role === "SUPER_ADMIN") ? "SUPER_ADMIN" : held.some((r) => r.role === "OWNER") ? "OWNER" : asked;
     await db
       .insert(member)
       .values({ companyId, email, name: name || email, role })
@@ -306,6 +316,10 @@ export async function setRoleForm(formData: FormData): Promise<void> {
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const raw = String(formData.get("role") ?? "AGENT");
   if (!email) return;
+  // Picking what they already have changes nothing, and nothing but the listed
+  // choices is saved (OWNER comes from the ERP only).
+  if (raw === String(formData.get("was") ?? "")) return;
+  if (raw !== "ERP" && raw !== "SUPER_ADMIN" && !(GRANTABLE as readonly string[]).includes(raw)) return;
   // Roles are a Super Admin's call. Naming the very first one is checked below.
   if (me.role !== "SUPER_ADMIN" && raw !== "SUPER_ADMIN") return;
   const db = getDb();
@@ -352,12 +366,12 @@ export async function setRoleForm(formData: FormData): Promise<void> {
       .where(theirs);
     // A Super Admin stepped down keeps the role picked here, not the ERP's.
     if (raw === "SUPER_ADMIN") await forgetOverride(email, erpId);
-    else await saveOverride(email, cleanRole(raw), me.id, erpId);
+    else await saveRoleOverride(db, email, cleanRole(raw), me.id, erpId);
   } else {
     // Every row, the ERP-synced ones too: the choice is remembered in
     // role_override, so the next ERP sync or sign-in keeps it.
     await db.update(member).set({ role: cleanRole(raw) }).where(theirs);
-    await saveOverride(email, cleanRole(raw), me.id, erpId);
+    await saveRoleOverride(db, email, cleanRole(raw), me.id, erpId);
   }
   revalidatePath("/settings/team");
   revalidatePath("/inbox");
@@ -374,15 +388,6 @@ async function forgetOverride(email: string, erpUserId: number | null) {
   const db = getDb();
   await keepForFormerHolder(db, "role_override", email, erpUserId);
   await db.execute(sql`delete from connect.role_override r where ${isAboutPerson("r", email, erpUserId)}`);
-}
-
-async function saveOverride(email: string, role: string, by: string, erpUserId: number | null) {
-  const db = getDb();
-  await keepForFormerHolder(db, "role_override", email, erpUserId);
-  await db.execute(sql`
-    insert into connect.role_override (email, role, set_by_member_id, erp_user_id) values (${email}, ${role}, ${by}, ${erpUserId})
-    on conflict (email) do update set role = excluded.role, erp_user_id = excluded.erp_user_id, set_by_member_id = excluded.set_by_member_id, set_at = now()
-  `);
 }
 
 /**

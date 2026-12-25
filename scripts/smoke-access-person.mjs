@@ -563,6 +563,30 @@ try {
   await team.restoreAccess(form({ email: at("a") }));
   assert(await closed(P1), "a Super Admin's removal of the same person is not undone with their own");
 
+  // ── Roles: the picker, a company added, an approval ──
+  await start(sales(P1, "a"));
+  const overrides = async (k) => (await client`select role from connect.role_override where email = ${at(k)}`).map((r) => r.role).join();
+  await team.setRoleForm(form({ email: at("a"), role: "SALES", was: "SALES" }));
+  assert((await overrides("a")) === "" && (await roleNow(P1)) === "SALES", "picking the role they already have changes nothing");
+  await client`update connect.member set role = 'OWNER' where erp_user_id = ${P1}`;
+  await setRole("a", "OWNER");
+  assert((await roleNow(P1)) === "OWNER" && (await overrides("a")) === "", "picking Owner again does not turn an Owner into staff");
+  await team.toggleAccess(form({ email: at("a"), name: "ZZ One", role: "OWNER", companyId: Y, on: "0" }));
+  assert((await roleNow(P1)) === "OWNER" && (await client`select role::text as role from connect.member where email = ${at("a")} and company_id = ${Y}`)[0]?.role === "OWNER", "a company added for an Owner keeps Owner");
+  await client`insert into connect.access_request (id, company_id, name, email, status) values ('zz-person-role', ${X}, 'ZZ New', ${at("new")}, 'pending_final')`;
+  assert((await approveFinal("zz-person-role", "MANAGER", [X])).ok && (await overrides("new")) === "MANAGER", "the role chosen at approval is Connect's own choice");
+  await client`update connect.member set erp_user_id = ${P2} where email = ${at("new")}`;
+  await sync(sales(P1, "a"), sales(P2, "new"));
+  assert((await roleNow(P2)) === "MANAGER", "so the nightly copy keeps it");
+  await client`update connect.member set erp_user_id = null, title = null where email = ${at("new")}`;
+  const unknown = async (title) => {
+    await client`update connect.member set erp_user_id = ${P2}, title = ${title}, role = 'VIEWER' where email = ${at("new")}`;
+    return (await team.fetchTeam()).people.find((p) => p.email === at("new"))?.erpRoleUnknown;
+  };
+  assert((await unknown("Zz Unheard Of")) === false, "a role picked here needs no note");
+  await client`delete from connect.role_override where email = ${at("new")}`;
+  assert((await unknown("Zz Unheard Of")) === true && (await unknown("Viewer")) === false, "an ERP role Connect does not know is marked; a real viewer is not");
+
   // ── The Team page and a sync at the same moment ──
   await start(sales(P1, "a"));
   const old = db.query.member.findMany.bind(db.query.member);
