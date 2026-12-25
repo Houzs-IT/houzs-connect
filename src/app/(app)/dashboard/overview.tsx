@@ -470,7 +470,7 @@ export async function AgentsCard({ companyId, w, s }: Props) {
                 <span data-l={s.colOpen} className="font-semibold">{a.open}</span>
                 <span data-l={s.colClosed}>{a.closed}</span>
                 <span data-l={s.colReplied}>{a.replied}</span>
-                <span data-l={s.colFirst} className="flex items-center gap-1.5">
+                <span data-l={s.colFirst} className="flex items-center gap-1.5 max-md:block">
                   {a.first == null ? "—" : humanDuration(a.first)}
                   {a.onTime != null && <Badge tone={a.onTime ? "success" : "danger"}>{a.onTime ? s.onTime : s.late}</Badge>}
                 </span>
