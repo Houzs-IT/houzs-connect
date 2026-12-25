@@ -456,7 +456,7 @@ async function templateHint(deps: Pick<CatalogDeps, "read" | "modules">, changes
   if (all.some((t) => s(t.name).toLowerCase() === name)) return "";
   const words = name.split(/[^a-z0-9]+/).filter((w) => w.length > 2);
   const like = [...new Set(all.map((t) => s(t.name)))].filter((n) => words.some((w) => n.toLowerCase().includes(w))).slice(0, 8);
-  return like.length ? ` Templates of this company with a like name: ${like.join(", ")}.` : " /inbox/templates lists this company's approved templates.";
+  return like.length ? ` Templates of this company with a like name: ${like.join(", ")}.` : " The approved templates are listed under Message templates in Houzs Connect.";
 }
 
 const CAMPAIGN_SAVE = new Set(["save_campaign", "prepare_campaign_send"]);
@@ -997,5 +997,5 @@ export async function runApproved(
   const after: unknown = !r.ok ? null : e.effect === "delete" ? { deleted: true } : (afterView ?? changes);
   await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: r.ok ? after : null, changes, status: r.status, outcome: r.text });
   const value = r.value === undefined ? undefined : redactSecrets(r.value).value;
-  return { ok: r.ok, status: r.status, text: r.ok ? `${r.text} Done as ${deps.me.name}.` : r.text, structured: { done: r.ok, action_id: e.id, before: b.view, after, ...(value !== undefined ? { result: value } : {}) } };
+  return { ok: r.ok, status: r.status, text: r.ok ? `${r.text} It ran as ${deps.me.name}.` : r.text, structured: { done: r.ok, action_id: e.id, before: b.view, after, ...(value !== undefined ? { result: value } : {}) } };
 }

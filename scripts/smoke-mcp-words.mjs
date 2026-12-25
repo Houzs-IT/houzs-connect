@@ -56,7 +56,7 @@ async function cardOf(e) {
   return r.ok ? summary : r.text;
 }
 
-const CODE = /\/(payments|contacts|conversations|campaigns|settings|ai-actions|api)\/?|\b[a-z]+_[a-z0-9_]+\b|(^|\n)-? ?[a-z]+[A-Z]\w*:|HTTP \d|\bnull\b|\bundefined\b|\[object|\d{4}-\d{2}-\d{2}T/;
+const CODE = /\/(payments|contacts|conversations|campaigns|settings|ai-actions|api)\/?|\b[a-z]+_[a-z0-9_]+\b|(^|\n)-? ?[a-z]+[A-Z]\w*:|HTTP \d|[a-z]=[a-z]|(^|\s)\/[a-z]+\/[a-z]|\bnull\b|\bundefined\b|\[object|\d{4}-\d{2}-\d{2}T/;
 
 const open = CAT.WRITE_CATALOG.filter((e) => e.tier !== "excluded");
 const bad = [];
