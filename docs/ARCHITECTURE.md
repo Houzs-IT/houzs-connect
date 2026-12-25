@@ -95,6 +95,9 @@ The bell, the browser alerts and the number on Inbox. Code: `src/lib/notificatio
   who see every chat. Never another company.
 - A customer message: one notice per chat, showing the latest. For a chat nobody has it
   goes once somebody takes the chat or a person answers (an automatic reply does not).
+- Past the reply limit (`SLA_MINUTES`): the assignee; unanswered at twice the limit, also
+  the assignee's manager, if they may open the chat. A chat nobody has: its department at
+  the limit (no department: the approvers), and at twice the limit the approvers too.
 
 ## 7. Build phases
 

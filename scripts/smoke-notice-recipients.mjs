@@ -121,6 +121,30 @@ try {
   await client`update connect.conversation set assigned_agent_id = 'zz-nr-else' where id = 'zz-nr-plain'`;
   assert((await told("newMessage", "plain")) === "else", "gone once somebody takes it: the assignee only");
   await wipe();
+
+  // ── A chat past the reply time limit (SLA_MINUTES = 30) ──
+  const late = async (key, opts, waited) => {
+    await wipe();
+    await chat(key, opts);
+    await say(key, waited);
+    return told("sla", key);
+  };
+  assert((await late("a", { agent: "agent", dept: DEPT }, 10)) === "", "inside the limit nobody is told");
+  assert((await late("a", { agent: "agent", dept: DEPT }, 31)) === "agent", "at the limit: the assignee only");
+  assert((await late("a", { agent: "agent", dept: DEPT }, 61)) === "agent,mgr", "at twice the limit: also the assignee's manager");
+  await client`update connect.member set active = false where id = 'zz-nr-mgr'`;
+  assert((await told("sla", "a")) === "agent", "a switched-off manager is not told");
+  await client`update connect.member set active = true where id = 'zz-nr-mgr'`;
+  assert((await late("u", { dept: DEPT }, 31)) === "agent,mate", "nobody's chat, at the limit: its department");
+  assert((await late("u", { dept: DEPT }, 61)) === "agent,boss,mate", "at twice the limit: also the approvers of that company who may open it");
+  assert((await late("p", {}, 31)) === "boss" && (await told("sla", "p")) === "boss", "no department: the approvers, once");
+  await say("p", 0, "OUT");
+  assert((await told("sla", "p")) === "", "an answered chat is not late");
+  // The browser alert fires as the chat crosses, not before and not again.
+  await wipe();
+  await chat("w", { agent: "agent" });
+  await say("w", 61);
+  assert((await told("sla", "w", 2, false)) === "mgr", "the alert at twice the limit reaches the manager; the assignee had theirs earlier");
 } finally {
   await cleanup();
   await client.end();

@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { requestScope } from "@/lib/access-requests";
 import { ensureSettingsExtras } from "@/db/ensure-settings-extras";
-import { nobodysChatForMe, type ChatViewer } from "@/lib/chat-recipients";
+import { mayOpenOthers, nobodysChatForMe, stillActive, type ChatViewer } from "@/lib/chat-recipients";
 import { REMIND_AFTER_DAYS, SLA_MINUTES } from "@/lib/sla";
 
 /*
@@ -131,20 +131,45 @@ export async function noticesSince(
   }
 
   if (prefs.sla.browser) {
-    // Chats of mine whose last customer message crossed the SLA in this window.
-    const from = new Date(since.getTime() - SLA_MINUTES * 60_000);
-    const rows = await q<{ id: string; name: string | null; phone: string }>(sql`
-      select cv.id, ct.name, ct.phone from connect.conversation cv
+    // Chats whose last customer message is still unanswered and crossed a limit in
+    // this window: at the limit whoever's chat it is, at twice the limit the next
+    // person up (the assignee's manager; for a department's unclaimed chat, the desk).
+    const lowest = new Date(since.getTime() - 2 * SLA_MINUTES * 60_000);
+    const crossed = (times: number) => {
+      const from = new Date(since.getTime() - times * SLA_MINUTES * 60_000);
+      return sql`w.last_in between ${from.toISOString()}::timestamptz and now() - make_interval(mins => ${times * SLA_MINUTES})`;
+    };
+    const myStaffs = mayOpenOthers(me)
+      ? sql`(cv.assigned_agent_id is not null and a.manager_id = ${me.id} and a.company_id = ${me.companyId} and ct.company_id = ${me.companyId} and ${stillActive(me.id)})`
+      : sql`false`;
+    const unclaimedElsewhere =
+      approver && me.seeAll && me.inbox
+        ? sql`(cv.assigned_agent_id is null and ct.company_id = ${me.companyId} and cv.assigned_department_id is not null
+            and cv.assigned_department_id is distinct from ${me.departmentId}::text and ${stillActive(me.id)})`
+        : sql`false`;
+    const rows = await q<{ id: string; name: string | null; phone: string; last_in: string | Date; agent_name: string | null; second: boolean | null }>(sql`
+      select cv.id, ct.name, ct.phone, w.last_in, a.name as agent_name, (${myStaffs} or ${unclaimedElsewhere}) as second
+      from connect.conversation cv
       join connect.contact ct on ct.id = cv.contact_id
-      where cv.assigned_agent_id = ${me.id} and cv.status <> 'CLOSED'
-        and (select max(i.created_at) from connect.message i where i.conversation_id = cv.id and i.direction = 'IN')
-          between ${from.toISOString()}::timestamptz and now() - make_interval(mins => ${SLA_MINUTES})
-        and coalesce((select max(o.created_at) from connect.message o where o.conversation_id = cv.id and o.direction = 'OUT'), 'epoch')
-          < (select max(i.created_at) from connect.message i where i.conversation_id = cv.id and i.direction = 'IN')
+      left join connect.member a on a.id = cv.assigned_agent_id
+      cross join lateral (select max(i.created_at) as last_in from connect.message i where i.conversation_id = cv.id and i.direction = 'IN') w
+      where ${activeSince(lowest)} and cv.status <> 'CLOSED'
+        and coalesce((select max(o.created_at) from connect.message o where o.conversation_id = cv.id and o.direction = 'OUT'), 'epoch') < w.last_in
+        and (((cv.assigned_agent_id = ${me.id} or ${nobodysChatForMe(me, approver)}) and ${crossed(1)})
+          or ((${myStaffs} or ${unclaimedElsewhere}) and ${crossed(2)}))
+      order by (cv.assigned_agent_id = ${me.id}) desc nulls last, w.last_in desc
       limit 5
     `);
     for (const r of rows) {
-      out.push({ kind: "sla", title: r.name || r.phone, body: `No reply for ${SLA_MINUTES} minutes`, href: `/inbox/${r.id}`, at: new Date().toISOString() });
+      const minutes = (r.second ? 2 : 1) * SLA_MINUTES;
+      const waited = `No reply for ${minutes} minutes`;
+      out.push({
+        kind: "sla",
+        title: r.name || r.phone,
+        body: !r.agent_name ? `Nobody has this chat. ${waited}` : r.second ? `${r.agent_name} has not replied for ${minutes} minutes` : waited,
+        href: `/inbox/${r.id}`,
+        at: new Date(new Date(r.last_in).getTime() + minutes * 60_000).toISOString(),
+      });
     }
   }
 
