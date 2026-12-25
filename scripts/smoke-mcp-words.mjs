@@ -96,6 +96,28 @@ console.log(`mcp words: ${open.length} open actions, no codes on any card.`);
   need(Object.keys(A.EFFECTS).every((id) => open.some((e) => e.id === id)), "effects only for open actions");
   need(A.alsoHappens("set_automation_enabled", { enabled: true }, null)[0].startsWith("It starts messaging"), "switching on says it messages");
   need(!A.alsoHappens("unschedule_campaign", {}, { status: "draft" }).length, "nothing said when nothing changes");
+  // Each sentence that depends on something: said when it holds, not said when it does not.
+  const when = (id, words, yes, no) => {
+    const said = ([c, v]) => A.alsoHappens(id, c, v).some((l) => words.test(l));
+    need(said(yes), `${id} ${words}: said when true`);
+    need(!said(no), `${id} ${words}: not said when not true`);
+  };
+  when("set_conversation_status", /unread/, [{ status: "CLOSED" }, null], [{ status: "OPEN" }, null]);
+  when("toggle_conversation_tag", /automation/, [{ remove: false }, null], [{ remove: true }, null]);
+  when("set_drip_status", /enrolled/, [{ live: true }, { status: "draft" }], [{ live: false }, { status: "live" }]);
+  when("set_drip_status", /enrolled/, [{ live: true }, { status: "draft" }], [{ live: true }, { status: "live" }]);
+  when("set_contact_blocked", /blocked/, [{ blocked: true }, null], [{ blocked: false }, null]);
+  when("set_automation_enabled", /waiting/, [{ enabled: false }, null], [{ enabled: true }, null]);
+  when("send_template_message", /marketing/, [{}, { customerMarketingOptIn: false }], [{}, { customerMarketingOptIn: true }]);
+  when("start_conversation", /marketing/, [{}, { marketingOptIn: false }], [{}, { marketingOptIn: true }]);
+  for (const id of ["send_template_message", "start_conversation", "send_attachment", "send_contact_card", "resend_message"]) need(A.alsoHappens(id, {}, {}).some((l) => /refuses/.test(l)), `${id} does not promise delivery`);
+  when("approve_campaign", /by itself/, [{}, { status: "scheduled", scheduleAt: "2027-01-15T04:00:00Z" }], [{}, { status: "draft", scheduleAt: "2027-01-15T04:00:00Z" }]);
+  when("unschedule_campaign", /old send time/, [{}, { status: "scheduled" }], [{}, { status: "draft" }]);
+  when("set_form_status", /cannot be undone/, [{ published: true }, { status: "draft" }], [{ published: false }, { status: "draft" }]);
+  when("set_form_status", /stays published/, [{ published: false }, { status: "published" }], [{ published: false }, { status: "draft" }]);
+  when("add_contact", /cleared/, [{ phone: "60123456789" }, null], [{ phone: "60123456789", name: "ZZ Tan" }, null]);
+  when("add_contact", /email/, [{ name: "ZZ Tan", email: "a@example.com" }, null], [{ name: "ZZ Tan" }, null]);
+  for (const id of Object.keys(A.EFFECTS)) need(A.alsoHappens(id, {}, {}).length <= 4, `${id}: at most four sentences`);
   need(W.decidedWords("T\nNothing has been done yet. To go ahead, say yes here.\nHigh risk: saying yes does not run it. x") === "T", "a decided card asks for nothing");
   need(W.outcomeWords("EXPIRED", null).label === "Expired, nothing was changed" && W.outcomeWords("FAILED", "No.").next, "what became of it");
   need(!/[A-Za-z]{4,}/.test(Y.triggerSentence("PAYMENT_RECEIVED", "x", null, "zh")), "the Chinese sentence is Chinese");

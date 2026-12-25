@@ -49,7 +49,7 @@ export async function GET(req: NextRequest) {
   const next = req.nextUrl.searchParams.get("next") ?? "";
   // An AI app waiting to be allowed (login/actions.ts): on to its Allow page.
   const mcp = req.nextUrl.searchParams.get("mcp") ?? "";
-  const to = /^mcpa_[A-Za-z0-9_-]{10,64}$/.test(mcp) ? `/api/mcp/oauth/authorize?request=${mcp}` : /^\/[a-z-]+$/.test(next) ? next : "/inbox";
+  const to = /^mcpa_[A-Za-z0-9_-]{10,64}$/.test(mcp) ? `/api/mcp/oauth/authorize?request=${mcp}` : /^\/[a-z-]+$/.test(next) ? next : "/";
   const res = NextResponse.redirect(new URL(to, here));
   await retireSession(db, req.cookies.get(SESSION_COOKIE)?.value, secret);
   res.cookies.set(SESSION_COOKIE, await signSession(m.id, secret), {

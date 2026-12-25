@@ -559,6 +559,7 @@ export const ENDPOINTS: Endpoint[] = [
           phone: c.contact.phone,
           email: c.contact.email,
           blocked: c.contact.blocked,
+          marketingOptIn: c.contact.marketingOptIn,
           fields: attrs(c.contact.attributes),
         },
         messages: c.messages

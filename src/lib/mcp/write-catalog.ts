@@ -759,6 +759,7 @@ export function beforeView(path: string, body: unknown): Record<string, unknown>
       customer: customer.name ?? null,
       customerPhone: customer.phone ?? null,
       customerBlocked: customer.blocked ?? null,
+      customerMarketingOptIn: customer.marketingOptIn ?? null,
       remarks: (customer.fields as Record<string, unknown> | undefined)?.remarks ?? null,
       lastReplyFromUs: ours ? `${String(ours.at ?? "")} ${String(ours.from ?? "")}`.trim() : null,
     };

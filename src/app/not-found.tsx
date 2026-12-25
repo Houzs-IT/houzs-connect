@@ -11,7 +11,7 @@ export default function NotFound() {
         <h1 className="text-[16px] font-semibold text-[var(--color-ink)]">This page is not available · 这个页面打不开</h1>
         <p className="mt-1.5 text-[13px] text-[var(--color-muted)]">It may have been removed, or your account cannot open it. Ask your manager for access.</p>
         <p lang="zh" className="mt-3 text-[13px] text-[var(--color-muted)]">这个页面可能已删除，或您的账号不能打开。请向主管申请权限。</p>
-        <Link href="/inbox" className="mt-4 grid h-10 w-full place-items-center rounded-[8px] bg-[var(--color-accent)] text-[13px] font-semibold text-white">
+        <Link href="/" className="mt-4 grid h-10 w-full place-items-center rounded-[8px] bg-[var(--color-accent)] text-[13px] font-semibold text-white">
           Back to Service inbox · 回到收件箱
         </Link>
       </div>

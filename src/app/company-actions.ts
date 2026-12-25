@@ -15,6 +15,8 @@ import { brandForCompany, companyOrigin } from "@/lib/company-brand";
 import { switchRefusal } from "@/lib/login-erp";
 import { retireSession } from "@/lib/session-ends";
 import { memberLogins } from "@/lib/member-login";
+import { moduleChoices } from "@/lib/full-access";
+import { afterSwitch, resolveModules } from "@/lib/module-access";
 
 /** Re-sign this browser's session as one member row, so switching and creating
  *  a company sign in the same way. */
@@ -42,7 +44,7 @@ const SECTIONS = new Set([
 export async function switchCompany(formData: FormData): Promise<{ go: string } | void> {
   const targetId = String(formData.get("companyId") ?? "");
   const section = String(formData.get("next") ?? "");
-  const next = SECTIONS.has(section) ? `/${section}` : "/inbox";
+  const next = SECTIONS.has(section) ? `/${section}` : "/";
   const me = await getCurrentMember();
   if (!me) redirect("/login");
 
@@ -55,7 +57,7 @@ export async function switchCompany(formData: FormData): Promise<{ go: string } 
   if (!here || here.system !== choice.system) redirect(next);
 
   const secret = getCloudflareContext().env.SESSION_SECRET;
-  if (!secret) redirect("/inbox");
+  if (!secret) redirect("/");
 
   // A Connect-only company has no ERP sync to create the row, so a Super Admin
   // gets one on first entry, carrying the role they already hold. For an
@@ -74,13 +76,18 @@ export async function switchCompany(formData: FormData): Promise<{ go: string } 
       target: [member.companyId, member.email],
       set: choice.connectOnly ? { active: true } : { email: me.email },
     })
-    .returning({ id: member.id, active: member.active });
+    .returning({ id: member.id, active: member.active, role: member.role });
 
-  if (!row?.active) redirect("/inbox");
+  if (!row?.active) redirect("/");
   await recordAuditEvent(db, { table: "auth", recordId: row.id, action: "switch_company", companyId: choice.id, detail: { from: me.companyId, to: choice.id, company: choice.name } });
 
   // Each company has its own address (CONNECT-0003): move there, carrying the
   // session over, and leave this address signed in where it was.
+  // Land only on a page this person may open in that company; unreadable ticks mean "/".
+  const land = await moduleChoices(choice.id, me.email, me.erpUserId).then(
+    (ticks) => afterSwitch(SECTIONS.has(section) ? section : "", resolveModules(row.role, ticks)),
+    () => "/"
+  );
   const env = getCloudflareContext().env;
   const origin = companyOrigin(brandForCompany(choice.name).key, (await headers()).get("host"), env.COMPANY_DOMAINS_LIVE === "1");
   // Returned, not redirected: a server action's redirect to another address is
@@ -88,11 +95,11 @@ export async function switchCompany(formData: FormData): Promise<{ go: string } 
   // switcher sends the browser there itself (TopbarControls goToCompany).
   if (origin) {
     const t = await signHandoff(row.id, secret);
-    return { go: `${origin}/api/session/handoff?t=${encodeURIComponent(t)}&next=${encodeURIComponent(next)}` };
+    return { go: `${origin}/api/session/handoff?t=${encodeURIComponent(t)}&next=${encodeURIComponent(land)}` };
   }
 
   await setSessionCookie(row.id, secret);
-  redirect(next);
+  redirect(land);
 }
 
 /**
