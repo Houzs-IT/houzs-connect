@@ -11,6 +11,7 @@ import { useRouter } from "next/navigation";
 import { approveAiAction, rejectAiAction } from "@/app/(app)/inbox/ai-draft-actions";
 import { ReadFailed } from "@/components/ReadFailed";
 import { AiFilePreview, type AiFileView } from "@/components/AiFilePreview";
+import { label } from "@/lib/mcp/words";
 import { primaryBtn, secondaryBtn } from "@/components/inbox/HeaderActions";
 
 export type AiActionView = {
@@ -79,7 +80,7 @@ function Item({ it }: { it: AiActionView }) {
   return (
     <div className="rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] p-4" data-testid="ai-action">
       <div className="mb-1 flex flex-wrap items-center gap-2 text-[12px] text-[var(--color-muted)]">
-        <span className="rounded-[6px] bg-[var(--color-warning-soft)] px-1.5 py-0.5 font-semibold text-[var(--color-ink)]">High risk · {it.actionId}</span>
+        <span className="rounded-[6px] bg-[var(--color-warning-soft)] px-1.5 py-0.5 font-semibold text-[var(--color-ink)]">High risk</span>
         <span>
           Proposed via {it.viaApp} · {when(it.createdAt)}
         </span>
@@ -112,14 +113,14 @@ function Item({ it }: { it: AiActionView }) {
       {open && it.typedField && (
         <label className="mt-3 block text-[12.5px] text-[var(--color-ink)]">
           <span>
-            To approve, type the {it.typedField} of the record exactly as it is shown above.
+            To approve, type the {label(it.typedField).toLowerCase()} of the record exactly as it is shown above.
           </span>
           <input
             type="text"
             value={typed}
             onChange={(ev) => setTyped(ev.target.value)}
             data-testid="ai-action-typed"
-            aria-label={`Type the ${it.typedField} of the record to confirm this removal`}
+            aria-label={`Type the ${label(it.typedField).toLowerCase()} of the record to confirm this removal`}
             className="mt-1 w-full max-w-[360px] rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1.5 text-[13px] text-[var(--color-ink)]"
           />
         </label>

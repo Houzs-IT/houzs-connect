@@ -27,6 +27,7 @@
 //      path happens to contain the word "delete" (defect 4): an action called
 //      toggle_… or save_… that deletes rows needs a removal card just the same.
 
+import { label, say } from "./words";
 import { stageLine, tagEffect } from "@/lib/automation/stages";
 import type { Changes, WriteEntry } from "./write-catalog";
 
@@ -105,14 +106,14 @@ export function removalLines(
   ];
   const own = Object.entries(before).filter(([k]) => !SKIP.test(k));
   if (!own.length) lines.push("- (the record was read but has no fields to show)");
-  for (const [k, v] of own) lines.push(`- ${k}: ${show(v)} ${mark(r, named, v)}`);
+  for (const [k, v] of own) lines.push(`- ${label(k)}: ${say(v, k)} ${mark(r, named, v)}`);
   // What the action SENDS beyond the record's own id: a merge's "into", a
   // member's email. Hidden in a plain diff, and the person must see it. A raw
   // id says nothing, so the connector's own label for that key wins.
   const sent = Object.entries(changes).filter(([k]) => k !== e.target);
-  for (const [k, v] of sent) lines.push(`Sends ${k}: ${labels[k] === undefined ? show(v) : s(labels[k])}`);
+  for (const [k, v] of sent) lines.push(`Also: ${label(k)}: ${labels[k] === undefined ? say(v, k) : s(labels[k])}`);
   const typed = typedConfirmation(e, before, changes);
-  if (typed) lines.push(`To approve this you must type ${typed.field} (${show(typed.value)}) on the AI actions page.`);
+  if (typed) lines.push(`To approve this you must type the ${label(typed.field).toLowerCase()} (${say(typed.value)}) on the AI actions page.`);
   return lines;
 }
 
@@ -189,10 +190,10 @@ export function stageSideLines(tagName: string | null | undefined): string[] {
 export function removalReadRefusal(e: WriteEntry, changes: Changes, path: string | null, view: Record<string, unknown> | null): string | null {
   if (!isRemoval(e, changes)) return null;
   if (!path) {
-    return `Not done: ${e.id} removes something, and Houzs Connect has no page the connector can read first, so the record cannot be shown to you before you approve it. Do it in Houzs Connect.`;
+    return "Not done: this removes something, and there is no page the connector can read first to show it to you. Do it in Houzs Connect.";
   }
   if (!view) {
-    return `Not done: ${e.id} removes something and the record could not be read from ${path}, so there is nothing to show you. Nothing was changed.`;
+    return "Not done: this removes something and the record could not be read, so there is nothing to show you. Nothing was changed.";
   }
   // A removal that is only safe behind a typed confirmation is not proposed at
   // all when the record's own field is empty: with nothing to type, both the
@@ -200,7 +201,7 @@ export function removalReadRefusal(e: WriteEntry, changes: Changes, path: string
   // removals in the catalogue would go on one click (the reviewer's C2).
   const field = e.removal?.typed;
   if (field && !s(view[field]).trim()) {
-    return `Not done: ${e.id} can only be approved by typing the record's ${field} back, and this record has no ${field}, so there would be nothing to type and nothing to check. Do it in Houzs Connect.`;
+    return `Not done: this is approved by typing the record's ${label(field).toLowerCase()} back, and this record has none, so there is nothing to type. Do it in Houzs Connect.`;
   }
   return null;
 }

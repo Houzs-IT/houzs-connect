@@ -36,6 +36,7 @@ import type { Module } from "@/lib/module-access";
 import type { Capability } from "@/lib/permissions";
 import type { RemovalRule } from "./removal";
 import { applyRedLine, credentialRefusal } from "./red-line";
+import { label } from "./words";
 import type { FileRule } from "./ai-file-rules";
 
 export type Tier = "normal" | "high" | "excluded";
@@ -206,7 +207,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(ROOT, "listSendableTemplates", "list_sendable_templates", "inbox", "The approved templates for the composer.", READ_ONLY),
   no(ROOT, "listQuickReplies", "list_quick_replies", "inbox", "Quick replies for the composer.", READ_ONLY),
   act(ROOT, "assignConversation", "assign_conversation", "inbox", "normal", "update", "Assign a conversation to a person and/or department (empty = unassign that part).", "Signed in; conversation visible to the person; \"Assign chats\".", { ...CONVO, assignedAgentId: "str", assignedDepartmentId: "str" }, CONVO_READ),
-  act(ROOT, "setConversationStatus", "set_conversation_status", "inbox", "normal", "update", "Change a conversation's status: OPEN, PENDING, QUEUE or CLOSED (resolve / reopen).", "Signed in; conversation visible to the person.", { ...CONVO, status: "enum:OPEN|PENDING|QUEUE|CLOSED!" }, CONVO_READ),
+  act(ROOT, "setConversationStatus", "set_conversation_status", "inbox", "normal", "update", "Change a conversation's status: open, waiting on reply, queue or closed (resolve / reopen).", "Signed in; conversation visible to the person.", { ...CONVO, status: "enum:OPEN|PENDING|QUEUE|CLOSED!" }, CONVO_READ),
   // Putting a tag on and taking one off are the SAME server action with one key
   // flipped, so this is one entry: remove=true makes it a removal, and the card
   // is then the removal card (lib/mcp/removal.ts `when`). Taking tags off a chat
@@ -271,7 +272,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(TAGS, "setContactTag", "set_contact_tag", "contacts", "high", "update", "Put a tag on a contact, or with on=false take it off (this changes which tag-based campaigns and drips reach the contact).", "Signed in; contact and tag in the person's company.", { contactId: "id!", tagId: "id!", on: "bool!" }, { target: "contactId", read: "/contacts/:contactId", removal: { when: { key: "on", value: false }, what: "the tag from this customer", part: "The customer, their chats and their other tags all stay", undo: "put the tag on again" } }),
 
   // ── Automations ──
-  act(AUTO, "saveAutomationGraph", "save_automation_graph", "automations", "high", "update", "Save an automation's flow (steps and trigger); optionally publish it live. A flow with a removing step (remove_tag, remove_from_drip) or an HTTP DELETE call is refused.", "\"Automations\"; automation in the person's company.", { automationId: "id!", graph: "obj!", opts: "obj" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
+  act(AUTO, "saveAutomationGraph", "save_automation_graph", "automations", "high", "update", "Save an automation's flow (steps and trigger); optionally publish it live. A flow with a step that removes or deletes anything is refused.", "\"Automations\"; automation in the person's company.", { automationId: "id!", graph: "obj!", opts: "obj" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
   act(AUTO, "createAutomation", "create_automation", "automations", "normal", "create", "Create an automation (name, trigger, description).", "\"Automations\".", { name: "str!", triggerType: "str", callbackId: "str", description: "text" }, { caps: ["automations"], successRedirect: "^/automations/[A-Za-z0-9_-]+$" }),
   act(AUTO, "renameAutomation", "rename_automation", "automations", "high", "update", "Rename an automation / change its description.", "\"Automations\"; automation in the person's company.", { automationId: "id!", name: "str!", description: "text" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
   act(AUTO, "duplicateAutomation", "duplicate_automation", "automations", "normal", "create", "Copy an automation (the copy starts as a draft).", "\"Automations\"; automation in the person's company.", { automationId: "id!" }, { target: "automationId", read: "/automations/:automationId", caps: ["automations"] }),
@@ -554,15 +555,15 @@ export function isDeleteEntry(e: WriteEntry): boolean {
 
 /** The run-time refusal: method DELETE, a delete word in the path, a delete / hide flag in the body, or one of the entry's `never` values. */
 export function neverDeleteRefusal(method: string, path: string, body?: unknown, never?: Record<string, unknown>): string | null {
-  if (method.toUpperCase() === "DELETE") return `Not done: ${NEVER_DELETE_REASON} (method DELETE).`;
+  if (method.toUpperCase() === "DELETE") return `Not done: ${NEVER_DELETE_REASON}.`;
   const word = path.match(DELETE_WORDS);
-  if (word) return `Not done: ${NEVER_DELETE_REASON} ("${word[0]}" in the path).`;
+  if (word) return `Not done: ${NEVER_DELETE_REASON}.`;
   const deleteFlag = deleteFlagIn(body);
-  if (deleteFlag) return `Not done: ${NEVER_DELETE_REASON} (${deleteFlag} in the changes).`;
+  if (deleteFlag) return `Not done: ${NEVER_DELETE_REASON}.`;
   if (never && body && typeof body === "object") {
     const given = body as Record<string, unknown>;
     const hit = Object.entries(never).find(([key, v]) => given[key] === v);
-    if (hit) return `Not done: ${NEVER_DELETE_REASON} (${hit[0]}: ${String(hit[1])} would delete or remove).`;
+    if (hit) return `Not done: ${NEVER_DELETE_REASON} (${label(hit[0])} would delete or remove).`;
   }
   return null;
 }
@@ -571,10 +572,10 @@ export function neverDeleteRefusal(method: string, path: string, body?: unknown,
 export function entryDeleteRefusal(e: WriteEntry, changes?: unknown): string | null {
   const credential = credentialRefusal(changes);
   if (credential) return credential;
-  if (isDeleteEntry(e)) return `${e.id} is never available through the AI Connector: ${NEVER_DELETE_REASON}.`;
+  if (isDeleteEntry(e)) return `This is never done through the AI Connector: ${NEVER_DELETE_REASON}.`;
   const given = changes && typeof changes === "object" ? (changes as Record<string, unknown>) : {};
   const emptied = (e.nonEmpty ?? []).find((key) => Array.isArray(given[key]) && (given[key] as unknown[]).length === 0);
-  if (emptied) return `Not done: ${NEVER_DELETE_REASON} (an empty ${emptied} would delete every existing one).`;
+  if (emptied) return `Not done: ${NEVER_DELETE_REASON} (an empty list of ${label(emptied).toLowerCase()} would delete every existing one).`;
   // A carded removal is MEANT to remove its own record: the word in its own id
   // and path, and the flag it sends, are the point of it. Everything the entry
   // does NOT declare — a delete flag the AI invented, an HTTP DELETE inside a
@@ -641,24 +642,24 @@ export function shapeWords(spec: string): string {
  * key present. Returns the cleaned changes, or what is wrong in plain words.
  */
 export function validateChanges(e: WriteEntry, raw: unknown): { ok: true; changes: Changes } | { ok: false; error: string } {
-  if (e.tier === "excluded") return { ok: false, error: `${e.id} is never available through the AI Connector: ${e.reason ?? "excluded"}` };
+  if (e.tier === "excluded") return { ok: false, error: "This is never done through the AI Connector. Do it in Houzs Connect." };
   const neverDelete = entryDeleteRefusal(e, raw);
   if (neverDelete) return { ok: false, error: neverDelete };
-  if (raw !== undefined && raw !== null && (typeof raw !== "object" || Array.isArray(raw))) return { ok: false, error: "changes must be an object of field: value." };
+  if (raw !== undefined && raw !== null && (typeof raw !== "object" || Array.isArray(raw))) return { ok: false, error: "Say what to change and its new value." };
   const given = (raw ?? {}) as Changes;
   const unknown = Object.keys(given).filter((k) => !(k in e.body));
-  if (unknown.length) return { ok: false, error: `${e.id} does not take ${unknown.join(", ")}. It takes: ${Object.keys(e.body).join(", ") || "nothing"}.` };
+  if (unknown.length) return { ok: false, error: `This change does not take ${unknown.map(label).join(", ")}. It takes: ${Object.keys(e.body).map(label).join(", ") || "nothing"}.` };
   const changes: Changes = {};
   for (const [k, spec] of Object.entries(e.body)) {
     const required = spec.endsWith("!");
     const v = given[k];
     if (v === undefined || v === null || v === "") {
-      if (required) return { ok: false, error: `${e.id} needs ${k} (${shapeWords(spec)}).` };
+      if (required) return { ok: false, error: `Give the ${label(k).toLowerCase()} (${shapeWords(spec)}).` };
       if (v === null || v === "") changes[k] = v;
       continue;
     }
     const value = typeof v === "string" ? v.trim() : v;
-    if (!fits(spec.replace(/!$/, ""), value)) return { ok: false, error: `${k} must be ${shapeWords(spec)}.` };
+    if (!fits(spec.replace(/!$/, ""), value)) return { ok: false, error: `${label(k)} must be ${shapeWords(spec)}.` };
     changes[k] = value;
   }
   if (hasLiteralBinding(changes)) {
@@ -802,8 +803,8 @@ export function keepCountRefusal(e: WriteEntry, changes: Changes, view: Record<s
   if (!e.keepCount) return null;
   const onFile = view?.[e.keepCount.onFile];
   const sent = changes[e.keepCount.field];
-  if (typeof onFile !== "number") return `Not done: the ${e.keepCount.field} on file could not be counted, so ${NEVER_DELETE_REASON} cannot be checked.`;
-  if (!Array.isArray(sent) || sent.length < onFile) return `Not done: ${NEVER_DELETE_REASON} (${onFile} ${e.keepCount.field} on file, ${Array.isArray(sent) ? sent.length : 0} sent: the rest would be deleted).`;
+  if (typeof onFile !== "number") return `Not done: the ${label(e.keepCount.field).toLowerCase()} on file could not be counted, so ${NEVER_DELETE_REASON} cannot be checked.`;
+  if (!Array.isArray(sent) || sent.length < onFile) return `Not done: ${NEVER_DELETE_REASON} (${onFile} ${label(e.keepCount.field).toLowerCase()} on file, ${Array.isArray(sent) ? sent.length : 0} sent: the rest would be deleted).`;
   return null;
 }
 

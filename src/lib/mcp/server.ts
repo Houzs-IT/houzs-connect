@@ -730,6 +730,7 @@ export function catalogDeps(db: DB, id: Identity): CatalogDeps {
     read: readAs(db, id),
     can: (cap) => can(id.me, cap),
     run: async (e, changes, confirmationId) => (await import("./write-registry")).runBinding(e.id, changes, { memberId: id.me.id, confirmationId }),
+    companyName: () => companyName(db, id.me.companyId),
     file: async (fileId, withBytes) => {
       const f = await aiFileMeta(db, id.me, fileId);
       return f && withBytes ? aiFileContent(db, id.me.companyId, fileId) : f;

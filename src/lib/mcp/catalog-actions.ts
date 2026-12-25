@@ -72,6 +72,7 @@ import { errorForLog } from "@/lib/safe-error";
 import { withSendReceipt } from "@/lib/whatsapp/send-receipt";
 import { NO_ANSWER } from "@/lib/whatsapp/window";
 import { listDiff } from "./list-diff";
+import { label, say } from "./words";
 import { NO_PHONE_CHANGE, waDigits } from "@/lib/contact-edit-guard";
 import { PHOTO_UPLOAD_MAX_BYTES } from "@/lib/member-photo-limits";
 
@@ -103,6 +104,8 @@ export type CatalogDeps = {
    */
   /** One contact of the person's company (id, name, phone), for the card's first line; null when there is none. */
   contact?: (id: string) => Promise<{ name: string; phone: string } | null>;
+  /** The person's company by the name on screen, for the card. */
+  companyName?: () => Promise<string>;
   /** One outgoing message of the person's company, for a resend's card. */
   message?: (id: string) => Promise<{ conversationId: string; type: string; body: string; at?: Date } | null>;
   /** The same action with the same values already waiting, or done in the last 24 hours, in words; null when none. */
@@ -133,11 +136,7 @@ const s = (v: unknown): string => (v === undefined || v === null ? "" : v instan
  * approves is exactly what runs. Strings are shown as JSON strings, so line
  * breaks and spaces are visible rather than folded away.
  */
-const show = (v: unknown): string => {
-  if (v === undefined) return "(not shown)";
-  if (v === null || v === "") return "(empty)";
-  return JSON.stringify(v);
-};
+const show = (v: unknown, key = ""): string => say(v, key);
 
 /** Past this, a value cannot be read on a summary or an approval screen: the proposal is refused instead of cut. */
 export const MAX_SHOWN_CHARS = 4000;
@@ -145,9 +144,9 @@ export const MAX_SHOWN_CHARS = 4000;
 /** The first change value too large (or binary) to show in full, or null. */
 export function unshowable(changes: Changes): string | null {
   for (const [k, v] of Object.entries(changes)) {
-    if (typeof v === "string" && /[\u0000-\u0008\u000e-\u001f]/.test(v)) return `"${k}" looks like binary data`;
+    if (typeof v === "string" && /[\u0000-\u0008\u000e-\u001f]/.test(v)) return `${label(k)} looks like binary data`;
     const t = v === undefined ? "" : JSON.stringify(v) ?? "";
-    if (t.length > MAX_SHOWN_CHARS) return `"${k}" is ${t.length} characters`;
+    if (t.length > MAX_SHOWN_CHARS) return `${label(k)} is ${t.length} characters`;
   }
   return null;
 }
@@ -156,13 +155,13 @@ const ADMIN_ROLES = ["SUPER_ADMIN", "OWNER", "ADMIN"];
 
 /** The role rule and capability the action itself checks, asked up front so a proposal it would refuse is never made. */
 async function roleRefusal(deps: Pick<CatalogDeps, "me" | "can">, e: WriteEntry): Promise<string | null> {
-  if (e.role === "super" && deps.me.role !== "SUPER_ADMIN") return `Not available to your role: ${e.id} is for a Super Admin only.`;
-  if (e.role === "admin" && !ADMIN_ROLES.includes(deps.me.role)) return `Not available to your role: ${e.id} is for an owner or admin only.`;
+  if (e.role === "super" && deps.me.role !== "SUPER_ADMIN") return "Not available to your role: this is for a Super Admin only. Ask one to do it.";
+  if (e.role === "admin" && !ADMIN_ROLES.includes(deps.me.role)) return "Not available to your role: this is for an owner or admin only. Ask one to do it.";
   if (e.caps?.length) {
     for (const c of e.caps) if (await deps.can(c)) return null;
     // Owners and admins see every contact whatever the matrix says (contact-scope.ts).
     if (e.caps.includes("seeAll") && ADMIN_ROLES.includes(deps.me.role)) return null;
-    return `Not available to your role: ${e.id} needs "${e.caps.join('" or "')}" on Settings → Roles & permissions.`;
+    return "Not available to your role. Ask an owner or admin to allow it under Settings → Roles & permissions.";
   }
   return null;
 }
@@ -243,7 +242,7 @@ function bindingsProblem(v: unknown): string | null {
     if (typeof x !== "object" || Array.isArray(x) || !Number.isInteger(r.index) || (r.index as number) < 1 || typeof r.key !== "string" || !r.key.trim()) return false;
     return r.source === "field" || (r.source === "builtin" && BUILT_IN_FIELDS.some((f) => f.key === r.key));
   };
-  return Array.isArray(v) && v.every(good) ? null : 'bindings must be a list of { index: 1, source: "builtin" or "field", key }, with a key from the fields in /settings/templates/new (builtIn: true is source "builtin").';
+  return Array.isArray(v) && v.every(good) ? null : "Say which field fills each blank of the template, choosing from the fields on the New template page.";
 }
 
 /**
@@ -301,59 +300,59 @@ export function templateRefusal(e: WriteEntry, changes: Changes, view: Obj | nul
 
 export function diffLines(e: WriteEntry, changes: Changes, view: Obj | null, labels: Record<string, unknown> = {}): string[] {
   if (isRemoval(e, changes)) return view ? removalLines(e, changes, view, labels) : [];
-  if (e.effect === "delete") return [`${e.target ?? "record"} ${show(e.target ? changes[e.target] : "")}: exists → deleted`];
+  if (e.effect === "delete") return [`${label(e.target ?? "record")}: there now → removed`];
   const ALIAS: Record<string, string> = { assignedAgentId: "assignedTo", assignedDepartmentId: "department", blocked: "blocked", body: "", remarks: "remarks" };
   const lines: string[] = [];
   // Who will read it: a channel id says nothing to the person approving.
-  if ((e.id === "post_internal_message" || e.id === "post_internal_attachment") && view) lines.push(`to: ${audience(view)}`);
+  if ((e.id === "post_internal_message" || e.id === "post_internal_attachment") && view) lines.push(`To: ${audience(view)}`);
   // Which number: its Meta id says nothing to the person approving either.
   if (NUMBER_ACTIONS.has(e.id) && view) {
-    lines.push(`number: ${s(view.number)}, ${show(view.name)}, chats go to ${view.company ? s(view.company) : "no company"}`);
-    if (e.id === "release_number_cloud_api") lines.push(`status: ${show(view.status)} → released (it stops sending and receiving)`);
+    lines.push(`Number: ${s(view.number)}, ${show(view.name)}, chats go to ${view.company ? s(view.company) : "no company"}`);
+    if (e.id === "release_number_cloud_api") lines.push(`Status: ${show(view.status, "status")} → Released (it stops sending and receiving)`);
   }
   if (e.id === "submit_starter_templates" && view) {
     const set = (Array.isArray(view.starterSet) ? view.starterSet : []) as Obj[];
     for (const t of set) {
       const has = (k: string) => (Array.isArray(t[k]) ? (t[k] as unknown[]).length > 0 : !!t[k]);
-      const more = ["header", "footer", "buttons", "examples"].filter(has).map((k) => `${k}: ${show(t[k])}`);
-      lines.push(t.atMeta ? `${s(t.name)}: already at Meta, not sent again` : [`${s(t.name)} (${s(t.language)}, ${s(t.category)}): ${show(t.body)}`, ...more].join(" | "));
+      const more = ["header", "footer", "buttons", "examples"].filter(has).map((k) => `${label(k)}: ${show(t[k])}`);
+      lines.push(t.atMeta ? `${s(t.name)}: already at Meta, not sent again` : [`${s(t.name)} (${s(t.language)}, ${say(t.category, "category")}): ${show(t.body)}`, ...more].join(" | "));
       if (has("bindings")) lines.push(`${s(t.name)}, field for each {{n}} (only when none is saved yet): ${show(t.bindings)}`);
     }
   }
-  if (e.id === "edit_template" && view) lines.push(`template: ${s(view.name)} (${s(view.language)}), used by ${s(view.company)}`);
+  if (e.id === "edit_template" && view) lines.push(`Template: ${s(view.name)} (${s(view.language)}), used by ${s(view.company)}`);
   for (const [k, v] of Object.entries(changes)) {
     if (k === e.target && e.effect !== "create") continue;
     // A new template, one line per part instead of one line of code.
     if ((e.id === "submit_template" || e.id === "submit_template_with_binding") && v && typeof v === "object") {
-      for (const [part, x] of Object.entries(v as Obj)) lines.push(`${part}: ${show(x)}`);
+      for (const [part, x] of Object.entries(v as Obj)) lines.push(`${label(part)}: ${show(x, part)}`);
       continue;
     }
     if (e.id === "assign_number_to_company" && k === "target") {
       const t = (v ?? {}) as Obj;
       const to = ((view?.companies ?? []) as Obj[]).find((c) => c.id === t.companyId);
-      lines.push(`company: ${show(view?.company)} → ${t.companyId ? (to ? s(to.name) : `unknown company ${s(t.companyId)}`) : `a NEW company, ${show(t.newCompanyName)}`}`);
+      lines.push(`Company: ${show(view?.company)} → ${t.companyId ? (to ? s(to.name) : `unknown company ${s(t.companyId)}`) : `a NEW company, ${show(t.newCompanyName)}`}`);
       continue;
     }
     // The attached file by name, type and size; there is no "before" to compare a file with.
     if (k === "fileId" && e.file) {
-      lines.push(`file: ${show(labels[k] ?? v)}`);
+      lines.push(`File: ${show(labels[k] ?? v)}`);
       continue;
     }
     if (k === "amount" && (e.id === "update_payment_fields" || e.id === "record_payment")) {
-      lines.push(e.effect === "create" ? `amount: ${money(v, "MYR")}` : `amount: ${money(view?.amount, view?.currency)} → ${money(v, view?.currency)}`);
+      lines.push(e.effect === "create" ? `Amount: ${money(v, "MYR")}` : `Amount: ${money(view?.amount, view?.currency)} → ${money(v, view?.currency)}`);
       continue;
     }
     // A saved campaign or drip: only what differs from what is on file, in words.
     if (CAMPAIGN_SAVE.has(e.id) && k === "scheduleAt") {
-      const say = (x: unknown) => (x ? whenWords(new Date(s(x))) : "none");
-      if (say(view?.scheduleAt) !== say(v)) lines.push(view ? `send time: ${say(view.scheduleAt)} → ${say(v)}` : `send time: ${say(v)}`);
+      const when = (x: unknown) => (x ? whenWords(new Date(s(x))) : "none");
+      if (when(view?.scheduleAt) !== when(v)) lines.push(view ? `Send time: ${when(view.scheduleAt)} → ${when(v)}` : `Send time: ${when(v)}`);
       continue;
     }
     if (view && CAMPAIGN_SAVE.has(e.id)) {
       if (k === "id" || fingerprint(view[k]) === fingerprint(v)) continue;
       if (k === "spec") {
         const [was, will] = [(view.spec ?? {}) as Obj, (v ?? {}) as Obj];
-        for (const part of Object.keys(will)) if (part !== "templateBody" && part !== "v" && fingerprint(was[part]) !== fingerprint(will[part])) lines.push(`${part}: ${show(was[part])} → ${show(will[part])}`);
+        for (const part of Object.keys(will)) if (part !== "templateBody" && part !== "v" && fingerprint(was[part]) !== fingerprint(will[part])) lines.push(`${label(part)}: ${show(was[part], part)} → ${show(will[part], part)}`);
         continue;
       }
     }
@@ -366,7 +365,8 @@ export function diffLines(e: WriteEntry, changes: Changes, view: Obj | null, lab
     const key = k === "body" && view && typeof view.body === "string" ? "body" : k in ALIAS ? ALIAS[k] : k;
     const before = e.effect === "create" || e.effect === "send" || !view ? undefined : key ? view[key] : undefined;
     const after = labels[k] ?? v;
-    lines.push(e.effect === "create" || e.effect === "send" ? `${k}: ${show(after)}` : `${k}: ${show(before)} → ${show(after)}`);
+    const will = show(after, k);
+    lines.push(e.effect === "create" || e.effect === "send" ? `${label(k)}: ${will}` : `${label(k)}: ${show(before, k)} → ${will}`);
   }
   return lines;
 }
@@ -427,10 +427,10 @@ export function erpNote(e: WriteEntry, changes: Changes, view: Obj | null, when:
   if (!PAYMENT_STATUS.has(e.id) || changes.status !== "VERIFIED" || !view) return null;
   if (s((view.erp as Obj | undefined)?.state).startsWith("in the ERP")) return "The ERP already has this payment.";
   const missing = [view.orderRef ? "" : "no order number", view.slipImage === false ? "no slip image" : ""].filter(Boolean).join(" and ");
-  if (missing) return `Confirmed in Connect only: the ERP does not take it, because it has ${missing}. ${view.orderRef ? "Enter it in the ERP too." : "Add the order number first (update_payment_fields, while it is To check), or enter it in the ERP too."}`;
+  if (missing) return `Confirmed in Connect only: the ERP does not take it, because it has ${missing}. ${view.orderRef ? "Enter it in the ERP too." : "Add the order number first (while it is still To check), or enter it in the ERP too."}`;
   return when === "before"
     ? "After Approve it is sent to the ERP in the background. The ERP can still refuse it, so check it again a minute later."
-    : "Confirmed in Connect and being sent to the ERP now. The ERP can still refuse it: read the payment again in a minute (its erp state) before saying it is in the ERP.";
+    : "Confirmed in Connect and being sent to the ERP now. The ERP can still refuse it: open the payment again in a minute before saying it is in the ERP.";
 }
 
 /** Amounts as the figure that is saved, never as typed. Returns why it cannot be, or null. */
@@ -558,7 +558,7 @@ async function readDeleteRefusal(deps: Pick<CatalogDeps, "read">, e: WriteEntry,
   if (short) return short;
   if (!e.checkRead) return null;
   const path = checkReadPath(e, changes);
-  if (!path) return "Not done: give the ids so the connector can read what would be put back.";
+  if (!path) return "Not done: say which record and version would be put back.";
   const r = await deps.read(path, { limit: 10 });
   if (r.status !== 200) return `Not done — ${r.message}`;
   const removing = neverDeleteRefusal(e.method, "", r.body);
@@ -636,7 +636,7 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
 
   if (e.file) {
     const f = deps.file ? await deps.file(changes.fileId, e.file.use === "photo") : null;
-    if (!f) return fail("That fileId is not a file you attached in the last 24 hours. Call attach_file first, then propose again.", 404);
+    if (!f) return fail("That is not a file you attached in the last 24 hours. Attach the file first, then propose again.", 404);
     const no = fileRefusal(e.file, f, changes, PHOTO_UPLOAD_MAX_BYTES, f.bytes);
     if (no) return fail(no, 400);
     // The card says what the file IS, never only an id.
@@ -666,7 +666,7 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
     else if (t.newCompanyName) return fail("Give one of companyId and newCompanyName, not both.", 400);
     changes.target = t;
     const known = ((b.view?.companies ?? []) as Obj[]).some((c) => c.id === t.companyId);
-    if (t.companyId ? !known : !s(t.newCompanyName).trim()) return fail("Give target { companyId } from /settings/numbers/:id, or { newCompanyName }.", 400);
+    if (t.companyId ? !known : !s(t.newCompanyName).trim()) return fail("Say which company the number goes to: one of the companies listed on the number's page, or the name of a new company.", 400);
   }
   // A removal is never proposed without its record actually read and shown.
   const noRecord = removalReadRefusal(e, changes, b.path, b.view);
@@ -701,22 +701,24 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   const about = group?.lines.length ? group.lines : await aboutLines(deps, e, changes, b.path, b.view);
   const erp = erpNote(e, changes, b.view, "before");
   const isNew = CAMPAIGN_SAVE.has(e.id) && !s(changes.id);
+  const firm = (await deps.companyName?.().catch(() => "")) ?? "";
   const summary =
     (about.length ? `${about.join("\n")}\n` : "") +
-    `${e.tier === "high" ? "HIGH-RISK — " : ""}${e.summary}\n` +
-    `Action: ${e.id}${targetValue ? ` on ${e.target} ${targetValue}` : ""} (${e.module}, ${e.tier} tier${e.openWorld ? ", goes outside the company" : ""}).\n` +
+    `${e.tier === "high" ? "HIGH-RISK: " : ""}${e.summary}\n` +
+    (firm ? `Company: ${firm}\n` : "") +
+    (e.openWorld ? "This goes outside the company.\n" : "") +
     (lines.length ? `Changes:\n${lines.map((l) => `- ${isNew ? l.replace(": (not shown) → ", ": ") : l}`).join("\n")}\n` : "") +
-    (b.view ? "" : e.effect === "create" || isNew ? "Before: none (a new record).\n" : "Before: Houzs Connect has no read for this record, so it cannot be shown or checked for later changes.\n") +
+    (b.view ? "" : e.effect === "create" || isNew ? "This is a new record.\n" : "The current values cannot be shown here, so check them in Houzs Connect first.\n") +
     (needsInAppApproval(e.id, changes)
-      ? "A message to the customer: confirming only drafts it. It is sent after the chat's agent or a supervisor approves it inside Houzs Connect.\n"
+      ? "A message to the customer: saying yes only drafts it. It is sent after the chat's agent or a supervisor approves it inside Houzs Connect.\n"
       : e.tier === "high"
-        ? "High risk: confirming does not run it. It then waits for YOUR click on Approve inside Houzs Connect (AI actions page).\n"
+        ? "High risk: saying yes does not run it. To do it, open AI actions and click Approve inside Houzs Connect within 24 hours.\n"
         : "") +
     (rt.shown ? `${AS_SENT}\n${rt.shown}\n` : "") +
     (erp ? `ERP: ${erp}\n` : "") +
     (twin ? `Careful: ${twin}\n` : "") +
     (group?.warnings ?? []).map((w) => `Careful: ${w}\n`).join("") +
-    "Nothing has been done yet. It runs as you, with your own access, and only after you confirm.";
+    "Nothing has been done yet. It runs as you, with your own access. To go ahead, say yes here.";
   const typed = typedConfirmation(e, b.view, changes);
   // The red "This removes…" banner on the Approve page. A stage tag going ON is
   // not a removal of its own record, but it does take other tags away, so it
@@ -759,7 +761,7 @@ const UNKNOWN_END =
 export function interpretOutcome(e: WriteEntry, o: BindingOutcome, wrote: number | null): { ok: boolean; status: number; text: string; value?: unknown } {
   if (o.kind === "redirect") {
     if (e.successRedirect && new RegExp(e.successRedirect).test(o.to)) return { ok: true, status: 200, text: `Done in Houzs Connect (${o.to}).`, value: { opened: o.to } };
-    return { ok: false, status: 403, text: `Not done — Houzs Connect refused it (it sent the request to ${o.to}: not signed in, or no access to that page).` };
+    return { ok: false, status: 403, text: "Not done. Houzs Connect refused it: you are not signed in, or your role cannot open that page." };
   }
   // The error itself can carry SQL, ids or a stack: logged server-side, never returned (security review 13).
   if (o.kind === "threw") {
@@ -773,7 +775,7 @@ export function interpretOutcome(e: WriteEntry, o: BindingOutcome, wrote: number
       console.error(`[mcp] action ${e.id} answered ${o.status}`);
       return { ok: false, status: o.status, text: UNKNOWN_END };
     }
-    return { ok: false, status: o.status, text: `Not done — ${s(body.error) || `Houzs Connect answered ${o.status}`}.` };
+    return { ok: false, status: o.status, text: `Not done — ${s(body.error) || "Houzs Connect refused it. Try it in Houzs Connect, and tell IT if it keeps happening"}.` };
   }
   const v = o.value;
   if (v && typeof v === "object" && !Array.isArray(v)) {
@@ -892,7 +894,7 @@ export async function confirmChange(deps: CatalogDeps, rawId: unknown): Promise<
     const card = peek.summary;
     const q = deps.queue ? await deps.queue(e, rt.changes, cid, card, (act.payload.before as Obj | null) ?? b.view, fp) : { error: "In-app approval is not available here, so nothing was done." };
     if ("error" in q) return done(`Not done — ${q.error}`, 409);
-    const msg = `Not done yet: high-risk actions are approved only inside Houzs Connect. Open Houzs Connect > AI actions (${APPROVALS_PAGE}) and click Approve. It waits there for 24 hours; nothing has been changed.${q.twin ? ` Careful: ${q.twin}` : ""}`;
+    const msg = `Not done yet: high-risk actions are approved only inside Houzs Connect. Open Houzs Connect > AI actions and click Approve. It waits there for 24 hours; nothing has been changed.${q.twin ? ` Careful: ${q.twin}` : ""}`;
     await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: { approvalId: q.id, status: "PENDING_APPROVAL" }, changes: rt.changes, status: 202, outcome: msg });
     return done(msg, 202, true, { done: false, pendingApproval: true, approvalId: q.id, approveAt: APPROVALS_PAGE, action_id: e.id });
   }
@@ -995,5 +997,5 @@ export async function runApproved(
   const after: unknown = !r.ok ? null : e.effect === "delete" ? { deleted: true } : (afterView ?? changes);
   await deps.audit({ entry: e, confirmationId: cid, before: b.view, after: r.ok ? after : null, changes, status: r.status, outcome: r.text });
   const value = r.value === undefined ? undefined : redactSecrets(r.value).value;
-  return { ok: r.ok, status: r.status, text: r.ok ? `${r.text} (${e.id}, as ${deps.me.name})` : r.text, structured: { done: r.ok, action_id: e.id, before: b.view, after, ...(value !== undefined ? { result: value } : {}) } };
+  return { ok: r.ok, status: r.status, text: r.ok ? `${r.text} Done as ${deps.me.name}.` : r.text, structured: { done: r.ok, action_id: e.id, before: b.view, after, ...(value !== undefined ? { result: value } : {}) } };
 }

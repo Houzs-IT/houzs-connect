@@ -2,6 +2,7 @@ import { approvalFileView, type Draft } from "@/lib/ai-drafts";
 import { catalogEntry } from "@/lib/mcp/write-catalog";
 import { isRemoval, STAGE_REMOVAL_MARK, typedConfirmation } from "@/lib/mcp/removal";
 import { audienceChange } from "@/lib/mcp/group-card";
+import { recordLines } from "@/lib/mcp/words";
 import type { DB } from "@/db/client";
 import type { CurrentMember } from "@/lib/current-member";
 import type { AiActionView } from "./AiActionsList";
@@ -23,7 +24,7 @@ function shownBefore(before: Draft["before"]): string | null {
   if (before === null) return null;
   const { refsWhenProposed: _mark, ...row } = before as Record<string, unknown>;
   void _mark;
-  return Object.keys(row).length ? JSON.stringify(row, null, 2) : null;
+  return Object.keys(row).length ? recordLines(row) || null : null;
 }
 
 export function aiActionViews(items: Draft[], changed: Map<string, string> = new Map()): AiActionView[] {
@@ -53,7 +54,7 @@ export function aiActionViews(items: Draft[], changed: Map<string, string> = new
     changed: changed.get(d.id) ?? null,
     typedField: typed?.field ?? null,
     typedValue: typed?.value ?? null,
-    action: catalogEntry(d.actionId)?.summary ?? d.actionId,
+    action: e?.summary ?? "A change from an older version of the connector",
     actionId: d.actionId,
     target: d.target,
     summary: d.preview,

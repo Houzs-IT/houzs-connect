@@ -242,7 +242,7 @@ let { deps, cx, viaTool } = setup();
 let p = await K.proposeChange(deps, "set_conversation_status", "v1", { status: "CLOSED" });
 assert(p.ok && /^mcpx_/.test(p.confirmationId), `proposed (${p.text})`);
 assert(cx.runs.length === 0 && cx.trail.length === 0 && cx.audits.length === 0 && cx.convos.v1.status === "OPEN", "propose writes no business data");
-assert(p.summary.includes('status: "OPEN" → "CLOSED"') && p.summary.includes("Nothing has been done yet"), `summary shows before → after (${p.summary})`);
+assert(p.summary.includes("Status: Open → Closed") && p.summary.includes("Nothing has been done yet"), `summary shows before → after (${p.summary})`);
 let c = await K.confirmChange(deps, p.confirmationId);
 assert(c.ok && c.status === 200 && cx.runs.length === 1 && cx.convos.v1.status === "CLOSED", `confirmed once (${c.text})`);
 assert(cx.runs[0].confirmationId === p.confirmationId && cx.runs[0].changes.conversationId === "v1", "the action ran with the proposal's own changes");
@@ -310,7 +310,7 @@ assert(!p.ok && p.status === 404 && p.text.includes("not one you can see"), "a l
 ({ deps, cx } = setup());
 caps = new Set(["reply", "assign"]);
 p = await K.proposeChange(deps, "update_tag", "t1", { name: "ZZTEST renamed" });
-assert(!p.ok && p.status === 403 && p.text.includes("Manage settings") === false && p.text.includes("settings"), `no capability → refused before a proposal (${p.text})`);
+assert(!p.ok && p.status === 403 && p.text.includes("Manage settings") === false && p.text.includes("Roles & permissions"), `no capability → refused before a proposal (${p.text})`);
 caps = new Set(["reply", "assign", "settings", "payments", "manageSys"]);
 ({ deps, cx } = setup(ALL_ON, [...MODULES], "AGENT"));
 p = await K.proposeChange(deps, "set_member_org", "zz@zztest.invalid", { email: "zz@zztest.invalid", department: "Delivery" });
@@ -352,7 +352,7 @@ p = await K.proposeChange(deps, "set_contact_blocked", "c1", { blocked: true });
 assert(p.ok && p.tier === "high" && p.summary.includes("HIGH-RISK") && p.summary.includes("Approve inside Houzs Connect") && !/phrase|second_confirmation/i.test(p.summary), `high proposal: says it is approved in the app, no phrase (${p.summary})`);
 c = await K.confirmChange(deps, p.confirmationId);
 assert(c.ok && c.status === 202 && c.structured.done === false && c.structured.pendingApproval === true && cx.runs.length === 0 && cx.contacts.c1 && !cx.contacts.c1.blocked, `confirm: waiting for in-app approval, nothing written (${c.text})`);
-assert(c.text.includes("Houzs Connect > AI actions (/ai-actions)") && c.text.includes("click Approve"), "the AI is told where to approve it");
+assert(c.text.includes("Houzs Connect > AI actions") && !c.text.includes("/ai-actions") && c.text.includes("click Approve"), "the AI is told where to approve it");
 const handed = JSON.stringify({ text: c.text, structured: c.structured, summary: p.summary });
 assert(!/phrase|DELETE CONTACT c1|second_confirmation|token|code/i.test(handed.replace(/action_id|approvalId|approveAt|confirmationId/g, "")), `no code, phrase or secret reaches the AI (${handed})`);
 assert(cx.queued.length === 1 && cx.queued[0].e.id === "set_contact_blocked" && cx.queued[0].summary === p.summary && cx.queued[0].before.id === "c1", "queued for the proposer with the full summary and the BEFORE");
@@ -432,7 +432,7 @@ assert(A.ACTION_TTL_MS === 10 * 60 * 1000, "the 10-minute confirmation window is
 // ── 9. The write fence ──
 ({ deps, cx } = setup());
 p = await K.proposeChange(deps, "set_conversation_status", "v1", { status: "CLOSED", template: "promo" });
-assert(!p.ok && p.status === 400 && p.text.includes("does not take template"), "an unknown key is refused");
+assert(!p.ok && p.status === 400 && p.text.includes("does not take Template"), "an unknown key is refused");
 p = await K.proposeChange(deps, "set_conversation_status", "v1", { status: "DELETED" });
 assert(!p.ok && p.status === 400, "an enum is enforced");
 p = await K.proposeChange(deps, "set_conversation_status", "../x", { status: "CLOSED" });
@@ -650,7 +650,7 @@ assert(!C.CACHED_TOOLS.has("waiting_now") && !C.CACHED_TOOLS.has("daily_brief") 
   const pe = await K.proposeChange(deps, "enroll_conversation_in_drip", "v1", { dripId: "d1" });
   assert(pe.ok, `enrolment proposed (${pe.text})`);
   const ce = await K.confirmChange(deps, pe.confirmationId);
-  assert(ce.ok && ce.status === 202 && cx.drafts.length === draftsBefore && cx.queued.at(-1).e.id === "enroll_conversation_in_drip" && ce.text.includes("/ai-actions"), `enrolment: queued for the proposer, never a chat draft (${ce.text})`);
+  assert(ce.ok && ce.status === 202 && cx.drafts.length === draftsBefore && cx.queued.at(-1).e.id === "enroll_conversation_in_drip" && ce.text.includes("AI actions"), `enrolment: queued for the proposer, never a chat draft (${ce.text})`);
 }
 
 // ── Security review 11: a reply is re-checked at confirm - a chat CLOSED since the proposal is refused ──
