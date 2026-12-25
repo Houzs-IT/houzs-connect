@@ -23,7 +23,7 @@ export const deliveryLockFlow: SeedFlow = {
   key: "delivery_lock",
   name: "Delivery Lock",
   description:
-    "After confirmation, a late Amend tap gets the locked message (button_status=Confirm AND last_button contains Amend); the date cannot be reopened.",
+    "After the customer has confirmed, tapping Amend later only tells them the date is locked. The date cannot be reopened.",
   triggerType: "NEW_INCOMING_MESSAGE",
   triggerConfig: { event: "new_message" },
   forms: [],

@@ -30,7 +30,7 @@ export const newAmendFlow: SeedFlow = {
   key: "new_amend",
   name: "New Amend",
   description:
-    "WS-A single-order reschedule flow (ERP-initiated): propose a revised date, confirm or amend, with the shared balance/property/disposal tail, confirm-lock and ERP callback.",
+    "A new date for one order, asked for by the ERP: offer the date, the customer confirms or changes it, balance, property and disposal questions, the date is then locked and the ERP is told.",
   triggerType: "WEBHOOK",
   triggerConfig: { source: "erp", event: "reschedule" },
   forms: SHARED_FORMS,

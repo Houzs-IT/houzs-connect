@@ -309,7 +309,7 @@ export function ImportContactsButton({
                 <div className="mt-4 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3 text-[11.5px] leading-relaxed text-[var(--color-faint)]">
                   <p>
                     Up to {fmt(MAX_ROWS)} rows and {MAX_FILE_BYTES / 1048576} MB per file. The file
-                    is read and parsed here in your browser and the rows are sent {CHUNK_ROWS} at a
+                    is read here in your browser and the rows are sent {CHUNK_ROWS} at a
                     time, so a 4,000-contact import is twenty small requests rather than one large
                     upload. A bigger file should be split and imported in parts.
                   </p>

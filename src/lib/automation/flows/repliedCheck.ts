@@ -21,7 +21,7 @@ export const repliedCheckFlow: SeedFlow = {
   key: "replied_check",
   name: "Replied Check",
   description:
-    "Unresponsive-customer nudge: message the customer, queue the conversation for an agent, tag it.",
+    "A nudge for a customer who has not replied: message them, put the chat back in the queue for a person and tag it.",
   triggerType: "WEBHOOK",
   triggerConfig: { source: "erp", event: "no_reply" },
   forms: [],
