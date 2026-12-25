@@ -349,7 +349,7 @@ assert(K.interpretOutcome(CAT.catalogEntry("it_support_confirm_fixed"), { kind: 
 // ── 7. High tier (security review round 2 A): confirm_action never runs it and hands the AI no secret ──
 ({ deps, cx } = setup());
 p = await K.proposeChange(deps, "set_contact_blocked", "c1", { blocked: true });
-assert(p.ok && p.tier === "high" && p.summary.includes("HIGH-RISK") && p.summary.includes("Approve inside Houzs Connect") && !/phrase|second_confirmation/i.test(p.summary), `high proposal: says it is approved in the app, no phrase (${p.summary})`);
+assert(p.ok && p.tier === "high" && p.summary.includes("High risk:") && p.summary.includes("Approve inside Houzs Connect") && !/phrase|second_confirmation/i.test(p.summary), `high proposal: says it is approved in the app, no phrase (${p.summary})`);
 c = await K.confirmChange(deps, p.confirmationId);
 assert(c.ok && c.status === 202 && c.structured.done === false && c.structured.pendingApproval === true && cx.runs.length === 0 && cx.contacts.c1 && !cx.contacts.c1.blocked, `confirm: waiting for in-app approval, nothing written (${c.text})`);
 assert(c.text.includes("Houzs Connect > AI actions") && !c.text.includes("/ai-actions") && c.text.includes("click Approve"), "the AI is told where to approve it");

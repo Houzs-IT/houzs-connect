@@ -2,7 +2,7 @@ import { approvalFileView, type Draft } from "@/lib/ai-drafts";
 import { catalogEntry } from "@/lib/mcp/write-catalog";
 import { isRemoval, STAGE_REMOVAL_MARK, typedConfirmation } from "@/lib/mcp/removal";
 import { audienceChange } from "@/lib/mcp/group-card";
-import { recordLines } from "@/lib/mcp/words";
+import { decidedWords, recordLines } from "@/lib/mcp/words";
 import type { DB } from "@/db/client";
 import type { CurrentMember } from "@/lib/current-member";
 import type { AiActionView } from "./AiActionsList";
@@ -30,6 +30,8 @@ function shownBefore(before: Draft["before"]): string | null {
 export function aiActionViews(items: Draft[], changed: Map<string, string> = new Map()): AiActionView[] {
   return items.map((d) => {
   const e = catalogEntry(d.actionId);
+  const first = d.preview.split("\n")[0] ?? "";
+  const body = /:|^HIGH-RISK/.test(first) ? d.preview : d.preview.slice(first.length + 1);
   // A removal that cannot be undone asks the person to type the record's own
   // field before Approve does anything (lib/mcp/removal.ts). The page is given
   // the field NAME and the value to match; decideAction checks it again.
@@ -54,10 +56,11 @@ export function aiActionViews(items: Draft[], changed: Map<string, string> = new
     changed: changed.get(d.id) ?? null,
     typedField: typed?.field ?? null,
     typedValue: typed?.value ?? null,
-    action: e?.summary ?? "A change from an older version of the connector",
+    // A card's first line says the change and the record. One made before that falls back to the catalogue's words.
+    action: /:|^HIGH-RISK/.test(first) ? (e?.summary ?? "A change from an older version of the connector") : first,
     actionId: d.actionId,
     target: d.target,
-    summary: d.preview,
+    summary: d.status === "PENDING" ? body : decidedWords(body),
     before: shownBefore(d.before),
     viaApp: d.viaApp,
     createdAt: d.createdAt.toISOString(),

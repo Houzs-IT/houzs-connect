@@ -802,6 +802,7 @@ function FlowCanvasInner(props: CanvasProps) {
     .filter((g) => g.severity === "stops")
     .reduce((n, g) => n + g.count, 0);
 
+  const { lang } = useShell();
   const triggerData = nodes.find(
     (n) => (n.data as HcData).nodeType === "trigger"
   )?.data as HcData | undefined;
@@ -812,7 +813,8 @@ function FlowCanvasInner(props: CanvasProps) {
       event: triggerData?.event,
       callbackId: triggerData?.callbackId,
       keywords: triggerData?.keywords,
-    }
+    },
+    lang
   );
 
   const deleteEdge = useCallback(

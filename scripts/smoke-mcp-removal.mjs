@@ -42,7 +42,7 @@ const entry = (id) => {
   const lines = K.diffLines(e, { id: "t1" }, before);
   assert(lines.some((l) => l.includes("ZZTEST VIP")), "the removal card names the tag it removes");
   assert(lines.some((l) => /Contacts: 42/.test(l)), "the removal card shows how many contacts carry it");
-  assert(lines.filter((l) => l.includes("(removed)")).length >= 4, "every own field of the row is marked (removed)");
+  assert(lines.filter((l) => l.endsWith(" (removed)")).length >= 3 && !lines.some((l) => /^(- |ID:|Record:)/.test(l)), "each field a person reads is marked (removed), with no id and no bullet of its own");
   assert(lines.some((l) => /cannot be undone/i.test(l)), "the card says it cannot be undone");
   assert(!lines.some((l) => /exists → deleted/.test(l)), "the old one-line card is gone");
 }
@@ -170,7 +170,7 @@ const entry = (id) => {
   assert(lines.every((l) => !l.includes("(removed)")), "a partial removal marks no field (removed)");
   // With no name for the part that goes, no field may be marked a flat
   // "(stays)": the colleague being cut out sits inside one of them (C4).
-  assert(lines.filter((l) => /apart from the part named above/.test(l)).length >= 4, "its fields say the record stays apart from that part");
+  assert(lines.filter((l) => /apart from the part named above/.test(l)).length === 1, "that the rest stays is said once, above the fields");
   assert(lines.some((l) => /Also: Colleague: "m2"/.test(l)), "and it shows the colleague it takes off");
   // The whole-record removals say the opposite.
   const whole = R.removalLines(entry("delete_channel"), { id: "ch1" }, { id: "ch1", name: "ZZTEST ops" });
@@ -297,7 +297,7 @@ const entry = (id) => {
   const lines = K.diffLines(e, changes, before, { tagId: 'remove tag "ZZTEST VIP"' });
   assert(lines[0].includes('"ZZTEST VIP"'), "the removal card names the tag it takes off");
   assert(lines.some((l) => /Tags: .*\(the part that goes, "ZZTEST VIP", is in here\)/.test(l)), "the field holding it is not marked (stays)");
-  assert(lines.some((l) => /Customer: "ZZTEST Wong" \(stays\)/.test(l)), "the fields that really do stay are still marked (stays)");
+  assert(lines.some((l) => /\(the rest stays\)/.test(l)) && lines.includes('Customer: "ZZTEST Wong"'), "that the other fields stay is said once, above them");
   assert(lines.some((l) => /Also: Tag: remove tag "ZZTEST VIP"/.test(l)), "and what it sends is named, not a raw id");
   // With no label there is no name, so no field may claim to be untouched.
   const blind = K.diffLines(e, changes, before, {});

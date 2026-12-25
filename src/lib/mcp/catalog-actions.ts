@@ -34,6 +34,8 @@
 // (scripts/smoke-mcp-actions.mjs) and end to end against Postgres with the
 // real server actions (scripts/smoke-mcp-db.mjs).
 
+import { alsoHappens } from "./also";
+import { recordName, title } from "./titles";
 import type { Module } from "@/lib/module-access";
 import { needsInAppApproval } from "@/lib/ai-draft-rules";
 import { isRemoval, removalLines, removalReadRefusal, typedConfirmation, stageSideLines } from "./removal";
@@ -702,10 +704,12 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   const erp = erpNote(e, changes, b.view, "before");
   const isNew = CAMPAIGN_SAVE.has(e.id) && !s(changes.id);
   const firm = (await deps.companyName?.().catch(() => "")) ?? "";
+  // The stage lines already say a tag can start an automation.
+  const also = e.id === "toggle_conversation_tag" && lines.some((x) => x.includes("start an automation")) ? [] : alsoHappens(e.id, changes, b.view);
   const summary =
-    (about.length ? `${about.join("\n")}\n` : "") +
-    `${e.tier === "high" ? "HIGH-RISK: " : ""}${e.summary}\n` +
+    `${title(e.id, changes, recordName(about, b.view, changes), e.summary)}\n` +
     (firm ? `Company: ${firm}\n` : "") +
+    (about.length ? `${about.join("\n")}\n` : "") +
     (e.openWorld ? "This goes outside the company.\n" : "") +
     (lines.length ? `Changes:\n${lines.map((l) => `- ${isNew ? l.replace(": (not shown) → ", ": ") : l}`).join("\n")}\n` : "") +
     (b.view ? "" : e.effect === "create" || isNew ? "This is a new record.\n" : "The current values cannot be shown here, so check them in Houzs Connect first.\n") +
@@ -714,6 +718,7 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
       : e.tier === "high"
         ? "High risk: saying yes does not run it. To do it, open AI actions and click Approve inside Houzs Connect within 24 hours.\n"
         : "") +
+    also.map((l) => `${l}\n`).join("") +
     (rt.shown ? `${AS_SENT}\n${rt.shown}\n` : "") +
     (erp ? `ERP: ${erp}\n` : "") +
     (twin ? `Careful: ${twin}\n` : "") +
@@ -740,7 +745,7 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   // Stored with the approved text and language, so a template changed at WhatsApp before the yes is noticed.
   const payload = { changes: rt.changes, path: b.path, before, beforeFp: b.view ? fingerprint(b.view) : null, tier: e.tier, ...(removal ? { removal } : {}), ...(typed ? { typed } : {}) };
   const id = await deps.store.create({ tokenId: deps.tokenId, memberId: deps.me.id, email: deps.me.email, kind: e.id, payload, summary });
-  return { ok: true, text: "", status: 200, target, confirmationId: id, summary, tier: e.tier, structured: { before: b.view, changes, warnings } };
+  return { ok: true, text: "", status: 200, target, confirmationId: id, summary, tier: e.tier, structured: { before: b.view, changes, warnings, proposal: e.summary } };
 }
 
 const REFS_CHANGED = "Not done — a customer, colleague, tag or drip named on the card was changed since it was proposed. Look at it again and propose again.";

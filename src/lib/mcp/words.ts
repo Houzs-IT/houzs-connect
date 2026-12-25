@@ -53,3 +53,14 @@ export function say(value: unknown, key = "", depth = 0): string {
 
 /** A record as lines, one field each (the Approve page's "as it was"). */
 export const recordLines = (row: Obj): string => Object.entries(row).filter(([k]) => !/(^|[a-z])Id$|^id$/.test(k)).map(([k, v]) => `${label(k)}: ${say(v, k)}`).join("\n");
+
+/** A card that was decided no longer asks for a yes: the closing lines about approving are dropped. */
+export const decidedWords = (card: string): string => card.split("\n").filter((l) => !/^(Nothing has been done yet|High risk: saying yes|A message to the customer: saying yes|After Approve )/.test(l)).join("\n");
+
+/** What became of a card, and for one that was refused after Approve what to do next. */
+export function outcomeWords(status: string, note: string | null): { label: string; next: string | null } {
+  const unknown = !!note?.startsWith("It is not known");
+  if (status === "FAILED") return unknown ? { label: "Approved, but it is not known if it was done", next: null } : { label: "Approved, but not done", next: "Put that right, then ask the AI app to propose it again." };
+  const label = { PENDING: "Waiting for your approval", RUNNING: "Running", DONE: "Approved and done", REJECTED: "Rejected, nothing was changed", EXPIRED: "Expired, nothing was changed" }[status];
+  return { label: label ?? status, next: null };
+}

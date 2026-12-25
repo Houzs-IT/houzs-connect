@@ -98,15 +98,17 @@ export function removalLines(
   // (write-actions.ts resolves a tag to `add tag "VIP"`). Without it a partial
   // removal could only say "one of these goes" — see the mark below.
   const named = namedPart(changes, labels, e.target);
+  // "Stays" is said once, above the list, not on every field.
   const lines = [
     `Removes: ${r.what}${named ? ` — ${named}` : ""}.`,
     r.part ? `${r.part} — only the part named above goes.` : "The record itself goes.",
     r.undo === "none" ? "This cannot be undone." : `Undo: ${r.undo}.`,
-    "The record as Houzs Connect has it now:",
+    !r.part ? "The record as Houzs Connect has it now:" : named ? "The record as Houzs Connect has it now (the rest stays):" : "The record as Houzs Connect has it now (all of it stays, apart from the part named above):",
   ];
-  const own = Object.entries(before).filter(([k]) => !SKIP.test(k));
-  if (!own.length) lines.push("- (the record was read but has no fields to show)");
-  for (const [k, v] of own) lines.push(`- ${label(k)}: ${say(v, k)} ${mark(r, named, v)}`);
+  const empty = (v: unknown) => v === null || v === undefined || v === "" || (Array.isArray(v) && !v.length);
+  const own = Object.entries(before).filter(([k, v]) => !SKIP.test(k) && !/^id$|Id$|_id$/.test(k) && !empty(v));
+  if (!own.length) lines.push("(the record was read but has no fields to show)");
+  for (const [k, v] of own) lines.push(`${label(k)}: ${say(v, k)}${mark(r, named, v)}`);
   // What the action SENDS beyond the record's own id: a merge's "into", a
   // member's email. Hidden in a plain diff, and the person must see it. A raw
   // id says nothing, so the connector's own label for that key wins.
@@ -129,23 +131,17 @@ function namedPart(changes: Changes, labels: Record<string, unknown>, target?: s
 }
 
 /**
- * How one field of the read row is marked.
- *
- * A whole-record removal: every field goes. A PARTIAL removal takes something
- * that is usually not a field of its own but one entry inside one (a tag inside
- * `tags`, a colleague inside `members`), so marking every field a flat "(stays)"
- * would be a lie about exactly the field the person is approving a change to.
- * With the name known, the field holding it says so; without it, no field can
- * claim to be untouched.
+ * What is said after one field of the read row. A whole-record removal: every field goes. A PARTIAL removal takes
+ * something that is usually one entry inside a field (a tag inside `tags`), so the field holding it says so.
  */
 function mark(r: RemovalRule, named: string | null, v: unknown): string {
-  if (!r.part) return "(removed)";
-  if (!named) return "(stays, apart from the part named above)";
+  if (!r.part) return " (removed)";
+  if (!named) return "";
   const needle = named.slice(1, -1);
   const holds = Array.isArray(v)
     ? v.some((x) => s(typeof x === "object" ? JSON.stringify(x) : x) === needle)
     : show(v).includes(needle);
-  return holds ? `(the part that goes, ${named}, is in here)` : "(stays)";
+  return holds ? ` (the part that goes, ${named}, is in here)` : "";
 }
 
 /**

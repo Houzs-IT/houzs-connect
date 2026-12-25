@@ -13,7 +13,7 @@ import { useRouter } from "next/navigation";
 import { approveAiAction, rejectAiAction } from "@/app/(app)/inbox/ai-draft-actions";
 import { ReadFailed } from "@/components/ReadFailed";
 import { AiFilePreview, type AiFileView } from "@/components/AiFilePreview";
-import { label } from "@/lib/mcp/words";
+import { label, outcomeWords } from "@/lib/mcp/words";
 import { primaryBtn, secondaryBtn } from "@/components/inbox/HeaderActions";
 
 export type AiActionView = {
@@ -39,15 +39,6 @@ export type AiActionView = {
   file: AiFileView | null;
 };
 
-const LABEL: Record<string, string> = {
-  PENDING: "Waiting for your approval",
-  RUNNING: "Running",
-  DONE: "Approved and done",
-  FAILED: "Approved, did not go through",
-  REJECTED: "Rejected",
-  EXPIRED: "Expired, will not run",
-};
-
 const when = (iso: string) => new Date(iso).toLocaleString("en-MY", { timeZone: "Asia/Kuala_Lumpur", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 export function AiActionsList({ items }: { items: AiActionView[] | null }) {
@@ -70,6 +61,7 @@ function Item({ it }: { it: AiActionView }) {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [typed, setTyped] = useState("");
   const open = it.status === "PENDING";
+  const outcome = outcomeWords(it.status, it.note);
   // A removal that cannot be undone: Approve stays disabled until the person has
   // typed the record's own field. The real check is on the server
   // (ai-drafts.ts decideAction); this only keeps the click from being a reflex.
@@ -87,12 +79,12 @@ function Item({ it }: { it: AiActionView }) {
         <span>
           Proposed via {it.viaApp} · {when(it.createdAt)}
         </span>
-        <span className="ml-auto font-semibold">{LABEL[it.status] ?? it.status}</span>
+        <span className="ml-auto font-semibold">{outcome.label}</span>
       </div>
       <p className="text-[14px] font-semibold text-[var(--color-ink)]">{it.action}</p>
       {it.removes && (
         <div className="mt-2 rounded-[8px] border border-[var(--color-danger)] bg-[var(--color-danger-soft,var(--color-surface-2))] p-2 text-[12.5px]" data-testid="ai-action-removal">
-          <p className="font-semibold text-[var(--color-ink)]">This removes: {it.removes.what}</p>
+          <p className="font-semibold text-[var(--color-ink)]">{open ? "This removes" : it.status === "DONE" ? "This removed" : "This would have removed"}: {it.removes.what}</p>
           <p className="text-[var(--color-ink)]">{it.removes.part ? `${it.removes.part} — only the part named above goes.` : "The record itself goes."}</p>
           <p className="text-[var(--color-ink)]">{it.removes.undo === "none" ? "This cannot be undone." : `Undo: ${it.removes.undo}.`}</p>
         </div>
@@ -113,6 +105,7 @@ function Item({ it }: { it: AiActionView }) {
       {open && <p className="mt-2 text-[12px] text-[var(--color-muted)]">Expires {when(it.expiresAt)}.</p>}
       {!open && it.decidedBy && <p className="mt-2 text-[12px] text-[var(--color-muted)]">By {it.decidedBy}{it.note ? ` · ${it.note}` : ""}</p>}
       {!open && !it.decidedBy && it.note && <p className="mt-2 text-[12px] text-[var(--color-muted)]">{it.note}</p>}
+      {outcome.next && <p className="mt-1 text-[12px] font-semibold text-[var(--color-ink)]">{outcome.next}</p>}
       {open && it.typedField && (
         <label className="mt-3 block text-[12.5px] text-[var(--color-ink)]">
           <span>

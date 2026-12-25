@@ -11,7 +11,7 @@ import { NewAutomation } from "./NewAutomation";
 import { SecondaryMenu } from "@/components/shell/SecondaryMenu";
 import { DataTable, type DataColumn, type DataRow } from "@/components/DataTable";
 import { fmt } from "@/lib/i18n/dict";
-import { getDict } from "@/lib/i18n/server";
+import { getLang, getDict } from "@/lib/i18n/server";
 import {
   CREATABLE_TRIGGERS,
   findFlowGaps,
@@ -108,6 +108,7 @@ export default async function AutomationsPage({
   const runsByAutomation = new Map(runCounts.map((r) => [r.automationId, r.n]));
 
   const t = await getDict();
+  const lang = await getLang();
   const rel = (d: Date) => {
     const r = relTime(d);
     return /^\d+[mhd]$/.test(r) ? fmt(t.autos.ago, { t: r }) : r;
@@ -125,7 +126,7 @@ export default async function AutomationsPage({
       importApproximations: note.approximations,
       channelName: a.channelName,
       triggerLabel: a.triggerType,
-      triggerSentence: triggerSentence(a.triggerType, a.name, cfg),
+      triggerSentence: triggerSentence(a.triggerType, a.name, cfg, lang),
       enabled: a.enabled,
       version: a.version,
       nodeCount: a.nodeCount,

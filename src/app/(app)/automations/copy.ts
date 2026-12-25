@@ -49,34 +49,38 @@ export interface TriggerConfigShape {
 export function triggerSentence(
   triggerType: string,
   name: string,
-  cfg?: TriggerConfigShape | null
+  cfg: TriggerConfigShape | null | undefined,
+  lang: "en" | "zh"
 ): string {
   const callbackId = cfg?.callbackId?.trim() ?? "";
   const keywords = (cfg?.keywords ?? []).filter(Boolean);
+  const say = (en: string, zh: string) => (lang === "zh" ? zh : en);
 
   switch (triggerType) {
     case "NEW_INCOMING_MESSAGE":
-      return "every time a customer sends a message to this WhatsApp number";
+      return say("every time a customer sends a message to this WhatsApp number", "每当顾客发消息到这个 WhatsApp 号码");
     case "ACTION_CALLBACK":
       return callbackId
-        ? `every time your ERP or Google Sheet sends the action “${callbackId}”`
+        ? say(`every time your ERP or Google Sheet sends the action “${callbackId}”`, `每当您的 ERP 或 Google 表格发出动作“${callbackId}”`)
         : keywords.length > 0
-          ? `every time your ERP or Google Sheet sends one of these actions: ${keywords.join(", ")}`
-          : "every time your ERP or Google Sheet sends an action — but no action id is filled in yet, so it will never fire";
+          ? say(`every time your ERP or Google Sheet sends one of these actions: ${keywords.join(", ")}`, `每当您的 ERP 或 Google 表格发出以下任一动作：${keywords.join("、")}`)
+          : say("every time your ERP or Google Sheet sends an action — but no action id is filled in yet, so it will never fire", "每当您的 ERP 或 Google 表格发出动作时——但还没填动作代号，所以永远不会运行");
     case "WEBHOOK":
-      return `every time your ERP or Google Sheet posts to Connect asking for “${name}”`;
+      return say(`every time your ERP or Google Sheet posts to Connect asking for “${name}”`, `每当您的 ERP 或 Google 表格向 Connect 指名要运行“${name}”`);
     case "TAG_ADDED":
       return keywords.length > 0
-        ? `every time one of these tags is added to a contact: ${keywords.join(", ")}`
-        : "every time ANY tag is added to a contact — by a person in the inbox, or by another automation";
+        ? say(`every time one of these tags is added to a contact: ${keywords.join(", ")}`, `每当联系人被加上以下任一标签：${keywords.join("、")}`)
+        : say("every time ANY tag is added to a contact — by a person in the inbox, or by another automation", "每当联系人被加上任何标签——无论是同事在收件箱里加的，还是另一个自动化加的");
     case "DRIVER_EVENT":
-      return "every time a driver marks a delivery as on the way, arrived, delivered or failed";
+      return say("every time a driver marks a delivery as on the way, arrived, delivered or failed", "每当司机把送货标记为在路上、已到达、已送达或失败");
     case "PAYMENT_RECEIVED":
-      return "every time a customer sends a payment receipt into the chat";
+      return say("every time a customer sends a payment receipt into the chat", "每当顾客在聊天里发来付款收据");
     case "CONTACT_FIELD_UPDATED":
-      return "every time a contact's details are changed";
-    default:
-      return `on the “${TRIGGER_LABEL[triggerType] ?? triggerType}” event`;
+      return say("every time a contact's details are changed", "每当联系人资料被修改");
+    default: {
+      const event = TRIGGER_LABEL[triggerType] ?? triggerType;
+      return say(`on the “${event}” event`, `当“${event}”发生时`);
+    }
   }
 }
 

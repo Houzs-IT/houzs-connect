@@ -20,7 +20,7 @@ import {
 import { testRunAutomation } from "../actions";
 import { runStats } from "@/lib/automation/run-stats";
 import { relTime } from "@/lib/format";
-import { getDict } from "@/lib/i18n/server";
+import { getDict, getLang } from "@/lib/i18n/server";
 import { DesktopOnlyNotice } from "./DesktopOnlyNotice";
 
 export default async function AutomationDetail({
@@ -82,7 +82,8 @@ export default async function AutomationDetail({
   const sentence = triggerSentence(
     automation.triggerType,
     automation.name,
-    triggerConfig
+    triggerConfig,
+    await getLang()
   );
 
   // Server action bound to this automation for the header "Test run" button.

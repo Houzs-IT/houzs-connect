@@ -74,3 +74,30 @@ if (bad.length) {
   process.exit(1);
 }
 console.log(`mcp words: ${open.length} open actions, no codes on any card.`);
+
+// A card's first line says this change on this record, what else it does, and what became of it once decided.
+{
+  const T = await import("../src/lib/mcp/titles.ts");
+  const A = await import("../src/lib/mcp/also.ts");
+  const W = await import("../src/lib/mcp/words.ts");
+  const C = await import("../src/lib/mcp/write-catalog.ts");
+  const Y = await import("../src/app/(app)/automations/copy.ts");
+  const open = Object.values(C).find(Array.isArray).filter((e) => e.tier !== "excluded");
+  const need = (ok, what) => { if (!ok) throw new Error("ASSERT FAILED: " + what); };
+  const missing = open.filter((e) => !T.TITLES[e.id]).map((e) => e.id);
+  need(!missing.length, `every open action has a title of its own (${missing})`);
+  for (const e of open) for (const name of ["", "ZZ Tan"]) {
+    const t = T.title(e.id, {}, name, "");
+    need(t && !/[{}|:/_]|\(/.test(t), `a plain first line for ${e.id}: ${t}`);
+  }
+  need(T.title("set_conversation_status", {}, "ZZ Tan", "") === "Change the status of the chat with ZZ Tan", "the chat is named");
+  need(T.title("set_conversation_status", {}, "", "") === "Change the status of this chat", "no name, no placeholder");
+  need(T.recordName(["Customer: ZZ Tan (+60123)"], null, {}) === "ZZ Tan", "the name, without the number");
+  need(Object.keys(A.EFFECTS).every((id) => open.some((e) => e.id === id)), "effects only for open actions");
+  need(A.alsoHappens("set_automation_enabled", { enabled: true }, null)[0].startsWith("It starts messaging"), "switching on says it messages");
+  need(!A.alsoHappens("unschedule_campaign", {}, { status: "draft" }).length, "nothing said when nothing changes");
+  need(W.decidedWords("T\nNothing has been done yet. To go ahead, say yes here.\nHigh risk: saying yes does not run it. x") === "T", "a decided card asks for nothing");
+  need(W.outcomeWords("EXPIRED", null).label === "Expired, nothing was changed" && W.outcomeWords("FAILED", "No.").next, "what became of it");
+  need(!/[A-Za-z]{4,}/.test(Y.triggerSentence("PAYMENT_RECEIVED", "x", null, "zh")), "the Chinese sentence is Chinese");
+  console.log("ok   first lines, what else happens, decided cards, Chinese trigger sentence");
+}
