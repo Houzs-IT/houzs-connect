@@ -20,15 +20,14 @@ const PILL: Record<string, string> = {
 };
 
 /**
- * The role as a coloured pill; choosing another one saves straight away and
- * holds through ERP syncs and sign-ins. A role set here can go back to the
- * ERP's ("Use ERP role").
+ * The role as a coloured pill. For a Super Admin it is a list: choosing another
+ * one saves straight away and holds through ERP syncs and sign-ins, and a role
+ * set here can go back to the ERP's ("Use ERP role"). Anyone else reads it.
  */
 export function RoleSelect({
   email,
   name,
   role,
-  canSuper,
   canManage,
   erpRole = null,
   setHere = false,
@@ -36,8 +35,6 @@ export function RoleSelect({
   email: string;
   name: string;
   role: string;
-  /** The viewer may grant SUPER_ADMIN (they are one, or none exists yet). */
-  canSuper: boolean;
   /** The viewer may change roles: a Super Admin. */
   canManage: boolean;
   /** The role the ERP maps this person to, when they are in the ERP. */
@@ -47,6 +44,18 @@ export function RoleSelect({
 }) {
   const { t } = useShell();
   const L = t.set;
+  const shape = `rounded-full px-3 text-[11px] font-semibold uppercase tracking-[0.04em] ${PILL[role] ?? PILL.VIEWER}`;
+  const erpSays = setHere && erpRole && erpRole !== role && (
+    <span className="pl-3 text-[10px] text-[var(--color-faint)]">{fmt(L.roleErpWas, { r: erpRole })}</span>
+  );
+  if (!canManage) {
+    return (
+      <span className="flex flex-col items-start gap-0.5">
+        <span className={`flex h-[28px] items-center ${shape}`}>{role.replace("_", " ")}</span>
+        {erpSays}
+      </span>
+    );
+  }
   return (
     <SaidForm action={setRoleForm} className="flex flex-col items-start gap-0.5">
       <input type="hidden" name="email" value={email} />
@@ -58,19 +67,16 @@ export function RoleSelect({
         name="role"
         defaultValue={role}
         submitOnChange
-        disabled={!canManage && !canSuper}
         aria-label={`Role for ${name}`}
-        className={`h-[28px] w-[128px] cursor-pointer appearance-none rounded-full border-0 bg-[length:10px] bg-[right_10px_center] bg-no-repeat px-3 text-[11px] font-semibold uppercase tracking-[0.04em] outline-none focus:shadow-[0_0_0_3px_var(--color-accent-ring)] ${PILL[role] ?? PILL.VIEWER}`}
+        className={`h-[28px] w-[128px] cursor-pointer appearance-none border-0 bg-[length:10px] bg-[right_10px_center] bg-no-repeat outline-none focus:shadow-[0_0_0_3px_var(--color-accent-ring)] ${shape}`}
         options={[
-          ...(canSuper || role === "SUPER_ADMIN" ? [{ value: "SUPER_ADMIN", label: "SUPER ADMIN" }] : []),
+          { value: "SUPER_ADMIN", label: "SUPER ADMIN" },
           ...(role === "OWNER" ? [{ value: "OWNER", label: "OWNER" }] : []),
-          ...ROLE_OPTIONS.filter((r) => canManage || r === role).map((r) => ({ value: r, label: r })),
-          ...(canManage && setHere && erpRole ? [{ value: "ERP", label: fmt(L.useErpRole, { r: erpRole }) }] : []),
+          ...ROLE_OPTIONS.map((r) => ({ value: r, label: r })),
+          ...(setHere && erpRole ? [{ value: "ERP", label: fmt(L.useErpRole, { r: erpRole }) }] : []),
         ]}
       />
-      {setHere && erpRole && erpRole !== role && (
-        <span className="pl-3 text-[10px] text-[var(--color-faint)]">{fmt(L.roleErpWas, { r: erpRole })}</span>
-      )}
+      {erpSays}
     </SaidForm>
   );
 }
