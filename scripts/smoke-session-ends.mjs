@@ -293,6 +293,56 @@ try {
   assert((await signedIn(after2)) === null && (await server.mcpIdentity(db, tok5.accessToken)) === null, "a disabled ERP account ends the session and the AI connection at once");
   await client`update public.users set status = 'active' where lower(email) = ${mail("a")}`;
   assert((await signedIn(after2)) === id("a"), "enabled again, nothing was lost");
+
+  // ── the Houzs ERP asks for a new password ──
+  // Until here the directory had no such column (staging, CI): everyone could sign in.
+  await client`alter table public.users add column if not exists password_change_required_at timestamptz`;
+  const hkSession = await auth.signSession(id("hk"), SECRET);
+  const passFlag = await auth.signHandoff(id("a"), SECRET);
+  const codeFlag = await store.createCode(db, { clientId: id("app"), memberId: id("a"), redirectUri: "https://zztest.invalid/cb", codeChallenge: await core.pkceS256("v".repeat(50)) });
+  await client`update public.users set password_change_required_at = now() where lower(email) = ${mail("a")}`;
+  assert((await signedIn(after2)) === null, "a new password is required: the open session stops at once");
+  assert((await server.mcpIdentity(db, tok5.accessToken)) === null, "so does the AI connection");
+  assert((await refresh(tok5.refreshToken)).status === 400, "which cannot be renewed");
+  assert((await arrive(passFlag)) === "/login", "nor does a switch pass get in");
+  const redeemFlag = await oauth.handleToken(db, new Request("http://zz.localhost/api/mcp/oauth/token", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_type: "authorization_code", client_id: id("app"), code: codeFlag, code_verifier: "v".repeat(50) }) }));
+  assert(redeemFlag.status === 400, "nor is an AI sign-in code redeemed");
+  const { runAsMember } = require("../src/lib/acting-member.ts");
+  assert((await runAsMember({ memberId: id("a"), via: "ai_connector" }, () => getCurrentMember())) === null, "nor does an approved AI action run as them");
+  assert((await signedIn(await auth.signSession(id("a"), SECRET))) === null, "a session signed after the request does not count either");
+  assert((await signedIn(await auth.signSession(id("b"), SECRET))) === id("b") && (await signedIn(hkSession)) === id("hk"), "a colleague and a Hookka row are not touched");
+  await client`update public.users set password_change_required_at = null where lower(email) = ${mail("a")}`;
+  assert((await signedIn(after2)) === id("a"), "withdrawn by an ERP admin with the same password: nothing was lost");
+  await client`update public.users set password_change_required_at = now() where lower(email) = ${mail("a")}`;
+  await sleep(5);
+  // What the ERP does when the person chooses the new password.
+  await client`update public.users set password_hash = 'hash-11', password_change_required_at = null where lower(email) = ${mail("a")}`;
+  assert((await signedIn(after2)) === null && (await server.mcpIdentity(db, tok5.accessToken)) === null, "the new password chosen: what was open before stays ended");
+  await sleep(3);
+  assert((await signedIn(await auth.signSession(id("a"), SECRET))) === id("a"), "and a new sign-in works");
+  // An account Connect never looked at before it was asked.
+  const unseen = await auth.signSession(id("a"), SECRET);
+  await client`delete from connect.erp_account_mark where erp_user_id = (select id from public.users where lower(email) = ${mail("a")})`;
+  await client`update public.users set password_change_required_at = now() where lower(email) = ${mail("a")}`;
+  assert((await signedIn(unseen)) === null, "seen for the first time while it is required: ended");
+  await sleep(5);
+  await client`update public.users set password_hash = 'hash-12', password_change_required_at = null where lower(email) = ${mail("a")}`;
+  assert((await signedIn(unseen)) === null, "and still ended once the new one is chosen");
+
+  // Signing in while it is required.
+  const { CHOOSE_NEW_PASSWORD } = require("../src/lib/houzs-login.ts");
+  await client`update public.users set password_change_required_at = now() where lower(email) = ${mail("b")}`;
+  for (let i = 0; i < 11; i++) {
+    const said = await enter("ZZTEST-new-1");
+    assert(said?.error === CHOOSE_NEW_PASSWORD && !jar.has(auth.SESSION_COOKIE), `the right password is told to choose a new one, however often (${i}: ${JSON.stringify(said)})`);
+  }
+  assert((await enter("ZZTEST-wrong"))?.error === "Wrong email or password.", "a wrong password learns nothing about it");
+  const audited = await client`select action, detail ->> 'reason' as reason from connect.audit_trail where table_name = 'auth' and record_id = ${mail("b")}`;
+  assert(audited.some((x) => x.action === "sign_in_blocked" && /new password/.test(x.reason)), "the refusal is in the audit trail");
+  await client`update public.users set password_hash = ${await hashStaffPassword("ZZTEST-new-2")}, password_change_required_at = null where lower(email) = ${mail("b")}`;
+  assert((await enter("ZZTEST-new-2")) === "/inbox", "with the new password they are in at once");
+  // That sign-in followed the ERP's role; the rest of this script needs an ordinary person.
+  await client`update connect.member set role = 'VIEWER' where id = ${id("b")}`;
   assert((await signedIn(await auth.signSession(id("none"), SECRET))) === null, "no ERP account behind a Houzs row: no session");
   assert((await signedIn(await auth.signSession(id("hk"), SECRET))) === id("hk"), "a Hookka row is not judged by the Houzs directory");
   assert(!(await ends.erpAccountAllows(db, id("nobody"), Date.now())), "an unknown member is refused");

@@ -35,6 +35,7 @@ const ZH_ERRORS: Record<string, string> = {
   "This sign-in attempt expired. Enter your email and password again.": "本次登录已过期，请重新输入邮箱和密码。",
   "That code was already used. Wait for the next one.": "此验证码已使用过，请等待下一个验证码。",
   "Enter the 6-digit code from your authenticator app. Backup codes work on the Houzs ERP only.": "请输入验证器 App 上的 6 位验证码。备用码只能在 Houzs ERP 使用。",
+  "Choose a new password in the Houzs ERP first, then sign in here with it.": "请先到 Houzs ERP 设置新密码，再用新密码在这里登录。",
   "Two-step sign-in cannot be checked here right now. Sign in to the Houzs ERP, or ask IT.": "目前无法在此验证两步登录。请登录 Houzs ERP，或联系 IT。",
 };
 
