@@ -251,6 +251,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
 
   // ── Contacts ──
   act(CONT, "setContactCols", "set_contact_columns", "contacts", "normal", "update", "Choose which columns the person's own Contacts list shows.", "Signed in (the person's own preference).", { cols: "arr!" }),
+  no(CONT, "recordContactsExport", "record_contacts_export", "contacts", "Log that the Contacts screen saved its list as an Excel file.", "Only the screen builds that file; the connector's own exports are already logged."),
   no(CONT, "ensureContactColumns", "ensure_contact_columns", "contacts", "Self-heal the contact table's columns.", "Internal schema upkeep the page runs; not a user action."),
   no(CONT, "normalisePhone", "normalise_phone", "contacts", "Format a phone number.", READ_ONLY),
   act(CONT, "addContact", "add_contact", "contacts", "high", "create", "Add a contact (phone, name, email).", "Signed in; the contact goes into the person's company.", { phone: "str!", name: "str", email: "str" }),
