@@ -17,7 +17,7 @@ import { erpAccountState, retireSession, spendToken } from "@/lib/session-ends";
 import { MCP_RETURN_COOKIE } from "@/lib/mcp/core";
 import { actAs, recordAuditEvent } from "@/lib/audit-trail";
 import { getCurrentMember } from "@/lib/current-member";
-import { houzsCodeStep, houzsPasswordStep, isLockedOut, recentFailedSignIns, TOO_MANY_ATTEMPTS, WRONG_CODE_REASON, type HouzsStep } from "@/lib/houzs-login";
+import { CHOOSE_NEW_PASSWORD, houzsCodeStep, houzsPasswordStep, isLockedOut, recentFailedSignIns, TOO_MANY_ATTEMPTS, WRONG_CODE_REASON, type HouzsStep } from "@/lib/houzs-login";
 import {
   roleFromErp,
   signHandoff,
@@ -47,19 +47,21 @@ async function houzsStopped(db: ReturnType<typeof getDb>, a: HouzsStep): Promise
   if (a.kind !== "stopped") return { error: "Enter your email and password again." };
   // A lockout refusal is recorded as its own action, so refusing does not extend the lockout.
   if (a.message === TOO_MANY_ATTEMPTS) await signInBlocked(db, a.email ?? "");
+  // Nothing they typed was wrong: it must not count towards the lock-out.
+  else if (a.message === CHOOSE_NEW_PASSWORD) await signInBlocked(db, a.email ?? "", a.reason ?? undefined);
   else if (a.reason) await signInRefused(db, a.email ?? "", a.reason, "houzs");
   return { error: a.message };
 }
 
-/** Audit trail: a sign-in refused by the lockout. Not a "sign_in_failed", so it never counts toward it. */
-async function signInBlocked(db: ReturnType<typeof getDb>, email: string): Promise<void> {
+/** Audit trail: a sign-in refused by the lockout, or until a new password is chosen in the ERP. Not a "sign_in_failed", so it never counts toward it. */
+async function signInBlocked(db: ReturnType<typeof getDb>, email: string, reason = "too many failed sign-ins"): Promise<void> {
   const h = await headers();
   await recordAuditEvent(db, {
     table: "auth",
     recordId: email || null,
     action: "sign_in_blocked",
     actor: { kind: "system", email: email || null, via: "web" },
-    detail: { reason: "too many failed sign-ins", ip: h.get("cf-connecting-ip"), host: h.get("host") },
+    detail: { reason, ip: h.get("cf-connecting-ip"), host: h.get("host") },
   });
 }
 

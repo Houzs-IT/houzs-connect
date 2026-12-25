@@ -10,6 +10,7 @@
 //     is read again on every request. It must still be there and active, and a
 //     session made before its password last changed no longer counts. The change is
 //     noticed by comparing a hash of the stored password hash with the one seen last.
+//     While the ERP asks the person for a new password, nothing of theirs counts.
 //
 // Hookka and Conts accounts live in their own systems, which Connect can only ask
 // at sign-in: a password reset there does not reach a session here. Removing the
@@ -17,7 +18,7 @@
 //
 // No next/* imports: scripts/smoke-session-ends.mjs runs it on a real Postgres.
 
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { ensureSessionEnds } from "@/db/ensure-session-ends";
 import { SESSION_TTL_MS, verifySession } from "@/lib/erp-auth";
@@ -71,6 +72,16 @@ export async function isTokenSpent(db: DB, token: string): Promise<boolean> {
   }
 }
 
+/**
+ * Is the Houzs ERP asking this account (`userId`, a column of the query it is put
+ * in) to choose a new password? Reads the one column by name. A directory without
+ * the column (staging, CI) answers no: the name then means the null beside it.
+ */
+export const newPasswordRequired = (userId: SQL): SQL => sql`(
+  select (select password_change_required_at is not null from public.users pw where pw.id = ${userId})
+  from (values (null::timestamptz)) as absent(password_change_required_at)
+)`;
+
 type AccountRow = {
   login_system: string | null;
   code: string | null;
@@ -78,6 +89,7 @@ type AccountRow = {
   erp_id: string | number | null;
   status: string | null;
   mark: string | null;
+  must_change: boolean | null;
   known: string | null;
   changed_at: string | Date | null;
 };
@@ -103,11 +115,12 @@ export async function erpAccountState(db: DB, memberId: string, issuedAt: Issued
     await ensureSessionEnds(db);
     const r = (
       await rowsOf<AccountRow>(db, sql`
-        select to_jsonb(m) ->> 'login_system' as login_system, c.code, c.name, u.id as erp_id, u.status, u.mark, k.mark as known, k.changed_at
+        select to_jsonb(m) ->> 'login_system' as login_system, c.code, c.name, u.id as erp_id, u.status, u.mark, u.must_change, k.mark as known, k.changed_at
         from "connect"."member" m
         join "connect"."company" c on c.id = m.company_id
         left join lateral (
-          select x.id, x.status, encode(sha256(convert_to(coalesce(x.password_hash, ''), 'UTF8')), 'hex') as mark
+          select x.id, x.status, encode(sha256(convert_to(coalesce(x.password_hash, ''), 'UTF8')), 'hex') as mark,
+            ${newPasswordRequired(sql`x.id`)} as must_change
           from public.users x
           where lower(x.email) = lower(m.email) or x.id = m.erp_user_id
           order by (lower(x.email) = lower(m.email)) desc
@@ -133,6 +146,8 @@ export async function erpAccountState(db: DB, memberId: string, issuedAt: Issued
         where k.mark is distinct from excluded.mark
       `);
     }
+    // After the mark above is noted, so the old password's sessions stay ended once the new one is chosen.
+    if (r.must_change) return "ended";
     if (issuedAt === "now" || changedAt === null) return "ok";
     return issuedAt !== null && issuedAt > changedAt ? "ok" : "ended";
   } catch (e) {

@@ -127,6 +127,26 @@ try {
   const sealedId = await mk("sealed", { on: true, secret: "pending" });
   await client`update public.users set totp_secret = ${await seal(sealedId, RFC_SECRET)} where id = ${sealedId}`;
 
+  // The ERP asks for a new password: refused after the right password, and after the right code; two-step is still asked first.
+  await client`alter table public.users add column if not exists password_change_required_at timestamptz`;
+  await mk("due");
+  const dueTwo = await mk("due2", { secret: RFC_SECRET, on: true });
+  await client`update public.users set password_change_required_at = now() where email in (${mail("due")}, ${mail("due2")})`;
+  let d = await L.houzsPasswordStep(db, { email: mail("due"), password: PW, ip: "203.0.113.9" }, SECRET);
+  assert(d.kind === "stopped" && d.message === L.CHOOSE_NEW_PASSWORD, `a required new password refuses the old one (${JSON.stringify(d)})`);
+  d = await L.houzsPasswordStep(db, { email: mail("due"), password: "wrong", ip: "203.0.113.9" }, SECRET);
+  assert(d.kind === "wrongPassword", "a wrong password is only a wrong password");
+  d = await L.houzsPasswordStep(db, { email: mail("due2"), password: PW, ip: "203.0.113.9" }, SECRET);
+  assert(d.kind === "twoStep", "with two-step the code is asked first, as the ERP does");
+  const dueChallenge = d.challenge;
+  const td = Date.now();
+  d = await L.houzsCodeStep(db, { challenge: dueChallenge, code: await L.totpCodeAt(RFC_SECRET, td), ip: "203.0.113.9" }, SECRET, undefined, td);
+  assert(d.kind === "stopped" && d.message === L.CHOOSE_NEW_PASSWORD, `and the right code is refused too (${JSON.stringify(d)})`);
+  await client`update public.users set totp_enabled = 0 where id = ${dueTwo}`;
+  d = await L.houzsCodeStep(db, { challenge: dueChallenge, code: "000000", ip: "203.0.113.9" }, SECRET, undefined, td);
+  assert(d.kind === "stopped" && d.message === L.CHOOSE_NEW_PASSWORD, "also when two-step was switched off in between");
+  assert(readFileSync(resolve(projectRoot, "src/app/login/LoginView.tsx"), "utf8").includes(`"${L.CHOOSE_NEW_PASSWORD}":`), "the sign-in page says it in Chinese too");
+
   // No two-step: signed in on the password, as before.
   let r = await L.houzsPasswordStep(db, { email: mail("plain"), password: PW, ip: "203.0.113.1" }, SECRET);
   assert(r.kind === "ok" && r.who.email === mail("plain") && r.who.roleName === "Admin", `no two-step: ok (${r.kind})`);

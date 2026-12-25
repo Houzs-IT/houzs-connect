@@ -23,13 +23,17 @@
 //     last one Connect accepted (connect.houzs_totp_step). A secret Connect
 //     cannot open refuses the sign-in (never skips the step). Backup codes stay
 //     on the ERP: using one needs a write to public.users Connect does not have.
+//   - New password required: while the ERP asks the person to choose one, the
+//     right password (and code) is refused here. They choose it in the ERP.
 //
 // No next/* imports, so scripts/smoke-houzs-login.mjs runs it against a real
 // Postgres.
 
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
+import { bypassReadCache } from "@/db/fresh";
 import { verifyErpPassword } from "@/lib/erp-auth";
+import { newPasswordRequired } from "@/lib/session-ends";
 
 // ── Lockout ──
 
@@ -325,6 +329,7 @@ type UserRow = {
   totp_enabled: unknown;
   totp_secret: string | null;
   totp_last_step: string | number | null;
+  must_change: boolean | null;
 };
 
 /**
@@ -332,15 +337,16 @@ type UserRow = {
  * grant that leaves them out fails here, and the sign-in fails closed, never
  * without two-step). Only a database that has no such columns at all (staging,
  * CI: SQLSTATE 42703 undefined_column) reads them as "two-step off".
+ * Fresh (db/fresh.ts): a password chosen in the ERP a moment ago must work now.
  */
 async function readUser(db: DB, where: ReturnType<typeof sql>): Promise<UserRow | undefined> {
   try {
     return (
       await rowsOf<UserRow>(db, sql`
         select u.id, u.email, u.name, u.password_hash, u.status, r.name as role_name,
-          u.totp_enabled, u.totp_secret, u.totp_last_step
+          u.totp_enabled, u.totp_secret, u.totp_last_step, ${newPasswordRequired(sql`u.id`)} as must_change
         from public.users u join public.roles r on r.id = u.role_id
-        where ${where} limit 1`)
+        where ${where} and ${bypassReadCache()} limit 1`)
     )[0];
   } catch (e) {
     const code = (e as { code?: string; cause?: { code?: string } })?.code ?? (e as { cause?: { code?: string } })?.cause?.code;
@@ -348,9 +354,9 @@ async function readUser(db: DB, where: ReturnType<typeof sql>): Promise<UserRow 
     return (
       await rowsOf<UserRow>(db, sql`
         select u.id, u.email, u.name, u.password_hash, u.status, r.name as role_name,
-          null as totp_enabled, null as totp_secret, null as totp_last_step
+          null as totp_enabled, null as totp_secret, null as totp_last_step, ${newPasswordRequired(sql`u.id`)} as must_change
         from public.users u join public.roles r on r.id = u.role_id
-        where ${where} limit 1`)
+        where ${where} and ${bypassReadCache()} limit 1`)
     )[0];
   }
 }
@@ -376,6 +382,14 @@ export type HouzsStep =
 export const TOTP_UNAVAILABLE = "Two-step sign-in cannot be checked here right now. Sign in to the Houzs ERP, or ask IT.";
 export const BACKUP_CODE_HINT = "Enter the 6-digit code from your authenticator app. Backup codes work on the Houzs ERP only.";
 
+export const CHOOSE_NEW_PASSWORD = "Choose a new password in the Houzs ERP first, then sign in here with it.";
+
+/** Everything asked for was right: signed in, unless the ERP wants a new password first. */
+function passed(u: UserRow, email: string): HouzsStep {
+  if (u.must_change) return { kind: "stopped", email, message: CHOOSE_NEW_PASSWORD, reason: "a new password is required in the ERP" };
+  return { kind: "ok", who: { email, name: u.name ?? email, roleName: u.role_name } };
+}
+
 /** The email + password step for a Houzs ERP account. Lockout first, then the password, then two-step. */
 export async function houzsPasswordStep(
   db: DB,
@@ -395,7 +409,7 @@ export async function houzsPasswordStep(
   if (!u || u.status !== "active") return { kind: "notHouzs" };
   if (!(await verifyErpPassword(input.password, u.password_hash))) return { kind: "wrongPassword", email };
   if (totpOn(u.totp_enabled)) return { kind: "twoStep", challenge: await signHouzsChallenge(Number(u.id), secret) };
-  return { kind: "ok", who: { email, name: u.name ?? email, roleName: u.role_name } };
+  return passed(u, email);
 }
 
 /** Memoised per isolate; CREATE TABLE IF NOT EXISTS still takes a lock. Owned by the Worker's role, so no GRANT is needed. */
@@ -440,9 +454,8 @@ export async function houzsCodeStep(
   if (isLockedOut(await recentFailedSignIns(db, email, input.ip))) {
     return { kind: "stopped", email, message: TOO_MANY_ATTEMPTS, reason: "locked out (too many attempts)" };
   }
-  const who: HouzsVerified = { email, name: u.name ?? email, roleName: u.role_name };
   // Two-step switched off on the ERP between the two steps: the password was right.
-  if (!totpOn(u.totp_enabled)) return { kind: "ok", who };
+  if (!totpOn(u.totp_enabled)) return passed(u, email);
   const tag = await challengeTag(input.challenge);
   const plain = u.totp_secret ? await openTotpSecret(totpKey, Number(u.id), u.totp_secret) : null;
   if (!plain) {
@@ -473,5 +486,5 @@ export async function houzsCodeStep(
   `);
   if (!won.length) return { kind: "wrongCode", email, tag, message: "That code was already used. Wait for the next one." };
   await clearUserAttempts(db, email);
-  return { kind: "ok", who };
+  return passed(u, email);
 }
