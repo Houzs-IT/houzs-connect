@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { requestScope } from "@/lib/access-requests";
 import { ensureSettingsExtras } from "@/db/ensure-settings-extras";
+import { nobodysChatForMe, type ChatViewer } from "@/lib/chat-recipients";
 import { REMIND_AFTER_DAYS, SLA_MINUTES } from "@/lib/sla";
 
 /*
@@ -68,12 +69,13 @@ export function clearFailureCache(): void {
 
 /**
  * Everything that happened for this person since `since`: customer messages in
- * chats assigned to them, chats of theirs crossing the SLA, @mentions in
+ * their chats (given to them, or nobody's and for them, lib/chat-recipients.ts),
+ * those chats crossing the SLA, @mentions in
  * Internal, new access requests if they can approve them, and chats still
  * waiting REMIND_AFTER_DAYS for a staff reply, and my own "Remind me" reminders that are due.
  */
 export async function noticesSince(
-  me: { id: string; companyId: string },
+  me: ChatViewer,
   since: Date,
   opts: { approver: boolean; /** Sees every access request, not only their department's. */ allRequests?: boolean; /** Approves AI Connector requests. */ aiAdmin?: boolean; all?: boolean; /** Called when one kind could not be read; the rest still come back. */ onUnread?: () => void }
 ): Promise<Notice[]> {
@@ -100,14 +102,27 @@ export async function noticesSince(
   };
   const q = <T,>(s: ReturnType<typeof sql>): Promise<T[]> => read<T>(s).catch(skip);
 
+  // Chats active since a moment (a little early: last_message_at is stamped by the
+  // app, message times by the database). Keeps the per-chat reads to a few rows.
+  const activeSince = (d: Date) => sql`cv.last_message_at > ${new Date(d.getTime() - 5 * 60_000).toISOString()}::timestamptz`;
+  const approver = opts.approver;
+
   if (prefs.newMessage.browser) {
+    // One row per chat, its latest customer message. A chat nobody has leaves the
+    // list once somebody takes it or answers it.
     const rows = await q<{ conversation_id: string; name: string | null; phone: string; body: string | null; created_at: string }>(sql`
-      select distinct on (m.conversation_id) m.conversation_id, ct.name, ct.phone, m.body, m.created_at
-      from connect.message m
-      join connect.conversation cv on cv.id = m.conversation_id
+      select cv.id as conversation_id, ct.name, ct.phone, w.body, w.created_at
+      from connect.conversation cv
       join connect.contact ct on ct.id = cv.contact_id
-      where cv.assigned_agent_id = ${me.id} and m.direction = 'IN' and m.created_at > ${since.toISOString()}::timestamptz
-      order by m.conversation_id, m.created_at desc
+      cross join lateral (
+        select i.body, i.created_at from connect.message i
+        where i.conversation_id = cv.id and i.direction = 'IN'
+        order by i.created_at desc limit 1) w
+      where ${activeSince(since)} and w.created_at > ${since.toISOString()}::timestamptz
+        and (cv.assigned_agent_id = ${me.id}
+          or (${nobodysChatForMe(me, approver)} and cv.status <> 'CLOSED'
+            and not exists (select 1 from connect.message o where o.conversation_id = cv.id and o.direction = 'OUT' and not o.is_bot and o.created_at > w.created_at)))
+      order by (cv.assigned_agent_id = ${me.id}) desc nulls last, w.created_at desc
       limit 5
     `);
     for (const r of rows) {

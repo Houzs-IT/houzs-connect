@@ -83,6 +83,13 @@ export const companyMatrix = cache(async (companyId: string): Promise<Matrix> =>
   return m;
 });
 
+/** Everything a member may do in their company, from one read. */
+export async function capabilities(me: { companyId: string; role: string }): Promise<(cap: Capability) => boolean> {
+  if (me.role === "SUPER_ADMIN") return () => true;
+  const m = await companyMatrix(me.companyId);
+  return (cap) => m[columnOf(me.role)]?.[cap] ?? false;
+}
+
 /** May this member do that, in their company? */
 export async function can(me: { companyId: string; role: string } | null, cap: Capability): Promise<boolean> {
   if (!me) return false;

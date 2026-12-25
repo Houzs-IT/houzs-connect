@@ -95,6 +95,11 @@ jobs:
       - name: Internal DM smoke test (pure, no DB)
         run: node scripts/smoke-internal-dm.mjs
 
+      # Who a notice goes to (docs/ARCHITECTURE.md "Notices"): a chat nobody has,
+      # late replies, the final approval, and whose chats the Inbox number counts.
+      - name: Notice recipients smoke test (real Postgres)
+        run: node scripts/smoke-notice-recipients.mjs
+
       - name: Trigger smoke test (real Postgres, real engine)
         run: node scripts/smoke-trigger.mjs
 

@@ -83,6 +83,19 @@ Connector").
 | `src/components/shell/HighlightFromUrl.tsx`, `src/lib/highlight-match.ts` | round 5: `?highlight=<label>` outlines the button a how-to link points at (English or the same label in Chinese) |
 | `scripts/smoke-mcp.mjs`, `scripts/smoke-mcp-actions.mjs`, `scripts/smoke-mcp-proactive.mjs`, `scripts/smoke-mcp-howto.mjs`, `scripts/smoke-mcp-db.mjs` | pure, pure (4b / 4c with fakes), pure (4d), pure (round 5 honesty: pages, labels, gates, errors) and real-Postgres tests (CI) |
 
+## 6b. Notices: who is told
+
+The bell, the browser alerts and the number on Inbox. Code: `src/lib/notifications.ts`,
+`src/lib/chat-recipients.ts` (whose chat it is), `src/lib/notice-rights.ts`; test
+`scripts/smoke-notice-recipients.mjs`. Nothing is emailed.
+
+- A chat somebody has: that person only.
+- A chat nobody has: the active members of its department who may open it (they have the
+  Inbox module; drivers open only chats given to them). With no department: the approvers
+  who see every chat. Never another company.
+- A customer message: one notice per chat, showing the latest. For a chat nobody has it
+  goes once somebody takes the chat or a person answers (an automatic reply does not).
+
 ## 7. Build phases
 
 - **Phase 0 — Foundation (DONE):** repo, schema, DB, Houzs seed (8 members/org chart,

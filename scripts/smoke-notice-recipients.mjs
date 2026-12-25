@@ -1,0 +1,129 @@
+// Real-Postgres smoke for who a notice goes to (docs/ARCHITECTURE.md "Notices").
+//
+// Runs the REAL noticesSince against a throwaway database.
+// LOCALHOST ONLY — it refuses any other DATABASE_URL.
+//   DATABASE_URL='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' node scripts/smoke-notice-recipients.mjs
+
+import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
+import { register as registerCjs } from "tsx/cjs/api";
+import { register as registerEsm } from "tsx/esm/api";
+
+registerCjs();
+registerEsm();
+
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+let n = 0;
+function assert(cond, msg) {
+  n++;
+  if (!cond) throw new Error(`ASSERT FAILED: ${msg}`);
+}
+
+const url = process.env.DATABASE_URL;
+if (!url) throw new Error("DATABASE_URL is not set (a throwaway localhost Postgres).");
+const host = new URL(url).hostname;
+if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(host)) throw new Error(`Refusing a non-localhost database (${host}).`);
+globalThis[Symbol.for("__cloudflare-context__")] = { env: { DATABASE_URL: url } };
+
+const { scriptDb } = await import("./_env.ts");
+const { db, sql: client } = scriptDb();
+const { migrate } = await import("drizzle-orm/postgres-js/migrator");
+await migrate(db, { migrationsFolder: resolve(projectRoot, "src/db/migrations"), migrationsSchema: "connect", migrationsTable: "__drizzle_migrations" });
+const { getDb } = await import("../src/db/client.ts");
+const { ensureAccessTables } = await import("../src/db/ensure-access.ts");
+const { ensureSettingsExtras } = await import("../src/db/ensure-settings-extras.ts");
+await ensureAccessTables(getDb());
+await ensureSettingsExtras(getDb());
+const { noticesSince } = await import("../src/lib/notifications.ts");
+
+const CO = "zz-nr-co", OTHER = "zz-nr-other", DEPT = "zz-nr-dept", DEPT2 = "zz-nr-dept2";
+const cleanup = async () => {
+  await client`delete from connect.message where conversation_id like 'zz-nr-%'`;
+  await client`delete from connect.conversation where id like 'zz-nr-%'`;
+  await client`delete from connect.contact where company_id in (${CO}, ${OTHER})`;
+  await client`delete from connect.member where company_id in (${CO}, ${OTHER})`;
+  await client`delete from connect.department where id in (${DEPT}, ${DEPT2})`;
+  await client`delete from connect.company where id in (${CO}, ${OTHER})`;
+};
+await cleanup();
+await client`insert into connect.company (id, name, slug) values (${CO}, 'ZZ Co', 'zz-nr-co'), (${OTHER}, 'ZZ Other', 'zz-nr-other')`;
+await client`insert into connect.department (id, company_id, name) values (${DEPT}, ${CO}, 'ZZ Delivery'), (${DEPT2}, ${CO}, 'ZZ Accounts')`;
+
+// key → [role, department, company, has Inbox, sees every chat, manager, switched on]
+const PEOPLE = {
+  boss: ["MANAGER", null, CO, true, true, null, true],
+  mgr: ["MANAGER", DEPT2, CO, true, false, null, true],
+  agent: ["AGENT", DEPT, CO, true, false, "zz-nr-mgr", true],
+  mate: ["AGENT", DEPT, CO, true, false, null, true],
+  driver: ["DRIVER", DEPT, CO, true, false, null, true],
+  noinbox: ["AGENT", DEPT, CO, false, false, null, true],
+  off: ["AGENT", DEPT, CO, true, false, null, false],
+  else: ["AGENT", DEPT2, CO, true, false, null, true],
+  foreign: ["ADMIN", DEPT, OTHER, true, true, null, true],
+};
+const viewer = (k) => {
+  const [role, departmentId, companyId, inbox, seeAll] = PEOPLE[k];
+  return { id: `zz-nr-${k}`, companyId, role, departmentId, inbox, seeAll };
+};
+for (const [k, [role, dept, co, , , manager, active]] of Object.entries(PEOPLE)) {
+  await client`insert into connect.member (id, company_id, name, email, role, department_id, manager_id, active)
+    values (${`zz-nr-${k}`}, ${co}, ${`ZZ ${k}`}, ${`zz-nr-${k}@smoke.test`}, ${role}::"connect"."Role", ${dept}, ${manager}, ${active})`;
+}
+const approvers = new Set(["boss", "mgr", "foreign"]);
+const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+
+async function chat(key, { dept = null, agent = null, status = "OPEN", unread = 1 } = {}) {
+  await client`insert into connect.contact (id, company_id, name, phone) values (${`zz-nr-ct-${key}`}, ${CO}, ${`Customer ${key}`}, ${`60zz${key}`})`;
+  await client`insert into connect.conversation (id, channel_id, contact_id, status, assigned_agent_id, assigned_department_id, unread_count)
+    values (${`zz-nr-${key}`}, 'zz-nr-ch', ${`zz-nr-ct-${key}`}, ${status}, ${agent ? `zz-nr-${agent}` : null}, ${dept}, ${unread})`;
+}
+let serial = 0;
+async function say(key, minutesAgo, direction = "IN", { bot = false, body = "hello" } = {}) {
+  await client`insert into connect.message (id, conversation_id, direction, status, body, is_bot, created_at)
+    values (${`zz-nr-m${++serial}`}, ${`zz-nr-${key}`}, ${direction}, 'SENT', ${body}, ${bot}, ${ago(minutesAgo)})`;
+  await client`update connect.conversation set last_message_at = greatest(coalesce(last_message_at, 'epoch'), ${ago(minutesAgo)}::timestamptz) where id = ${`zz-nr-${key}`}`;
+}
+const wipe = async () => {
+  await client`delete from connect.message where conversation_id like 'zz-nr-%'`;
+  await client`delete from connect.conversation where id like 'zz-nr-%'`;
+  await client`delete from connect.contact where company_id = ${CO}`;
+};
+
+/** Which people the bell shows a notice of this kind about this chat. */
+async function told(kind, key, minutes = 24 * 60, all = true) {
+  const out = [];
+  for (const who of Object.keys(PEOPLE)) {
+    const notes = await noticesSince(viewer(who), new Date(Date.now() - minutes * 60_000), {
+      approver: approvers.has(who), all, onUnread: () => assert(false, `${who}: a notice query failed`),
+    });
+    const mine = notes.filter((x) => x.kind === kind && x.href === `/inbox/zz-nr-${key}`);
+    assert(mine.length <= 1, `${who} gets one ${kind} notice per chat`);
+    if (mine.length) out.push(who);
+  }
+  return out.sort().join();
+}
+
+try {
+  // ── A customer writes in a chat nobody has ──
+  await chat("dept", { dept: DEPT });
+  await chat("plain");
+  await say("dept", 3, "IN", { body: "first" });
+  await say("dept", 1, "IN", { body: "latest" });
+  await say("plain", 1);
+  assert((await told("newMessage", "dept")) === "agent,mate", "the chat's department is told: not a driver, someone without Inbox, a switched-off person, another department or company");
+  assert((await told("newMessage", "plain")) === "boss", "no department: approvers who see every chat, of that company only");
+  const [note] = (await noticesSince(viewer("mate"), new Date(Date.now() - 3600_000), { approver: false, all: true })).filter((x) => x.kind === "newMessage");
+  assert(note.body === "latest", "one notice per chat, showing the latest message");
+  await say("dept", 0, "OUT", { bot: true });
+  assert((await told("newMessage", "dept")) === "agent,mate", "an automatic reply does not answer the chat");
+  await say("dept", 0, "OUT");
+  assert((await told("newMessage", "dept")) === "", "gone once somebody answers");
+  await client`update connect.conversation set assigned_agent_id = 'zz-nr-else' where id = 'zz-nr-plain'`;
+  assert((await told("newMessage", "plain")) === "else", "gone once somebody takes it: the assignee only");
+  await wipe();
+} finally {
+  await cleanup();
+  await client.end();
+}
+console.log(`smoke-notice-recipients: ${n} assertions passed`);
+process.exit(0);
