@@ -1,14 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useShell } from "@/components/shell/ShellProvider";
 import type { Said } from "@/lib/said";
 
-/** A settings form that says so when the server changed nothing. */
+/** A settings form that says so when the server changed nothing, and shows what is saved again. */
 export function SaidForm({ action, className, children }: { action: (data: FormData) => Promise<Said>; className?: string; children: React.ReactNode }) {
   const { t } = useShell();
   const L = t.set;
   const [said, setSaid] = useState<string | null>(null);
+  // A picker keeps the choice it was given; a refused one starts over from the saved value.
+  const [refusals, setRefusals] = useState(0);
   const words = { ownCompany: L.noOwnCompany, lastSuper: L.noLastSuper, superOnly: L.noSuperOnly, erpGrant: L.noErpGrant, gone: L.noGone };
   return (
     <form
@@ -16,9 +18,10 @@ export function SaidForm({ action, className, children }: { action: (data: FormD
       action={async (data) => {
         const r = await action(data).catch((): Said => ({ ok: false }));
         setSaid(r.ok ? null : r.why ? words[r.why] : L.noFailed);
+        if (!r.ok) setRefusals((n) => n + 1);
       }}
     >
-      {children}
+      <Fragment key={refusals}>{children}</Fragment>
       {said && (
         <button
           type="button"
