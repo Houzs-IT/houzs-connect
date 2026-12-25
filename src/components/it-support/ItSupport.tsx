@@ -1,4 +1,5 @@
 "use client";
+import { failWords } from "@/lib/failure-words";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -57,9 +58,9 @@ function RequestList({ tab, onTab, onOpen, onNew }: { tab: ItTab; onTab: (t: ItT
       setRows((await itCall<{ tickets: ItRequestRow[] }>("/tickets")).tickets);
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : t.it.loadFailed);
+      setError(e instanceof Error ? failWords(t.fail, e.message) : t.it.loadFailed);
     }
-  }, [t.it.loadFailed]);
+  }, [t.it.loadFailed, t.fail]);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- first load on mount
     void load();
@@ -214,7 +215,7 @@ function NewRequest({ onSent, onCancel }: { onSent: (code: string) => void; onCa
       const r = await itCall<{ code: string }>("/tickets", { method: "POST", body: form });
       onSent(r.code);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t.it.sendFailed);
+      setError(err instanceof Error ? failWords(t.fail, err.message) : t.it.sendFailed);
     } finally {
       setBusy(false);
     }
@@ -278,9 +279,9 @@ function OneRequest({ code }: { code: string }) {
       setLoadError(null);
       refreshItUnread();
     } catch (e) {
-      setLoadError(e instanceof Error ? e.message : t.it.openFailed);
+      setLoadError(e instanceof Error ? failWords(t.fail, e.message) : t.it.openFailed);
     }
-  }, [path, t.it.openFailed]);
+  }, [path, t.it.openFailed, t.fail]);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- first load on mount
     void load();
@@ -320,7 +321,7 @@ function OneRequest({ code }: { code: string }) {
       setFiles([]);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t.it.replyFailed);
+      setError(err instanceof Error ? failWords(t.fail, err.message) : t.it.replyFailed);
     } finally {
       setBusy("");
     }
@@ -333,7 +334,7 @@ function OneRequest({ code }: { code: string }) {
       await itCall(`${path}/confirm`, { method: "POST" });
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t.it.saveFailed);
+      setError(err instanceof Error ? failWords(t.fail, err.message) : t.it.saveFailed);
     } finally {
       setBusy("");
     }

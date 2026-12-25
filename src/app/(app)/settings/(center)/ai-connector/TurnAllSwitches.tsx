@@ -1,5 +1,7 @@
 "use client";
 
+import { useShell } from "@/components/shell/ShellProvider";
+import { failWords } from "@/lib/failure-words";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 
@@ -19,6 +21,7 @@ const btn =
  */
 export function TurnAllSwitches({ switches, busy, onWorking }: { switches: SwitchState[]; busy: boolean; onWorking: (working: boolean) => void }) {
   const router = useRouter();
+  const failText = useShell().t.fail;
   const dialog = useRef<HTMLDialogElement>(null);
   const reopen = useRef(false);
   const [turningOn, setTurningOn] = useState(true);
@@ -67,14 +70,14 @@ export function TurnAllSwitches({ switches, busy, onWorking }: { switches: Switc
         reopen.current = true; // reopened by the effect above once the reload has finished
         setError(STALE);
       } else if (!res.ok) {
-        setError(body.error ?? "Something went wrong.");
+        setError(failWords(failText, body.error ?? `Error ${res.status}`));
       } else {
         const changed = body.changed ?? [];
         setNotice(changed.length ? `Turned ${turningOn ? "on" : "off"}: ${changed.map(nameOf).join(", ")}.` : `Nothing changed: every switch was already ${turningOn ? "on" : "off"}.`);
       }
       startRefresh(() => router.refresh());
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failWords(failText, e instanceof Error ? e.message : String(e)));
     } finally {
       setWorking(false);
     }

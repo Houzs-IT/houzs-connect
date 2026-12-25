@@ -6,6 +6,8 @@
 // again that the clicker proposed it, that it has not expired, and that the
 // record has not changed since.
 
+import { useShell } from "@/components/shell/ShellProvider";
+import { failWords } from "@/lib/failure-words";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { approveAiAction, rejectAiAction } from "@/app/(app)/inbox/ai-draft-actions";
@@ -63,6 +65,7 @@ export function AiActionsList({ items }: { items: AiActionView[] | null }) {
 
 function Item({ it }: { it: AiActionView }) {
   const router = useRouter();
+  const failText = useShell().t.fail;
   const [pending, start] = useTransition();
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [typed, setTyped] = useState("");
@@ -74,7 +77,7 @@ function Item({ it }: { it: AiActionView }) {
   const act = (fn: (id: string, typed?: string | null) => Promise<{ ok: true; message: string } | { ok: false; error: string }>) =>
     start(async () => {
       const r = await fn(it.id, typed.trim());
-      setMsg(r.ok ? { ok: true, text: r.message } : { ok: false, text: r.error });
+      setMsg(r.ok ? { ok: true, text: r.message } : { ok: false, text: failWords(failText, r.error) });
       router.refresh();
     });
   return (

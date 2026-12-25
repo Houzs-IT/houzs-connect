@@ -207,6 +207,9 @@ jobs:
       - name: AI Connector cards use the screens' words
         run: node scripts/smoke-mcp-words.mjs
 
+      - name: A failed request is read as a sentence
+        run: node scripts/smoke-failure-words.mjs
+
       # Audit 2026-11-28: two senders can never send the same campaign chunk
       # (lease), and a campaign left "sending" is resumed by the cron only while
       # recent — the real claim / release / cron query on the real Postgres.

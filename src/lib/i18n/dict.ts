@@ -1979,6 +1979,20 @@ const en = {
     runData: "Run data",
     publishIntro: "This saves the flow as it is on screen and switches it on. From then it runs",
   },
+  fail: {
+    general: "That did not work. Try again. If it keeps happening, tell IT.",
+    unknown: "That did not work. Try again. If it keeps happening, tell IT. (Code: {code})",
+    offline: "Connect could not be reached. Check the internet connection and try again.",
+    codes: {
+      forbidden: "You cannot do this. Sign in again, or ask your manager for access.",
+      unauthorized: "You are signed out. Sign in again.",
+      not_found: "This is no longer there. Refresh the page and try again.",
+      blocked: "This contact is blocked, so no message can be sent.",
+      no_channel: "This company has no WhatsApp number connected. Ask an admin to connect one.",
+      not_sent: "WhatsApp did not send the message. Try again, or check the number.",
+      missing: "Choose a contact and a template first.",
+    } as Record<string, string>,
+  },
   internal: {
     browse: "Browse channels",
     browseSub: "Every channel in the company. Join an open one, or ask to join one that needs approval; a channel admin or a company admin approves.",
@@ -4074,6 +4088,20 @@ const zh: Dict = {
     fit: "适应画面",
     runData: "运行数据",
     publishIntro: "这会按画面上的样子保存流程并开启。之后的运行时机：",
+  },
+  fail: {
+    general: "没有成功。请再试一次。如果一直这样，请告诉 IT。",
+    unknown: "没有成功。请再试一次。如果一直这样，请告诉 IT。（代号：{code}）",
+    offline: "连不上 Connect。请检查网络再试一次。",
+    codes: {
+      forbidden: "你不能做这个操作。请重新登录，或向主管申请权限。",
+      unauthorized: "你已退出登录，请重新登录。",
+      not_found: "这项内容已经不在了。请刷新页面再试。",
+      blocked: "这个联系人已被屏蔽，不能发消息。",
+      no_channel: "这家公司还没有连接 WhatsApp 号码。请让管理员连接。",
+      not_sent: "WhatsApp 没有发出这条消息。请再试一次，或检查号码。",
+      missing: "请先选联系人和模板。",
+    },
   },
   internal: {
     browse: "浏览频道",
