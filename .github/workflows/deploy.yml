@@ -1,16 +1,24 @@
 name: Deploy Houzs Connect
 
+# A merge to main is a release: every check in ci.yml first, then the build, then
+# publish. Going back to the previous version: docs/going-back.md.
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
+# Never cancelled half way: a run that is publishing finishes, and only the newest
+# merge waits behind it (it contains the ones between).
 concurrency:
   group: deploy-connect
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
+  tests:
+    uses: ./.github/workflows/ci.yml
+
   deploy:
+    needs: tests
     runs-on: ubuntu-latest
     env:
       CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE: "postgresql://user:pass@localhost:5432/placeholder"
