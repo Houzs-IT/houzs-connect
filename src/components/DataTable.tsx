@@ -1041,7 +1041,7 @@ export function DataTable({
           )}
           <DataCount table={table} />
           {(toolbar || columnsButton) && (
-            <div className="ml-auto flex flex-wrap items-center gap-2 max-md:order-3 max-md:w-full">
+            <div className="order-2 ml-auto flex flex-wrap items-center gap-2 max-md:order-3 max-md:w-full">
               {toolbar}
               {/* Wrap is for the table's one-line cells; cards always wrap. */}
               {columnsButton && (
