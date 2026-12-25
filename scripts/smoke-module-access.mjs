@@ -12,7 +12,7 @@ function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERT FAILED: ${msg}`);
 }
 
-const { MODULES, resolveModules, homeFor } = await import("../src/lib/module-access.ts");
+const { MODULES, resolveModules, homeFor, afterSwitch } = await import("../src/lib/module-access.ts");
 
 // Starting points.
 // Super Admins have everything; every other role starts with Service, Internal and Contacts; the rest is granted per person.
@@ -40,5 +40,19 @@ assert(homeFor(["dashboard", "inbox"]) === "/dashboard", "first module they have
 assert(homeFor(["contacts"]) === "/contacts", "even when Service is off");
 assert(homeFor(["settings"]) === "/settings", "settings alone");
 assert(homeFor([]) === "/settings/profile", "nothing at all: their own settings");
+
+// Without Service: a switch of company lands on "/", which opens a page they may.
+const noInbox = resolveModules("AGENT", [{ module: "inbox", allowed: false }]);
+assert(homeFor(noInbox) === "/internal", "a role without Service lands on what it has");
+assert(afterSwitch("inbox", noInbox) === "/", "a section not held there is not landed on");
+assert(afterSwitch("contacts", noInbox) === "/contacts", "a section held there is kept");
+assert(afterSwitch("templates", noInbox) === "/templates", "a page no module gates is kept");
+assert(afterSwitch("", noInbox) === "/", "no section");
+
+// The links and fallbacks that used to send everybody to Service go to "/", which picks by module (app/page.tsx).
+const { readFileSync } = await import("node:fs");
+for (const f of ["app/api/session/handoff/route.ts", "components/Sidebar.tsx", "app/not-found.tsx", "app/company-actions.ts"]) {
+  assert(!/"\/inbox"/.test(readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8")), `${f} sends nobody to Service by default`);
+}
 
 console.log("smoke-module-access: ok");
