@@ -128,6 +128,8 @@ try {
   await client`update public.users set totp_secret = ${await seal(sealedId, RFC_SECRET)} where id = ${sealedId}`;
 
   // The ERP asks for a new password: refused after the right password, and after the right code; two-step is still asked first.
+  // A directory with two-step but without that column asks for the code as always.
+  if (!had) assert((await L.houzsPasswordStep(db, { email: mail("two"), password: PW, ip: "203.0.113.9" }, SECRET)).kind === "twoStep", "no such column: two-step still asked");
   await client`alter table public.users add column if not exists password_change_required_at timestamptz`;
   await mk("due");
   const dueTwo = await mk("due2", { secret: RFC_SECRET, on: true });
@@ -145,6 +147,13 @@ try {
   await client`update public.users set totp_enabled = 0 where id = ${dueTwo}`;
   d = await L.houzsCodeStep(db, { challenge: dueChallenge, code: "000000", ip: "203.0.113.9" }, SECRET, undefined, td);
   assert(d.kind === "stopped" && d.message === L.CHOOSE_NEW_PASSWORD, "also when two-step was switched off in between");
+  // A password chosen a moment ago must work: the account is never read from the read cache (db/fresh.ts).
+  const asked = [];
+  const { PgDialect } = await load("drizzle-orm/pg-core");
+  const seen = new Proxy(db, { get: (t, k) => (k === "execute" ? (q) => (asked.push(new PgDialect().sqlToQuery(q).sql), t.execute(q)) : t[k]) });
+  await L.houzsPasswordStep(seen, { email: mail("due"), password: PW, ip: "203.0.113.9" }, SECRET);
+  const reads = asked.filter((q) => /password_hash/.test(q));
+  assert(reads.length === 1 && /now\(\) is not null/.test(reads[0]), "the account is read fresh");
   assert(readFileSync(resolve(projectRoot, "src/app/login/LoginView.tsx"), "utf8").includes(`"${L.CHOOSE_NEW_PASSWORD}":`), "the sign-in page says it in Chinese too");
 
   // No two-step: signed in on the password, as before.
