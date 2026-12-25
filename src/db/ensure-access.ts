@@ -25,6 +25,10 @@ async function run(db: DB): Promise<void> {
   // Which modules each person opens in each company, set on Settings → Access
   // (lib/full-access.ts). Only the ticks that differ from the role are stored.
   await db.execute(sql.raw("CREATE TABLE IF NOT EXISTS \"connect\".\"module_access\" (\n  \"company_id\" text NOT NULL,\n  \"email\" text NOT NULL,\n  \"module\" text NOT NULL,\n  \"allowed\" boolean NOT NULL,\n  \"set_by_member_id\" text,\n  \"set_at\" timestamp with time zone DEFAULT now() NOT NULL,\n  PRIMARY KEY (\"company_id\", \"email\", \"module\")\n)"));
+  // The person's ERP user id beside their email (0046): the ERP may change the email, and what was closed must stay closed (lib/team-access.ts).
+  for (const t of ["access_removed", "role_override", "module_access"]) {
+    await db.execute(sql.raw(`ALTER TABLE "connect"."${t}" ADD COLUMN IF NOT EXISTS "erp_user_id" integer`));
+  }
 }
 
 export async function ensureAccessTables(db: DB): Promise<void> {

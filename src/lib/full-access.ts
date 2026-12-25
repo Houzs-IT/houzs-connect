@@ -15,15 +15,17 @@ import { actingMember } from "@/lib/acting-member";
 import { homeFor, resolveModules, type Module } from "@/lib/module-access";
 import { isAdminRole } from "@/lib/permissions";
 import { accessTablesReady, readSavedAccess } from "@/lib/saved-access";
+import { isAboutPerson } from "@/lib/team-access";
 
 /** This person's saved ticks in one company. Throws when they cannot be read (lib/saved-access.ts): a module taken away must not open again. */
-export async function moduleChoices(companyId: string, email: string): Promise<{ module: string; allowed: boolean }[]> {
+export async function moduleChoices(companyId: string, email: string, erpUserId: number | null): Promise<{ module: string; allowed: boolean }[]> {
   const db = getDb();
   await accessTablesReady(db);
   // Fresh (db/fresh.ts): a tick changed a moment ago must count on the next page.
   return readSavedAccess(db, sql`
-    select module, allowed from connect.module_access
-    where company_id = ${companyId} and email = ${email.toLowerCase()} and ${bypassReadCache()}
+    select distinct on (r.module) r.module, r.allowed from connect.module_access r
+    where r.company_id = ${companyId} and ${isAboutPerson("r", email, erpUserId)} and ${bypassReadCache()}
+    order by r.module, (r.email = ${email.toLowerCase()}) desc, r.set_at desc
   `);
 }
 
@@ -31,7 +33,7 @@ async function modulesOfCurrent(): Promise<Module[]> {
   const me = await getCurrentMember();
   if (!me) return [];
   // A Super Admin has every module whatever was saved: nothing to read, so nothing can lock them out.
-  return resolveModules(me.role, me.role === "SUPER_ADMIN" ? [] : await moduleChoices(me.companyId, me.email));
+  return resolveModules(me.role, me.role === "SUPER_ADMIN" ? [] : await moduleChoices(me.companyId, me.email, me.erpUserId));
 }
 
 const sessionModules = cache(modulesOfCurrent);

@@ -16,6 +16,7 @@
 // (lib/team-access.ts): the role picked here wins over the ERP's, and a person
 // who does not need Connect can be removed (and restored).
 
+import { aboutThem, erpIdOfEmail, isAboutPerson, KEPT, keepForFormerHolder, LEFT } from "@/lib/team-access";
 import { revalidatePath } from "next/cache";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { ensureAccessTables } from "@/db/ensure-access";
@@ -80,6 +81,8 @@ export interface Person {
 }
 /** Someone whose Connect access was removed. */
 export interface RemovedPerson {
+  /** The address to show; `email` is what Restore posts. */
+  address: string;
   email: string;
   name: string;
   removedBy: string | null;
@@ -128,14 +131,14 @@ export async function fetchTeam(): Promise<TeamView> {
       columns: { id: true, name: true },
       where: bypassReadCache(),
     }),
-    db.execute(sql`select email from connect.role_override where ${bypassReadCache()}`) as unknown as Promise<{ email: string }[]>,
+    db.execute(sql`select email, erp_user_id from connect.role_override where ${bypassReadCache()}`) as unknown as Promise<{ email: string; erp_user_id: number | null }[]>,
     db.execute(sql`
-      select r.email, r.name, r.removed_at, b.name as removed_by, b.role::text as removed_by_role
+      select r.email, r.erp_user_id, r.name, r.removed_at, b.name as removed_by, b.role::text as removed_by_role
       from connect.access_removed r
       left join connect.member b on b.id = r.removed_by_member_id
       where ${bypassReadCache()}
       order by r.removed_at desc
-    `) as unknown as Promise<{ email: string; name: string | null; removed_at: string; removed_by: string | null; removed_by_role: string | null }[]>,
+    `) as unknown as Promise<{ email: string; erp_user_id: number | null; name: string | null; removed_at: string; removed_by: string | null; removed_by_role: string | null }[]>,
     // Raw: division is not in db/schema.ts (migration 0022).
     db.execute(sql`select id, division from connect.member where division is not null and ${bypassReadCache()}`) as unknown as Promise<
       { id: string; division: string }[]
@@ -143,23 +146,22 @@ export async function fetchTeam(): Promise<TeamView> {
   ]);
   const divisionOf = new Map(divisions.map((d) => [d.id, d.division]));
   const marks = await memberLogins(db, members.filter((m) => m.active).map((m) => m.id));
-  const setHere = new Set(overrides.map((o) => o.email));
 
   const deptName = new Map(departments.map((d) => [d.id, d.name]));
   const memberName = new Map(members.map((m) => [m.id, m.name]));
-  const memberEmail = new Map(members.map((m) => [m.id, m.email]));
+  const memberEmail = new Map(members.filter((m) => !m.email.startsWith(LEFT)).map((m) => [m.id, m.email]));
 
   // One row per person, keyed by ERP user id when synced, else by email — the
   // same identity the sign-in upsert and sync reconcile on.
   const byKey = new Map<string, Person>();
   const activeEmails = new Set(members.filter((m) => m.active).map((m) => m.email.toLowerCase()));
-  const removedEmails = new Set(removedRows.map((r) => r.email));
   for (const m of members) {
     // Someone whose last company was unticked here stays listed with no ticks,
     // so a Super Admin can tick them back. ERP rows the sync switched off, and
     // people removed from Connect (listed further down), stay out.
     const email = m.email.toLowerCase();
-    if (!m.active && (activeEmails.has(email) || removedEmails.has(email) || m.erpUserId != null)) continue;
+    if (email.startsWith(LEFT)) continue;
+    if (!m.active && (activeEmails.has(email) || aboutThem(removedRows, email, m.erpUserId).length > 0 || m.erpUserId != null)) continue;
     // Key by email — the identity that is stable across a person's ERP-synced
     // rows and any manual grants. Keying ERP rows separately (by erp_user_id)
     // split one person into two rows, so a grant made on the manual row never
@@ -179,10 +181,11 @@ export async function fetchTeam(): Promise<TeamView> {
         access: {},
         photo: null,
         erpRole: null,
-        roleSetHere: setHere.has(key),
+        roleSetHere: false,
       };
       byKey.set(key, p);
     }
+    p.roleSetHere ||= aboutThem(overrides, m.email, m.erpUserId).length > 0;
     if (m.erpUserId != null && !p.erpRole) p.erpRole = roleFromErp(m.title);
     // Prefer a real name and the richest org detail from whichever row has it.
     if ((!p.name || p.name === p.email) && m.name) p.name = m.name;
@@ -218,10 +221,15 @@ export async function fetchTeam(): Promise<TeamView> {
 
   const removed = removedRows.map((r) => ({
     email: r.email,
+    // Kept under their ERP id (lib/team-access.ts): show the address they have now.
+    address: r.email.startsWith(KEPT) ? members.find((m) => m.erpUserId === r.erp_user_id && !m.email.startsWith(LEFT))?.email ?? r.name ?? "" : r.email,
     name: r.name || r.email,
     removedBy: r.removed_by,
     removedAt: new Date(r.removed_at).toISOString(),
-    canRestore: !restoreAccessRefusal(me, members.filter((m) => m.email.toLowerCase() === r.email), r.removed_by_role ?? null),
+    // Restore undoes every removal of the person, so it must be allowed for each.
+    canRestore: removedRows
+      .filter((x) => x === r || (r.erp_user_id != null && x.erp_user_id === r.erp_user_id))
+      .every((x) => !restoreAccessRefusal(me, members.filter((m) => aboutThem([r], m.email, m.erpUserId).length > 0), x.removed_by_role ?? null)),
   }));
   return {
     permitted: true,
@@ -306,7 +314,7 @@ export async function setRoleForm(formData: FormData): Promise<void> {
   if (raw === "ERP") {
     const rs = await db.query.member.findMany({ where: eq(member.email, email) });
     if (rs.some((r) => r.role === "SUPER_ADMIN")) return;
-    await db.execute(sql`delete from connect.role_override where email = ${email}`);
+    await forgetOverride(email, await erpIdIn(email, rs));
     for (const r of rs) {
       if (r.erpUserId != null) await db.update(member).set({ role: roleFromErp(r.title) }).where(eq(member.id, r.id));
     }
@@ -320,37 +328,56 @@ export async function setRoleForm(formData: FormData): Promise<void> {
   const supers = await db.query.member.findMany({ columns: { email: true }, where: sql`${member.role}::text = 'SUPER_ADMIN'` });
   const superEmails = new Set(supers.map((x) => x.email.toLowerCase()));
 
+  // Their rows, with the leftover ones, which come back with the company.
+  const erpId = await erpIdIn(email, rows);
+  const theirs = sql`${member.email} = ${email} or (${member.erpUserId} = ${erpId}::int and ${member.email} like ${`${LEFT}%`})`;
+
   if (raw === "SUPER_ADMIN" || wasSuper) {
     // Granting or removing SUPER_ADMIN is a Super Admin's call. The one
     // exception is the very first: with none in the system, an owner or admin
     // may name one, or nobody ever could.
     const allowed = me.role === "SUPER_ADMIN" || (raw === "SUPER_ADMIN" && superEmails.size === 0);
     if (!allowed) return;
-    // Never leave the system without one.
-    if (wasSuper && raw !== "SUPER_ADMIN" && superEmails.size <= 1) return;
+    // Never leave the system without one. A leftover row is nobody who can sign in.
+    if (wasSuper && raw !== "SUPER_ADMIN" && [...superEmails].filter((e) => !e.startsWith(LEFT)).length <= 1) return;
     // SUPER_ADMIN is held on every one of the person's rows, ERP-synced ones
     // included — sign-in and the ERP sync keep it (login/actions.ts, erp-org.ts).
     await db
       .update(member)
       .set({ role: raw === "SUPER_ADMIN" ? "SUPER_ADMIN" : cleanRole(raw) })
-      .where(eq(member.email, email));
+      .where(theirs);
     // A Super Admin stepped down keeps the role picked here, not the ERP's.
-    if (raw === "SUPER_ADMIN") await db.execute(sql`delete from connect.role_override where email = ${email}`);
-    else await saveOverride(email, cleanRole(raw), me.id);
+    if (raw === "SUPER_ADMIN") await forgetOverride(email, erpId);
+    else await saveOverride(email, cleanRole(raw), me.id, erpId);
   } else {
     // Every row, the ERP-synced ones too: the choice is remembered in
     // role_override, so the next ERP sync or sign-in keeps it.
-    await db.update(member).set({ role: cleanRole(raw) }).where(eq(member.email, email));
-    await saveOverride(email, cleanRole(raw), me.id);
+    await db.update(member).set({ role: cleanRole(raw) }).where(theirs);
+    await saveOverride(email, cleanRole(raw), me.id, erpId);
   }
   revalidatePath("/settings/team");
   revalidatePath("/inbox");
 }
 
-async function saveOverride(email: string, role: string, by: string) {
-  await getDb().execute(sql`
-    insert into connect.role_override (email, role, set_by_member_id) values (${email}, ${role}, ${by})
-    on conflict (email) do update set role = excluded.role, set_by_member_id = excluded.set_by_member_id, set_at = now()
+/** The ERP user id behind an address, from the rows already read when one of them is active. */
+async function erpIdIn(email: string, rows: { erpUserId: number | null; active: boolean }[]): Promise<number | null> {
+  const ids = new Set(rows.flatMap((r) => (r.active && r.erpUserId != null ? [r.erpUserId] : [])));
+  return ids.size === 1 ? [...ids][0] : erpIdOfEmail(getDb(), email);
+}
+
+/** Under this address or an earlier one. */
+async function forgetOverride(email: string, erpUserId: number | null) {
+  const db = getDb();
+  await keepForFormerHolder(db, "role_override", email, erpUserId);
+  await db.execute(sql`delete from connect.role_override r where ${isAboutPerson("r", email, erpUserId)}`);
+}
+
+async function saveOverride(email: string, role: string, by: string, erpUserId: number | null) {
+  const db = getDb();
+  await keepForFormerHolder(db, "role_override", email, erpUserId);
+  await db.execute(sql`
+    insert into connect.role_override (email, role, set_by_member_id, erp_user_id) values (${email}, ${role}, ${by}, ${erpUserId})
+    on conflict (email) do update set role = excluded.role, erp_user_id = excluded.erp_user_id, set_by_member_id = excluded.set_by_member_id, set_at = now()
   `);
 }
 
@@ -374,15 +401,20 @@ export async function removeAccess(email: string): Promise<{ ok: boolean; error?
   if (!live.length) return { ok: false, error: "Not found." };
   // Removal is global (every company, at sign-in): an owner / admin only for
   // someone wholly in their own company, never a Super Admin (lib/team-scope.ts, CN-03).
-  const refused = removeAccessRefusal(me, rs);
+  // Saved with the ERP id, so it holds even if the ERP changes the email this very moment.
+  const erpId = await erpIdIn(target, rs);
+  // Their rows under another address go too, so they count for who may do this.
+  const elsewhere = erpId == null ? [] : await db.query.member.findMany({ where: and(eq(member.erpUserId, erpId), sql`lower(${member.email}) <> ${target}`, bypassReadCache()) });
+  const refused = removeAccessRefusal(me, [...rs, ...elsewhere]);
   if (refused) return { ok: false, error: refused };
+  await keepForFormerHolder(db, "access_removed", target, erpId);
   await db.execute(sql`
-    insert into connect.access_removed (email, name, member_ids, removed_by_member_id)
-    values (${target}, ${live[0].name}, ${JSON.stringify(live.map((r) => r.id))}::jsonb, ${me.id})
-    on conflict (email) do update set name = excluded.name, member_ids = excluded.member_ids,
+    insert into connect.access_removed (email, name, member_ids, removed_by_member_id, erp_user_id)
+    values (${target}, ${live[0].name}, ${JSON.stringify(live.map((r) => r.id))}::jsonb, ${me.id}, ${erpId})
+    on conflict (email) do update set name = excluded.name, erp_user_id = excluded.erp_user_id, member_ids = excluded.member_ids,
       removed_by_member_id = excluded.removed_by_member_id, removed_at = now()
   `);
-  await db.update(member).set({ active: false }).where(sql`lower(${member.email}) = ${target}`);
+  await db.update(member).set({ active: false }).where(sql`lower(${member.email}) = ${target} or ${member.erpUserId} = ${erpId}::int`);
   revalidatePath("/settings/team");
   revalidatePath("/inbox");
   return { ok: true };
@@ -399,24 +431,28 @@ export async function restoreAccess(formData: FormData): Promise<void> {
   if (!target) return;
   const db = getDb();
   await ensureAccessTables(db);
+  // Under the address it was saved with; the person's rows may carry a newer one.
+  const [saved] = (await db.execute(sql`select erp_user_id as id from connect.access_removed where email = ${target} and ${bypassReadCache()}`)) as unknown as { id: number | null }[];
+  if (!saved) return;
+  const theirs = sql`(lower(${member.email}) = ${target} or ${member.erpUserId} = ${saved.id}::int)`;
   // Same scope as removeAccess, and a Super Admin's removal stays a Super Admin's to undo (lib/team-scope.ts, CN-03).
   if (me.role !== "SUPER_ADMIN") {
-    const rows = await db.query.member.findMany({ columns: { companyId: true, role: true }, where: and(sql`lower(${member.email}) = ${target}`, bypassReadCache()) });
+    const rows = await db.query.member.findMany({ columns: { companyId: true, role: true }, where: and(theirs, bypassReadCache()) });
     const by = (await db.execute(sql`
-      select m.role::text as role from connect.access_removed a
-      left join connect.member m on m.id = a.removed_by_member_id
-      where a.email = ${target}
+      select m.role::text as role from connect.access_removed r
+      left join connect.member m on m.id = r.removed_by_member_id
+      where ${isAboutPerson("r", target, saved.id)}
     `)) as unknown as { role: string | null }[];
-    if (!by[0] || restoreAccessRefusal(me, rows, by[0].role ?? null)) return;
+    if (!by[0] || by.some((x) => restoreAccessRefusal(me, rows, x.role ?? null))) return;
   }
   const r = (await db.execute(sql`
-    delete from connect.access_removed where email = ${target} returning member_ids
+    delete from connect.access_removed r where ${isAboutPerson("r", target, saved.id)} returning member_ids
   `)) as unknown as { member_ids: string[] }[];
   if (!r[0]) return;
-  const ids = Array.isArray(r[0].member_ids) ? r[0].member_ids : [];
+  const ids = r.flatMap((x) => (Array.isArray(x.member_ids) ? x.member_ids : []));
   await db.execute(sql`
     update connect.member set active = true
-    where lower(email) = ${target} and (${ids.length === 0} or erp_user_id is not null or id in (select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)))
+    where (lower(email) = ${target} or (erp_user_id = ${saved.id}::int and email not like ${`${LEFT}%`})) and (${ids.length === 0} or erp_user_id is not null or id in (select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)))
   `);
   revalidatePath("/settings/team");
   revalidatePath("/inbox");

@@ -200,12 +200,13 @@ export async function login(
   // Connect's own decisions (lib/team-access.ts): access removed here, or a
   // role an admin picked here instead of the one the ERP maps to.
   const unread = { error: "Your access could not be checked just now. Try again in a moment." };
-  const removed = await isAccessRemoved(db, email).catch(() => null);
+  const removed = await isAccessRemoved(db, email, null).catch(() => null);
   if (removed === null) return unread;
-  if (removed) {
+  const refuseRemoved = async () => {
     await signInRefused(db, email, "access removed");
     return { error: "Your access to Houzs Connect was removed. Ask an admin to restore it." };
-  }
+  };
+  if (removed) return refuseRemoved();
   const found = await db
     .select({ id: member.id, erpUserId: member.erpUserId, companyName: company.name, companyCode: company.code, companyId: member.companyId })
     .from(member)
@@ -222,6 +223,10 @@ export async function login(
     await signInRefused(db, email, all.length ? `no company of ${verifiedBy}` : "no company access", verifiedBy);
     return { error: all.length ? noCompanyFor(verifiedBy) : "Your account has no company access in Connect yet. Ask a Super Admin." };
   }
+  // Removed under an address the ERP has since changed.
+  const removedBefore = await isAccessRemoved(db, email, m.erpUserId).catch(() => null);
+  if (removedBefore === null) return unread;
+  if (removedBefore) return refuseRemoved();
   // Notices a password changed since the last visit BEFORE the new session is signed,
   // so the sessions from before it end and this one stands (lib/session-ends.ts).
   const account = await erpAccountState(db, m.id, "now");
@@ -235,7 +240,7 @@ export async function login(
   // A row synced from the Houzs ERP follows it. A manual grant keeps the role set on it.
   if (who.houzs && m.erpUserId != null) {
     // Not read: never write the ERP's role over one an admin picked here.
-    const override = await roleOverride(db, email).catch(() => undefined);
+    const override = await roleOverride(db, email, m.erpUserId).catch(() => undefined);
     if (override === undefined) return unread;
     const role = (override ?? roleFromErp(who.houzs.roleName)) as ReturnType<typeof roleFromErp>;
     await db

@@ -1,5 +1,6 @@
 "use server";
 
+import { erpIdOfEmail, isAboutPerson, keepForFormerHolder } from "@/lib/team-access";
 import { revalidatePath } from "next/cache";
 import { createId } from "@paralleldrive/cuid2";
 import { sql } from "drizzle-orm";
@@ -55,7 +56,9 @@ export async function approveFinal(id: string, role: string, companyIds: string[
   if (!chosen.length) return { ok: false, error: "Choose at least one company." };
 
   // Approving someone whose access was removed earlier gives it back.
-  await x.db.execute(sql`delete from connect.access_removed where email = ${x.req.email.toLowerCase()}`);
+  const erpId = await erpIdOfEmail(x.db, x.req.email);
+  await keepForFormerHolder(x.db, "access_removed", x.req.email, erpId);
+  await x.db.execute(sql`delete from connect.access_removed r where ${isAboutPerson("r", x.req.email, erpId)}`);
   for (const companyId of chosen) {
     await x.db.execute(sql`
       insert into connect.member (id, company_id, name, email, role, active)

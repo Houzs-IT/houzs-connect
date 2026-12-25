@@ -263,6 +263,11 @@ jobs:
       - name: Saved access unread smoke test (real Postgres)
         run: node scripts/smoke-access-unread.mjs
 
+      # What the Team and Access pages closed is about a person: the ERP changing
+      # their email never opens it, nor hands it to whoever has the address next.
+      - name: Saved access follows the person smoke test (real Postgres)
+        run: node scripts/smoke-access-person.mjs
+
       # Security audit 2026-12-15 CN-05: changing or deleting a template on the
       # shared WABA needs "Manage settings" and the template to be the person's
       # company's; shared templates are a Super Admin's.

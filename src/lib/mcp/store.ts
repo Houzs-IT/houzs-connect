@@ -5,6 +5,7 @@
 // read cache (src/db/fresh.ts): a Disconnect counts on the very next call.
 // Tokens and codes are stored as SHA-256 hashes only.
 
+import { isAbout } from "@/lib/team-access";
 import { erpAccountState } from "@/lib/session-ends";
 import { errorForLog } from "@/lib/safe-error";
 import { sql } from "drizzle-orm";
@@ -253,11 +254,14 @@ export async function checkAccessToken(db: DB, token: string): Promise<McpTokenC
     )
     select t.id, t.member_id, t.client_id, t.created_at,
       coalesce(m.active, false) as active,
-      exists (select 1 from connect.access_removed ar where ar.email = lower(m.email)) as removed,
+      exists (select 1 from connect.access_removed ar where ${isAbout("ar", "m")}) as removed,
       exists (select 1 from connect.mcp_access a where a.email = lower(m.email)) as approved,
       coalesce((
-        select json_agg(json_build_object('module', ma.module, 'allowed', ma.allowed))
-        from connect.module_access ma where ma.company_id = m.company_id and ma.email = lower(m.email)
+        select json_agg(json_build_object('module', x.module, 'allowed', x.allowed)) from (
+          select distinct on (ma.module) ma.module, ma.allowed
+          from connect.module_access ma where ma.company_id = m.company_id and ${isAbout("ma", "m")}
+          order by ma.module, (ma.email = lower(m.email)) desc, ma.set_at desc
+        ) x
       ), '[]'::json) as module_choices
     from t left join connect.member m on m.id = t.member_id
   `))[0];
