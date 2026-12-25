@@ -202,6 +202,12 @@ function activeFilterCount(f: Filters) {
   );
 }
 
+const isNarrow = () => window.matchMedia("(max-width: 767px)").matches;
+const onResize = (f: () => void) => {
+  window.addEventListener("resize", f);
+  return () => window.removeEventListener("resize", f);
+};
+
 /** Ticks every 30s — enough to move a row into "SLA overdue" on time. */
 function useNow() {
   const [now, setNow] = useState(() => Date.now());
@@ -434,6 +440,8 @@ export function ConversationList({
     });
   };
 
+  // On a phone the Overdue tab answers "who has waited longest".
+  const narrow = useSyncExternalStore(onResize, isNarrow, () => false);
   const overdue = refined.filter((c) => isOverdue(c.waitingSince, now));
   const inDept = refined.filter((c) => c.departmentId === deptPick);
   // Opening a thread clears its unread count, so keep the open one in the tab
@@ -447,7 +455,7 @@ export function ConversationList({
   if (searchActive) rows = (serverHits ?? []).filter(passesFilters);
   if (filters.sort === "oldest") {
     rows = [...rows].sort((a, b) => (a.lastAt ?? "").localeCompare(b.lastAt ?? ""));
-  } else if (filters.sort === "wait") {
+  } else if (filters.sort === "wait" || (narrow && tab === "sla" && !searchActive)) {
     rows = [...rows].sort((a, b) => {
       if (!a.waitingSince) return 1;
       if (!b.waitingSince) return -1;

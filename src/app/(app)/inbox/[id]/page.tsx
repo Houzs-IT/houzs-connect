@@ -15,7 +15,7 @@ import { ConversationMenu } from "@/components/inbox/ConversationMenu";
 import { AssignButton, RemindButton, ResolveButton } from "@/components/inbox/HeaderActions";
 import { myChatReminder } from "@/lib/chat-reminder";
 import { MenuWithoutPanel, PanelGate, PanelToggle } from "@/components/inbox/PanelToggle";
-import { ContactNameToggle } from "@/components/inbox/ContactNameToggle";
+import { ContactNameToggle, FactsButton } from "@/components/inbox/ContactNameToggle";
 import { DemoReplyBar } from "@/components/inbox/DemoReplyBar";
 import { WindowTimer } from "@/components/inbox/WindowTimer";
 import { getCurrentMember } from "@/lib/current-member";
@@ -435,6 +435,7 @@ export default async function ConversationPage({
               <ResolveButton conversationId={convo.id} closed={convo.status === "CLOSED"} />
             </div>
             )}
+            <FactsButton />
             {/* Put the customer panel away / bring it back (wide screens). */}
             <PanelToggle />
             {/* The panel (and its menu) is hidden below xl or when put away; keep the actions. */}

@@ -353,6 +353,7 @@ const en = {
     remindClear: "Clear reminder",
     reopen: "Reopen",
     back: "Back to conversations",
+    backToChat: "Back to chat",
     bot: "Bot",
     today: "Today",
     yesterday: "Yesterday",
@@ -2504,6 +2505,7 @@ const zh: Dict = {
   },
   service: {
     hidePanel: "收起客户信息",
+    backToChat: "返回聊天",
     showPanel: "展开客户信息",
     views: "视图",
     allConvos: "全部会话",
