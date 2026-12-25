@@ -4,6 +4,7 @@ import { member, memberPhoto } from "@/db/schema";
 import { ensureMemberPhotoTable } from "@/db/ensure-member-photo";
 import { bypassReadCache } from "@/db/fresh";
 import { getCurrentMember } from "@/lib/current-member";
+import { inReadersCompanies } from "@/lib/companies";
 import { base64ToBytes, photoKey } from "@/lib/member-photo";
 import { isAdminRole } from "@/lib/permissions";
 import { sandboxHeaders } from "@/lib/whatsapp/media-limits";
@@ -15,7 +16,8 @@ const notFound = () =>
  * A staff member's profile photo, by MEMBER id (lib/member-photo.ts).
  *
  * Signed-in staff only, and only for someone in the viewer's own company —
- * except admins, whose Team page lists people across every company. With a
+ * except admins, whose Team page lists the people of every company they work
+ * for (a Super Admin: everyone). With a
  * `?v=` that matches the stored photo the answer is cached for a year (a new
  * photo is a new URL); anything else is revalidated on every use.
  */
@@ -29,7 +31,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     where: eq(member.id, id),
     columns: { email: true, companyId: true },
   });
-  if (!who || (who.companyId !== me.companyId && !isAdminRole(me.role))) return notFound();
+  if (!who || (who.companyId !== me.companyId && !(isAdminRole(me.role) && (await inReadersCompanies(db, me, who.email))))) return notFound();
 
   try {
     await ensureMemberPhotoTable(db);

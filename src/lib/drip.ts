@@ -45,7 +45,10 @@ export async function enrollContactInDrip(
   contactId: string
 ): Promise<EnrollResult> {
   await ensureDripTables(db);
-  const drip = await db.query.dripCampaign.findFirst({ where: eq(dripCampaign.id, dripId) });
+  // A series belongs to one company and runs for that company's contacts only.
+  const person = await db.query.contact.findFirst({ columns: { companyId: true }, where: eq(contactTable.id, contactId) });
+  if (!person) return "not_found";
+  const drip = await db.query.dripCampaign.findFirst({ where: and(eq(dripCampaign.id, dripId), eq(dripCampaign.companyId, person.companyId)) });
   if (!drip) return "not_found";
   if (drip.status !== "live") return "not_live";
   const steps = await stepsOf(db, dripId);
@@ -116,7 +119,7 @@ async function sendDripStep(
 ): Promise<void> {
   if (!step.templateName) return; // a step with no template just advances
   const person = await db.query.contact.findFirst({ where: eq(contactTable.id, contactId) });
-  if (!person) return;
+  if (!person || person.companyId !== drip.companyId) return;
   const ready = await resolveSendBindings(drip.companyId, step.templateName, step.templateLang ?? "en", []);
   const body = step.templateBody ?? "";
   const { params } = resolveSendParams(body, varContext(person), ready.bindings);
