@@ -65,8 +65,11 @@ async function signInBlocked(db: ReturnType<typeof getDb>, email: string, reason
   });
 }
 
+const NO_ACCESS = "Your account has no access to Connect yet. Request access below, or ask an admin to press Sync from ERP on the Team page.";
+
 type LoginState = {
   error?: string;
+  canRequest?: { email: string; name: string };
   /** The ERP wants its two-step code: the next submit carries the code and this challenge. */
   twoStep?: { system: OtherErp | "houzs"; systemName: string; challenge: string };
   /** Signed in, on another company's address: the browser goes here (LoginView). */
@@ -74,7 +77,7 @@ type LoginState = {
 };
 
 /** Who the password belongs to. houzs carries the Houzs ERP role, which its synced rows follow. */
-type Verified = { email: string; name: string; houzs: { roleName: string | null } | null };
+type Verified = { email: string; name: string; houzs: { id: number; roleName: string | null } | null };
 
 /**
  * Log in with a Houzs ERP, Hookka ERP or Conts ERP account (CONNECT-0003).
@@ -109,7 +112,7 @@ export async function login(
     if (!code) return { error: "Enter the code from your authenticator app.", twoStep: prev.twoStep };
     const a = await houzsCodeStep(db, { challenge, code, ip }, secret, env.TOTP_ENCRYPTION_KEY);
     if (a.kind === "ok") {
-      who = { email: a.who.email, name: a.who.name, houzs: { roleName: a.who.roleName } };
+      who = { email: a.who.email, name: a.who.name, houzs: { id: a.who.id, roleName: a.who.roleName } };
       verifiedBy = "houzs";
     }
     else if (a.kind === "wrongCode") {
@@ -162,7 +165,7 @@ export async function login(
       if (k === "houzs") {
         const h = await houzsPasswordStep(db, { email, password, ip }, secret);
         if (h.kind === "ok") {
-          who = { email, name: h.who.name, houzs: { roleName: h.who.roleName } };
+          who = { email, name: h.who.name, houzs: { id: h.who.id, roleName: h.who.roleName } };
           verifiedBy = "houzs";
           break;
         }
@@ -214,7 +217,9 @@ export async function login(
     .from(member)
     .innerJoin(company, eq(company.id, member.companyId))
     // Fresh (db/fresh.ts): access given or taken a moment ago must count now.
-    .where(and(sql`lower(${member.email}) = ${email}`, eq(member.active, true), eq(company.active, true), bypassReadCache()))
+    // By address, and for a Houzs account by its ERP person number too: an address changed
+    // in the ERP reaches Connect only with the next copy.
+    .where(and(who.houzs ? sql`(lower(${member.email}) = ${email} or ${member.erpUserId} = ${who.houzs.id}::int)` : sql`lower(${member.email}) = ${email}`, eq(member.active, true), eq(company.active, true), bypassReadCache()))
     .orderBy(asc(company.createdAt));
   // Each row's marker (lib/member-login.ts): a Hookka / Conts row a Super Admin marked "houzs".
   const marks = await memberLogins(db, found.map((r) => r.id));
@@ -224,7 +229,9 @@ export async function login(
   const m = pickLoginRow(opened, host);
   if (!m) {
     await signInRefused(db, email, all.length ? `no company of ${verifiedBy}` : "no company access", verifiedBy);
-    return { error: all.length ? noCompanyFor(verifiedBy) : "Your account has no company access in Connect yet. Ask a Super Admin." };
+    if (all.length) return { error: noCompanyFor(verifiedBy) };
+    // The password was right and there is nothing of theirs here: offer the request form.
+    return { error: NO_ACCESS, canRequest: { email, name: who.name } };
   }
   // Removed under an address the ERP has since changed.
   const removedBefore = await isAccessRemoved(db, email, m.erpUserId).catch(() => null);

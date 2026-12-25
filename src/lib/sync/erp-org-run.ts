@@ -19,7 +19,7 @@ const SOURCE = "erp-org";
 const OK = "erp-org:ok";
 const BLOCKED = "erp-org:blocked";
 const ERROR = "erp-org:error";
-const DEFAULT_ERP_BASE = "https://erp.houzscentury.com";
+export const DEFAULT_ERP_BASE = "https://erp.houzscentury.com";
 
 /**
  * The daily ERP -> Connect member mirror, from the cron tick. Runs once a day
@@ -27,7 +27,7 @@ const DEFAULT_ERP_BASE = "https://erp.houzscentury.com";
  * System Logs row (source "erp-org") per run. A run that would soft-deactivate
  * more than MAX_DEACTIVATE people applies nothing and logs "erp-org:blocked".
  */
-export async function sweepErpOrg(): Promise<{ skipped: string } | { blocked: unknown } | { applied: unknown }> {
+export async function sweepErpOrg(): Promise<{ skipped: string } | Awaited<ReturnType<typeof runErpOrg>>> {
   const { env } = getCloudflareContext();
   const token = env.ERP_SERVICE_TOKEN;
   if (!token) return { skipped: "ERP_SERVICE_TOKEN is not configured" };
@@ -42,18 +42,27 @@ export async function sweepErpOrg(): Promise<{ skipped: string } | { blocked: un
   const lastRun = last ? { settled: last.eventType !== ERROR, at: last.createdAt } : null;
   if (!orgSyncDue(lastRun, new Date())) return { skipped: "not due" };
 
+  return runErpOrg(env.ERP_API_BASE || DEFAULT_ERP_BASE, token);
+}
+
+/**
+ * One copy, with its safety limits and its System Logs row: the nightly tick and
+ * the "Sync from ERP" button both run this. Throws when nothing could be done.
+ */
+export async function runErpOrg(base: string, token: string): Promise<{ blocked: ReturnType<typeof summarizePlan>; wouldSwitchOff: number } | { applied: Awaited<ReturnType<typeof applyOrgSync>> }> {
+  const db = getDb();
   const log = (eventType: string, payload: Record<string, unknown>) =>
     db.insert(webhookEvent).values({ source: SOURCE, eventType, payload, processed: true }).catch(() => undefined);
 
   try {
-    const erp = await fetchErpOrg(env.ERP_API_BASE || DEFAULT_ERP_BASE, token);
+    const erp = await fetchErpOrg(base, token);
     if (erp.users.length === 0) throw new Error("The ERP returned no users; nothing was applied.");
     await ensureErpOrgColumns(db);
     const plan = planOrgSync(erp, await loadExistingOrg(db));
     const summary = summarizePlan(plan);
     if (deactivationBlocked(plan.members.deactivate.length)) {
       await log(BLOCKED, { summary, deactivate: plan.members.deactivate.map((m) => m.email) });
-      return { blocked: summary };
+      return { blocked: summary, wouldSwitchOff: plan.members.deactivate.length };
     }
     const applied = await applyOrgSync(db, plan);
     await applyOrgHierarchy(db, erp);

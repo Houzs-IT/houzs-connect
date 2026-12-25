@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
+import { requestScope } from "@/lib/access-requests";
 import { ensureSettingsExtras } from "@/db/ensure-settings-extras";
 import { REMIND_AFTER_DAYS, SLA_MINUTES } from "@/lib/sla";
 
@@ -67,7 +68,7 @@ export function clearFailureCache(): void {
 export async function noticesSince(
   me: { id: string; companyId: string },
   since: Date,
-  opts: { approver: boolean; all?: boolean; /** Called when one kind could not be read; the rest still come back. */ onUnread?: () => void }
+  opts: { approver: boolean; /** Sees every access request, not only their department's. */ allRequests?: boolean; all?: boolean; /** Called when one kind could not be read; the rest still come back. */ onUnread?: () => void }
 ): Promise<Notice[]> {
   const db = getDb();
   const loaded = await loadPrefs(me.id);
@@ -150,12 +151,12 @@ export async function noticesSince(
 
   if (prefs.accessRequest.browser && opts.approver) {
     const rows = await q<{ name: string; department: string | null; created_at: string }>(sql`
-      select name, department, created_at from connect.access_request
-      where company_id = ${me.companyId} and created_at > ${since.toISOString()}::timestamptz and status = 'pending_manager'
+      select r.name, r.department, r.created_at from connect.access_request r
+      where ${requestScope(me.id, opts.allRequests === true)} and r.created_at > ${since.toISOString()}::timestamptz and r.status = 'pending_manager'
       limit 5
     `);
     for (const r of rows) {
-      out.push({ kind: "accessRequest", title: r.name, body: r.department ?? "", href: "/settings/team", at: String(r.created_at) });
+      out.push({ kind: "accessRequest", title: r.name, body: r.department ?? "", href: "/settings/requests", at: String(r.created_at) });
     }
   }
   if (prefs.failedSend.browser) {

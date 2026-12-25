@@ -361,7 +361,7 @@ async function readUser(db: DB, where: ReturnType<typeof sql>): Promise<UserRow 
   }
 }
 
-export type HouzsVerified = { email: string; name: string; roleName: string | null };
+export type HouzsVerified = { id: number; email: string; name: string; roleName: string | null };
 
 export type HouzsStep =
   /** Password (and code, when the account has two-step) right. */
@@ -387,7 +387,7 @@ export const CHOOSE_NEW_PASSWORD = "Choose a new password in the Houzs ERP first
 /** Everything asked for was right: signed in, unless the ERP wants a new password first. */
 function passed(u: UserRow, email: string): HouzsStep {
   if (u.must_change) return { kind: "stopped", email, message: CHOOSE_NEW_PASSWORD, reason: "a new password is required in the ERP" };
-  return { kind: "ok", who: { email, name: u.name ?? email, roleName: u.role_name } };
+  return { kind: "ok", who: { id: Number(u.id), email, name: u.name ?? email, roleName: u.role_name } };
 }
 
 /** The email + password step for a Houzs ERP account. Lockout first, then the password, then two-step. */

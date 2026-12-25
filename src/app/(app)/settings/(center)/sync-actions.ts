@@ -11,42 +11,35 @@
 
 import { revalidatePath } from "next/cache";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
-import {
-  applyOrgHierarchy,
-  applyOrgSync,
-  ensureErpOrgColumns,
-  fetchErpOrg,
-  loadExistingOrg,
-  planOrgSync,
-} from "@/lib/sync/erp-org";
+import { DEFAULT_ERP_BASE, runErpOrg } from "@/lib/sync/erp-org-run";
 import { isAdminRole } from "@/lib/permissions";
-import { autoJoinDepartmentChannels } from "@/lib/internal-auto-join";
 
-const DEFAULT_ERP_BASE = "https://erp.houzscentury.com";
+export type SyncResult =
+  | { kind: "done"; added: number; changed: number; switchedOff: number }
+  /** The safety limit held it back: nothing was changed. */
+  | { kind: "held"; wouldSwitchOff: number }
+  | { kind: "notSetUp" }
+  | { kind: "notAllowed" }
+  | { kind: "failed" };
 
-export async function syncFromErp(): Promise<void> {
+export async function syncFromErp(): Promise<SyncResult> {
   const me = await getCurrentMember();
-  if (!me || !isAdminRole(me.role)) return;
+  if (!me || !isAdminRole(me.role)) return { kind: "notAllowed" };
 
   const { env } = getCloudflareContext();
   const token = env.ERP_SERVICE_TOKEN;
-  // No service token configured (e.g. a preview without secrets) → do nothing
-  // rather than throw a 500 into a form post.
-  if (!token) return;
-  const base = env.ERP_API_BASE || DEFAULT_ERP_BASE;
+  if (!token) return { kind: "notSetUp" };
 
-  const db = getDb();
-  const erp = await fetchErpOrg(base, token);
-  await ensureErpOrgColumns(db);
-  const existing = await loadExistingOrg(db);
-  const plan = planOrgSync(erp, existing);
-  await applyOrgSync(db, plan);
-  await applyOrgHierarchy(db, erp);
-  // New hires and department moves land in their department's Internal channel.
-  await autoJoinDepartmentChannels(null, true).catch((e) => console.warn("[sync] channel auto-join failed:", e));
-
-  revalidatePath("/settings");
-  revalidatePath("/inbox");
+  try {
+    // The same safety limits and System Logs row as the nightly copy.
+    const r = await runErpOrg(env.ERP_API_BASE || DEFAULT_ERP_BASE, token);
+    if ("blocked" in r) return { kind: "held", wouldSwitchOff: r.wouldSwitchOff };
+    revalidatePath("/settings");
+    revalidatePath("/inbox");
+    return { kind: "done", added: r.applied.membersInserted, changed: r.applied.membersUpdated, switchedOff: r.applied.membersDeactivated };
+  } catch (e) {
+    console.error("[sync] Sync from ERP failed", e);
+    return { kind: "failed" };
+  }
 }

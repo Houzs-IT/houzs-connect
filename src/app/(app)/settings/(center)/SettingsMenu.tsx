@@ -4,7 +4,7 @@ import { autoAssign, autoReply, channel, company, contactField, department, memb
 import { SecondaryMenu } from "@/components/shell/SecondaryMenu";
 import { getCurrentMember } from "@/lib/current-member";
 import { myModules } from "@/lib/full-access";
-import { isAdminRole } from "@/lib/permissions";
+import { can, isAdminRole } from "@/lib/permissions";
 import { fmt } from "@/lib/i18n/dict";
 import { getDict } from "@/lib/i18n/server";
 import { tagCompanyId } from "@/lib/tag-scope";
@@ -18,6 +18,7 @@ export async function SettingsMenu() {
   const companySettings = (await myModules()).includes("settings");
   // Roles, Team and Access are for owners, admins and Super Admins (lib/full-access.ts requireAdmin).
   const admin = isAdminRole(me.role);
+  const approver = (await can(me, "approveDept")) || (await can(me, "approveFinal"));
   const db = getDb();
   const n = (q: Promise<{ n: number }[]>) => q.then((r) => r[0]?.n ?? 0).catch(() => "?" as const); // not read: never shown as 0
   const [co, people, companies, depts, ar, aa, qr, tags, fields, numbers] = await Promise.all([
@@ -48,6 +49,7 @@ export async function SettingsMenu() {
             { href: "/settings/notifications", label: L.notifications, sub: L.nBrowser, icon: "♪", tone: "orange" },
             // AI Connector (lib/mcp): everyone's own status; the admin's approvals and log.
             { href: "/settings/ai-connector", label: "AI Connector", sub: "Claude · ChatGPT", icon: "✦", tone: "purple" },
+            ...(approver ? [{ href: "/settings/requests", label: L.reqPage, sub: L.reqPageSub, icon: "+", tone: "orange" }] : []),
           ],
         },
         // Without the company's settings (Settings → Access), only their own.

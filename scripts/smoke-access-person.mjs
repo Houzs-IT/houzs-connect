@@ -74,7 +74,7 @@ const SAVED = ["access_removed", "role_override", "module_access"];
 const wipe = async () => {
   for (const q of [
     ...SAVED.map((t) => `delete from connect.${t} where email like 'zz-person-%' or email like 'erp:99500%'`),
-    "delete from connect.mcp_access where email like 'zz-person-%'", "delete from connect.access_request where email like 'zz-person-%'", "delete from connect.mcp_tokens where email like 'zz-person-%'", "delete from connect.mcp_oauth_clients where client_id = 'zz-person-client'",
+    "delete from connect.department where id = 'zz-person-dept'", "delete from connect.mcp_access where email like 'zz-person-%'", "delete from connect.access_request where email like 'zz-person-%'", "delete from connect.mcp_tokens where email like 'zz-person-%'", "delete from connect.mcp_oauth_clients where client_id = 'zz-person-client'",
     "delete from connect.member where email like 'zz-person-%' or erp_user_id between 995001 and 995003",
   ]) await client.unsafe(q);
 };
@@ -586,6 +586,60 @@ try {
   assert((await unknown("Zz Unheard Of")) === false, "a role picked here needs no note");
   await client`delete from connect.role_override where email = ${at("new")}`;
   assert((await unknown("Zz Unheard Of")) === true && (await unknown("Viewer")) === false, "an ERP role Connect does not know is marked; a real viewer is not");
+
+  // ── Who sees which access request ──
+  await start(sales(P1, "a"));
+  const { openRequests } = require("../src/lib/access-requests.ts");
+  await client`insert into connect.department (id, company_id, name) values ('zz-person-dept', ${Y}, 'ZZ Delivery')`;
+  await client`insert into connect.member (id, company_id, name, email, role, department_id, erp_user_id) values
+    ('zz-person-mgr', ${Y}, 'ZZ Mgr', ${at("two")}, 'MANAGER', 'zz-person-dept', ${P2})`;
+  await client`insert into connect.access_request (id, company_id, name, email, department, status) values
+    ('zz-person-r1', ${X}, 'ZZ R1', ${at("r1")}, ' zz delivery ', 'pending_manager'),
+    ('zz-person-r2', ${X}, 'ZZ R2', ${at("r2")}, 'ZZ Accounts', 'pending_manager')`;
+  const seen = async (who, all) => (await openRequests(who, all)).map((r) => r.id).filter((x) => x.startsWith("zz-person-r")).sort().join();
+  assert((await seen("zz-person-mgr", false)) === "zz-person-r1", "a manager sees their department's requests, whichever company they are in");
+  assert((await seen(BOSS, true)) === "zz-person-r1,zz-person-r2", "an admin sees them all");
+  const { approveAsManager } = require("../src/app/(app)/settings/(center)/team/access-actions.ts");
+  jar.set("hc_session", await auth.signSession("zz-person-mgr", SECRET));
+  assert((await approveAsManager("zz-person-r2")).ok === false && (await approveAsManager("zz-person-r1")).ok === true, "and decides only those");
+  jar.set("hc_session", await auth.signSession(BOSS, SECRET));
+  const decided = await approveFinal("zz-person-r1", "AGENT", [X]);
+  assert(decided.ok && decided.accounts.length === 1 && decided.accounts[0].erp === "Houzs ERP" && decided.accounts[0].found === false, "approval says when the ERP has no account for the address");
+
+  // ── An address changed in the ERP, before the next copy ──
+  await start(sales(P1, "a"));
+  await client`update public.users set email = ${at("moved")} where id = ${P1}`;
+  const signIn = (address) => {
+    jar.clear();
+    return login({}, form({ email: address, password: "ZZTEST-pass-1" })).catch((e) => e);
+  };
+  assert((await signIn(at("moved"))).to === "/inbox", "sign-in finds them by their ERP person number");
+  await client`delete from connect.member where erp_user_id = ${P1}`;
+  const none = await signIn(at("moved"));
+  assert(none.canRequest?.email === at("moved") && /Request access/.test(none.error), "a right password with no access is offered the request form");
+  assert(!(await login({}, form({ email: at("moved"), password: "wrong" }))).canRequest, "a wrong password is not");
+  await client`update public.users set email = ${at("one")} where id = ${P1}`;
+
+  // ── The Sync button keeps the nightly copy's limits ──
+  await start();
+  for (let i = 0; i < 11; i++) await client`insert into connect.member (id, company_id, name, email, erp_user_id) values (${`zz-person-bulk${i}`}, ${X}, 'ZZ', ${at(`bulk${i}`)}, ${996000 + i})`;
+  const { syncFromErp } = require("../src/app/(app)/settings/(center)/sync-actions.ts");
+  const env = globalThis[Symbol.for("__cloudflare-context__")].env;
+  assert((await syncFromErp()).kind === "notSetUp", "with no service key it says so");
+  env.ERP_SERVICE_TOKEN = "zztest";
+  const realFetch = globalThis.fetch;
+  let users = [];
+  globalThis.fetch = async (u) => Response.json(/companies$/.test(String(u)) && !/users/.test(String(u)) ? { companies: [] } : /\/api\/users$/.test(String(u)) ? { users } : { companies: [] });
+  const stillOn = async () => Number((await client`select count(*)::int as n from connect.member where id like 'zz-person-bulk%' and active`)[0].n);
+  assert((await syncFromErp()).kind === "failed" && (await stillOn()) === 11, "an empty user list changes nothing");
+  users = [{ id: P2, email: at("two"), name: "ZZ Two", status: "active", role_name: "Sales" }];
+  const held = await syncFromErp();
+  assert(held.kind === "held" && held.wouldSwitchOff >= 11 && (await stillOn()) === 11, `more than the limit: held back (${held.kind})`);
+  globalThis.fetch = realFetch;
+  delete env.ERP_SERVICE_TOKEN;
+  await client`delete from connect.member where id like 'zz-person-bulk%' or id = 'zz-person-mgr'`;
+  await client`delete from connect.department where id = 'zz-person-dept'`;
+  await client`delete from connect.webhook_event where source = 'erp-org'`;
 
   // ── The Team page and a sync at the same moment ──
   await start(sales(P1, "a"));

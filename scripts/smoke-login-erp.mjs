@@ -80,7 +80,7 @@ assert(E.markerRefusal(sup, { companyName: "Hookka" }, "conts") === E.MARKER_NOT
 // The actions apply it.
 const src = (p) => readFileSync(new URL(p, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const login = src("../src/app/login/actions.ts");
-assert(login.includes("pickLoginRow(rowsForSystem(all, verifiedBy), host)") && /loginSystem: marks\.get\(r\.id\)\?\.loginSystem/.test(login), "login() picks only among the verifying ERP's rows, markers included");
+assert(login.includes("const opened = rowsForSystem(all, verifiedBy);") && login.includes("pickLoginRow(opened, host)") && /loginSystem: marks\.get\(r\.id\)\?\.loginSystem/.test(login), "login() picks only among the verifying ERP's rows, markers included");
 assert(!/pickLoginRow\(rows, host\)|pickLoginRow\(all, host\)/.test(login), "never among all of the email's rows");
 assert(login.includes('h.kind === "wrongPassword"') && /wrongPassword"\) \{[\s\S]{0,200}return \{ error: "Wrong email or password\." \}/.test(login), "an active Houzs account's wrong password ends the sign-in");
 assert(login.includes("loginOrder(brandForHost(host).key, configuredErps(env))"), "the ERPs are asked in loginOrder");

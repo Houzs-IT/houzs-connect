@@ -7,17 +7,26 @@ import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { ensureAccessTables } from "@/db/ensure-access";
 import { getCurrentMember } from "@/lib/current-member";
-import { can } from "@/lib/permissions";
+import { can, isAdminRole } from "@/lib/permissions";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { requestScope } from "@/lib/access-requests";
+import { erpAccounts, type ErpAccount } from "@/lib/access-accounts";
 
 const GRANTABLE = new Set(["ADMIN", "MANAGER", "AGENT", "SALES", "VIEWER", "DRIVER"]);
+
+function revalidateRequests() {
+  revalidatePath("/settings/team");
+  revalidatePath("/settings/requests");
+}
 
 async function load(id: string) {
   const me = await getCurrentMember();
   if (!me) return null;
   const db = getDb();
   await ensureAccessTables(db);
+  const all = isAdminRole(me.role) || (await can(me, "approveFinal"));
   const r = (await db.execute(sql`
-    select id, name, email, status from connect.access_request where id = ${id} and company_id = ${me.companyId}
+    select r.id, r.name, r.email, r.status from connect.access_request r where r.id = ${id} and ${requestScope(me.id, all)}
   `)) as unknown as { id: string; name: string; email: string; status: string }[];
   return r[0] ? { me, db, req: r[0] } : null;
 }
@@ -33,7 +42,7 @@ export async function approveAsManager(id: string): Promise<{ ok: boolean; error
     set status = 'pending_final', manager_member_id = ${x.me.id}, manager_decided_at = now()
     where id = ${id} and status = 'pending_manager'
   `);
-  revalidatePath("/settings/team");
+  revalidateRequests();
   return { ok: true };
 }
 
@@ -42,15 +51,15 @@ export async function approveAsManager(id: string): Promise<{ ok: boolean; error
  * reactivates) one member row per company. Signing in still needs a Houzs ERP
  * account with the same email — Connect checks the ERP password.
  */
-export async function approveFinal(id: string, role: string, companyIds: string[]): Promise<{ ok: boolean; error?: string }> {
+export async function approveFinal(id: string, role: string, companyIds: string[]): Promise<{ ok: boolean; error?: string; accounts?: ErpAccount[] }> {
   const x = await load(id);
   if (!x) return { ok: false, error: "Not found." };
   if (!(await can(x.me, "approveFinal"))) return { ok: false, error: "Only a Super Admin can give final approval." };
   if (x.req.status !== "pending_final" && x.req.status !== "pending_manager") return { ok: false, error: "This request is closed." };
   if (!GRANTABLE.has(role)) return { ok: false, error: "Choose a role." };
   const companies = (await x.db.execute(sql`
-    select id from connect.company where active = true
-  `)) as unknown as { id: string }[];
+    select id, name, code from connect.company where active = true
+  `)) as unknown as { id: string; name: string; code: string | null }[];
   const valid = new Set(companies.map((c) => c.id));
   const chosen = [...new Set(companyIds)].filter((c) => valid.has(c));
   if (!chosen.length) return { ok: false, error: "Choose at least one company." };
@@ -80,8 +89,10 @@ export async function approveFinal(id: string, role: string, companyIds: string[
       manager_member_id = coalesce(manager_member_id, ${x.me.id}), manager_decided_at = coalesce(manager_decided_at, now())
     where id = ${id}
   `);
-  revalidatePath("/settings/team");
-  return { ok: true };
+  revalidateRequests();
+  // For the admin's message: which password opens each company, and whether that ERP knows this email.
+  const accounts = await erpAccounts(x.db, getCloudflareContext().env, x.req.email, companies.filter((c) => chosen.includes(c.id)));
+  return { ok: true, accounts };
 }
 
 export async function rejectRequest(id: string, reason: string): Promise<{ ok: boolean; error?: string }> {
@@ -95,6 +106,6 @@ export async function rejectRequest(id: string, reason: string): Promise<{ ok: b
       final_member_id = ${x.me.id}, final_decided_at = now()
     where id = ${id} and status in ('pending_manager', 'pending_final')
   `);
-  revalidatePath("/settings/team");
+  revalidateRequests();
   return { ok: true };
 }

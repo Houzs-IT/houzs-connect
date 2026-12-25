@@ -20,7 +20,8 @@ const ZH_ERRORS: Record<string, string> = {
   "Wrong email or password.": "邮箱或密码错误。",
   "Enter your email and password.": "请输入邮箱和密码。",
   "Cannot reach the staff directory. Ask IT to grant access.": "无法连接员工目录，请联系 IT。",
-  "Your account has no company access in Connect yet. Ask a Super Admin.": "您的账号尚未获得 Connect 的公司权限，请联系超级管理员。",
+  "Your account has no access to Connect yet. Request access below, or ask an admin to press Sync from ERP on the Team page.":
+    "您的账号还没有 Connect 权限。请在下面申请，或请管理员在团队页面点「从 ERP 同步」。",
   "Your Houzs ERP account opens no company in Connect. Sign in with the ERP account of the company you work in, or ask a Super Admin.":
     "您的 Houzs ERP 账号无法进入 Connect 的任何公司。请用您所在公司的 ERP 账号登录，或联系超级管理员。",
   "Your Hookka ERP account opens no company in Connect. Sign in with the ERP account of the company you work in, or ask a Super Admin.":
@@ -95,8 +96,9 @@ export function LoginView({ openRequest = false }: { openRequest?: boolean }) {
   const sendRequest = async () => {
     setReqBusy(true);
     setReqErr(null);
-    const res = await submitAccessRequest(req);
+    const res = await submitAccessRequest(req).catch(() => null);
     setReqBusy(false);
+    if (!res) return setReqErr(L.errSend);
     if (res.ok) return setPanel("sent");
     setReqErr(res.error === "email" ? L.errEmail : res.error === "rate" ? L.errRate : res.error === "closed" ? L.errClosed : L.errName);
   };
@@ -276,6 +278,18 @@ export function LoginView({ openRequest = false }: { openRequest?: boolean }) {
                     {error}
                   </p>
                 )}
+                {state.canRequest && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReq((r) => ({ ...r, email: state.canRequest!.email, name: state.canRequest!.name }));
+                      setPanel("request");
+                    }}
+                    className="h-[40px] w-full rounded-[10px] border border-[var(--color-accent)] bg-white text-[13.5px] font-semibold text-[var(--color-accent)]"
+                  >
+                    {L.requestAccess}
+                  </button>
+                )}
                 {/* Bot check — gates sign-in; injects cf-turnstile-response into this form. */}
                 <TurnstileWidget resetSignal={state} className="min-h-[65px]" />
                 <button
@@ -290,6 +304,7 @@ export function LoginView({ openRequest = false }: { openRequest?: boolean }) {
                 <button type="button" onClick={() => setPanel("forgot")} className="text-[13px] font-semibold text-[var(--color-accent)] sm:hidden">
                   {L.forgot}
                 </button>
+                <p className="text-center text-[12.5px] text-[var(--color-muted)]">{L.newHere}</p>
               </form>
             ) : panel === "forgot" ? (
               <div className="mt-6">

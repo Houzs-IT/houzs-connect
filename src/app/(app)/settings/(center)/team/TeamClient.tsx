@@ -3,11 +3,11 @@ import { initials, tint } from "@/lib/format";
 import type { Dict } from "@/lib/i18n/dict";
 import { fmt } from "@/lib/i18n/dict";
 import { restoreAccess, setHouzsLogin, toggleAccess, type Person, type RemovedPerson, type TeamCompany } from "./actions";
-import { syncFromErp } from "../sync-actions";
 import { OrgEdit } from "./OrgEdit";
 import { RemoveAccess } from "./RemoveAccess";
 import { SignOutPerson } from "./SignOutPerson";
 import { RoleSelect } from "./RoleSelect";
+import { SyncButton } from "./SyncButton";
 import { TeamPhoto } from "./TeamPhoto";
 
 /** Highest first when sorting by role. */
@@ -148,16 +148,7 @@ export function TeamClient({
     <div className="flex flex-col gap-4">
       {requests}
 
-      <form action={syncFromErp} className="flex flex-wrap items-center gap-3 rounded-[12px] border border-[#f0dcb4] bg-[#fdf6ea] px-4 py-3">
-        <span className="grid h-8 w-8 place-items-center rounded-full bg-[var(--color-pastel-orange)] text-[14px] font-bold text-[var(--color-pastel-orange-ink)]">⇄</span>
-        <span className="min-w-0 flex-1 text-[13px] text-[var(--color-ink)]">{L.syncNote}</span>
-        <button
-          type="submit"
-          className="h-[34px] rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
-        >
-          ↻ {L.syncNow}
-        </button>
-      </form>
+      <SyncButton />
 
       <DataTable columns={columns} rows={rows} minWidth={960} stateKey="team" searchPlaceholder={L.teamSearch} />
 
