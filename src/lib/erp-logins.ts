@@ -70,7 +70,9 @@ export function configuredErps(env: Env): OtherErp[] {
 export async function askErp(
   env: Env,
   erp: OtherErp,
-  body: { email: string; password: string } | { challenge: string; code: string }
+  body: { email: string; password: string } | { challenge: string; code: string },
+  /** The person's network address (cf-connecting-ip), so the ERP can count wrong tries per network. */
+  ip: string | null
 ): Promise<ErpAnswer> {
   const base = (env[OTHER_ERPS[erp].urlVar] ?? "").trim().replace(/\/+$/, "");
   const key = (env[OTHER_ERPS[erp].keyVar] ?? "").trim();
@@ -78,7 +80,11 @@ export async function askErp(
   try {
     const res = await fetch(`${base}/api/connect/verify-login`, {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${key}`,
+        ...(erp === "conts" && ip ? { "x-client-ip": ip } : {}),
+      },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(10_000),
     });

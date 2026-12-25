@@ -125,7 +125,7 @@ export async function login(
     if (system === "houzs" || !(system in OTHER_ERPS)) return { error: "Enter your email and password again." };
     const code = String(formData.get("code") ?? "").trim();
     if (!code) return { error: "Enter the code from your authenticator app.", twoStep: prev.twoStep };
-    const a = await askErp(env, system, { challenge, code });
+    const a = await askErp(env, system, { challenge, code }, ip);
     if (a.kind === "ok") {
       who = { email: a.email, name: a.name, houzs: null };
       verifiedBy = system;
@@ -177,7 +177,7 @@ export async function login(
         if (h.kind !== "notHouzs") return houzsStopped(db, h);
         continue;
       }
-      const a = await askErp(env, k, { email, password });
+      const a = await askErp(env, k, { email, password }, ip);
       if (a.kind === "ok") {
         who = { email: a.email, name: a.name, houzs: null };
         verifiedBy = k;
