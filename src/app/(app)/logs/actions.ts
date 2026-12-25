@@ -9,6 +9,7 @@ import { getCurrentMember } from "@/lib/current-member";
 import { WINDOW_CLOSED, windowOpen } from "@/lib/whatsapp/window";
 import { myModules } from "@/lib/full-access";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
+import { approvedTemplateCategory } from "@/lib/whatsapp/templates";
 import { sendOutbound, type TemplateSend } from "@/lib/whatsapp/transport";
 
 /**
@@ -41,6 +42,13 @@ export async function resendMessage(messageId: string): Promise<{ ok: boolean; i
   }
   if (row.type !== "TEMPLATE" && row.type !== "TEXT") {
     return { ok: false, error: "Only text and template messages can be sent again from here." };
+  }
+
+  // A customer who switched marketing off still gets service messages, not marketing ones.
+  if (template && !row.conversation.contact.marketingOptIn) {
+    const category = await approvedTemplateCategory(template.name);
+    if (!category) return { ok: false, error: "This customer has marketing messages switched off, and it could not be checked whether this template is a marketing one. Nothing was sent. Try again in a while." };
+    if (category.toUpperCase() === "MARKETING") return { ok: false, error: "This customer has marketing messages switched off, so this marketing message was not sent again." };
   }
 
   if (!template && !windowOpen(row.conversation.windowExpiresAt, Date.now())) return { ok: false, error: `${WINDOW_CLOSED} Nothing was sent.` };

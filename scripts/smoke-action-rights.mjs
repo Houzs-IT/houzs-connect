@@ -84,6 +84,26 @@ try {
   check(/Viewers can look/.test((await setContactTag(id("fresh"), "x", true)).error ?? ""), "or tag one");
   await h.as("boss");
   check((await contacts.updateContactProfile(form({ contactId: id("fresh"), name: "Zzcust fresh", email: "" }))).ok === true, "an admin still edits");
+
+  // ── sending a failed template again ──
+  const { resendMessage } = h.app("src/app/(app)/logs/actions.ts");
+  process.env.WHATSAPP_WABA_ID = "1234567890";
+  process.env.WHATSAPP_ACCESS_TOKEN = process.env.WHATSAPP_TOKEN = "zztest-not-a-token";
+  globalThis.fetch = async (url) => {
+    if (!String(url).startsWith("https://graph.facebook.com/")) throw new Error("no network in this test");
+    return Response.json({ data: [["zz_offer", "MARKETING"], ["zz_delivery", "UTILITY"]].map(([name, category]) => ({ id: name, name, category, language: "en", status: "APPROVED", components: [{ type: "BODY", text: "Hi" }] })) });
+  };
+  await client`update connect.contact set marketing_opt_in = false where id = ${id("free")}`;
+  for (const name of ["zz_offer", "zz_delivery"]) {
+    await client`insert into connect.message (id, conversation_id, direction, type, status, body, interactive_payload)
+      values (${id(name)}, ${id("cv-free")}, 'OUT', 'TEMPLATE', 'FAILED', 'Hi', ${JSON.stringify({ template: { name, lang: "en" } })}::jsonb)`;
+  }
+  await client`insert into connect.module_access (company_id, email, module, allowed) values (${id("a")}, ${h.mail("boss")}, 'logs', true)`;
+  await h.as("boss");
+  let again = await resendMessage(id("zz_offer"));
+  check(!again.ok && /marketing messages switched off/.test(again.error), "a marketing template is not sent again to someone who opted out");
+  again = await resendMessage(id("zz_delivery"));
+  check(again.ok, `a service template still is (${again.error ?? ""})`);
 } finally {
   await h.cleanup();
 }
