@@ -1,10 +1,11 @@
+import { SaidForm } from "@/components/SaidForm";
 import { DataTable, type DataColumn, type DataRow } from "@/components/DataTable";
 import { initials, tint } from "@/lib/format";
 import { getDict } from "@/lib/i18n/server";
 import { MODULES, type Module } from "@/lib/module-access";
 import { resetAccess, toggleModule, type AccessPerson } from "./actions";
 
-// Server-rendered like the Team page: each tick is a <form action={serverAction}>,
+// Server-rendered like the Team page: each tick is a <SaidForm action={serverAction}>,
 // so it posts without waiting for the page to hydrate; DataTable only orders,
 // searches and filters the rows.
 export async function AccessTable({ people, canEdit, meEmail }: { people: AccessPerson[]; canEdit: boolean; meEmail: string }) {
@@ -56,7 +57,7 @@ export async function AccessTable({ people, canEdit, meEmail }: { people: Access
         ...Object.fromEntries(MODULES.map((m) => [m, tick(p, m, locked)])),
         actions:
           canEdit && p.custom ? (
-            <form action={resetAccess}>
+            <SaidForm action={resetAccess}>
               <input type="hidden" name="email" value={p.email} />
               <button
                 type="submit"
@@ -64,7 +65,7 @@ export async function AccessTable({ people, canEdit, meEmail }: { people: Access
               >
                 {L.accessUseRole}
               </button>
-            </form>
+            </SaidForm>
           ) : null,
       },
     };
@@ -94,13 +95,13 @@ function tick(p: AccessPerson, m: Module, locked: boolean) {
     );
   }
   return (
-    <form action={toggleModule} className="inline-flex">
+    <SaidForm action={toggleModule} className="inline-flex">
       <input type="hidden" name="email" value={p.email} />
       <input type="hidden" name="module" value={m} />
       <input type="hidden" name="on" value={on ? "1" : "0"} />
       <button type="submit" aria-label={`${p.name} ${m}`} className={`${box} hover:border-[var(--color-accent)]`}>
         ✓
       </button>
-    </form>
+    </SaidForm>
   );
 }

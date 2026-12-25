@@ -606,6 +606,24 @@ try {
   const decided = await approveFinal("zz-person-r1", "AGENT", [X]);
   assert(decided.ok && decided.accounts.length === 1 && decided.accounts[0].erp === "Houzs ERP" && decided.accounts[0].found === false, "approval says when the ERP has no account for the address");
 
+  // ── A refused tick says why; a turned-down AI request is said, and alerts only its approver ──
+  await start(sales(P1, "a"));
+  assert((await team.toggleAccess(form({ email: at("boss"), companyId: X, on: "1" }))).why === "ownCompany", "no leaving your own company");
+  assert((await access.toggleModule(form({ email: "", module: "contacts", on: "1" }))).ok === false, "a tick for nobody is refused");
+  const store = require("../src/lib/mcp/store.ts");
+  const { myConnector } = require("../src/lib/mcp/admin.ts");
+  const { getDb } = require("../src/db/client.ts");
+  const { noticesSince } = require("../src/lib/notifications.ts");
+  await myConnector(getDb(), { email: at("a"), role: "SALES" });
+  await store.requestAccess(getDb(), { id: "zz", email: at("a"), companyId: X, name: "ZZ A" }, "");
+  const [adm] = await client`select id, company_id as "companyId", role, email from connect.member where id = ${BOSS}`;
+  const alerts = async (aiAdmin) => (await noticesSince(adm, new Date(Date.now() - 60_000), { approver: true, aiAdmin })).filter((n) => n.href === "/settings/ai-connector");
+  assert((await alerts(true)).length === 1 && (await alerts(false)).length === 0, "the AI request alerts its approver only");
+  const [asked] = await client`select id from connect.mcp_access_requests where email = ${at("a")} and status = 'pending'`;
+  await store.decideRequest(getDb(), asked.id, false, BOSS);
+  assert((await myConnector(getDb(), { email: at("a"), role: "SALES" })).declinedOn, "the person is told it was turned down");
+  await client`delete from connect.mcp_access_requests where email = ${at("a")}`;
+
   // ── An address changed in the ERP, before the next copy ──
   await start(sales(P1, "a"));
   await client`update public.users set email = ${at("moved")} where id = ${P1}`;

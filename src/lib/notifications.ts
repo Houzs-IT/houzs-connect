@@ -68,7 +68,7 @@ export function clearFailureCache(): void {
 export async function noticesSince(
   me: { id: string; companyId: string },
   since: Date,
-  opts: { approver: boolean; /** Sees every access request, not only their department's. */ allRequests?: boolean; all?: boolean; /** Called when one kind could not be read; the rest still come back. */ onUnread?: () => void }
+  opts: { approver: boolean; /** Sees every access request, not only their department's. */ allRequests?: boolean; /** Approves AI Connector requests. */ aiAdmin?: boolean; all?: boolean; /** Called when one kind could not be read; the rest still come back. */ onUnread?: () => void }
 ): Promise<Notice[]> {
   const db = getDb();
   const loaded = await loadPrefs(me.id);
@@ -157,6 +157,17 @@ export async function noticesSince(
     `);
     for (const r of rows) {
       out.push({ kind: "accessRequest", title: r.name, body: r.department ?? "", href: "/settings/requests", at: String(r.created_at) });
+    }
+  }
+  if (prefs.accessRequest.browser && opts.aiAdmin) {
+    // Someone asking to use the AI Connector (Settings → AI Connector). No table yet: skipped.
+    const rows = await q<{ name: string | null; email: string; created_at: string }>(sql`
+      select name, email, created_at from connect.mcp_access_requests
+      where status = 'pending' and created_at > ${since.toISOString()}::timestamptz
+      order by created_at desc limit 5
+    `);
+    for (const r of rows) {
+      out.push({ kind: "accessRequest", title: r.name || r.email, body: "Asks to use the AI Connector", href: "/settings/ai-connector", at: String(r.created_at) });
     }
   }
   if (prefs.failedSend.browser) {

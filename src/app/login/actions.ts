@@ -95,7 +95,7 @@ export async function login(
 ): Promise<LoginState> {
   const { env } = getCloudflareContext();
   const secret = env.SESSION_SECRET;
-  if (!secret) return { error: "Login is not configured yet (missing SESSION_SECRET)." };
+  if (!secret) return { error: "Sign-in is not set up yet. Ask IT." };
 
   const db = getDb();
   const host = (await headers()).get("host");
@@ -280,19 +280,17 @@ export async function login(
   const origin = companyOrigin(brandForCompany(m.companyName).key, host, env.COMPANY_DOMAINS_LIVE === "1");
   // Returned rather than redirected: an action's redirect to another address is
   // followed in the background and the page never moves.
-  if (origin) return { go: `${origin}/api/session/handoff?t=${encodeURIComponent(await signHandoff(m.id, secret))}&next=%2Finbox` };
+  // Signed in to approve an AI app (AI Connector, api/mcp/oauth/authorize): back to its Allow page, on either address.
+  const jar = await cookies();
+  const mcpReturn = jar.get(MCP_RETURN_COOKIE)?.value ?? "";
+  const mcp = /^mcpa_[A-Za-z0-9_-]{10,64}$/.test(mcpReturn) ? mcpReturn : "";
+  if (mcpReturn) jar.delete(MCP_RETURN_COOKIE);
+  if (origin) return { go: `${origin}/api/session/handoff?t=${encodeURIComponent(await signHandoff(m.id, secret))}&next=%2Finbox${mcp ? `&mcp=${mcp}` : ""}` };
 
   const token = await signSession(m.id, secret);
-  const jar = await cookies();
   await retireSession(db, jar.get(SESSION_COOKIE)?.value, secret);
   jar.set(SESSION_COOKIE, token, SESSION_COOKIE_OPTIONS);
-  // Signed in to approve an AI app (AI Connector, api/mcp/oauth/authorize): back to its Allow page.
-  const mcpReturn = jar.get(MCP_RETURN_COOKIE)?.value ?? "";
-  if (mcpReturn) {
-    jar.delete(MCP_RETURN_COOKIE);
-    if (/^mcpa_[A-Za-z0-9_-]{10,64}$/.test(mcpReturn)) redirect(`/api/mcp/oauth/authorize?request=${mcpReturn}`);
-  }
-  redirect("/inbox");
+  redirect(mcp ? `/api/mcp/oauth/authorize?request=${mcp}` : "/inbox");
 }
 
 export async function logout() {

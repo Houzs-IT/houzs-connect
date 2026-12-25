@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { ensureSettingsExtras } from "@/db/ensure-settings-extras";
 import { getCurrentMember } from "@/lib/current-member";
+import { isMcpAdminRole } from "@/lib/mcp/core";
 import { NOTIFY_KINDS, noticesSince, type Notice } from "@/lib/notifications";
 import { can, isAdminRole } from "@/lib/permissions";
 
@@ -18,7 +19,7 @@ export async function checkNotices(since: string): Promise<Notice[]> {
   const final = await can(me, "approveFinal");
   const approver = final || (await can(me, "approveDept"));
   const allRequests = final || isAdminRole(me.role);
-  return noticesSince(me, Number.isNaN(from.getTime()) || from < floor ? floor : from, { approver, allRequests });
+  return noticesSince(me, Number.isNaN(from.getTime()) || from < floor ? floor : from, { approver, allRequests, aiAdmin: isMcpAdminRole(me.role) });
 }
 
 /** The bell in the top bar: the last day of everything, newest first, and whether part of it could not be read. */
@@ -29,7 +30,7 @@ export async function recentNotices(): Promise<{ items: Notice[]; unread: boolea
   const final = await can(me, "approveFinal");
   const approver = final || (await can(me, "approveDept"));
   const allRequests = final || isAdminRole(me.role);
-  const items = await noticesSince(me, new Date(Date.now() - 86_400_000), { approver, allRequests, all: true, onUnread: () => (unread = true) });
+  const items = await noticesSince(me, new Date(Date.now() - 86_400_000), { approver, allRequests, aiAdmin: isMcpAdminRole(me.role), all: true, onUnread: () => (unread = true) });
   return { items: items.slice(0, 12), unread };
 }
 

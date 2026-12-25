@@ -4,6 +4,7 @@ import type { Dict } from "@/lib/i18n/dict";
 import { fmt } from "@/lib/i18n/dict";
 import { restoreAccess, setHouzsLogin, toggleAccess, type Person, type RemovedPerson, type TeamCompany } from "./actions";
 import { OrgEdit } from "./OrgEdit";
+import { SaidForm } from "@/components/SaidForm";
 import { RemoveAccess } from "./RemoveAccess";
 import { SignOutPerson } from "./SignOutPerson";
 import { RoleSelect } from "./RoleSelect";
@@ -219,7 +220,7 @@ function accessCell(p: Person, co: TeamCompany, L: Dict["set"], canManage: boole
     );
   }
   const tick = (
-    <form action={toggleAccess} className="inline-flex">
+    <SaidForm action={toggleAccess} className="inline-flex">
       <input type="hidden" name="email" value={p.email} />
       <input type="hidden" name="name" value={p.name} />
       <input type="hidden" name="role" value={p.role} />
@@ -236,7 +237,7 @@ function accessCell(p: Person, co: TeamCompany, L: Dict["set"], canManage: boole
       >
         ✓
       </button>
-    </form>
+    </SaidForm>
   );
   // A Hookka / Conts row: a Super Admin may let it open with the person's Houzs ERP
   // account (owner decision 2026-12-16). Audited; ends that row's sessions.

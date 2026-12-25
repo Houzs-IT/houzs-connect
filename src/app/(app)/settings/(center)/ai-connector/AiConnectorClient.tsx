@@ -127,6 +127,8 @@ export function AiConnectorClient({
           {mine.pendingSince ? (
             <div className={empty}>You asked on {when(mine.pendingSince)} — waiting for the admin.</div>
           ) : (
+            <>
+            {mine.declinedOn && <div className={empty}>Your request was not approved ({when(mine.declinedOn)}). Ask your admin why, or ask again.</div>}
             <div className={rowCls}>
               <input
                 value={reason}
@@ -139,6 +141,7 @@ export function AiConnectorClient({
                 Request access
               </button>
             </div>
+            </>
           )}
         </SetCard>
       )}

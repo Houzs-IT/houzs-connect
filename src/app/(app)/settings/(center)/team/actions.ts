@@ -29,6 +29,7 @@ import { photoSrcs } from "@/lib/member-photo";
 import { isAdminRole } from "@/lib/permissions";
 import { removeAccessRefusal, restoreAccessRefusal } from "@/lib/team-scope";
 import { companyErp, type LoginSystem } from "@/lib/login-erp";
+import { DONE, refused, type Said } from "@/lib/said";
 import { memberLogins, setLoginSystem, signOutEverywhere } from "@/lib/member-login";
 
 const GRANTABLE = ["ADMIN", "MANAGER", "AGENT", "SALES", "VIEWER", "DRIVER"] as const;
@@ -273,27 +274,29 @@ export async function setHouzsLogin(formData: FormData): Promise<void> {
 // before (or without) client hydration, unlike an onChange + useTransition call,
 // which left the matrix inert on the deployed page.
 
-export async function toggleAccess(formData: FormData): Promise<void> {
+export async function toggleAccess(formData: FormData): Promise<Said> {
   const me = await manager();
   // Which companies a person may open is a Super Admin's call (CONNECT-0003).
-  if (me?.role !== "SUPER_ADMIN") return;
+  if (me?.role !== "SUPER_ADMIN") return refused("superOnly");
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const name = String(formData.get("name") ?? "").trim();
   const asked = cleanRole(String(formData.get("role") ?? "AGENT"));
   const companyId = String(formData.get("companyId") ?? "");
   // The row's CURRENT state, submitted with the form: granted -> remove, else add.
   const on = String(formData.get("on") ?? "") === "1";
-  if (!email || !companyId) return;
+  if (!email || !companyId) return refused("gone");
   const db = getDb();
 
   if (on) {
     // Never let a Super Admin remove their own access to the company they are in.
-    if (email === me.email.toLowerCase() && companyId === me.companyId) return;
+    if (email === me.email.toLowerCase() && companyId === me.companyId) return refused("ownCompany");
     // Only a manual grant (erp_user_id null) can be removed; the ERP owns its own.
-    await db
+    const off = await db
       .update(member)
       .set({ active: false })
-      .where(and(eq(member.companyId, companyId), eq(member.email, email), isNull(member.erpUserId)));
+      .where(and(eq(member.companyId, companyId), eq(member.email, email), isNull(member.erpUserId)))
+      .returning({ id: member.id });
+    if (!off.length) return refused("erpGrant");
   } else {
     // Owner and Super Admin are kept: the picker's list does not hold them.
     const held = await db.query.member.findMany({ columns: { role: true }, where: and(eq(member.email, email), eq(member.active, true), bypassReadCache()) });
@@ -308,20 +311,21 @@ export async function toggleAccess(formData: FormData): Promise<void> {
   }
   revalidatePath("/settings/team");
   revalidatePath("/inbox");
+  return DONE;
 }
 
-export async function setRoleForm(formData: FormData): Promise<void> {
+export async function setRoleForm(formData: FormData): Promise<Said> {
   const me = await manager();
-  if (!me) return;
+  if (!me) return refused("superOnly");
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const raw = String(formData.get("role") ?? "AGENT");
-  if (!email) return;
+  if (!email) return refused("gone");
   // Picking what they already have changes nothing, and nothing but the listed
   // choices is saved (OWNER comes from the ERP only).
-  if (raw === String(formData.get("was") ?? "")) return;
-  if (raw !== "ERP" && raw !== "SUPER_ADMIN" && !(GRANTABLE as readonly string[]).includes(raw)) return;
+  if (raw === String(formData.get("was") ?? "")) return DONE;
+  if (raw !== "ERP" && raw !== "SUPER_ADMIN" && !(GRANTABLE as readonly string[]).includes(raw)) return DONE;
   // Roles are a Super Admin's call. Naming the very first one is checked below.
-  if (me.role !== "SUPER_ADMIN" && raw !== "SUPER_ADMIN") return;
+  if (me.role !== "SUPER_ADMIN" && raw !== "SUPER_ADMIN") return refused("superOnly");
   const db = getDb();
   // SUPER_ADMIN is added to the Role enum by migration 0013 (or here, at runtime);
   // role_override by 0021.
@@ -331,14 +335,14 @@ export async function setRoleForm(formData: FormData): Promise<void> {
   // back now (manual-only rows keep theirs — there is no ERP role for them).
   if (raw === "ERP") {
     const rs = await db.query.member.findMany({ where: eq(member.email, email) });
-    if (rs.some((r) => r.role === "SUPER_ADMIN")) return;
+    if (rs.some((r) => r.role === "SUPER_ADMIN")) return refused("superOnly");
     await forgetOverride(email, await erpIdIn(email, rs));
     for (const r of rs) {
       if (r.erpUserId != null) await db.update(member).set({ role: roleFromErp(r.title) }).where(eq(member.id, r.id));
     }
     revalidatePath("/settings/team");
     revalidatePath("/inbox");
-    return;
+    return DONE;
   }
 
   const rows = await db.query.member.findMany({ where: eq(member.email, email) });
@@ -355,9 +359,9 @@ export async function setRoleForm(formData: FormData): Promise<void> {
     // exception is the very first: with none in the system, an owner or admin
     // may name one, or nobody ever could.
     const allowed = me.role === "SUPER_ADMIN" || (raw === "SUPER_ADMIN" && superEmails.size === 0);
-    if (!allowed) return;
+    if (!allowed) return refused("superOnly");
     // Never leave the system without one. A leftover row is nobody who can sign in.
-    if (wasSuper && raw !== "SUPER_ADMIN" && [...superEmails].filter((e) => !e.startsWith(LEFT)).length <= 1) return;
+    if (wasSuper && raw !== "SUPER_ADMIN" && [...superEmails].filter((e) => !e.startsWith(LEFT)).length <= 1) return refused("lastSuper");
     // SUPER_ADMIN is held on every one of the person's rows, ERP-synced ones
     // included — sign-in and the ERP sync keep it (login/actions.ts, erp-org.ts).
     await db
@@ -375,6 +379,7 @@ export async function setRoleForm(formData: FormData): Promise<void> {
   }
   revalidatePath("/settings/team");
   revalidatePath("/inbox");
+  return DONE;
 }
 
 /** The ERP user id behind an address, from the rows already read when one of them is active. */

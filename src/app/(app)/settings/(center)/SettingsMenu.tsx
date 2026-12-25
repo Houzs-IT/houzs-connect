@@ -7,6 +7,7 @@ import { myModules } from "@/lib/full-access";
 import { can, isAdminRole } from "@/lib/permissions";
 import { fmt } from "@/lib/i18n/dict";
 import { getDict } from "@/lib/i18n/server";
+import { myErp } from "@/lib/my-erp";
 import { tagCompanyId } from "@/lib/tag-scope";
 
 /** Settings in three groups, each item with its icon and a one-line summary. */
@@ -20,6 +21,7 @@ export async function SettingsMenu({ phoneList = false }: { phoneList?: boolean 
   const admin = isAdminRole(me.role);
   const approver = (await can(me, "approveDept")) || (await can(me, "approveFinal"));
   const db = getDb();
+  const erp = await myErp(me);
   const n = (q: Promise<{ n: number }[]>) => q.then((r) => r[0]?.n ?? 0).catch(() => "?" as const); // not read: never shown as 0
   const [co, people, companies, depts, ar, aa, qr, tags, fields, numbers] = await Promise.all([
     db.query.company.findFirst({ columns: { name: true }, where: eq(company.id, me.companyId) }),
@@ -46,7 +48,7 @@ export async function SettingsMenu({ phoneList = false }: { phoneList?: boolean 
           title: L.personal,
           items: [
             { href: "/settings/profile", label: L.profile, sub: me.name, icon: "☺", tone: "blue" },
-            { href: "/settings/security", label: L.security, sub: L.fromErp, icon: "⚿", tone: "pink" },
+            { href: "/settings/security", label: L.security, sub: fmt(L.fromMyErp, { erp: erp.name }), icon: "⚿", tone: "pink" },
             { href: "/settings/notifications", label: L.notifications, sub: L.nBrowser, icon: "♪", tone: "orange" },
             // AI Connector (lib/mcp): everyone's own status; the admin's approvals and log.
             { href: "/settings/ai-connector", label: "AI Connector", sub: "Claude · ChatGPT", icon: "✦", tone: "purple" },
