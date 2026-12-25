@@ -7,6 +7,7 @@ import { DataTable, type CellValue, type DataColumn, type DataRow } from "@/comp
 import { PageChrome } from "@/components/PageChrome";
 import { stamp } from "@/lib/format";
 import { getCurrentMember } from "@/lib/current-member";
+import { can } from "@/lib/permissions";
 import { fmt } from "@/lib/i18n/dict";
 import { agoLabel } from "@/lib/i18n/ago";
 import { getDict } from "@/lib/i18n/server";
@@ -30,6 +31,8 @@ export default async function FormsPage({ searchParams }: { searchParams: Promis
   const db = getDb();
   const t = await getDict();
   const L = t.tf;
+  // forms/actions.ts refuses the change anyway.
+  const canEdit = await can(me, "settings");
   const sp = await searchParams;
   const status = one(sp.status);
   const tab = one(sp.tab);
@@ -112,13 +115,13 @@ export default async function FormsPage({ searchParams }: { searchParams: Promis
       section="templates"
       page="forms"
       actions={
-        <form action={createForm}>
+        canEdit ? <form action={createForm}>
           <input type="hidden" name="name" value={L.newFormName} />
           <button className="flex h-[34px] items-center gap-1.5 rounded-[8px] bg-[var(--color-accent)] px-3.5 text-[13px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)]">
             <span className="text-[16px] leading-none">+</span>
             {L.newForm}
           </button>
-        </form>
+        </form> : undefined
       }
     >
       <div className="flex min-h-full">
@@ -194,16 +197,21 @@ export default async function FormsPage({ searchParams }: { searchParams: Promis
             </div>
           </div>
         ) : (
-          <FormBuilder
-            key={selected.id}
-            id={selected.id}
-            initialName={selected.name}
-            initialFields={selected.questions}
-            published={selected.status === "published"}
-            responses={selected.responses}
-            sub={`${fmt(L.questionsN, { n: selected.questions.length })} · ${fmt(L.made, { when: agoLabel(t, selected.createdAt) })}`}
-            answersHref={href({ f: selected.id, tab: "answers" })}
-          />
+          <div className="flex min-w-0 flex-1 flex-col">
+            {!canEdit && <p className="px-5 py-2 text-[12.5px] text-[var(--color-muted)]">You can look at forms. Changing them needs the Manage settings right. Ask an admin.</p>}
+            <fieldset disabled={!canEdit} className="contents">
+              <FormBuilder
+                key={selected.id}
+                id={selected.id}
+                initialName={selected.name}
+                initialFields={selected.questions}
+                published={selected.status === "published"}
+                responses={selected.responses}
+                sub={`${fmt(L.questionsN, { n: selected.questions.length })} · ${fmt(L.made, { when: agoLabel(t, selected.createdAt) })}`}
+                answersHref={href({ f: selected.id, tab: "answers" })}
+              />
+            </fieldset>
+          </div>
         )}
       </div>
     </PageChrome>

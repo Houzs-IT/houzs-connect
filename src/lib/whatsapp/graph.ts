@@ -12,6 +12,13 @@ export interface GraphError {
 
 export type GraphResult<T> = { ok: true; data: T } | { ok: false; error: string };
 
+export const BAD_PHONE_ID = "That is not a WhatsApp number id.";
+
+/** Meta's number ids are digits only; anything else must not become part of a Graph address. */
+export function isPhoneNumberId(id: unknown): id is string {
+  return typeof id === "string" && /^\d{1,32}$/.test(id);
+}
+
 export async function graph<T>(
   url: string,
   token: string,

@@ -8,9 +8,20 @@ import { form as formTable, formResponse as formResponseTable } from "@/db/schem
 import { getCurrentMember } from "@/lib/current-member";
 import { normaliseFields, parseFieldLines, type FormField } from "./fields";
 import { isFlowsConfigured, publishFlow } from "@/lib/whatsapp/flows";
+import { myModules } from "@/lib/full-access";
+import { can } from "@/lib/permissions";
+
+const REFUSED = "That form was not found, or you may not change it (it needs \"Manage settings\").";
+
+/** Who may change forms: the Settings module (the page's gate) and "Manage settings", as for templates. */
+async function formEditor() {
+  const me = await getCurrentMember();
+  if (!me || !(await myModules()).includes("settings") || !(await can(me, "settings"))) return null;
+  return me;
+}
 
 /**
- * A signed-in member, and the form must belong to their company.
+ * A form editor, and the form must belong to their company.
  *
  * Every export in a "use server" module is a live POST endpoint. `setFormStatus`
  * had neither check: it took a form id off the wire and flipped that form's
@@ -19,7 +30,7 @@ import { isFlowsConfigured, publishFlow } from "@/lib/whatsapp/flows";
  */
 async function authorizeForm(formId: string) {
   if (!formId) return null;
-  const me = await getCurrentMember();
+  const me = await formEditor();
   if (!me) return null;
   const db = getDb();
   const row = await db.query.form.findFirst({
@@ -38,7 +49,7 @@ export async function createForm(formData: FormData) {
   const name = String(formData.get("name") ?? "").trim();
   const fieldsText = String(formData.get("fields") ?? "");
   if (!name) return;
-  const me = await getCurrentMember();
+  const me = await formEditor();
   if (!me) return;
 
   const fields = parseFieldLines(fieldsText);
@@ -60,7 +71,7 @@ export async function updateForm(
   fields: FormField[]
 ) {
   const auth = await authorizeForm(formId);
-  if (!auth) return { ok: false as const, error: "not found" };
+  if (!auth) return { ok: false as const, error: REFUSED };
   const clean = name.trim();
   if (!clean) return { ok: false as const, error: "A name is required" };
 
@@ -82,7 +93,7 @@ export async function updateForm(
  */
 export async function setFormStatus(formId: string, published: boolean) {
   const auth = await authorizeForm(formId);
-  if (!auth) return { ok: false as const, error: "not found" };
+  if (!auth) return { ok: false as const, error: REFUSED };
 
   // Publishing: when Flows is configured (LIVE + a WABA id), create + publish a
   // Meta WhatsApp Flow from the form's fields and store its id, so the send_form
@@ -123,7 +134,7 @@ export async function setFormStatus(formId: string, published: boolean) {
 /** Copy a form and its questions as a new draft. */
 export async function duplicateForm(formId: string) {
   const auth = await authorizeForm(formId);
-  if (!auth) return { ok: false as const, error: "not found" };
+  if (!auth) return { ok: false as const, error: REFUSED };
   const src = auth.form;
   const [row] = await auth.db
     .insert(formTable)
@@ -146,7 +157,7 @@ export async function duplicateForm(formId: string) {
  */
 export async function deleteForm(formId: string) {
   const auth = await authorizeForm(formId);
-  if (!auth) return { ok: false as const, error: "not found" };
+  if (!auth) return { ok: false as const, error: REFUSED };
   await auth.db
     .delete(formResponseTable)
     .where(eq(formResponseTable.formId, formId));
