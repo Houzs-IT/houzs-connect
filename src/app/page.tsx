@@ -5,5 +5,6 @@ import { homeFor } from "@/lib/module-access";
 
 export default async function Home() {
   if (!(await getCurrentMember())) redirect("/login");
-  redirect(homeFor(await myModules()));
+  const mine = await myModules();
+  redirect(mine.includes("inbox") ? "/inbox" : homeFor(mine));
 }
