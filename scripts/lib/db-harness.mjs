@@ -45,6 +45,7 @@ export async function harness({ env = {} } = {}) {
   const { getDb } = app("src/db/client.ts");
   const db = getDb();
   await app("src/db/ensure-audit-trail.ts").ensureAuditTrail(db);
+  await app("src/db/ensure-access.ts").ensureAccessTables(db);
   const auth = app("src/lib/erp-auth.ts");
 
   const T = `zztest${Date.now().toString(36)}${Math.floor(Math.random() * 1e3)}`;

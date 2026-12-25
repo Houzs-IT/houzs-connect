@@ -3,6 +3,7 @@ import { getCurrentMember } from "@/lib/current-member";
 import { fileRefusal, mayOpenChatPage } from "@/lib/file-access";
 import { downloadMedia, mediaIdOf } from "@/lib/whatsapp/download";
 import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
+import { NOT_FOUND, NO_FILE, SIGNED_OUT } from "@/lib/plain-answers";
 
 /**
  * A photo, file or voice note from a chat, streamed from Meta for members of
@@ -10,17 +11,17 @@ import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const me = await getCurrentMember();
-  if (!me) return new Response("Unauthorized", { status: 401 });
+  if (!me) return new Response(SIGNED_OUT, { status: 401 });
   const { id } = await params;
   const row = await getDb().query.message.findFirst({
     where: (m, { eq }) => eq(m.id, id),
     with: { conversation: { with: { contact: true } } },
   });
-  if (!row || row.conversation.contact.companyId !== me.companyId) return new Response("Not found", { status: 404 });
+  if (!row || row.conversation.contact.companyId !== me.companyId) return new Response(NOT_FOUND, { status: 404 });
   const refused = await fileRefusal((mods) => mods.includes("settings") || mayOpenChatPage(me, mods, row.conversation.contact.companyId));
   if (refused) return refused;
   const mediaId = mediaIdOf(row.mediaUrl);
-  if (!mediaId) return new Response("No file", { status: 404 });
+  if (!mediaId) return new Response(NO_FILE, { status: 404 });
   const file = await downloadMedia(mediaId);
   if (!file.ok) return new Response(file.error, { status: file.status });
   const download = new URL(req.url).searchParams.get("download") === "1";

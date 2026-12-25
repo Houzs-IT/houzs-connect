@@ -6,6 +6,7 @@ import { getCurrentMember } from "@/lib/current-member";
 import { chatIsOfCompany, fileRefusal, mayOpenChatPage } from "@/lib/file-access";
 import { loadMessageMedia, mediaPayloadOf, payloadFileName } from "@/lib/chat-files";
 import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
+import { NOT_FOUND, SIGNED_OUT } from "@/lib/plain-answers";
 
 /**
  * A picture or file in a chat — sent by the customer or by us — so the thread
@@ -20,14 +21,14 @@ import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
  */
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string; messageId: string }> }) {
   const me = await getCurrentMember();
-  if (!me) return new Response("Unauthorized", { status: 401 });
+  if (!me) return new Response(SIGNED_OUT, { status: 401 });
   const { id, messageId } = await params;
 
   const row = await getDb().query.message.findFirst({
     where: and(eq(message.id, messageId), eq(message.conversationId, id)),
     with: { conversation: { with: { contact: true } } },
   });
-  if (!row || !chatIsOfCompany(me, row.conversation.contact.companyId)) return new Response("Not found", { status: 404 });
+  if (!row || !chatIsOfCompany(me, row.conversation.contact.companyId)) return new Response(NOT_FOUND, { status: 404 });
   const refused = await fileRefusal((mods) => mayOpenChatPage(me, mods, row.conversation.contact.companyId));
   if (refused) return refused;
 

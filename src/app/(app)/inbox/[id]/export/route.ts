@@ -20,6 +20,7 @@ import {
   type ExportMedia,
   type ExportMessage,
 } from "@/lib/chat-export";
+import { NOT_ALLOWED, NOT_FOUND, SIGNED_OUT } from "@/lib/plain-answers";
 
 const MEDIA_KINDS = new Set(["IMAGE", "DOCUMENT", "AUDIO", "VIDEO"]);
 
@@ -41,12 +42,12 @@ const MEDIA_KINDS = new Set(["IMAGE", "DOCUMENT", "AUDIO", "VIDEO"]);
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const me = await getCurrentMember();
-  if (!me) return new Response("Unauthorized", { status: 401 });
-  if (!(await myModules()).includes("inbox")) return new Response("Forbidden", { status: 403 });
+  if (!me) return new Response(SIGNED_OUT, { status: 401 });
+  if (!(await myModules()).includes("inbox")) return new Response(NOT_ALLOWED, { status: 403 });
   const { id } = await params;
   const db = getDb();
   const auth = await authorizeInboxWrite(db, me, id, "read");
-  if (!auth.ok) return auth.unread ? new Response(auth.error, { status: 503 }) : new Response("Not found", { status: 404 });
+  if (!auth.ok) return auth.unread ? new Response(auth.error, { status: 503 }) : new Response(NOT_FOUND, { status: 404 });
   const convo = auth.convo;
   const q = new URL(req.url).searchParams;
   // format=png: the bubble page only, as JSON, for the browser to draw as PNG pages

@@ -5,6 +5,7 @@ import { getCurrentMember } from "@/lib/current-member";
 import { fileRefusal, mayOpenChatPage } from "@/lib/file-access";
 import { loadReceipt } from "@/lib/chat-files";
 import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
+import { NOT_FOUND, SIGNED_OUT } from "@/lib/plain-answers";
 
 /**
  * The receipt image a customer sent, streamed from Meta. Only for the
@@ -13,10 +14,10 @@ import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
  */
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const me = await getCurrentMember();
-  if (!me) return new Response("Unauthorized", { status: 401 });
+  if (!me) return new Response(SIGNED_OUT, { status: 401 });
   const { id } = await params;
   const row = await getDb().query.payment.findFirst({ where: eq(payment.id, id), with: { contact: true } });
-  if (!row || row.contact.companyId !== me.companyId) return new Response("Not found", { status: 404 });
+  if (!row || row.contact.companyId !== me.companyId) return new Response(NOT_FOUND, { status: 404 });
   const refused = await fileRefusal((mods) => mods.includes("payments") || mods.includes("settings") || mayOpenChatPage(me, mods, row.contact.companyId));
   if (refused) return refused;
   // lib/chat-files.ts — the AI Connector's get_file serves through the same loader.
