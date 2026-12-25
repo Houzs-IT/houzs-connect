@@ -956,37 +956,40 @@ export function DataSearch({ table, placeholder, className = "" }: { table: Data
 export function DataFilterSort({ table, className = "" }: { table: DataTableState; className?: string }) {
   const { t } = useShell();
   const L = t.table;
-  const [open, setOpen] = useState(false);
+  // The list's height while it is open, else 0.
+  const [open, setOpen] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+      if (!ref.current?.contains(e.target as Node)) setOpen(0);
     };
     document.addEventListener("mousedown", away);
     return () => document.removeEventListener("mousedown", away);
   }, [open]);
   const columns = table.columns.filter((c) => c.label && (c.sort !== false || c.filter !== false));
   const on = Object.values(table.filters).filter((v) => v.length > 0).length + (table.sort ? 1 : 0);
-  if (!columns.length) return null;
+  if (!columns.length || !table.rows.length) return null;
   const item = "flex min-h-11 w-full items-center justify-between gap-3 rounded-[6px] px-2.5 text-left text-[13px] hover:bg-[var(--color-surface-2)]";
   return (
     <div ref={ref} className={`relative ${className}`}>
       <button
         type="button"
         data-dt-funnel=""
-        aria-expanded={open}
-        onClick={() => {
+        aria-expanded={open > 0}
+        onClick={(e) => {
           table.setMenu(null);
-          setOpen((v) => !v);
+          // Down to the screen's edge, above a phone's bottom bar.
+          const room = window.innerHeight - e.currentTarget.getBoundingClientRect().bottom - 90;
+          setOpen((v) => (v ? 0 : Math.max(220, room)));
         }}
         className="flex min-h-11 items-center gap-1.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-medium text-[var(--color-ink)]"
       >
         {L.filterSort}
         {on > 0 && <span className="rounded-full bg-[var(--color-accent-soft)] px-1.5 text-[11px] font-semibold text-[var(--color-accent-ink)]">{on}</span>}
       </button>
-      {open && (
-        <div className="absolute left-0 z-30 mt-1 max-h-[60dvh] w-60 overflow-y-auto rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 shadow-[var(--shadow-popover)]">
+      {open > 0 && (
+        <div style={{ maxHeight: open }} className="absolute left-0 z-[120] mt-1 w-60 overflow-y-auto rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 shadow-[var(--shadow-popover)]">
           {columns.map((c) => (
             <button
               key={c.key}
@@ -995,7 +998,7 @@ export function DataFilterSort({ table, className = "" }: { table: DataTableStat
               onClick={(e) => {
                 const r = e.currentTarget.parentElement!.getBoundingClientRect();
                 table.setMenu({ key: c.key, x: r.left, y: r.top });
-                setOpen(false);
+                setOpen(0);
               }}
               className={item}
             >
@@ -1011,7 +1014,7 @@ export function DataFilterSort({ table, className = "" }: { table: DataTableStat
               type="button"
               onClick={() => {
                 table.setSort(null);
-                setOpen(false);
+                setOpen(0);
               }}
               className={`${item} text-[var(--color-muted)]`}
             >

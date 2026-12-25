@@ -11,6 +11,16 @@ import { useShell } from "@/components/shell/ShellProvider";
  */
 export const FACTS = "customer";
 
+/**
+ * Open the full-screen panel. The hash change is what shows it (CSS :target);
+ * restating the address tells Next's router about it, or the next save adds a
+ * history entry without the hash and Back no longer closes the panel.
+ */
+function openFacts() {
+  window.location.hash = FACTS;
+  window.history.replaceState(null, "", window.location.href);
+}
+
 /** Closes the full-screen customer panel of a phone. */
 export function FactsClose() {
   const { t } = useShell();
@@ -31,7 +41,7 @@ export function FactsButton() {
   return (
     <button
       type="button"
-      onClick={() => (window.location.hash = FACTS)}
+      onClick={openFacts}
       aria-label={t.service.showPanel}
       className="grid h-11 w-11 shrink-0 place-items-center rounded-[8px] border border-[var(--color-border)] text-[15px] font-semibold italic text-[var(--color-accent)] xl:hidden"
     >
@@ -56,7 +66,7 @@ export function ContactNameToggle({
         if (window.matchMedia("(min-width: 1280px)").matches) {
           setPanelCollapsed(!panelCollapsed);
         } else {
-          window.location.hash = FACTS;
+          openFacts();
         }
       }}
       title={label}
