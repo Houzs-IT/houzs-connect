@@ -8,8 +8,9 @@ export type Names = ReadonlyMap<string, string>;
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 /** One of the database's own ids: no spaces, long, mixed. Says nothing to a person beyond "which one". */
-const ID = /^(?=[^ ]*\d)[A-Za-z0-9_-]{16,}$/;
-const CODE = /^[A-Z]+(_[A-Z]+)*$/;
+// A template name such as hc_order_reminder_1 is words, not an id.
+const ID = /^(?![a-z]+(_[a-z0-9]+)+$)(?=[^ ]*\d)[A-Za-z0-9_-]{16,}$/;
+const CODE = /^([A-Z]+(_[A-Z]+)*|(pending|approved|rejected)(_[a-z]+)+)$/;
 
 export const when = (v: string | Date, locale: string) =>
   new Date(v).toLocaleString(locale, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false, timeZone: "Asia/Kuala_Lumpur" });
@@ -54,7 +55,7 @@ export function recordWords(w: TrailWords, recordId: string | null, row: Obj | n
     if (typeof v === "string" && v.trim()) return cut(v.trim());
   }
   if (!recordId) return "";
-  const parts = recordId.split(":").map((p) => names.get(p) ?? (ID.test(p) || /^m-/.test(p) ? null : CODE.test(p) ? spaced(p) : p));
+  const parts = recordId.split(":").map((p) => names.get(p) ?? (ID.test(p) || /^m-/.test(p) ? null : CODE.test(p) || /^[a-z]+(_[a-z]+)+$/.test(p) ? spaced(p) : p));
   const readable = parts.filter((p): p is string => !!p);
   return readable.length ? readable.join(" · ") : shortId(w, recordId);
 }

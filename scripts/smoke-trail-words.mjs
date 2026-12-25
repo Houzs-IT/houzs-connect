@@ -21,6 +21,8 @@ for (const lang of ["en", "zh"]) {
   assert(!/_/.test(w.actionWords(t, "some_new_action") + w.tableWords(t, "some_new_table") + w.fieldWords(t, "someNewField")), `${lang}: a name nobody listed is still spaced`);
   assert(w.valueWords(t, "m-1", names, "en-MY") === "ZZTEST Lim", `${lang}: a known id is the person's name`);
   assert(!w.valueWords(t, id, names, "en-MY").includes(id), `${lang}: an unknown id is not shown whole`);
+  assert(w.valueWords(t, "hc_order_reminder_1", names, "en-MY") === "hc_order_reminder_1", `${lang}: a template keeps its name`);
+  assert(!/_/.test(w.valueWords(t, "pending_final", names, "en-MY")), `${lang}: a stored status is spaced`);
   assert(!/T\d\d:/.test(w.valueWords(t, "2026-12-25T01:02:03.000Z", names, "en-MY")), `${lang}: a time is written out`);
   assert(!/[{}"]/.test(w.valueWords(t, { status: "OPEN", note: "" }, names, "en-MY")), `${lang}: no JSON`);
   assert(w.recordWords(t, id, { name: "ZZTEST Chair" }, names) === "ZZTEST Chair", `${lang}: a record is named`);
