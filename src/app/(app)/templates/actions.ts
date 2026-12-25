@@ -90,7 +90,7 @@ async function ownersAndCode(
   name: string
 ): Promise<{ owners: TemplateOwner[]; detected: TemplateOwner[]; templates: RemoteTemplate[]; myCode: string | null } | { error: string }> {
   const cfg = templateConfig();
-  if (!cfg) return { error: "WhatsApp is not connected yet — WHATSAPP_WABA_ID and WHATSAPP_TOKEN are not set on the Worker." };
+  if (!cfg) return { error: "WhatsApp is not connected yet. Ask IT to finish setting it up." };
   const [list, overrides, co] = await Promise.all([
     listTemplates(cfg),
     loadTemplateOwnerOverrides(),
@@ -170,7 +170,7 @@ export async function submitTemplate(draft: TemplateDraft): Promise<SubmitResult
   if (!cfg) {
     return {
       ok: false,
-      error: "WhatsApp is not connected yet — WHATSAPP_WABA_ID and WHATSAPP_TOKEN are not set on the Worker.",
+      error: "WhatsApp is not connected yet. Ask IT to finish setting it up.",
     };
   }
   const taken = await nameGate(gate.me, draft.name);
@@ -258,7 +258,7 @@ export async function submitMediaHeaderTemplate(fd: FormData): Promise<SubmitRes
   if ("error" in gate) return { ok: false, error: gate.error };
   const { me } = gate;
   const cfg = templateConfig();
-  if (!cfg) return { ok: false, error: "WhatsApp is not connected yet — WHATSAPP_WABA_ID and WHATSAPP_TOKEN are not set on the Worker." };
+  if (!cfg) return { ok: false, error: "WhatsApp is not connected yet. Ask IT to finish setting it up." };
   let payload: ComposerPayload;
   try {
     payload = JSON.parse(String(fd.get("payload") ?? "{}")) as ComposerPayload;
@@ -456,7 +456,7 @@ export async function editTemplateAction(
   if (!cfg) {
     return {
       ok: false,
-      error: "WhatsApp is not connected yet — WHATSAPP_WABA_ID and WHATSAPP_TOKEN are not set on the Worker.",
+      error: "WhatsApp is not connected yet. Ask IT to finish setting it up.",
     };
   }
   if (!(await requireMember())) return { ok: false, error: NO_ACCESS };
@@ -560,7 +560,7 @@ export async function submitStarterSet(): Promise<StarterResult[]> {
     return templates.map((t) => ({
       name: t.name,
       ok: false,
-      error: "WhatsApp is not connected yet (WHATSAPP_WABA_ID / WHATSAPP_TOKEN missing).",
+      error: "WhatsApp is not connected yet. Ask IT to finish setting it up.",
     }));
   }
 
@@ -610,7 +610,7 @@ export async function submitCarouselTemplate(fd: FormData): Promise<SubmitResult
   if ("error" in gate) return { ok: false, error: gate.error };
   const { me } = gate;
   const cfg = templateConfig();
-  if (!cfg) return { ok: false, error: "WhatsApp is not connected yet — WHATSAPP_WABA_ID and WHATSAPP_TOKEN are not set on the Worker." };
+  if (!cfg) return { ok: false, error: "WhatsApp is not connected yet. Ask IT to finish setting it up." };
   let payload: ComposerPayload;
   try {
     payload = JSON.parse(String(fd.get("payload") ?? "{}")) as ComposerPayload;

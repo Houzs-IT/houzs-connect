@@ -275,7 +275,7 @@ export function AiConnectorClient({
           icon="⚲"
           tone="pink"
           title="Leak check"
-          sub="Reads every list as one approved staff account and shows which money / people field NAMES reach it — never the values. The temporary token is revoked afterwards."
+          sub="Reads every list as one approved staff account and shows which money / people field NAMES reach it — never the values. The temporary sign-in it uses is switched off afterwards."
         >
           <div className={rowCls}>
             <select

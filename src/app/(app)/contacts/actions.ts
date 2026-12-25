@@ -701,7 +701,7 @@ export async function importContactsChunk(
         line: p.line,
         kind: "skipped",
         reason: "not-written",
-        message: `"${p.phone}" was not confirmed by the database — re-run the import to be sure of it`,
+        message: `"${p.phone}" may not have been saved. Import the file again to be sure.`,
       });
       continue;
     }

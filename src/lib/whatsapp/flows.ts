@@ -234,7 +234,7 @@ export async function publishFlow(form: {
   const waba = process.env.WHATSAPP_WABA_ID;
   const token = metaToken();
   if (!waba || !token) {
-    return { ok: false, error: "WhatsApp Flows is not configured (WHATSAPP_WABA_ID / token)." };
+    return { ok: false, error: "WhatsApp forms are not set up yet. Ask IT." };
   }
   const name = form.name.slice(0, 200);
   const flowJson = JSON.stringify(buildFlowJson(form.name, form.fields));

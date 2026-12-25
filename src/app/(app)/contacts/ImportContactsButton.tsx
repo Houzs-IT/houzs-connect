@@ -138,7 +138,7 @@ export function ImportContactsButton({
     if (!file) return;
     if (file.size > MAX_FILE_BYTES) {
       setNotice(
-        `That file is ${(file.size / 1048576).toFixed(1)} MB. It is parsed here in your browser, so the importer stops at ${MAX_FILE_BYTES / 1048576} MB — split it and import the parts.`
+        `That file is ${(file.size / 1048576).toFixed(1)} MB. Your browser has to read it, so the limit is ${MAX_FILE_BYTES / 1048576} MB — split it and import the parts.`
       );
       return;
     }

@@ -85,7 +85,7 @@ function erpConfig(): ErpConfig | { error: string } {
     env = undefined; // not inside the Worker (scripts / tests)
   }
   const token = env?.ERP_SERVICE_TOKEN ?? process.env.ERP_SERVICE_TOKEN;
-  if (!token) return { error: "ERP_SERVICE_TOKEN is not configured." };
+  if (!token) return { error: "The link to the ERP is not set up yet. Ask IT." };
   const base = (env?.ERP_API_BASE || process.env.ERP_API_BASE || DEFAULT_ERP_BASE).replace(/\/+$/, "");
   return { token, url: `${base}${PUSH_PATH}`, binding: env?.ERP };
 }
@@ -116,7 +116,7 @@ async function postToErp(cfg: ErpConfig, body: ErpPaymentBody): Promise<ErpHttpR
   } catch (e) {
     const err = e as { name?: string; message?: string };
     const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
-    return { httpStatus: null, json: null, transportError: timedOut ? `timeout after ${PUSH_TIMEOUT_MS}ms` : err?.message || String(e) };
+    return { httpStatus: null, json: null, transportError: timedOut ? `The ERP did not answer within ${Math.round(PUSH_TIMEOUT_MS / 1000)} seconds.` : err?.message || String(e) };
   }
 }
 

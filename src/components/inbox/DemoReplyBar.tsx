@@ -48,7 +48,7 @@ export function DemoReplyBar({ conversationId }: { conversationId: string }) {
         <input type="hidden" name="conversationId" value={conversationId} />
         <input
           name="text"
-          placeholder="Paste receipt text (e.g. Maybank ref 8837201 RM 1200) → OCR auto-records payment"
+          placeholder="Paste receipt text (e.g. Maybank ref 8837201 RM 1200) → the payment is filled in by itself"
           className="flex-1 bg-transparent text-[12.5px] text-[var(--color-ink)] outline-none placeholder:text-[var(--color-faint)]"
         />
         <button

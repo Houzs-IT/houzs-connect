@@ -325,10 +325,10 @@ export function interpretErpResponse(httpStatus: number, json: ErpResponseJson |
       idempotent: j.idempotent === true,
     };
   }
-  if (httpStatus === 401) return { kind: "blocked", reason: "The ERP rejected the service token (401)." };
-  if (httpStatus === 409) return { kind: "pending", reason: "The ERP is still processing this payment (409)." };
+  if (httpStatus === 401) return { kind: "blocked", reason: "The ERP did not accept the link from Connect. Ask IT." };
+  if (httpStatus === 409) return { kind: "pending", reason: "The ERP is still working on this payment. It will be tried again." };
   // An explicit ok:false (incl. the 400 payload-problem case) is a rejection to
   // surface, never a blind retry — even if it somehow arrived with a 200.
   if (j.ok === false || httpStatus === 400) return { kind: "blocked", reason: reason || "The ERP rejected the payment details." };
-  return { kind: "pending", reason: reason ? `ERP ${httpStatus}: ${reason}` : `ERP answered ${httpStatus}.` };
+  return { kind: "pending", reason: reason ? `The ERP said: ${reason}` : "The ERP could not take it just now. It will be tried again." };
 }

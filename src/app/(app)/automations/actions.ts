@@ -424,7 +424,7 @@ export async function restoreAutomationVersion(
       eq(automationVersion.automationId, automationId)
     ),
   });
-  if (!snap) return { ok: false as const, error: "snapshot not found" };
+  if (!snap) return { ok: false as const, error: "That saved version is no longer there. Reload the page." };
 
   const graph = asGraph(snap.graph);
   const set: Record<string, unknown> = {

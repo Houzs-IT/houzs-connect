@@ -285,7 +285,7 @@ export function TemplateEditor({
   function copyCurl() {
     start(async () => {
       const res = await templateCurl(payload());
-      if (!res.ok || !res.curl) return setNote({ ok: false, text: res.error ?? "Could not build the request." });
+      if (!res.ok || !res.curl) return setNote({ ok: false, text: res.error ?? "Could not prepare this template. Check what you typed." });
       try {
         await navigator.clipboard.writeText(res.curl);
         setCopied(true);

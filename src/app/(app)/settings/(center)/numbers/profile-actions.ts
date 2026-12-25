@@ -63,7 +63,7 @@ export interface ProfileResult {
 
 const UNCONFIGURED: ProfileResult = {
   ok: false,
-  error: "WhatsApp is not connected — WHATSAPP_WABA_ID and WHATSAPP_TOKEN are not set on this Worker.",
+  error: "WhatsApp is not connected yet. Ask IT to finish setting it up.",
 };
 
 export async function loadBusinessProfile(phoneId: string): Promise<ProfileResult> {

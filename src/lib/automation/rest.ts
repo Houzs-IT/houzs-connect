@@ -315,7 +315,7 @@ export async function callRestApi(
   const base: RestCallResult = { method, url, ok: false, status: null, text: "", snippet: "" };
   const policy = opts?.policy ?? restPolicy();
 
-  if (!url) return { ...base, error: "no url configured" };
+  if (!url) return { ...base, error: "No web address is filled in for this step." };
 
   let parsed: URL;
   try {
@@ -395,7 +395,7 @@ export async function callRestApi(
         status: res.status,
         text: capped,
         snippet: truncate(text, REST_LOG_SNIPPET_CHARS),
-        ...(res.ok ? {} : { error: `HTTP ${res.status}`, responseHeaders: diagHeaders(res) }),
+        ...(res.ok ? {} : { error: `The other system answered with an error (${res.status}).`, responseHeaders: diagHeaders(res) }),
       };
     }
   } catch (e) {
@@ -406,7 +406,7 @@ export async function callRestApi(
       ...secretNotes,
       ...via,
       error: timedOut
-        ? `timeout after ${opts?.timeoutMs ?? REST_TIMEOUT_MS}ms`
+        ? `The other system did not answer within ${Math.round((opts?.timeoutMs ?? REST_TIMEOUT_MS) / 1000)} seconds.`
         : truncate(err?.message ?? String(e), REST_LOG_SNIPPET_CHARS),
     };
   }
