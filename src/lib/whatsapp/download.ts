@@ -17,6 +17,13 @@ export function mediaIdOf(stored: string | null | undefined): string | null {
   return stored?.startsWith("whatsapp-media:") ? stored.slice("whatsapp-media:".length) || null : null;
 }
 
+/** Meta answers 404, or 400 with error code 100, for a media it no longer keeps. */
+export async function mediaIsGone(res: Response): Promise<boolean> {
+  if (res.status !== 400) return res.status === 404;
+  const body = (await res.json().catch(() => null)) as { error?: { code?: number } } | null;
+  return body?.error?.code === 100;
+}
+
 export async function downloadMedia(mediaId: string): Promise<Downloaded> {
   const token = metaToken();
   if (!token) return { ok: false, status: 503, error: "WhatsApp is not connected." };
@@ -25,7 +32,7 @@ export async function downloadMedia(mediaId: string): Promise<Downloaded> {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(15_000),
     });
-    if (!meta.ok) return { ok: false, status: meta.status === 404 ? 404 : 502, error: `Meta answered ${meta.status} for this media.` };
+    if (!meta.ok) return { ok: false, status: (await mediaIsGone(meta)) ? 404 : 502, error: `Meta answered ${meta.status} for this media.` };
     const info = (await meta.json()) as { url?: string; mime_type?: string };
     if (!info.url) return { ok: false, status: 502, error: "Meta gave no download address." };
     const file = await fetch(info.url, {

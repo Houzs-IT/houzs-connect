@@ -40,7 +40,8 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import type { DB } from "@/db/client";
 import { getDb } from "@/db/client";
 import { rawFetch } from "@/lib/raw-fetch";
-import { downloadMedia, mediaIdOf } from "@/lib/whatsapp/download";
+import { mediaIdOf } from "@/lib/whatsapp/download";
+import { loadReceipt } from "@/lib/chat-files";
 import { readReceipt, receiptVisionConfigured, type ReceiptReading } from "@/lib/receipt-vision";
 import { applyOnce } from "@/db/ensure-once";
 import {
@@ -49,6 +50,7 @@ import {
   interpretErpResponse,
   type ErpPaymentBody,
   type ErpResponseJson,
+  slipIsPastWhatsApp,
   type ErpSyncState,
 } from "./erp-payments-core";
 
@@ -139,6 +141,7 @@ export async function ensurePaymentErpColumns(db: DB): Promise<void> {
 
 interface PaymentPushRow {
   id: string;
+  contact_id: string;
   amount: number | null;
   currency: string | null;
   method: string | null;
@@ -155,7 +158,7 @@ interface PaymentPushRow {
 
 async function loadPaymentForPush(db: DB, paymentId: string): Promise<PaymentPushRow | null> {
   const rows = (await db.execute(sql`
-    select p.id, p.amount, p.currency, p.method, p.reference_no, p.order_ref,
+    select p.id, p.contact_id, p.amount, p.currency, p.method, p.reference_no, p.order_ref,
            p.receipt_media_url, p.created_at, p.status,
            c.name as contact_name, c.phone as contact_phone,
            co.erp_company_id, p.erp_sync
@@ -185,6 +188,15 @@ async function logPush(db: DB, paymentId: string, outcome: string, detail: Recor
 }
 
 // ─────────────────────────── IO: slip + reading ───────────────────────────
+
+/** Our own copies of chat files; none outside the Worker (scripts / tests). */
+function slipBucket() {
+  try {
+    return getCloudflareContext().env.FILES;
+  } catch {
+    return null;
+  }
+}
 
 function toBase64(bytes: ArrayBuffer): string {
   const view = new Uint8Array(bytes);
@@ -236,17 +248,19 @@ export async function pushPaymentToErp(paymentId: string): Promise<PushResult> {
   if ("error" in cfg) return pend(cfg.error);
 
   // Slip bytes (needed for slip_base64) + the fresh reading off the same image.
-  const mediaId = mediaIdOf(row.receipt_media_url);
-  if (!mediaId) return block("No payment slip image to send.");
-  const file = await downloadMedia(mediaId);
+  if (!mediaIdOf(row.receipt_media_url)) return block("No payment slip image to send.");
+  const file = await loadReceipt(db, { receiptMediaUrl: row.receipt_media_url, contactId: row.contact_id }, slipBucket());
   if (!file.ok) {
-    // Gone (404) is permanent; a 5xx/timeout from Meta is transient.
-    return file.status === 404 ? block("The payment slip image is no longer available on WhatsApp.") : pend(`Could not fetch the slip image: ${file.error}`);
+    // WhatsApp also says "not here" when our own access is wrong, so a young slip is tried again.
+    return file.status === 404 && slipIsPastWhatsApp(row.created_at)
+      ? block("WhatsApp no longer keeps the picture of this slip. Key the payment in on the order in the ERP.")
+      : pend(`Could not fetch the slip image: ${file.error}`);
   }
+  const bytes = file.body instanceof ArrayBuffer ? file.body : await new Response(file.body).arrayBuffer();
   const mime = file.mimeType.split(";")[0].trim().toLowerCase();
   let reading: ReceiptReading | null = null;
   if (receiptVisionConfigured() && (mime.startsWith("image/") || mime === "application/pdf")) {
-    const res = await readReceipt(file.bytes, file.mimeType);
+    const res = await readReceipt(bytes, file.mimeType);
     if (res.status === "read") reading = res.reading;
   }
 
@@ -259,7 +273,7 @@ export async function pushPaymentToErp(paymentId: string): Promise<PushResult> {
     storedMethod: row.method,
     reference: row.reference_no,
     reading,
-    slip: { base64: toBase64(file.bytes), mime, bytes: file.bytes.byteLength },
+    slip: { base64: toBase64(bytes), mime, bytes: bytes.byteLength },
     paidAtFallback: klDate(row.created_at instanceof Date ? row.created_at : new Date(row.created_at)),
     customerPhone: row.contact_phone,
     customerName: row.contact_name,
@@ -279,7 +293,7 @@ export async function pushPaymentToErp(paymentId: string): Promise<PushResult> {
       erpStatus: outcome.erpStatus,
       erpPaymentRef: outcome.erpPaymentRef,
       soNo: outcome.soNo,
-      reason: outcome.idempotent ? "Already recorded in the ERP." : null,
+      reason: outcome.reason ?? (outcome.idempotent ? "Already recorded in the ERP." : null),
     });
     await logPush(db, paymentId, "synced", {
       attempts,
@@ -287,6 +301,7 @@ export async function pushPaymentToErp(paymentId: string): Promise<PushResult> {
       erpPaymentRef: outcome.erpPaymentRef,
       soNo: outcome.soNo,
       idempotent: outcome.idempotent,
+      ...(outcome.reason ? { reason: outcome.reason } : {}),
     });
     return { done: "synced" };
   }
@@ -350,7 +365,8 @@ export async function onPaymentVerified(db: DB, paymentId: string): Promise<void
 /**
  * Cron sweep: re-push every payment still PENDING (a transient ERP error, or a
  * push that fired before the ERP endpoint was merged), oldest first, with the
- * SAME connect_payment_id. BLOCKED and SYNCED rows are left alone. Returns counts.
+ * SAME connect_payment_id. After ten tries only once an hour: a fault that lasts
+ * hours is not fixed by asking on every tick. BLOCKED and SYNCED rows are left alone. Returns counts.
  */
 export async function sweepPendingPaymentPushes(limit = 50): Promise<{ attempted: number; synced: number; pending: number; blocked: number }> {
   const db = getDb();
@@ -358,6 +374,8 @@ export async function sweepPendingPaymentPushes(limit = 50): Promise<{ attempted
   const due = (await db.execute(sql`
     select id from connect.payment
     where status = 'VERIFIED' and (erp_sync->>'status') = 'PENDING'
+      and (coalesce((erp_sync->>'attempts')::int, 0) < 10
+           or (erp_sync->>'lastAttemptAt')::timestamptz <= now() - interval '1 hour')
     order by (erp_sync->>'lastAttemptAt') asc nulls first
     limit ${limit}
   `)) as unknown as { id: string }[];

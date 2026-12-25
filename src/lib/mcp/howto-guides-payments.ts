@@ -141,7 +141,7 @@ export const PAYMENT_GUIDES: HowtoGuide[] = [
     title: "See whether a confirmed payment reached the ERP",
     module: "Payments",
     keywords: [
-      "payment erp", "payment in erp", "payment not in erp", "sent to erp", "erp payment", "payment sync", "could not send to the erp", "pending manual",
+      "payment erp", "payment in erp", "payment not in erp", "sent to erp", "erp payment", "payment sync", "could not send to the erp", "pending manual", "not on the order yet", "not in the erp yet",
       "付款进ERP", "付款没进ERP", "ERP没有付款", "ERP付款", "付款同步",
       "bayaran masuk erp", "bayaran tak masuk erp", "bayaran erp", "erp tak ada bayaran",
     ],
@@ -156,7 +156,7 @@ export const PAYMENT_GUIDES: HowtoGuide[] = [
     steps: [
       { text: "Open \"Payments\", then \"Confirmed\".", page: "/payments", highlight: "Confirmed" },
       PICK,
-      { text: "Read the line under \"ERP order\": \"Recorded in the ERP\" means done; \"Sending to the ERP…\" means wait a few minutes and look again; \"In the ERP — pending manual\" means a person must still put it on the order there; \"Could not send to the ERP\" means it is not there, with the reason.", page: null, highlight: null },
+      { text: "Read the line under \"ERP order\": \"Recorded in the ERP\" means done; \"Sending to the ERP…\" means wait a few minutes and look again; \"Not in the ERP yet\" means it keeps being tried, with the reason; \"Not on the order yet — finish it in the ERP\" means a person must still put it on the order there, with the reason; \"Could not send to the ERP\" means it is not there, with the reason.", page: null, highlight: null },
       { text: "Still \"Sending to the ERP…\" the next day: it may never have been sent. Look for it in the ERP; if it is not there, enter it by hand.", page: null, highlight: null },
       { text: "If it could not be sent, enter it in the ERP by hand or tell the accounts person.", page: null, highlight: null },
     ],

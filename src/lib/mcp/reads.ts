@@ -228,7 +228,7 @@ const erpSync = sql`(to_jsonb("payment")->'erp_sync')`;
 function erpView(status: string, sync: ErpSyncState | null): { state: string; reason: string | null; salesOrder: string | null } {
   const ref = sync?.soNo || sync?.erpPaymentRef || null;
   if (sync?.status === "SYNCED") {
-    return sync.erpStatus === "needs_manual" ? { state: "in the ERP, but someone must finish it there", reason: sync.reason ?? null, salesOrder: ref } : { state: "in the ERP", reason: null, salesOrder: ref };
+    return { state: sync.erpStatus === "needs_manual" ? "NOT on the order yet: someone must finish it in the ERP" : "in the ERP", reason: sync.reason ?? null, salesOrder: ref };
   }
   if (status !== "VERIFIED") return { state: "not sent (only a confirmed payment is sent)", reason: null, salesOrder: null };
   if (sync?.status === "BLOCKED") return { state: "NOT in the ERP: refused, and it is not tried again by itself", reason: sync.reason ?? null, salesOrder: null };
