@@ -94,7 +94,7 @@ export async function authorizeInboxWrite(
   if (!convo) return { ok: false, error: "Conversation not found in this company." };
   const vis = getVisibility(me, allMembers, seeAll);
   const visible = conversationVisible(vis, convo) || (await isChatMember(db, convo.id, me.id));
-  const refusal = inboxWriteRefusal(write, visible, { reply, assign });
+  const refusal = inboxWriteRefusal(write, visible, { reply, assign }, me.role);
   return refusal ? { ok: false, error: refusal } : { ok: true, convo };
 }
 

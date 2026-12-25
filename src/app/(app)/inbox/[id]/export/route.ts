@@ -44,7 +44,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   if (!(await myModules()).includes("inbox")) return new Response("Forbidden", { status: 403 });
   const { id } = await params;
   const db = getDb();
-  const auth = await authorizeInboxWrite(db, me, id, "other");
+  const auth = await authorizeInboxWrite(db, me, id, "read");
   if (!auth.ok) return auth.unread ? new Response(auth.error, { status: 503 }) : new Response("Not found", { status: 404 });
   const convo = auth.convo;
   const q = new URL(req.url).searchParams;

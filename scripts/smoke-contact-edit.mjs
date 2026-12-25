@@ -65,7 +65,7 @@ for (const fn of ["setContactRemarks", "setContactStarred"]) {
   assert(b.includes("editRefusal(c, id, false)"), `${fn} checks the contact is visible to the person`);
 }
 const access = readFileSync(new URL("../src/lib/contact-access.ts", import.meta.url), "utf8");
-assert(access.includes('includes("contacts")') && access.includes('can(me, "settings")') && access.includes('authorizeInboxWrite(db, me, c.id, "other")'), "the facts: Contacts module, Manage settings, the inbox rail's visibility");
+assert(access.includes('includes("contacts")') && access.includes('can(me, "settings")') && access.includes('authorizeInboxWrite(db, me, c.id, "read")'), "the facts: Contacts module, Manage settings, the inbox rail's visibility");
 assert(!/^\s*["']use server["']/m.test(access) && !/^\s*["']use server["']/m.test(readFileSync(new URL("../src/lib/contact-edit-guard.ts", import.meta.url), "utf8")), "neither helper is a public server action");
 
 console.log(`smoke-contact-edit: ok (${n} assertions)`);

@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
+import { can } from "@/lib/permissions";
 import { requireModule } from "@/lib/full-access";
 import { companyChoices, isSuperAdmin } from "@/lib/companies";
 import { getDict } from "@/lib/i18n/server";
@@ -42,6 +43,7 @@ async function ConversationRail() {
       // Rows are told "another company" against this at render time.
       homeCompanyId={me.companyId}
       showOrigin={channels.length > 1}
+      canStart={await can(me, "reply")}
     />
   );
 }

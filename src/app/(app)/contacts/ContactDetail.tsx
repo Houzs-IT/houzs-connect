@@ -25,6 +25,7 @@ export async function ContactDetail({
   statusLabel,
   yesterday,
   canDelete = false,
+  readOnly = false,
   scope,
 }: {
   companyId: string;
@@ -37,6 +38,8 @@ export async function ContactDetail({
   yesterday: string;
   /** contacts/actions.ts mayDeleteContacts — the server refuses anyway. */
   canDelete?: boolean;
+  /** A viewer: no Edit, and the tags only show. */
+  readOnly?: boolean;
 }) {
   const d = await contactDetail(companyId, id, scope);
   if (!d) return null;
@@ -99,14 +102,16 @@ export async function ContactDetail({
         >
           {s.message}
         </Link>
-        <EditContactButton
-          contactId={c.id}
-          name={c.name ?? ""}
-          email={c.email ?? ""}
-          phone={ident.isPhone ? c.phone : undefined}
-          label={s.edit}
-          closeLabel={s.close}
-        />
+        {!readOnly && (
+          <EditContactButton
+            contactId={c.id}
+            name={c.name ?? ""}
+            email={c.email ?? ""}
+            phone={ident.isPhone ? c.phone : undefined}
+            label={s.edit}
+            closeLabel={s.close}
+          />
+        )}
         {canDelete && (
         <details className="relative">
           <summary
@@ -125,11 +130,15 @@ export async function ContactDetail({
       <div className="flex flex-col gap-4 border-t border-[var(--color-border-subtle)] px-4 py-4">
         <section>
           <div className={`mb-2 ${EYEBROW}`}>{s.tags}</div>
-          <ContactTags
-            contactId={c.id}
-            tags={c.tagLinks.map((l) => ({ id: l.tag.id, name: l.tag.name, color: l.tag.color }))}
-            all={allTags.map((tg) => ({ id: tg.id, name: tg.name, color: tg.color }))}
-          />
+          {readOnly ? (
+            <p className="text-[12.5px] text-[var(--color-muted)]">{c.tagLinks.map((l) => l.tag.name).join(", ") || s.tagNone}</p>
+          ) : (
+            <ContactTags
+              contactId={c.id}
+              tags={c.tagLinks.map((l) => ({ id: l.tag.id, name: l.tag.name, color: l.tag.color }))}
+              all={allTags.map((tg) => ({ id: tg.id, name: tg.name, color: tg.color }))}
+            />
+          )}
         </section>
         <section>
           <div className={`mb-2 ${EYEBROW}`}>{s.orders}</div>

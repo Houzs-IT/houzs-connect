@@ -94,6 +94,7 @@ export async function ContactPanel({
   payments,
   automation,
   canAssign = true,
+  readOnly = false,
   pending,
 }: {
   conversationId: string;
@@ -123,6 +124,8 @@ export async function ContactPanel({
   automation: AutomationProgress | null;
   /** The Roles page's "Assign chats"; without it the agent / department show as text (lib/inbox-guard.ts). */
   canAssign?: boolean;
+  /** A viewer: the overview's controls are off and there is no profile editor. */
+  readOnly?: boolean;
 }) {
   const t = await getDict();
   const s = t.service;
@@ -475,7 +478,7 @@ export async function ContactPanel({
             <ContactNameToggle className="min-w-0 truncate text-left text-[15px] font-semibold text-[var(--color-ink)] transition-colors hover:text-[var(--color-accent-ink)] xl:cursor-pointer">
               {contactName}
             </ContactNameToggle>
-            <ProfileEditor contactId={contactId} name={contactName} email={email} phone={id.isPhone ? phone : undefined} starred={starred} />
+            {!readOnly && <ProfileEditor contactId={contactId} name={contactName} email={email} phone={id.isPhone ? phone : undefined} starred={starred} />}
           </div>
           <div className="flex items-center gap-1.5 text-[12px] tabular-nums text-[var(--color-muted)]" title={id.label}>
             <span className="truncate">{id.text}</span>
@@ -483,12 +486,12 @@ export async function ContactPanel({
           </div>
           {!id.isPhone && <div className="text-[10.5px] text-[var(--color-faint)]">{s.usernameOnly}</div>}
         </div>
-        <ConversationMenu conversationId={conversationId} pending={pending} canAssign={canAssign} />
+        <ConversationMenu conversationId={conversationId} pending={pending} canAssign={canAssign} readOnly={readOnly} />
       </div>
 
       <PanelTabs
         tabs={[
-          { key: "overview", label: s.overview, body: overview },
+          { key: "overview", label: s.overview, body: <fieldset disabled={readOnly} className="contents">{overview}</fieldset> },
           { key: "order", label: s.order, body: order },
           { key: "fields", label: `${s.fields} ${populated.length}/${fields.length}`, body: fieldsBody },
         ]}

@@ -6,6 +6,7 @@ import { getDb } from "@/db/client";
 import { contact, contactTag, conversationTag, tag } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { can } from "@/lib/permissions";
+import { readOnlyRefusal } from "@/lib/contact-edit-guard";
 import { tagCompanyId } from "@/lib/tag-scope";
 
 type Result = { ok: boolean; error?: string };
@@ -81,6 +82,8 @@ export async function deleteTagEverywhere(id: string): Promise<Result> {
 export async function setContactTag(contactId: string, tagId: string, on: boolean): Promise<Result> {
   const me = await getCurrentMember();
   if (!me) return { ok: false, error: "Not signed in." };
+  const viewer = readOnlyRefusal(me.role, await can(me, "settings"));
+  if (viewer) return { ok: false, error: viewer };
   const db = getDb();
   const [c, tg] = await Promise.all([
     db.query.contact.findFirst({ where: and(eq(contact.id, contactId), eq(contact.companyId, me.companyId)), columns: { id: true } }),

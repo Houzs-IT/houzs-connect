@@ -21,6 +21,7 @@ import { WindowTimer } from "@/components/inbox/WindowTimer";
 import { getCurrentMember } from "@/lib/current-member";
 import { chatIsOfCompany } from "@/lib/file-access";
 import { can } from "@/lib/permissions";
+import { VIEWER_READ_ONLY, viewerReadOnly } from "@/lib/inbox-guard";
 import { photoSrcs } from "@/lib/member-photo";
 import { PersonAvatar } from "@/components/PersonAvatar";
 import { ensureConversationMemberTable } from "@/db/ensure-conversation-member";
@@ -99,6 +100,7 @@ export default async function ConversationPage({
   // The Roles page's switches decide which controls show; the server actions
   // refuse the write anyway (lib/inbox-guard.ts).
   const [canReply, canAssign] = await Promise.all([can(me, "reply"), can(me, "assign")]);
+  const readOnly = viewerReadOnly(me.role, { reply: canReply, assign: canAssign });
   const ownScope = scopes.find((sc) => sc.companyId === convo.channel.companyId);
   const lineCount = (await scopeChannels(db, scopes)).length;
   const origin =
@@ -427,14 +429,16 @@ export default async function ConversationPage({
               <RemindButton conversationId={convo.id} remindAt={remindAt?.toISOString() ?? null} />
             </div>
             {/* A phone keeps the header to name + menu, like the design. */}
+            {!readOnly && (
             <div className="hidden md:block">
               <ResolveButton conversationId={convo.id} closed={convo.status === "CLOSED"} />
             </div>
+            )}
             {/* Put the customer panel away / bring it back (wide screens). */}
             <PanelToggle />
             {/* The panel (and its menu) is hidden below xl or when put away; keep the actions. */}
             <MenuWithoutPanel>
-              <ConversationMenu conversationId={convo.id} pending={convo.status === "PENDING"} drips={liveDrips} canAssign={canAssign} />
+              <ConversationMenu conversationId={convo.id} pending={convo.status === "PENDING"} drips={liveDrips} canAssign={canAssign} readOnly={readOnly} />
             </MenuWithoutPanel>
           </div>
         </div>
@@ -467,16 +471,22 @@ export default async function ConversationPage({
           </div>
         )}
         <AiDrafts drafts={draftViews} canDecide={canDecideDrafts} />
-        <Composer
-          conversationId={convo.id}
-          // The expiry, not a boolean: comparing it to the clock is the client's
-          // job, exactly as WindowTimer does it. Deciding here would both call an
-          // impure function during render and freeze the answer at render time,
-          // so a composer left open past the deadline would still invite a reply.
-          windowExpiresAt={convo.windowExpiresAt?.toISOString() ?? null}
-          templateVars={templateVars}
-          canReply={canReply}
-        />
+        {readOnly ? (
+          <p className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 text-[12.5px] text-[var(--color-muted)]">
+            {VIEWER_READ_ONLY}
+          </p>
+        ) : (
+          <Composer
+            conversationId={convo.id}
+            // The expiry, not a boolean: comparing it to the clock is the client's
+            // job, exactly as WindowTimer does it. Deciding here would both call an
+            // impure function during render and freeze the answer at render time,
+            // so a composer left open past the deadline would still invite a reply.
+            windowExpiresAt={convo.windowExpiresAt?.toISOString() ?? null}
+            templateVars={templateVars}
+            canReply={canReply}
+          />
+        )}
         </PendingSendsProvider>
       </div>
 
@@ -514,6 +524,7 @@ export default async function ConversationPage({
         }))}
         automation={automation}
         canAssign={canAssign}
+        readOnly={readOnly}
       />
       </PanelGate>
     </div>

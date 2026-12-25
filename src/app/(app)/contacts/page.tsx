@@ -9,6 +9,8 @@ import { getMemberContactCols } from "@/lib/member-prefs";
 import { ensureContactColumns, normalisePhone } from "./actions";
 import { mayDeleteContacts } from "@/lib/contact-access";
 import { contactScope } from "@/lib/contact-scope";
+import { readOnlyRefusal } from "@/lib/contact-edit-guard";
+import { can } from "@/lib/permissions";
 import { ContactDetail } from "./ContactDetail";
 import { PhoneList } from "./PhoneList";
 import { ContactsView, type ContactRow } from "./ContactsView";
@@ -39,6 +41,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
   const me = await getCurrentMember();
   if (!me) return null;
   const canDelete = await mayDeleteContacts(me);
+  const readOnly = !!readOnlyRefusal(me.role, await can(me, "settings"));
   const db = getDb();
   const scope = await contactScope(db, me);
   const sp = await searchParams;
@@ -129,7 +132,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
       section="contacts"
       crumbs={[`${t.page.allContacts} · ${total.toLocaleString("en-MY")}`]}
       actions={
-        <HeaderActions
+        readOnly ? null : <HeaderActions
           fields={fieldRows.map((f) => ({ key: f.key, name: f.name }))}
           tags={tagRows.map((x) => ({ id: x.id, name: x.name }))}
           canImport={scope === undefined}
@@ -154,6 +157,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
           activeId={activeId}
           initialColsRaw={(await getMemberContactCols(db, me.email)) ?? (await getContactsColsRaw())}
           canDelete={canDelete}
+          readOnly={readOnly}
         />
         </div>
         {activeId && (
@@ -165,6 +169,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
             statusLabel={t.service.statusLabel}
             yesterday={t.service.yesterday}
             canDelete={canDelete}
+            readOnly={readOnly}
             scope={scope}
           />
         )}
