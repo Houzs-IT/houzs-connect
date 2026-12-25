@@ -112,7 +112,7 @@ export function removalLines(
   // What the action SENDS beyond the record's own id: a merge's "into", a
   // member's email. Hidden in a plain diff, and the person must see it. A raw
   // id says nothing, so the connector's own label for that key wins.
-  const sent = Object.entries(changes).filter(([k]) => k !== e.target);
+  const sent = Object.entries(changes).filter(([k]) => k !== e.target && k !== r.when?.key); // the switch itself is what the first line says
   for (const [k, v] of sent) lines.push(`Also: ${label(k)}: ${labels[k] === undefined ? say(v, k) : s(labels[k])}`);
   const typed = typedConfirmation(e, before, changes);
   if (typed) lines.push(`To approve this you must type the ${label(typed.field).toLowerCase()} (${say(typed.value)}) on the AI actions page.`);
