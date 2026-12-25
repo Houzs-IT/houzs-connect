@@ -10,7 +10,7 @@ import { getDict } from "@/lib/i18n/server";
 import { tagCompanyId } from "@/lib/tag-scope";
 
 /** Settings in three groups, each item with its icon and a one-line summary. */
-export async function SettingsMenu() {
+export async function SettingsMenu({ phoneList = false }: { phoneList?: boolean }) {
   const t = await getDict();
   const L = t.set;
   const me = await getCurrentMember();
@@ -38,6 +38,7 @@ export async function SettingsMenu() {
 
   return (
     <SecondaryMenu
+      phoneList={phoneList}
       wide
       title={t.nav.settings}
       groups={[

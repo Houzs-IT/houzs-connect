@@ -175,16 +175,42 @@ export function SecondaryMenu({
   groups,
   footer,
   wide = false,
+  phoneList = false,
 }: {
   title: string;
   groups: MenuGroup[];
   footer?: React.ReactNode;
   /** 232px instead of 208px — for menus whose items carry a second line. */
   wide?: boolean;
+  /** Phones only, full width, in the page itself: the list of this module's pages. */
+  phoneList?: boolean;
 }) {
   const { t, menuCollapsed, setMenuCollapsed } = useShell();
   const path = usePathname();
   const search = useSearchParams().toString();
+
+  const lists = groups.map((g, gi) => (
+    <div key={g.title ?? gi} className="flex flex-col gap-px">
+      {(g.title || g.action) && (
+        <div className="flex items-center justify-between gap-2 px-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-[var(--color-faint)]">
+          <span>{g.title}</span>
+          {g.action}
+        </div>
+      )}
+      {g.items.map((item) => (
+        <MenuLink key={item.href} item={item} path={path} search={search} />
+      ))}
+      {g.folders && g.folderStore && <Folders folders={g.folders} store={g.folderStore} path={path} search={search} />}
+    </div>
+  ));
+
+  if (phoneList) {
+    return (
+      <nav aria-label={title} className="flex flex-col gap-4 px-2 py-3 md:hidden">
+        {lists}
+      </nav>
+    );
+  }
 
   if (menuCollapsed) return <span data-secondary-menu hidden />;
 
@@ -209,20 +235,7 @@ export function SecondaryMenu({
       </div>
 
       <nav className="scroll-thin flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2 py-3">
-        {groups.map((g, gi) => (
-          <div key={g.title ?? gi} className="flex flex-col gap-px">
-            {(g.title || g.action) && (
-              <div className="flex items-center justify-between gap-2 px-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-[var(--color-faint)]">
-                <span>{g.title}</span>
-                {g.action}
-              </div>
-            )}
-            {g.items.map((item) => (
-              <MenuLink key={item.href} item={item} path={path} search={search} />
-            ))}
-            {g.folders && g.folderStore && <Folders folders={g.folders} store={g.folderStore} path={path} search={search} />}
-          </div>
-        ))}
+        {lists}
       </nav>
 
       {footer && (
