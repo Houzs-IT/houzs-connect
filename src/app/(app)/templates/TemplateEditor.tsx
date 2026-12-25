@@ -24,9 +24,9 @@ const input =
   "h-[38px] w-full rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] text-[var(--color-ink)] outline-none placeholder:text-[var(--color-faint)] focus:border-[var(--color-accent)] focus:shadow-[0_0_0_3px_var(--color-accent-ring)] disabled:bg-[var(--color-surface-2)] disabled:text-[var(--color-muted)]";
 const label = "mb-1.5 block text-[12px] font-semibold text-[var(--color-ink)]";
 const btn2 =
-  "flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-ink)] hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)] disabled:opacity-40";
+  "flex h-[34px] max-md:h-11 items-center gap-1.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-ink)] hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)] disabled:opacity-40";
 const btn1 =
-  "flex h-[34px] items-center rounded-[8px] bg-[var(--color-accent)] px-3.5 text-[13px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)] disabled:opacity-40 disabled:shadow-none";
+  "flex h-[34px] max-md:h-11 items-center rounded-[8px] bg-[var(--color-accent)] px-3.5 text-[13px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)] disabled:opacity-40 disabled:shadow-none";
 
 const LANGS: [string, string][] = [
   ["en", "English (en)"],
@@ -307,7 +307,7 @@ export function TemplateEditor({
 
   return (
     <div className="flex min-w-0 flex-1 flex-col bg-[var(--color-canvas)]">
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4">
+      <header className="flex min-h-14 shrink-0 items-center gap-3 max-md:flex-wrap max-md:py-2 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4">
         <Link
           href="/settings/templates"
           aria-label={L.back}
@@ -326,7 +326,7 @@ export function TemplateEditor({
           </div>
           <div className="truncate text-[11.5px] text-[var(--color-faint)]">{editing ? L.editSub : L.newSub}</div>
         </div>
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2 max-md:w-full">
           <button type="button" className={btn2} disabled={pending || !body.trim() || !nameClean} onClick={copyCurl}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
               <rect x="8" y="8" width="12" height="12" rx="2" />

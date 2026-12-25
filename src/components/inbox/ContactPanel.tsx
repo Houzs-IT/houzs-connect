@@ -8,7 +8,7 @@ import { RemarksBox } from "./RemarksBox";
 import { ProfileEditor } from "./ProfileEditor";
 import { ConversationMenu } from "./ConversationMenu";
 import { FieldList, PanelTabs } from "./PanelTabs";
-import { ContactNameToggle } from "./ContactNameToggle";
+import { ContactNameToggle, FactsClose, FACTS } from "@/components/inbox/ContactNameToggle";
 import { SubmitSelect } from "./SubmitSelect";
 import {
   addChatMember,
@@ -484,7 +484,11 @@ export async function ContactPanel({
   );
 
   return (
-    <aside className="hidden w-[320px] shrink-0 flex-col border-l border-[var(--color-border)] bg-[var(--color-surface)] xl:flex">
+    <aside
+      id={FACTS}
+      className="hidden w-[320px] shrink-0 flex-col border-l border-[var(--color-border)] bg-[var(--color-surface)] xl:flex max-xl:target:fixed max-xl:target:inset-0 max-xl:target:z-50 max-xl:target:flex max-xl:target:w-full max-xl:target:overflow-y-auto"
+    >
+      <FactsClose />
       <div className="group/head relative flex items-center gap-3 px-4 pb-3 pt-4">
         <span
           className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[15px] font-semibold text-white"

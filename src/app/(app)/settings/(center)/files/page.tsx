@@ -171,7 +171,7 @@ export default async function FilesPage({ searchParams }: { searchParams: Promis
         {/* The type tabs and the customer search above reach the database; the
             table's own sort and funnels work over the files loaded here. Keyed by
             tab so its funnels start fresh when the loaded set changes. */}
-        <DataTable key={type} columns={columns} rows={rows} search={false} minWidth={820} stateKey={`settings-files:${type}`} empty={L.fNone} />
+        <DataTable key={type} columns={columns} rows={rows} search={false} minWidth={820} stateKey={`settings-files:${type}`} cards={{ title: "file", actions: "actions", detail: ["when", "customer", "type", "direction"] }} empty={L.fNone} />
         <p className="mt-4 text-[12px] text-[var(--color-faint)]">{L.fNote}</p>
       </div>
     </PageChrome>

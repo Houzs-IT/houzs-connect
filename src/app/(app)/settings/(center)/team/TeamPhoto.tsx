@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { PersonAvatar } from "@/components/PersonAvatar";
 import { usePhotoUpload } from "@/components/usePhotoUpload";
 import { fmt } from "@/lib/i18n/dict";
@@ -11,7 +12,8 @@ import { removePhotoFor, uploadPhotoFor } from "./photo-actions";
  * remove that person's photo. `children` is the row's own initials look.
  *
  * The menu is position: fixed, placed from the button — the table sits in an
- * overflow-x-auto box, which would clip an absolutely positioned one.
+ * overflow-x-auto box, which would clip an absolutely positioned one. It is
+ * portalled to the body because the table's size container can trap a fixed box.
  */
 export function TeamPhoto({
   email,
@@ -94,12 +96,12 @@ export function TeamPhoto({
       </button>
       <input ref={input} type="file" accept="image/*" className="hidden" onChange={onPicked} />
 
-      {at && (
+      {at && createPortal(
         <div
           ref={menu}
           role="menu"
           style={{ position: "fixed", top: at.top, left: at.left }}
-          className="z-50 w-60 overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] py-1 shadow-[var(--shadow-popover)]"
+          className="z-[120] w-60 overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] py-1 shadow-[var(--shadow-popover)]"
         >
           <div className="truncate px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--color-faint)]">
             {name}
@@ -128,7 +130,8 @@ export function TeamPhoto({
               {note.text}
             </p>
           )}
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );

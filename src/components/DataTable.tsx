@@ -948,6 +948,85 @@ export function DataSearch({ table, placeholder, className = "" }: { table: Data
   );
 }
 
+/**
+ * Column sort and funnels where there are no headers to click (cards, the
+ * stacked rows of a phone): one button, then the column, then the same menu the
+ * header's funnel opens.
+ */
+export function DataFilterSort({ table, className = "" }: { table: DataTableState; className?: string }) {
+  const { t } = useShell();
+  const L = t.table;
+  // The list's height while it is open, else 0.
+  const [open, setOpen] = useState(0);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(0);
+    };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open]);
+  const columns = table.columns.filter((c) => c.label && (c.sort !== false || c.filter !== false));
+  const on = Object.values(table.filters).filter((v) => v.length > 0).length + (table.sort ? 1 : 0);
+  if (!columns.length || !table.rows.length) return null;
+  const item = "flex min-h-11 w-full items-center justify-between gap-3 rounded-[6px] px-2.5 text-left text-[13px] hover:bg-[var(--color-surface-2)]";
+  return (
+    <div ref={ref} className={`relative ${className}`}>
+      <button
+        type="button"
+        data-dt-funnel=""
+        aria-expanded={open > 0}
+        onClick={(e) => {
+          table.setMenu(null);
+          // Down to the screen's edge, above a phone's bottom bar.
+          const room = window.innerHeight - e.currentTarget.getBoundingClientRect().bottom - 90;
+          setOpen((v) => (v ? 0 : Math.max(220, room)));
+        }}
+        className="flex min-h-11 items-center gap-1.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-medium text-[var(--color-ink)]"
+      >
+        {L.filterSort}
+        {on > 0 && <span className="rounded-full bg-[var(--color-accent-soft)] px-1.5 text-[11px] font-semibold text-[var(--color-accent-ink)]">{on}</span>}
+      </button>
+      {open > 0 && (
+        <div style={{ maxHeight: open }} className="absolute left-0 z-[120] mt-1 w-60 overflow-y-auto rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 shadow-[var(--shadow-popover)]">
+          {columns.map((c) => (
+            <button
+              key={c.key}
+              type="button"
+              data-dt-funnel=""
+              onClick={(e) => {
+                const r = e.currentTarget.parentElement!.getBoundingClientRect();
+                table.setMenu({ key: c.key, x: r.left, y: r.top });
+                setOpen(0);
+              }}
+              className={item}
+            >
+              <span className="truncate text-[var(--color-ink)]">{c.label}</span>
+              <span className="shrink-0 text-[11px] font-semibold text-[var(--color-accent)]">
+                {table.sort?.key === c.key ? (table.sort.dir === "asc" ? "↑" : "↓") : ""}
+                {table.filters[c.key]?.length ? ` ${table.filters[c.key].length}` : ""}
+              </span>
+            </button>
+          ))}
+          {table.sort && (
+            <button
+              type="button"
+              onClick={() => {
+                table.setSort(null);
+                setOpen(0);
+              }}
+              className={`${item} text-[var(--color-muted)]`}
+            >
+              {L.clearSort}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** "3 of 9 · Reset filters", while a search or a funnel narrows the rows. */
 export function DataCount({ table }: { table: DataTableState }) {
   const { t } = useShell();
@@ -955,13 +1034,26 @@ export function DataCount({ table }: { table: DataTableState }) {
   if (!table.filtered) return null;
   return (
     <>
-      <span className="text-[12px] tabular-nums text-[var(--color-faint)]">{fmt(L.count, { n: table.shown.length, total: table.rows.length })}</span>
-      <button type="button" onClick={table.reset} className="text-[12px] font-semibold text-[var(--color-accent)] hover:underline">
+      <span className="text-[12px] tabular-nums text-[var(--color-faint)] max-md:order-2">{fmt(L.count, { n: table.shown.length, total: table.rows.length })}</span>
+      <button type="button" onClick={table.reset} className="text-[12px] font-semibold text-[var(--color-accent)] hover:underline max-md:order-2 max-md:min-h-11">
         {L.reset}
       </button>
     </>
   );
 }
+
+/** Phone cards for a table that names none: the first column is the title, a state goes first, unlabelled columns are actions. */
+function defaultCards(columns: DataColumn[]): DataCards {
+  const [title, ...others] = columns.filter((c) => c.label);
+  const state = (c: DataColumn) => (/status|state/i.test(c.key) ? 0 : 1);
+  return {
+    title: title?.key ?? columns[0]?.key ?? "",
+    actions: columns.find((c) => !c.label)?.key ?? "",
+    detail: others.sort((x, y) => state(x) - state(y)).map((c) => c.key),
+  };
+}
+
+const CARD_FACTS = 3;
 
 export function DataTable({
   columns,
@@ -993,7 +1085,7 @@ export function DataTable({
   className?: string;
   /** Column tools — resize, freeze, hide (on by default). */
   resizable?: boolean;
-  /** Draw cards on phones and touch tablets instead of the table (see DataCards). */
+  /** Name the card columns on phones; without it they are worked out from the columns (see defaultCards). */
   cards?: DataCards;
 }) {
   const { t } = useShell();
@@ -1009,31 +1101,41 @@ export function DataTable({
 
   const visibleKeys = new Set(cw.cols.map((c) => c.key));
   const labelOf = (key: string) => columns.find((c) => c.key === key)?.label ?? "";
-  const cardDetail = cards ? cards.detail.filter((k) => visibleKeys.has(k)) : [];
+  const card = cards ?? defaultCards(columns);
+  const cardDetail = card.detail.filter((k) => visibleKeys.has(k));
+  // A card carries four facts: who or what (the title) and three more.
+  const [open, setOpen] = useState<string[]>([]);
   const sortValue = table.sort ? `${table.sort.key}:${table.sort.dir}` : "";
 
   return (
-    <div className={`flex flex-col gap-2.5 ${cards ? "@container" : ""} ${className}`}>
-      {(search || toolbar || filtered || columnsButton || cards) && (
-        <div className="flex flex-wrap items-center gap-2">
+    <div className={`@container flex flex-col gap-2.5 ${className}`}>
+      {(search || toolbar || filtered || columnsButton || columns.some((c) => c.label)) && (
+        // With nothing for a computer to show, the row is for the cards only.
+        <div className={`flex-wrap items-center gap-2 ${search || toolbar || filtered || columnsButton ? "flex" : "hidden max-md:flex pointer-coarse:max-lg:flex"}`}>
           {search && (
             <DataSearch
               table={table}
               placeholder={searchPlaceholder}
-              className={cards ? "order-1 @max-[639px]:max-w-none @max-[639px]:basis-full" : ""}
+              className="max-md:order-1 max-md:max-w-none max-md:basis-full"
             />
           )}
           <DataCount table={table} />
+          {/* A list with its own card sorts (cards.sorts) has its control below. */}
+          {!cards?.sorts && <DataFilterSort table={table} className="hidden max-md:order-2 max-md:block pointer-coarse:max-lg:block" />}
           {(toolbar || columnsButton) && (
-            <div className={`ml-auto flex flex-wrap items-center gap-2 ${cards ? "order-3 @max-[639px]:w-full @min-[640px]:order-2" : ""}`}>
+            <div className="ml-auto flex flex-wrap items-center gap-2 max-md:order-3 max-md:w-full">
               {toolbar}
               {/* Wrap is for the table's one-line cells; cards always wrap. */}
               {columnsButton && (
-                <div className={cards ? "max-md:hidden pointer-coarse:max-lg:hidden" : "contents"}>
+                <div className="max-md:hidden pointer-coarse:max-lg:hidden">
                   <WrapButton layout={cw} />
                 </div>
               )}
-              {columnsButton && <ColumnsButton layout={cw} />}
+              {columnsButton && (
+                <div className="max-md:hidden">
+                  <ColumnsButton layout={cw} />
+                </div>
+              )}
             </div>
           )}
           {cards && (cards.chips || cards.sorts) && (
@@ -1064,26 +1166,43 @@ export function DataTable({
         </div>
       )}
 
-      {cards && (
-        <div className="hidden grid-cols-1 gap-2.5 @min-[640px]:grid-cols-2 max-md:grid pointer-coarse:max-lg:grid">
+      <div className="hidden grid-cols-1 gap-2.5 @min-[640px]:grid-cols-2 max-md:grid pointer-coarse:max-lg:grid">
           {shown.map((r) => (
             <div
               key={r.id}
+              onClick={
+                r.href
+                  ? (e) => {
+                      if ((e.target as HTMLElement).closest(INTERACTIVE)) return;
+                      router.push(r.href!, { scroll: false });
+                    }
+                  : undefined
+              }
               className="flex min-w-0 flex-col gap-2.5 rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] p-3 [&_.truncate]:overflow-visible [&_.truncate]:whitespace-normal [&_.truncate]:text-clip [&_.truncate]:break-words [&_button[aria-haspopup=menu]]:h-11 [&_button[aria-haspopup=menu]]:w-11 [&_button[role=switch]]:min-h-10"
             >
               <div className="flex items-start gap-2">
-                <div className="min-w-0 flex-1">{r.cells[cards.title]}</div>
-                <div className="-mr-1.5 -mt-1 shrink-0">{r.cells[cards.actions]}</div>
+                <div className="min-w-0 flex-1">{r.cells[card.title]}</div>
+                <div className="-mr-1.5 -mt-1 shrink-0">{r.cells[card.actions]}</div>
               </div>
               {cardDetail.length > 0 && (
                 <div className="grid grid-cols-2 gap-x-4 gap-y-3 rounded-[10px] @max-[319px]:grid-cols-1 bg-[var(--color-surface-2)] px-3 py-2.5">
-                  {cardDetail.map((k) => (
+                  {(open.includes(r.id) ? cardDetail : cardDetail.slice(0, CARD_FACTS)).map((k) => (
                     <div key={k} className="min-w-0">
                       <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--color-faint)]">{labelOf(k)}</div>
                       <div className="mt-1">{r.cells[k] ?? <span className="text-[var(--color-faint)]">—</span>}</div>
                     </div>
                   ))}
                 </div>
+              )}
+              {cardDetail.length > CARD_FACTS && (
+                <button
+                  type="button"
+                  aria-expanded={open.includes(r.id)}
+                  onClick={() => setOpen((o) => (o.includes(r.id) ? o.filter((x) => x !== r.id) : [...o, r.id]))}
+                  className="-my-1 min-h-11 self-start text-[13px] font-semibold text-[var(--color-accent)]"
+                >
+                  {open.includes(r.id) ? L.lessDetails : L.allDetails}
+                </button>
               )}
             </div>
           ))}
@@ -1092,10 +1211,9 @@ export function DataTable({
               {rows.length === 0 ? (empty ?? L.none) : L.noMatch}
             </div>
           )}
-        </div>
-      )}
+      </div>
 
-      <div className={`overflow-x-auto rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] ${cards ? "max-md:hidden pointer-coarse:max-lg:hidden" : ""}`}>
+      <div className={`overflow-x-auto rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] max-md:hidden pointer-coarse:max-lg:hidden`}>
         <table ref={tableRef} className={`w-full text-left text-[13px] ${cw.tableClass}`} style={cw.tableStyle ?? { minWidth }}>
           <thead>
             <tr className="border-b border-[var(--color-border)]">
@@ -1222,17 +1340,20 @@ function FilterMenu({
       if (ref.current && e.target instanceof Node && ref.current.contains(e.target)) return;
       onClose();
     };
+    // A phone's keyboard changes the height only; that must not close the menu.
+    const width = window.innerWidth;
+    const resize = () => window.innerWidth !== width && onClose();
     // Next tick: the click that opened the menu must not close it.
     const id = setTimeout(() => document.addEventListener("mousedown", down), 0);
     document.addEventListener("keydown", key);
     window.addEventListener("scroll", scroll, true);
-    window.addEventListener("resize", onClose);
+    window.addEventListener("resize", resize);
     return () => {
       clearTimeout(id);
       document.removeEventListener("mousedown", down);
       document.removeEventListener("keydown", key);
       window.removeEventListener("scroll", scroll, true);
-      window.removeEventListener("resize", onClose);
+      window.removeEventListener("resize", resize);
     };
   }, [onClose]);
 
@@ -1276,9 +1397,11 @@ function FilterMenu({
           </button>
         </div>
       )}
+      {column.filter !== false && (
+      <>
       <div className="shrink-0 border-b border-[var(--color-border-subtle)] px-3 py-1.5">
         <input
-          autoFocus
+          autoFocus={!window.matchMedia("(pointer: coarse)").matches}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={L.searchValues}
@@ -1315,6 +1438,8 @@ function FilterMenu({
           </label>
         ))}
       </div>
+      </>
+      )}
     </div>,
     document.body
   );

@@ -226,6 +226,7 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(AI_DRAFT, "rejectAiAction", "reject_ai_action", "system", "Reject a high-risk action proposed through the AI connector; nothing runs.", AI_APPROVAL),
   no(INBOX, "openConversationInScope", "open_conversation_in_scope", "inbox", "Open a chat of another company of the unified inbox (switches the session).", SESSION),
   no(INBOX, "fetchConversations", "fetch_conversations", "inbox", "The inbox rail's next page.", READ_ONLY),
+  no(INBOX, "fetchOverdueChats", "fetch_overdue_chats", "inbox", "The inbox's Overdue tab, longest wait first.", READ_ONLY),
   no(INBOX, "searchConversations", "search_conversations", "inbox", "Search the inbox rail.", READ_ONLY),
   act(INBOX, "markConversationUnread", "mark_conversation_unread", "inbox", "normal", "update", "Mark a conversation unread.", "Signed in; conversation visible to the person.", CONVO, { ...CONVO_READ, unlogged: true }),
   // Review of #266: it sends the customer a read receipt at WhatsApp, which is a

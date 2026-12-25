@@ -1261,13 +1261,13 @@ export function Composer({
 
         {/* type="button" is load-bearing: inside a form an untyped button
             defaults to submit. */}
-        <div className="hidden items-center gap-4 px-3 pt-2 text-[12px] font-semibold md:flex">
+        <div className={`${tools || note ? "flex max-md:order-first max-md:basis-full" : "hidden"} items-center gap-4 px-3 pt-2 text-[12px] font-semibold md:flex`}>
           {(canReply ? (["reply", "note"] as const) : (["note"] as const)).map((k) => (
             <button
               key={k}
               type="button"
               onClick={() => setKind(k)}
-              className={`border-b-2 pb-[5px] transition-colors ${
+              className={`border-b-2 pb-[5px] max-md:min-h-11 max-md:px-2 transition-colors ${
                 kind === k
                   ? `${k === "note" ? "border-[var(--color-warning)]" : "border-[var(--color-accent)]"} text-[var(--color-ink)]`
                   : "border-transparent text-[var(--color-faint)] hover:text-[var(--color-ink)]"
@@ -1506,7 +1506,7 @@ function Tool({
       disabled={disabled}
       aria-label={label}
       title={title ?? label}
-      className={`flex h-[30px] shrink-0 items-center gap-[5px] whitespace-nowrap rounded-[6px] px-2 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+      className={`flex h-[30px] max-md:h-11 max-md:min-w-11 max-md:justify-center shrink-0 items-center gap-[5px] whitespace-nowrap rounded-[6px] px-2 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
         danger
           ? "animate-pulse bg-[var(--color-danger)] text-white"
           : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-ink)]"

@@ -10,7 +10,7 @@ import { IconClose, IconSearch } from "@/components/icons";
 import { SearchableSelect } from "@/components/SearchableSelect";
 import { useShell } from "@/components/shell/ShellProvider";
 import { SlaTimer, isOverdue } from "./SlaTimer";
-import { fetchConversations, openConversationInScope, searchConversations } from "@/app/(app)/inbox/actions";
+import { fetchConversations, fetchOverdueChats, openConversationInScope, searchConversations } from "@/app/(app)/inbox/actions";
 import { NewConversation } from "./NewConversation";
 
 export type ConversationListItem = {
@@ -201,6 +201,15 @@ function activeFilterCount(f: Filters) {
     Number(!!f.msgType)
   );
 }
+
+/** How many more overdue chats each "Load more" asks for. */
+const OVERDUE_PAGE = 200;
+
+const isNarrow = () => window.matchMedia("(max-width: 767px)").matches;
+const onResize = (f: () => void) => {
+  window.addEventListener("resize", f);
+  return () => window.removeEventListener("resize", f);
+};
 
 /** Ticks every 30s — enough to move a row into "SLA overdue" on time. */
 function useNow() {
@@ -434,7 +443,46 @@ export function ConversationList({
     });
   };
 
-  const overdue = refined.filter((c) => isOverdue(c.waitingSince, now));
+  // On a phone the Overdue tab answers "who has waited longest".
+  const narrow = useSyncExternalStore(onResize, isNarrow, () => false);
+  // The longest waits are old messages, mostly past the chats loaded here, so
+  // where they are wanted the database orders and counts them (fetchOverdueChats).
+  // Read again with every refresh of the rail (`items`).
+  const longestWanted = narrow || filters.sort === "wait";
+  const overdueKey = JSON.stringify({
+    view,
+    status: statusParam,
+    tag: tagParam,
+    starred: filters.starred,
+    unread: filters.unread,
+    bot: filters.bot,
+    tagIds: filters.tagIds,
+    agentId: filters.agentId,
+    deptId: filters.deptId,
+    msgType: filters.msgType,
+  });
+  const [overdueLimit, setOverdueLimit] = useState(OVERDUE_PAGE);
+  const [overdueRead, setOverdueRead] = useState<{ key: string; items: ConversationListItem[]; total: number } | null>(null);
+  const [overdueFailed, setOverdueFailed] = useState(false);
+  const overdueSeq = useRef(0);
+  useEffect(() => {
+    if (!longestWanted) return;
+    const seq = ++overdueSeq.current;
+    fetchOverdueChats(JSON.parse(overdueKey), overdueLimit).then(
+      (res) => {
+        if (seq !== overdueSeq.current) return;
+        setOverdueRead({ key: overdueKey, ...res });
+        setOverdueFailed(false);
+      },
+      () => {
+        if (seq === overdueSeq.current) setOverdueFailed(true);
+      }
+    );
+  }, [longestWanted, overdueKey, overdueLimit, items]);
+  // Until it answers (or if it cannot), the loaded chats stand in.
+  const longest = longestWanted && overdueRead?.key === overdueKey ? overdueRead : null;
+  const overdue = longest ? longest.items : refined.filter((c) => isOverdue(c.waitingSince, now));
+  const overdueCount = longest ? longest.total : overdue.length;
   const inDept = refined.filter((c) => c.departmentId === deptPick);
   // Opening a thread clears its unread count, so keep the open one in the tab
   // instead of having it vanish from under the cursor on the next refresh.
@@ -447,7 +495,7 @@ export function ConversationList({
   if (searchActive) rows = (serverHits ?? []).filter(passesFilters);
   if (filters.sort === "oldest") {
     rows = [...rows].sort((a, b) => (a.lastAt ?? "").localeCompare(b.lastAt ?? ""));
-  } else if (filters.sort === "wait") {
+  } else if (filters.sort === "wait" || (narrow && tab === "sla" && !searchActive)) {
     rows = [...rows].sort((a, b) => {
       if (!a.waitingSince) return 1;
       if (!b.waitingSince) return -1;
@@ -459,7 +507,7 @@ export function ConversationList({
     { key: "all", label: s.tabAll, count: refined.length },
     { key: "unread", label: s.tabUnread, count: refined.filter((c) => c.unread > 0).length },
     { key: "dept", label: s.tabDept, count: inDept.length },
-    { key: "sla", label: s.tabSla, count: overdue.length, danger: true },
+    { key: "sla", label: s.tabSla, count: overdueCount, danger: true },
   ];
 
   const nFilters = activeFilterCount(filters);
@@ -647,7 +695,24 @@ export function ConversationList({
           </p>
         )}
 
-        {!searchActive && canLoadMore && (
+        {!searchActive && tab === "sla" && longestWanted && overdueFailed && (
+          <p role="alert" className="px-3 py-2.5 text-center text-[11.5px] text-[var(--color-danger)]">
+            {fmt(s.overdueUnread, { n: all.length })}
+          </p>
+        )}
+        {!searchActive && tab === "sla" && longest && longest.total > longest.items.length && longest.items.length === overdueLimit && (
+          <div className="p-3">
+            <button
+              type="button"
+              onClick={() => setOverdueLimit((n) => n + OVERDUE_PAGE)}
+              className="h-11 w-full rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] text-[12.5px] font-semibold text-[var(--color-ink)] md:h-9"
+            >
+              {s.loadMore}
+            </button>
+          </div>
+        )}
+
+        {!searchActive && canLoadMore && !(tab === "sla" && longest) && (
           <div className="p-3">
             <button
               type="button"

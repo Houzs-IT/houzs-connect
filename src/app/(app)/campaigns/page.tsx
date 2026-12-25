@@ -362,6 +362,7 @@ export default async function CampaignsPage({
             search={false}
             minWidth={980}
             stateKey="campaigns"
+            cards={{ title: "campaign", actions: "actions", detail: ["status", "when", "result", "audience"] }}
             empty={q || from || to || statusFilter ? L.noMatch : L.none}
           />
 

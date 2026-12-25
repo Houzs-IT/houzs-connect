@@ -300,14 +300,15 @@ export default async function TemplatesPage({ searchParams }: { searchParams: Pr
         <>
           <Link
             href="/settings/templates?tool=sync"
-            className="flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
+            aria-label={L.sync}
+            className="flex h-[34px] max-md:h-11 max-md:w-11 max-md:justify-center max-md:px-0 items-center gap-1.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
           >
             <span aria-hidden>↻</span>
-            {L.sync}
+            <span className="max-md:hidden">{L.sync}</span>
           </Link>
           <Link
             href="/settings/templates/new"
-            className="flex h-[34px] items-center gap-1.5 rounded-[8px] bg-[var(--color-accent)] px-3.5 text-[13px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)]"
+            className="flex h-[34px] max-md:h-11 whitespace-nowrap items-center gap-1.5 rounded-[8px] bg-[var(--color-accent)] px-3.5 text-[13px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)]"
           >
             <span className="text-[16px] leading-none">+</span>
             {L.newTemplate}

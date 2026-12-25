@@ -97,13 +97,13 @@ export function DripBuilder({
             setName(e.target.value);
             setSaved(false);
           }}
-          className="min-w-0 flex-1 rounded-[8px] border border-transparent bg-transparent px-1 text-[17px] font-semibold text-[var(--color-ink)] hover:border-[var(--color-border)] focus:border-[var(--color-accent)] focus:outline-none"
+          className="min-w-0 flex-1 max-md:basis-full max-md:h-11 rounded-[8px] border border-transparent bg-transparent px-1 text-[17px] font-semibold text-[var(--color-ink)] hover:border-[var(--color-border)] focus:border-[var(--color-accent)] focus:outline-none"
         />
         <span className="shrink-0 text-[12px] text-[var(--color-faint)]">{fmt(L.enrolledN, { n: enrolled })}</span>
         <button
           onClick={toggleLive}
           disabled={busy}
-          className={`h-[34px] shrink-0 rounded-[8px] px-3 text-[13px] font-semibold disabled:opacity-50 ${
+          className={`h-[34px] max-md:h-11 shrink-0 rounded-[8px] px-3 text-[13px] font-semibold disabled:opacity-50 ${
             isLive
               ? "border border-[var(--color-border)] text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
               : "bg-[var(--color-success)] text-white hover:opacity-90"
@@ -114,14 +114,14 @@ export function DripBuilder({
         <button
           onClick={save}
           disabled={busy}
-          className="h-[34px] shrink-0 rounded-[8px] bg-[var(--color-accent)] px-3.5 text-[13px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)] disabled:opacity-50"
+          className="h-[34px] max-md:h-11 shrink-0 rounded-[8px] bg-[var(--color-accent)] px-3.5 text-[13px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)] disabled:opacity-50"
         >
           {saved ? L.saved : L.save}
         </button>
         <button
           onClick={remove}
           disabled={busy}
-          className="h-[34px] shrink-0 rounded-[8px] px-2.5 text-[13px] text-[var(--color-danger)] hover:bg-[var(--color-danger-soft)] disabled:opacity-50"
+          className="h-[34px] max-md:h-11 shrink-0 rounded-[8px] px-2.5 text-[13px] text-[var(--color-danger)] hover:bg-[var(--color-danger-soft)] disabled:opacity-50"
         >
           {L.delete}
         </button>

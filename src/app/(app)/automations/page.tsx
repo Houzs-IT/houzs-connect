@@ -261,7 +261,7 @@ export default async function AutomationsPage({
             cards={{
               title: "name",
               actions: "actions",
-              detail: ["when", "runs", "edited", "status"],
+              detail: ["status", "when", "runs", "edited"],
               chips: (
                 <>
                   {chips.map((c) => (

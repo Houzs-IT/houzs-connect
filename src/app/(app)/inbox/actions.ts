@@ -1,12 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, desc, eq, gt, inArray, isNotNull, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
 import type { InboxWrite } from "@/lib/inbox-guard";
 import { getDb, type DB } from "@/db/client";
-import { automationRun, contact, conversation, conversationMember, member, message } from "@/db/schema";
+import { automationRun, contact, conversation, conversationMember, conversationTag, member, message } from "@/db/schema";
+import { SLA_MINUTES } from "@/lib/sla";
 import { senderForChannel } from "@/lib/whatsapp/channels";
 import { markRead } from "@/lib/whatsapp/cloud-api";
 import { ensureConversationMemberTable } from "@/db/ensure-conversation-member";
@@ -258,6 +259,95 @@ export async function fetchConversations(
   const scope = await conversationScope(db);
   const { page, hasMore } = await convoPage(db, and(scope.where, bypassReadCache()), { limit: PAGE_SIZE, offset: off });
   return { items: await toListItems(db, page, scope.ctx), hasMore };
+}
+
+/** What narrows the Overdue tab: the menu's view / status / tag and the funnel's filters. */
+export interface OverdueFilters {
+  view: string | null;
+  status: string | null;
+  tag: string | null;
+  starred: boolean;
+  unread: boolean;
+  bot: boolean;
+  tagIds: string[];
+  agentId: string;
+  deptId: string;
+  msgType: string;
+}
+
+/** The most the Overdue tab draws at once; the longest waits come first. */
+const OVERDUE_LIMIT = 1000;
+
+/**
+ * The Overdue tab, longest wait first, over EVERY conversation the person may
+ * see. The rail holds only the chats with the newest messages, and the longest
+ * waits are the ones with old messages, so both the order and the count are the
+ * database's. Same scope as the rail (conversationScope); overdue is the same
+ * rule as SlaTimer.isOverdue.
+ */
+export async function fetchOverdueChats(
+  filters: OverdueFilters,
+  limit: number
+): Promise<{ items: ConversationListItem[]; total: number }> {
+  const me = await getCurrentMember();
+  if (!me) return { items: [], total: 0 };
+  const db = getDb();
+  await ensureConversationMemberTable(db).catch(() => {});
+  const scope = await conversationScope(db);
+  const myIds = (await getInboxScopes()).map((s) => s.memberId);
+
+  const latest = db
+    .select({ direction: message.direction, type: message.type, createdAt: message.createdAt })
+    .from(message)
+    .where(eq(message.conversationId, conversation.id))
+    .orderBy(desc(message.createdAt))
+    .limit(1)
+    .as("latest");
+
+  const text = (v: unknown) => (typeof v === "string" ? v : "");
+  const status = text(filters.status);
+  const tagged = (tagIds: string[]) =>
+    sql`exists (select 1 from ${conversationTag} where ${conversationTag.conversationId} = ${conversation.id} and ${inArray(conversationTag.tagId, tagIds)})`;
+  const tagIds = Array.isArray(filters.tagIds) ? filters.tagIds.filter((t) => typeof t === "string") : [];
+
+  const where = and(
+    scope.where,
+    eq(latest.direction, "IN"),
+    lte(latest.createdAt, new Date(Date.now() - SLA_MINUTES * 60_000)),
+    status ? sql`${conversation.status}::text = ${status}` : sql`${conversation.status} <> 'CLOSED'`,
+    filters.view === "mine" ? inArray(conversation.assignedAgentId, myIds) : undefined,
+    filters.view === "unassigned" ? isNull(conversation.assignedAgentId) : undefined,
+    filters.view === "watching"
+      ? sql`exists (select 1 from ${conversationMember} where ${conversationMember.conversationId} = ${conversation.id} and ${inArray(conversationMember.memberId, myIds)})`
+      : undefined,
+    text(filters.tag) ? tagged([text(filters.tag)]) : undefined,
+    tagIds.length ? tagged(tagIds) : undefined,
+    filters.starred
+      ? sql`exists (select 1 from ${contact} where ${contact.id} = ${conversation.contactId} and ${contact.attributes} ->> 'starred' = '1')`
+      : undefined,
+    filters.unread ? gt(conversation.unreadCount, 0) : undefined,
+    filters.bot
+      ? sql`exists (select 1 from ${automationRun} where ${automationRun.contactId} = ${conversation.contactId} and ${automationRun.status} = 'waiting')`
+      : undefined,
+    text(filters.agentId) ? eq(conversation.assignedAgentId, filters.agentId) : undefined,
+    text(filters.deptId) ? eq(conversation.assignedDepartmentId, filters.deptId) : undefined,
+    text(filters.msgType) ? sql`${latest.type}::text = ${filters.msgType}` : undefined,
+    bypassReadCache()
+  );
+
+  const found = await db
+    .select({ id: conversation.id, total: sql<number>`(count(*) over())::int` })
+    .from(conversation)
+    .innerJoinLateral(latest, sql`true`)
+    .where(where)
+    .orderBy(asc(latest.createdAt), asc(conversation.id))
+    .limit(Math.min(Math.max(1, Math.floor(Number(limit) || 0)), OVERDUE_LIMIT));
+  if (!found.length) return { items: [], total: 0 };
+
+  const ids = found.map((c) => c.id);
+  const byId = new Map((await convoRows(db, ids)).map((c) => [c.id, c]));
+  const page = ids.flatMap((id) => byId.get(id) ?? []);
+  return { items: await toListItems(db, page, scope.ctx), total: found[0].total };
 }
 
 /**
