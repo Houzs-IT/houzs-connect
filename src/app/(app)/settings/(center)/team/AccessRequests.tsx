@@ -163,7 +163,7 @@ export function AccessRequests({
                     role === r ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)] text-[var(--color-accent-ink)]" : "border-[var(--color-border)] text-[var(--color-ink)]"
                   }`}
                 >
-                  {r}
+                  {t.role[r] ?? r}
                 </button>
               ))}
             </div>
