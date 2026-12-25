@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
-import { ColumnsButton, DataCount, DataHead, DataMenus, DataSearch, WrapButton, useColumnLayout, useDataTable, type DataColumn, type DataRow } from "@/components/DataTable";
+import { ColumnsButton, DataCount, DataFilterSort, DataHead, DataMenus, DataSearch, WrapButton, useColumnLayout, useDataTable, type DataColumn, type DataRow } from "@/components/DataTable";
 import { IconClose } from "@/components/icons";
 import { SearchableSelect } from "@/components/SearchableSelect";
 import { useShell } from "@/components/shell/ShellProvider";
@@ -188,6 +188,7 @@ export function MessagesTab({
       <div className="flex flex-wrap items-center gap-2 border-b border-[var(--color-border)] px-4 py-3">
         <DataSearch table={table} placeholder={L.searchMsg} />
         <DataCount table={table} />
+        <DataFilterSort table={table} className="md:hidden" />
         <WrapButton layout={cw} />
         <ColumnsButton layout={cw} />
         <div className="ml-auto flex flex-wrap gap-1.5">
@@ -247,6 +248,9 @@ export function MessagesTab({
                       style={cell.style}
                       className={`px-4 py-3 ${c.align === "right" ? "text-right" : ""} ${c.className ?? ""} ${cell.className}`}
                     >
+                      {(c.key === "send" || c.key === "read" || c.key === "time") && (
+                        <span className="mr-1.5 text-[11px] text-[var(--color-faint)] md:hidden">{c.label}:</span>
+                      )}
                       {r.cells[c.key]}
                     </td>
                   );

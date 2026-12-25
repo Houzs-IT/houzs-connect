@@ -428,6 +428,11 @@ jobs:
       - name: call_rest_api smoke test (loopback only, no internet)
         run: node scripts/smoke-rest-api.mjs
 
+      # The Overdue tab lists the longest wait first over every chat the person
+      # may see, not only the ones the inbox list has loaded.
+      - name: Overdue longest wait smoke test (real Postgres)
+        run: node scripts/smoke-overdue-longest.mjs
+
       - name: Build (OpenNext, Linux)
         # Mirrors deploy.yml's build; the placeholder Hyperdrive URL lets the
         # build resolve its binding without any real Cloudflare credentials

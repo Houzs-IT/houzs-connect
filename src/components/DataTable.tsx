@@ -948,6 +948,82 @@ export function DataSearch({ table, placeholder, className = "" }: { table: Data
   );
 }
 
+/**
+ * Column sort and funnels where there are no headers to click (cards, the
+ * stacked rows of a phone): one button, then the column, then the same menu the
+ * header's funnel opens.
+ */
+export function DataFilterSort({ table, className = "" }: { table: DataTableState; className?: string }) {
+  const { t } = useShell();
+  const L = t.table;
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open]);
+  const columns = table.columns.filter((c) => c.label && (c.sort !== false || c.filter !== false));
+  const on = Object.values(table.filters).filter((v) => v.length > 0).length + (table.sort ? 1 : 0);
+  if (!columns.length) return null;
+  const item = "flex min-h-11 w-full items-center justify-between gap-3 rounded-[6px] px-2.5 text-left text-[13px] hover:bg-[var(--color-surface-2)]";
+  return (
+    <div ref={ref} className={`relative ${className}`}>
+      <button
+        type="button"
+        data-dt-funnel=""
+        aria-expanded={open}
+        onClick={() => {
+          table.setMenu(null);
+          setOpen((v) => !v);
+        }}
+        className="flex min-h-11 items-center gap-1.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-medium text-[var(--color-ink)]"
+      >
+        {L.filterSort}
+        {on > 0 && <span className="rounded-full bg-[var(--color-accent-soft)] px-1.5 text-[11px] font-semibold text-[var(--color-accent-ink)]">{on}</span>}
+      </button>
+      {open && (
+        <div className="absolute left-0 z-30 mt-1 max-h-[60dvh] w-60 overflow-y-auto rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 shadow-[var(--shadow-popover)]">
+          {columns.map((c) => (
+            <button
+              key={c.key}
+              type="button"
+              data-dt-funnel=""
+              onClick={(e) => {
+                const r = e.currentTarget.parentElement!.getBoundingClientRect();
+                table.setMenu({ key: c.key, x: r.left, y: r.top });
+                setOpen(false);
+              }}
+              className={item}
+            >
+              <span className="truncate text-[var(--color-ink)]">{c.label}</span>
+              <span className="shrink-0 text-[11px] font-semibold text-[var(--color-accent)]">
+                {table.sort?.key === c.key ? (table.sort.dir === "asc" ? "↑" : "↓") : ""}
+                {table.filters[c.key]?.length ? ` ${table.filters[c.key].length}` : ""}
+              </span>
+            </button>
+          ))}
+          {table.sort && (
+            <button
+              type="button"
+              onClick={() => {
+                table.setSort(null);
+                setOpen(false);
+              }}
+              className={`${item} text-[var(--color-muted)]`}
+            >
+              {L.clearSort}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** "3 of 9 · Reset filters", while a search or a funnel narrows the rows. */
 export function DataCount({ table }: { table: DataTableState }) {
   const { t } = useShell();
@@ -955,8 +1031,8 @@ export function DataCount({ table }: { table: DataTableState }) {
   if (!table.filtered) return null;
   return (
     <>
-      <span className="text-[12px] tabular-nums text-[var(--color-faint)]">{fmt(L.count, { n: table.shown.length, total: table.rows.length })}</span>
-      <button type="button" onClick={table.reset} className="text-[12px] font-semibold text-[var(--color-accent)] hover:underline">
+      <span className="text-[12px] tabular-nums text-[var(--color-faint)] max-md:order-2">{fmt(L.count, { n: table.shown.length, total: table.rows.length })}</span>
+      <button type="button" onClick={table.reset} className="text-[12px] font-semibold text-[var(--color-accent)] hover:underline max-md:order-2 max-md:min-h-11">
         {L.reset}
       </button>
     </>
@@ -1030,18 +1106,21 @@ export function DataTable({
 
   return (
     <div className={`@container flex flex-col gap-2.5 ${className}`}>
-      {(search || toolbar || filtered || columnsButton) && (
-        <div className="flex flex-wrap items-center gap-2">
+      {(search || toolbar || filtered || columnsButton || columns.some((c) => c.label)) && (
+        // With nothing for a computer to show, the row is for the cards only.
+        <div className={`flex-wrap items-center gap-2 ${search || toolbar || filtered || columnsButton ? "flex" : "hidden max-md:flex pointer-coarse:max-lg:flex"}`}>
           {search && (
             <DataSearch
               table={table}
               placeholder={searchPlaceholder}
-              className="order-1 max-md:max-w-none max-md:basis-full"
+              className="max-md:order-1 max-md:max-w-none max-md:basis-full"
             />
           )}
           <DataCount table={table} />
+          {/* A list with its own card sorts (cards.sorts) has its control below. */}
+          {!cards?.sorts && <DataFilterSort table={table} className="hidden max-md:order-2 max-md:block pointer-coarse:max-lg:block" />}
           {(toolbar || columnsButton) && (
-            <div className="order-2 ml-auto flex flex-wrap items-center gap-2 max-md:order-3 max-md:w-full">
+            <div className="ml-auto flex flex-wrap items-center gap-2 max-md:order-3 max-md:w-full">
               {toolbar}
               {/* Wrap is for the table's one-line cells; cards always wrap. */}
               {columnsButton && (
@@ -1258,17 +1337,20 @@ function FilterMenu({
       if (ref.current && e.target instanceof Node && ref.current.contains(e.target)) return;
       onClose();
     };
+    // A phone's keyboard changes the height only; that must not close the menu.
+    const width = window.innerWidth;
+    const resize = () => window.innerWidth !== width && onClose();
     // Next tick: the click that opened the menu must not close it.
     const id = setTimeout(() => document.addEventListener("mousedown", down), 0);
     document.addEventListener("keydown", key);
     window.addEventListener("scroll", scroll, true);
-    window.addEventListener("resize", onClose);
+    window.addEventListener("resize", resize);
     return () => {
       clearTimeout(id);
       document.removeEventListener("mousedown", down);
       document.removeEventListener("keydown", key);
       window.removeEventListener("scroll", scroll, true);
-      window.removeEventListener("resize", onClose);
+      window.removeEventListener("resize", resize);
     };
   }, [onClose]);
 
@@ -1312,9 +1394,11 @@ function FilterMenu({
           </button>
         </div>
       )}
+      {column.filter !== false && (
+      <>
       <div className="shrink-0 border-b border-[var(--color-border-subtle)] px-3 py-1.5">
         <input
-          autoFocus
+          autoFocus={!window.matchMedia("(pointer: coarse)").matches}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={L.searchValues}
@@ -1351,6 +1435,8 @@ function FilterMenu({
           </label>
         ))}
       </div>
+      </>
+      )}
     </div>,
     document.body
   );

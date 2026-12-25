@@ -30,10 +30,14 @@ export function PanelToggle() {
   );
 }
 
-/** Renders the customer panel only while it is not put away. */
+/**
+ * Puts the customer panel away on a wide screen. Below `xl` it stays in the page:
+ * there it is opened full screen (the "i" button, the name), which "put away"
+ * must not stop.
+ */
 export function PanelGate({ children }: { children: React.ReactNode }) {
   const { panelCollapsed } = useShell();
-  return panelCollapsed ? null : <>{children}</>;
+  return <div className={panelCollapsed ? "contents xl:hidden" : "contents"}>{children}</div>;
 }
 
 /**

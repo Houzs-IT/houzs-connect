@@ -246,6 +246,7 @@ export default async function MessageHistoryPage({ searchParams }: { searchParam
             search={false}
             minWidth={740}
             stateKey="logs-messages"
+            cards={{ title: "customer", actions: "", detail: ["status", "time", "message", "type", "direction"] }}
             empty={f.q || f.status || f.direction || f.type || f.days ? L.noMatch : L.none}
             className="min-w-0 flex-1"
           />
