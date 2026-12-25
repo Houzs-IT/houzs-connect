@@ -18,7 +18,7 @@ function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERT FAILED: ${msg}`);
 }
 
-const { buildPaymentBody, erpLockReason, interpretErpResponse, resolveMethod, normalizeCurrency, mapBankToErpCode, mapOnlineType, MAX_SLIP_BYTES } =
+const { buildPaymentBody, erpLockReason, slipIsPastWhatsApp, interpretErpResponse, resolveMethod, normalizeCurrency, mapBankToErpCode, mapOnlineType, MAX_SLIP_BYTES } =
   await import("../src/lib/sync/erp-payments-core.ts");
 
 const slip = { base64: "AAAA", mime: "image/jpeg", bytes: 1024 };
@@ -202,6 +202,9 @@ assert(erpLockReason({ status: "SYNCED", erpPaymentRef: "PAY-9" }).includes("PAY
   assert(await mediaIsGone(answer(400, { error: { code: 100 } })), "400 with code 100: gone, not tried for ever");
   assert(!(await mediaIsGone(answer(400, { error: { code: 190 } }))), "400 for the token is not the media's fault");
   assert(!(await mediaIsGone(answer(500))), "Meta down: try again");
+  const at = Date.parse("2026-12-26T00:00:00Z");
+  assert(!slipIsPastWhatsApp("2026-12-24T00:00:00Z", at), "a two-day-old slip WhatsApp does not find: our access may be wrong, tried again");
+  assert(slipIsPastWhatsApp(new Date("2026-12-10T00:00:00Z"), at), "a sixteen-day-old one is really gone");
 }
 
 console.log("smoke-payment-push: all assertions passed");

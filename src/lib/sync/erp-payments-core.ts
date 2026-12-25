@@ -54,6 +54,14 @@ export interface ErpSyncState {
 /** After this many tries in a row a payment is stuck, not "being sent": the screen says so. */
 export const PUSH_STUCK_AFTER = 5;
 
+/** WhatsApp keeps a customer's picture for about a week. */
+const WHATSAPP_KEEPS_MS = 8 * 86_400_000;
+
+/** PURE. Old enough that a slip WhatsApp does not find is really gone, not a fault on our side. */
+export function slipIsPastWhatsApp(receivedAt: Date | string, now: number = Date.now()): boolean {
+  return now - new Date(receivedAt).getTime() > WHATSAPP_KEEPS_MS;
+}
+
 /**
  * Why a payment may no longer be reopened, edited or rejected in Connect, or
  * null when it may (audit 2026-11-28, X2).

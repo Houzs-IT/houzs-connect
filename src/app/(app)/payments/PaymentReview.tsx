@@ -342,7 +342,7 @@ export function PaymentReview({
                         </span>
                       )}
                     </span>
-                    {(st === "BLOCKED" || stuck || needsManual) && erpSync?.reason && (
+                    {(st !== "PENDING" || stuck) && erpSync?.reason && (
                       <p className="mt-1 text-[11.5px] text-[var(--color-faint)]">{erpSync.reason}</p>
                     )}
                   </div>

@@ -50,6 +50,7 @@ import {
   interpretErpResponse,
   type ErpPaymentBody,
   type ErpResponseJson,
+  slipIsPastWhatsApp,
   type ErpSyncState,
 } from "./erp-payments-core";
 
@@ -250,8 +251,8 @@ export async function pushPaymentToErp(paymentId: string): Promise<PushResult> {
   if (!mediaIdOf(row.receipt_media_url)) return block("No payment slip image to send.");
   const file = await loadReceipt(db, { receiptMediaUrl: row.receipt_media_url, contactId: row.contact_id }, slipBucket());
   if (!file.ok) {
-    // Gone (404) is permanent; a 5xx/timeout from Meta is transient.
-    return file.status === 404
+    // WhatsApp also says "not here" when our own access is wrong, so a young slip is tried again.
+    return file.status === 404 && slipIsPastWhatsApp(row.created_at)
       ? block("WhatsApp no longer keeps the picture of this slip. Key the payment in on the order in the ERP.")
       : pend(`Could not fetch the slip image: ${file.error}`);
   }
