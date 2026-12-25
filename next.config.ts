@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { FRAME_ANCESTORS, PAGE_SOURCE } from "./src/lib/frame-ancestors";
 
 // A unique id for THIS build, stamped into the client bundle and served by
 // /api/version, so an open tab can notice a newer build is live and offer a
@@ -49,6 +50,27 @@ const nextConfig: NextConfig = {
   // node_modules/@img when it copies traced files into the Worker bundle.
   outputFileTracingExcludes: {
     "*": ["**/node_modules/sharp/**", "**/node_modules/@img/**"],
+  },
+  // Browser headers for the whole app. No script-src: Next's own inline scripts
+  // would need nonces first. X-Frame-Options is left out because it cannot name
+  // the group's other sites.
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Strict-Transport-Security", value: "max-age=31536000" },
+        ],
+      },
+      {
+        source: PAGE_SOURCE,
+        headers: [
+          { key: "Content-Security-Policy", value: `${FRAME_ANCESTORS}; base-uri 'self'` },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        ],
+      },
+    ];
   },
   // Templates & Forms moved under Settings; keep old links and bookmarks working.
   async redirects() {

@@ -11,6 +11,8 @@
  * Docs: https://developers.facebook.com/docs/whatsapp/cloud-api/reference/media
  */
 
+import { FRAME_ANCESTORS } from "../frame-ancestors";
+
 import { inlineOk } from "../internal-media";
 
 export type AttachmentKind = "IMAGE" | "DOCUMENT";
@@ -213,12 +215,12 @@ export function contentDisposition(type: "inline" | "attachment", name: string):
   return `${type}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }
 
-const SANDBOX_CSP = "sandbox; default-src 'none'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'unsafe-inline'";
+const SANDBOX_CSP = `sandbox; default-src 'none'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'unsafe-inline'; ${FRAME_ANCESTORS}`;
 
 /** A stored file opened on its own never runs as a page of this app. A PDF shown
  *  inline is left out: the browser's PDF viewer does not work in a sandbox. */
 export function sandboxHeaders(mimeType: string, inline = true): Record<string, string> {
-  return inline && mimeType.split(";")[0].trim().toLowerCase() === "application/pdf" ? {} : { "content-security-policy": SANDBOX_CSP };
+  return inline && mimeType.split(";")[0].trim().toLowerCase() === "application/pdf" ? { "content-security-policy": FRAME_ANCESTORS } : { "content-security-policy": SANDBOX_CSP };
 }
 
 /** Headers for a chat file served from our own origin. The type is the customer's

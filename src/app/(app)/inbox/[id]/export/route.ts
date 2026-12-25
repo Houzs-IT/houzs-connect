@@ -8,6 +8,7 @@ import { mediaPayloadOf, payloadFileName } from "@/lib/chat-files";
 import { contentDisposition } from "@/lib/whatsapp/media-limits";
 import { displayName } from "@/lib/format";
 import { logActivity } from "@/lib/activity";
+import { recordExport } from "@/lib/export-log";
 import { getLang } from "@/lib/i18n/server";
 import { buildZip } from "@/lib/zip";
 import {
@@ -144,6 +145,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     action: "exported",
     detail: { messages: String(messages.length), format: forPng ? "png" : "text" },
   });
+  await recordExport({ companyId: convo.contact.companyId }, "chat", messages.length, { conversationId: convo.id });
   const html = chatHtml(contactName, messages, lang);
   // JSON, not text/html: the page is customer text, and it must never render on our origin.
   if (forPng) return Response.json({ html, base }, { headers: { "cache-control": "private, no-store" } });

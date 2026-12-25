@@ -25,6 +25,7 @@ import { CONTACT_NOT_VISIBLE, readOnlyRefusal, contactEditRefusal, mergeRefusal,
 import { recordAuditEvent } from "@/lib/audit-trail";
 import { myModules } from "@/lib/full-access";
 import { logActivity } from "@/lib/activity";
+import { recordExport } from "@/lib/export-log";
 import { saveContactRemarksCore } from "@/lib/inbox-writes";
 import { saveMemberContactCols } from "@/lib/member-prefs";
 import { attrs, formatPhone } from "@/lib/format";
@@ -768,4 +769,11 @@ export async function bulkBlockContacts(ids: string[], blocked: boolean): Promis
   revalidatePath("/contacts");
   revalidatePath("/inbox");
   return { ok: true };
+}
+
+/** The log row for the contact list the screen saved as an Excel file. */
+export async function recordContactsExport(rows: number): Promise<void> {
+  const me = await getCurrentMember();
+  if (!me || !Number.isInteger(rows) || rows < 1) return;
+  await recordExport(me, "contacts", rows);
 }

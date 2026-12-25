@@ -8,7 +8,7 @@ import { useShell } from "@/components/shell/ShellProvider";
 import { IconClose, IconSearch } from "@/components/icons";
 import { RowMenu } from "@/components/RowMenu";
 import { ColumnsList, DataCount, DataHead, DataMenus, WrapButton, useColumnLayout, useDataTable, type DataColumn, type DataRow } from "@/components/DataTable";
-import { bulkBlockContacts, bulkTagContacts, mergeContacts, setContactBlocked, setContactCols } from "./actions";
+import { bulkBlockContacts, bulkTagContacts, mergeContacts, setContactBlocked, setContactCols, recordContactsExport } from "./actions";
 import { DeleteContactButton } from "./DeleteContactButton";
 import { SearchableSelect } from "@/components/SearchableSelect";
 
@@ -243,6 +243,8 @@ export function ContactsView({
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Contacts");
     XLSX.writeFile(wb, `contacts-${pick.length}.xlsx`);
+    // The file is built in the browser, so the screen reports it. A lost report never stops the download.
+    await recordContactsExport(pick.length).catch(() => {});
   }
 
   const colLabel: Record<OptCol, string> = {

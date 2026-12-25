@@ -42,7 +42,7 @@ try {
   check(res.headers.get("content-type") === "image/jpeg" && res.headers.get("x-content-type-options") === "nosniff", "with its type, nosniff");
   check(/^sandbox/.test(res.headers.get("content-security-policy") ?? ""), "a chat file is served sandboxed");
   res = await open("agent", "pdf");
-  check(res.status === 200 && res.headers.get("content-type") === "application/pdf" && !res.headers.get("content-security-policy"), "a PDF still opens in the browser's viewer");
+  check(res.status === 200 && res.headers.get("content-type") === "application/pdf" && !res.headers.get("content-security-policy").includes("sandbox"), "a PDF still opens in the browser's viewer");
   res = await open("agent", "page");
   check(res.headers.get("content-type") === "application/octet-stream" && /^attachment/.test(res.headers.get("content-disposition") ?? "") && /^sandbox/.test(res.headers.get("content-security-policy") ?? ""), "any other type downloads, sandboxed");
   res = await open("noinbox", "pic");
