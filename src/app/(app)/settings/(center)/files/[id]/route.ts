@@ -1,5 +1,6 @@
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
+import { fileRefusal, mayOpenChatPage } from "@/lib/file-access";
 import { downloadMedia, mediaIdOf } from "@/lib/whatsapp/download";
 import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
 
@@ -16,6 +17,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     with: { conversation: { with: { contact: true } } },
   });
   if (!row || row.conversation.contact.companyId !== me.companyId) return new Response("Not found", { status: 404 });
+  const refused = await fileRefusal((mods) => mods.includes("settings") || mayOpenChatPage(me, mods, row.conversation.contact.companyId));
+  if (refused) return refused;
   const mediaId = mediaIdOf(row.mediaUrl);
   if (!mediaId) return new Response("No file", { status: 404 });
   const file = await downloadMedia(mediaId);

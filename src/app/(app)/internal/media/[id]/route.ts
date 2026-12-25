@@ -2,8 +2,9 @@ import { sql } from "drizzle-orm";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
+import { fileRefusal } from "@/lib/file-access";
 import { inlineOk } from "@/lib/internal-media";
-import { contentDisposition } from "@/lib/whatsapp/media-limits";
+import { contentDisposition, sandboxHeaders } from "@/lib/whatsapp/media-limits";
 import { channelInfo } from "../../data";
 
 export const dynamic = "force-dynamic";
@@ -23,6 +24,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const me = await getCurrentMember();
   if (!me) return new Response("Unauthorized", { status: 401 });
   const { id } = await params;
+  const refused = await fileRefusal((mods) => mods.includes("internal"));
+  if (refused) return refused;
 
   const rows = (await getDb().execute(sql`
     select channel_id, company_id, kind, r2_key, name, mime
@@ -48,6 +51,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       "content-type": inline ? a.mime : "application/octet-stream",
       "content-disposition": contentDisposition(inline ? "inline" : "attachment", a.name || "file"),
       "x-content-type-options": "nosniff",
+      ...sandboxHeaders(a.mime, inline),
       // Private: staff chat content. An hour saves a round trip while scrolling.
       "cache-control": "private, max-age=3600",
     },

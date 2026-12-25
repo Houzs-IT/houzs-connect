@@ -19,6 +19,7 @@ import { ContactNameToggle } from "@/components/inbox/ContactNameToggle";
 import { DemoReplyBar } from "@/components/inbox/DemoReplyBar";
 import { WindowTimer } from "@/components/inbox/WindowTimer";
 import { getCurrentMember } from "@/lib/current-member";
+import { chatIsOfCompany } from "@/lib/file-access";
 import { can } from "@/lib/permissions";
 import { photoSrcs } from "@/lib/member-photo";
 import { PersonAvatar } from "@/components/PersonAvatar";
@@ -85,7 +86,7 @@ export default async function ConversationPage({
   // could read another tenant's thread, phone number and order attributes.
   if (!convo) notFound();
   const scopes = await getInboxScopes();
-  if (convo.contact.companyId !== me.companyId) {
+  if (!chatIsOfCompany(me, convo.contact.companyId)) {
     // Another company of this person's unified inbox (a bookmarked link, or the
     // rail of the company they just left): switch into it, then come back here.
     // Anything else is another tenant's thread and stays a 404.

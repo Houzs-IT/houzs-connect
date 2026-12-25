@@ -2,12 +2,14 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { payment } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
+import { fileRefusal, mayOpenChatPage } from "@/lib/file-access";
 import { loadReceipt } from "@/lib/chat-files";
 import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
 
 /**
- * The receipt image a customer sent, streamed from Meta. Signed-in members of
- * the payment's own company only; the WhatsApp token stays on the server.
+ * The receipt image a customer sent, streamed from Meta. Only for the
+ * payment's own company, and only someone who may open a screen it is on
+ * (lib/file-access.ts). The WhatsApp token stays on the server.
  */
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const me = await getCurrentMember();
@@ -15,6 +17,8 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   const { id } = await params;
   const row = await getDb().query.payment.findFirst({ where: eq(payment.id, id), with: { contact: true } });
   if (!row || row.contact.companyId !== me.companyId) return new Response("Not found", { status: 404 });
+  const refused = await fileRefusal((mods) => mods.includes("payments") || mods.includes("settings") || mayOpenChatPage(me, mods, row.contact.companyId));
+  if (refused) return refused;
   // lib/chat-files.ts — the AI Connector's get_file serves through the same loader.
   const file = await loadReceipt(row.receiptMediaUrl);
   if (!file.ok) return new Response(file.error, { status: file.status });

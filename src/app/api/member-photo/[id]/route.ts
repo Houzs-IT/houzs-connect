@@ -6,6 +6,7 @@ import { bypassReadCache } from "@/db/fresh";
 import { getCurrentMember } from "@/lib/current-member";
 import { base64ToBytes, photoKey } from "@/lib/member-photo";
 import { isAdminRole } from "@/lib/permissions";
+import { sandboxHeaders } from "@/lib/whatsapp/media-limits";
 
 const notFound = () =>
   new Response("Not found", { status: 404, headers: { "cache-control": "private, no-store" } });
@@ -48,6 +49,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
         "content-type": "image/jpeg",
         "cache-control": current ? "private, max-age=31536000, immutable" : "private, no-cache",
         "x-content-type-options": "nosniff",
+        ...sandboxHeaders("image/jpeg"),
       },
     });
   } catch (e) {
