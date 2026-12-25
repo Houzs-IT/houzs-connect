@@ -21,6 +21,7 @@ import { testRunAutomation } from "../actions";
 import { runStats } from "@/lib/automation/run-stats";
 import { relTime } from "@/lib/format";
 import { getDict, getLang } from "@/lib/i18n/server";
+import { fmt } from "@/lib/i18n/dict";
 import { DesktopOnlyNotice } from "./DesktopOnlyNotice";
 
 export default async function AutomationDetail({
@@ -117,14 +118,14 @@ export default async function AutomationDetail({
                   : "bg-[var(--color-surface-2)] text-[var(--color-muted)]"
               }`}
             >
-              {automation.enabled ? "Live" : "Draft"}
+              {automation.enabled ? L.badgeLive : L.badgeDraft}
             </span>
             <span className="shrink-0 text-[11.5px] text-[var(--color-faint)]">
-              v{automation.version} · Saved {/^\d+[mhd]$/.test(relTime(automation.updatedAt)) ? `${relTime(automation.updatedAt)} ago` : relTime(automation.updatedAt)}
+              {fmt(L.savedAt, { v: automation.version, t: /^\d+[mhd]$/.test(relTime(automation.updatedAt)) ? fmt(L.ago, { t: relTime(automation.updatedAt) }) : relTime(automation.updatedAt) })}
             </span>
           </div>
           <p className="truncate text-[11.5px] text-[var(--color-muted)]">
-            Runs {sentence} · {automation.channel.displayName}
+            {fmt(L.runsLine, { when: sentence })} · {automation.channel.displayName}
           </p>
         </div>
 

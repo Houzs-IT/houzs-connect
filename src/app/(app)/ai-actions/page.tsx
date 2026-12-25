@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { PageChrome } from "@/components/PageChrome";
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
+import { getDict } from "@/lib/i18n/server";
 import { listMyActions } from "@/lib/ai-drafts";
 import { errorForLog } from "@/lib/safe-error";
 import { AiActionsList } from "./AiActionsList";
@@ -25,15 +26,16 @@ export default async function AiActionsPage() {
     return null;
   });
   const views = items && aiActionViews(items, await changedAudiences(getDb(), me, items));
+  const L = (await getDict()).aiPage;
   return (
-    <PageChrome section="settings" crumbs={["AI actions"]}>
+    <PageChrome section="settings" crumbs={[L.crumb]}>
       <div className="flex max-w-[1000px] flex-col gap-4 p-4 md:p-6">
         <div>
-          <h1 className="text-[20px] font-semibold text-[var(--color-ink)]">AI actions waiting for your approval</h1>
+          <h1 className="text-[20px] font-semibold text-[var(--color-ink)]">{L.title}</h1>
           <p className="mt-1 text-[13.5px] text-[var(--color-muted)]">
-            High-risk actions you proposed through Claude or ChatGPT run only when you click Approve here. Check every value; an action that is not approved within 24 hours expires and never runs. Replies to customers wait on the chat itself.{" "}
+            {L.intro}{" "}
             <Link className="underline" href="/settings/ai-connector">
-              AI Connector settings
+              {L.settings}
             </Link>
           </p>
         </div>

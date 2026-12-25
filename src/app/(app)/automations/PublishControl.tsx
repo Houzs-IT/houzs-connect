@@ -3,6 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { ActionConfirm } from "@/components/ActionConfirm";
+import { useShell } from "@/components/shell/ShellProvider";
+import { fmt } from "@/lib/i18n/dict";
 import { setAutomationEnabled } from "./actions";
 
 /**
@@ -37,8 +39,8 @@ export interface PublishFacts {
 export function PublishControl({
   facts,
   size = "sm",
-  liveLabel = "Live",
-  draftLabel = "Draft",
+  liveLabel,
+  draftLabel,
 }: {
   facts: PublishFacts;
   /** "sm"/"md" buttons; "toggle" is the list row's Live/Draft switch — it
@@ -49,6 +51,8 @@ export function PublishControl({
   draftLabel?: string;
 }) {
   const router = useRouter();
+  const { t } = useShell();
+  const L = t.flow;
   const [open, setOpen] = useState<"publish" | "unpublish" | null>(null);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -58,11 +62,7 @@ export function PublishControl({
     startTransition(async () => {
       const res = await setAutomationEnabled(facts.id, enabled);
       if (!res.ok) {
-        setError(
-          enabled
-            ? "Could not publish this automation."
-            : "Could not switch this automation off."
-        );
+        setError(enabled ? L.publishFailed : L.offFailed);
         return;
       }
       setOpen(null);
@@ -97,7 +97,7 @@ export function PublishControl({
             facts.enabled ? "text-[var(--color-success)]" : "text-[var(--color-faint)]"
           }`}
         >
-          {facts.enabled ? liveLabel : draftLabel}
+          {facts.enabled ? (liveLabel ?? t.autos.badgeLive) : (draftLabel ?? t.autos.badgeDraft)}
         </span>
       </button>
     ) : null;
@@ -113,79 +113,46 @@ export function PublishControl({
             : `rounded-lg bg-[var(--color-accent)] ${pad} font-medium text-white transition-opacity hover:opacity-90`
         }
       >
-        {facts.enabled ? "Switch off" : "Publish live"}
+        {facts.enabled ? L.switchOff : L.publishLive}
       </button>}
 
       <ActionConfirm
         open={open === "publish"}
-        title={`Publish “${facts.name}” to real customers?`}
-        confirmLabel="Yes, publish live"
-        busyLabel="Publishing…"
+        title={fmt(L.publishNamed, { name: facts.name })}
+        confirmLabel={L.publishYes}
+        busyLabel={L.publishing}
         busy={pending}
         onCancel={() => setOpen(null)}
         onConfirm={() => apply(true)}
       >
-        <p className="text-[var(--color-ink)]">
-          Once it is live, this automation runs{" "}
-          <strong className="font-semibold">{facts.triggerSentence}</strong>.
-        </p>
+        <p className="text-[var(--color-ink)]">{fmt(L.onceLive, { when: facts.triggerSentence })}</p>
         <ul className="mt-3 flex list-disc flex-col gap-1 pl-4">
-          <li>
-            It has <strong className="font-semibold">{facts.messageSteps}</strong>{" "}
-            {facts.messageSteps === 1 ? "step that sends" : "steps that send"} a
-            WhatsApp message to the customer.
-          </li>
-          {facts.apiSteps > 0 && (
-            <li>
-              It has <strong className="font-semibold">{facts.apiSteps}</strong>{" "}
-              {facts.apiSteps === 1 ? "step that calls" : "steps that call"} an
-              outside system (ERP / Google Script) for real.
-            </li>
-          )}
-          <li>
-            Nobody approves each message. Every customer that matches the trigger
-            gets it.
-          </li>
+          <li>{fmt(facts.messageSteps === 1 ? L.stepSendsOne : L.stepSendsMany, { n: facts.messageSteps })}</li>
+          {facts.apiSteps > 0 && <li>{fmt(facts.apiSteps === 1 ? L.stepCallsOne : L.stepCallsMany, { n: facts.apiSteps })}</li>}
+          <li>{L.noApprove}</li>
         </ul>
         {facts.gapCount > 0 && (
           <p className="mt-3 rounded-lg bg-[var(--color-surface-2)] px-2.5 py-2 text-[11.5px] text-[var(--color-faint)]">
-            {facts.gapCount} step{facts.gapCount === 1 ? "" : "s"} in this flow do
-            not do the real thing yet
-            {facts.stopCount > 0
-              ? `, and ${facts.stopCount} of them stop the flow dead so nothing after them ever runs. Check those first — the automations list has a “steps need checking” button.`
-              : ". The automations list has a “steps need checking” button that lists them."}
+            {fmt(facts.stopCount > 0 ? L.gapsStop : L.gaps, { n: facts.gapCount, stop: facts.stopCount })}
           </p>
         )}
-        {error && (
-          <p className="mt-3 text-[11.5px] text-[var(--color-danger)]">{error}</p>
-        )}
-        <p className="mt-3 text-[11.5px] text-[var(--color-faint)]">
-          You can switch it back off at any time — it becomes a draft again and
-          stops immediately.
-        </p>
+        {error && <p className="mt-3 text-[11.5px] text-[var(--color-danger)]">{error}</p>}
+        <p className="mt-3 text-[11.5px] text-[var(--color-faint)]">{L.canSwitchOff}</p>
       </ActionConfirm>
 
       <ActionConfirm
         open={open === "unpublish"}
-        title={`Switch “${facts.name}” off?`}
-        confirmLabel="Switch it off"
-        busyLabel="Switching off…"
+        title={fmt(L.offTitle, { name: facts.name })}
+        confirmLabel={L.offYes}
+        busyLabel={L.switchingOff}
         busy={pending}
         danger
         onCancel={() => setOpen(null)}
         onConfirm={() => apply(false)}
       >
-        <p>
-          It goes back to being a draft. It stops running {facts.triggerSentence},
-          and customers stop receiving its messages.
-        </p>
-        <p className="mt-2">
-          Nothing is deleted — the flow, its steps and its history all stay.
-          Publish it again whenever you want.
-        </p>
-        {error && (
-          <p className="mt-2 text-[11.5px] text-[var(--color-danger)]">{error}</p>
-        )}
+        <p>{fmt(L.offBody, { when: facts.triggerSentence })}</p>
+        <p className="mt-2">{L.offKept}</p>
+        {error && <p className="mt-2 text-[11.5px] text-[var(--color-danger)]">{error}</p>}
       </ActionConfirm>
     </>
   );

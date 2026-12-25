@@ -19,8 +19,6 @@
  *     node type, straight from what `lib/automation/engine.ts` actually does.
  */
 
-import { nodeMeta } from "@/lib/automation/nodeCatalog";
-
 // ── Trigger wording ────────────────────────────────────────────────
 
 /** Short label for a trigger type — used in lists and pills. */
@@ -171,63 +169,25 @@ export interface NodeProbe {
 export type GapSeverity = "stops" | "silent" | "partial";
 
 export interface FlowGap {
-  /** node type it came from — also the React key */
+  /** node type it came from — also the React key, and the words' key */
   key: string;
-  /** how many nodes of this kind are in the flow */
   count: number;
   severity: GapSeverity;
-  /** what the step is called in the builder */
-  title: string;
-  /** what it really does when the flow runs */
-  detail: string;
 }
 
-export const SEVERITY_LABEL: Record<GapSeverity, string> = {
-  stops: "Stops the flow",
-  silent: "Does nothing",
-  partial: "Does only part of it",
-};
-
 /**
- * What each unfinished node type actually does at runtime.
- *
- * Every line here is a statement about `lib/automation/engine.ts`, not a guess:
- * `google_sheets`, `eval` and `jump_to_automation` fall through one shared
- * `logStep(... stub: true)` branch and continue; the drip nodes only write a
- * `drip_campaign` contact attribute; `delay` returns `{ pause: "delay" }` and
- * nothing in the codebase ever resumes it.
+ * What each unfinished node type actually does at runtime, checked against
+ * `lib/automation/engine.ts`: `google_sheets`, `eval` and `jump_to_automation`
+ * only log the step; the drip nodes only write a note on the contact; `delay`
+ * pauses and nothing ever resumes it. The words are `checks` in the dictionary.
  */
-const GAP_BY_TYPE: Record<string, { severity: GapSeverity; detail: string }> = {
-  delay: {
-    severity: "stops",
-    detail:
-      "The flow stops at this wait and nothing ever starts it again — there is no timer in Connect that wakes a waiting flow up. Every customer who reaches this step is left here, and nothing after it runs. Only a customer reply can move a flow on today.",
-  },
-  google_sheets: {
-    severity: "silent",
-    detail:
-      "Nothing is written to the spreadsheet. The step is recorded in the run log and the flow carries on to the next step. Sheet writes that go through a “Call REST API” step do work.",
-  },
-  eval: {
-    severity: "silent",
-    detail:
-      "The expression is not calculated. The step is recorded in the run log and the flow carries on to the next step.",
-  },
-  jump_to_automation: {
-    severity: "silent",
-    detail:
-      "The other automation is not started. The flow carries on to whatever this step is connected to instead.",
-  },
-  add_to_drip: {
-    severity: "partial",
-    detail:
-      "Nobody is enrolled into a campaign. It writes the campaign name onto the contact as a note (drip_campaign) so later steps can check it, and that is all.",
-  },
-  remove_from_drip: {
-    severity: "partial",
-    detail:
-      "Nobody is removed from a campaign. It clears the contact's drip_campaign note, and that is all.",
-  },
+const GAP_BY_TYPE: Record<string, GapSeverity> = {
+  delay: "stops",
+  google_sheets: "silent",
+  eval: "silent",
+  jump_to_automation: "silent",
+  add_to_drip: "partial",
+  remove_from_drip: "partial",
 };
 
 /**
@@ -253,25 +213,7 @@ export function findFlowGaps(probes: NodeProbe[]): FlowGap[] {
 
   const gaps: FlowGap[] = [];
   for (const [type, count] of counts) {
-    if (type === "assign") {
-      gaps.push({
-        key: "assign",
-        count,
-        severity: "partial",
-        title: "Assign conversation — nobody chosen",
-        detail:
-          "No agent and no team is filled in on this step, so the conversation is not handed to anyone. Open the step and pick a person or a department.",
-      });
-      continue;
-    }
-    const g = GAP_BY_TYPE[type];
-    gaps.push({
-      key: type,
-      count,
-      severity: g.severity,
-      title: nodeMeta(type).label,
-      detail: g.detail,
-    });
+    gaps.push({ key: type, count, severity: type === "assign" ? "partial" : GAP_BY_TYPE[type] });
   }
 
   // Hard stops first, then silent no-ops, then partial ones.
@@ -280,17 +222,6 @@ export function findFlowGaps(probes: NodeProbe[]): FlowGap[] {
     (a, b) => order[a.severity] - order[b.severity] || b.count - a.count
   );
 }
-
-/**
- * The part of "Approximations: N" that cannot be recovered from the graph.
- *
- * The importer rewrote WhatsApp template messages and WhatsApp Form steps as
- * ordinary text messages, and those saved as plain `send_text` nodes — there is
- * no marker left to count them by. Saying so is the honest half of explaining
- * the number.
- */
-export const APPROXIMATION_FOOTNOTE =
-  "The import also rewrote WhatsApp template messages and in-chat form steps as ordinary text messages. Those look exactly like a normal message step now, so they cannot be listed here — open the flow and read the wording of each message before going live.";
 
 // ── Counting for the publish confirmation ──────────────────────────
 

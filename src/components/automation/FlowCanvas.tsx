@@ -180,11 +180,14 @@ function summarize(L: Words, d: HcData): string {
     case "eval":
       return d.expression ?? "";
     case "call_rest_api":
-      return `${d.method ?? "POST"} ${d.url ?? ""}`;
+      return d.url ? `${d.method ?? "POST"} ${d.url}` : "";
     case "set_status":
       return d.status ? (L.statuses[d.status] ?? d.status) : "";
     case "delay":
-      return d.amount ? `${d.amount} ${L.units[d.unit ?? "minutes"] ?? d.unit}` : "";
+      {
+      const unit = L.units[d.unit ?? "minutes"] ?? d.unit ?? "";
+      return d.amount ? `${d.amount} ${Number(d.amount) === 1 ? unit.replace(/s$/, "") : unit}` : "";
+    }
     default:
       return "";
   }

@@ -132,15 +132,19 @@ export function CampaignComposer({
     let cancelled = false;
     const aud = JSON.parse(audKey) as AudienceSpec;
     const timer = setTimeout(() => {
-      void countAudience(aud).then((data) => {
-        if (!cancelled) setCounted({ key: audKey, data });
-      });
+      void countAudience(aud)
+        .then((data) => {
+          if (!cancelled) setCounted({ key: audKey, data });
+        })
+        .catch(() => {
+          if (!cancelled) setError(t.fail.general);
+        });
     }, 250);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [audKey]);
+  }, [audKey, t.fail.general]);
   const counts = counted?.key === audKey ? counted.data : null;
   const sample = counts?.sampleContact ?? null;
 

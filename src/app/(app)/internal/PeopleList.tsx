@@ -29,13 +29,17 @@ export function PeopleList({ people, mobile = false }: { people: Person[]; mobil
   useEffect(() => {
     if (!typed) return;
     let stale = false;
-    searchPeople(filter).then((r) => {
-      if (!stale) setFound(r);
-    });
+    searchPeople(filter)
+      .then((r) => {
+        if (!stale) setFound(r);
+      })
+      .catch(() => {
+        if (!stale) setError(t.fail.general);
+      });
     return () => {
       stale = true;
     };
-  }, [typed, filter]);
+  }, [typed, filter, t.fail.general]);
 
   const f = filter.trim().toLowerCase();
   const shown = people

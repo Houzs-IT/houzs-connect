@@ -2,11 +2,9 @@
 
 import { useState } from "react";
 import { ActionDialog } from "@/components/ActionConfirm";
-import {
-  APPROXIMATION_FOOTNOTE,
-  SEVERITY_LABEL,
-  type FlowGap,
-} from "./copy";
+import { useShell } from "@/components/shell/ShellProvider";
+import { fmt } from "@/lib/i18n/dict";
+import { type FlowGap } from "./copy";
 
 /**
  * Expands the "Approximations: N" note the Seampify importer wrote into every
@@ -37,6 +35,8 @@ export function FlowChecks({
   size?: "sm" | "md";
 }) {
   const [open, setOpen] = useState(false);
+  const { t } = useShell();
+  const L = t.checks;
 
   const total = gaps.reduce((n, g) => n + g.count, 0);
   const stopCount = gaps
@@ -59,26 +59,19 @@ export function FlowChecks({
               stopCount > 0 ? "var(--color-danger)" : "var(--color-warning)",
           }}
         />
-        {total > 0
-          ? `${total} step${total === 1 ? "" : "s"} need checking`
-          : "What “approximations” means"}
+        {total > 0 ? fmt(L.button, { n: total }) : L.approximations}
       </button>
 
       <ActionDialog
         open={open}
-        title={`What to check in “${name}”`}
-        subtitle={
-          importApproximations != null
-            ? `The import marked ${importApproximations} approximations. Here is what is still visible in the flow.`
-            : "Steps in this flow that do not do the real thing yet."
-        }
+        title={fmt(L.title, { name })}
+        subtitle={importApproximations != null ? fmt(L.imported, { n: importApproximations }) : L.notYet}
         onClose={() => setOpen(false)}
         width="w-[560px]"
       >
         {gaps.length === 0 ? (
           <p className="text-[12.5px] text-[var(--color-muted)]">
-            Nothing in this flow is a placeholder. Every step it contains does the
-            real thing when it runs.
+            {L.none}
           </p>
         ) : (
           <ul className="flex flex-col gap-2">
@@ -89,7 +82,7 @@ export function FlowChecks({
               >
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[12.5px] font-semibold text-[var(--color-ink)]">
-                    {g.title}
+                    {g.key === "assign" ? L.assignTitle : (t.flow.nodes[g.key]?.label ?? g.key)}
                   </span>
                   <span
                     className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
@@ -98,21 +91,21 @@ export function FlowChecks({
                       color: SEVERITY_TONE[g.severity],
                     }}
                   >
-                    {SEVERITY_LABEL[g.severity]}
+                    {L.severity[g.severity]}
                   </span>
                   <span className="font-mono text-[10.5px] text-[var(--color-faint)]">
                     ×{g.count}
                   </span>
                 </div>
                 <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--color-muted)]">
-                  {g.detail}
+                  {g.key === "assign" ? L.assign : L.detail[g.key]}
                 </p>
               </li>
             ))}
           </ul>
         )}
         <p className="mt-3 rounded-lg bg-[var(--color-surface-2)] px-2.5 py-2 text-[11.5px] leading-relaxed text-[var(--color-faint)]">
-          {APPROXIMATION_FOOTNOTE}
+          {L.footnote}
         </p>
       </ActionDialog>
     </>

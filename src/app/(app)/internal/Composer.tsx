@@ -62,15 +62,19 @@ export function Composer({
     if (picker !== "link" || find.trim().length < 2) return;
     let cancelled = false;
     const timer = setTimeout(() => {
-      void findConversations(find).then((rows) => {
-        if (!cancelled) setFound({ q: find, rows });
-      });
+      void findConversations(find)
+        .then((rows) => {
+          if (!cancelled) setFound({ q: find, rows });
+        })
+        .catch(() => {
+          if (!cancelled) setError(t.fail.general);
+        });
     }, 250);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [find, picker]);
+  }, [find, picker, t.fail.general]);
   const convoRows = found?.q === find ? found.rows : [];
 
   // Revoke every preview URL when the composer unmounts (channel switch, etc).
