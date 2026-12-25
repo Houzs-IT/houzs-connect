@@ -201,7 +201,7 @@ try {
   const tokB = await store.issueTokens(db, { id: id("b"), email: mail("b") }, id("app"));
   await sleep(5);
   await client`update public.users set password_hash = ${await hashStaffPassword("ZZTEST-new-1")} where lower(email) = ${mail("b")}`;
-  assert((await enter("ZZTEST-new-1")) === "/inbox", "the first try with the new password gets in");
+  assert((await enter("ZZTEST-new-1")) === "/", "the first try with the new password gets in");
   const fresh = jar.get(auth.SESSION_COOKIE);
   assert((await signedIn(fresh)) === id("b") && (await signedIn(beforeChange)) === null, "the new session stands, the one from before ends");
   await client`insert into connect.mcp_access (email) values (${mail("b")}) on conflict do nothing`.catch(() => {});
@@ -234,7 +234,7 @@ try {
     const [{ role }] = await client`select role::text as role from connect.member where id = ${id("b")}`;
     assert(role === "VIEWER", `${table} not read: the role set in Connect stays (${role})`);
   }
-  assert((await enter("ZZTEST-new-1")) === "/inbox", "and the sign-in works once it reads again");
+  assert((await enter("ZZTEST-new-1")) === "/", "and the sign-in works once it reads again");
   await client`delete from connect.role_override where email = ${mail("b")}`;
   // A code from before the change is not redeemed after it.
   const codeBefore = await store.createCode(db, { clientId: id("app"), memberId: id("a"), redirectUri: "https://zztest.invalid/cb", codeChallenge: await core.pkceS256("v".repeat(50)) });
@@ -340,7 +340,7 @@ try {
   const audited = await client`select action, detail ->> 'reason' as reason from connect.audit_trail where table_name = 'auth' and record_id = ${mail("b")}`;
   assert(audited.some((x) => x.action === "sign_in_blocked" && /new password/.test(x.reason)), "the refusal is in the audit trail");
   await client`update public.users set password_hash = ${await hashStaffPassword("ZZTEST-new-2")}, password_change_required_at = null where lower(email) = ${mail("b")}`;
-  assert((await enter("ZZTEST-new-2")) === "/inbox", "with the new password they are in at once");
+  assert((await enter("ZZTEST-new-2")) === "/", "with the new password they are in at once");
   // That sign-in followed the ERP's role; the rest of this script needs an ordinary person.
   await client`update connect.member set role = 'VIEWER' where id = ${id("b")}`;
   assert((await signedIn(await auth.signSession(id("none"), SECRET))) === null, "no ERP account behind a Houzs row: no session");

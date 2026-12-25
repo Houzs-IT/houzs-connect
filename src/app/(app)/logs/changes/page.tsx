@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { eq } from "drizzle-orm";
-import { channel, company, department, member } from "@/db/schema";
+import { channel, department, member } from "@/db/schema";
 import { fmt } from "@/lib/i18n/dict";
 import { actionWords, fieldWords, recordWords, shown, tableWords, when, type Names, type TrailWords } from "@/lib/trail-words";
 import { PageChrome } from "@/components/PageChrome";

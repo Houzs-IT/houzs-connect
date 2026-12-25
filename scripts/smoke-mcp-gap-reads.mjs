@@ -230,8 +230,9 @@ try {
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { AiActionsList } = await import("../src/app/(app)/ai-actions/AiActionsList.tsx");
+  const { DICTS } = await import("../src/lib/i18n/dict.ts");
   const { AiDrafts } = await import("../src/components/inbox/AiDrafts.tsx");
-  const list = (items) => renderToStaticMarkup(createElement(AiActionsList, { items }));
+  const list = (items) => renderToStaticMarkup(createElement(AiActionsList, { items, words: DICTS.en.aiPage }));
   assert(/could not be read/.test(list(null)) && !/Nothing is waiting/.test(list(null)) && /Nothing is waiting/.test(list([])), "the Approve page tells unread from empty");
   const chat = (drafts) => renderToStaticMarkup(createElement(AiDrafts, { drafts, canDecide: true }));
   assert(/Could not check/.test(chat(null)) && chat([]) === "", "so does a chat with AI replies");

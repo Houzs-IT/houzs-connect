@@ -1,3 +1,5 @@
+import { say } from "./words";
+
 type Obj = Record<string, unknown>;
 const s = (v: unknown): string => (v === undefined || v === null ? "" : String(v));
 // The database hands keys back in its own order: that is not a change.
@@ -22,14 +24,21 @@ export function listDiff(word: string, was: Obj[], will: Obj[], key: (x: Obj) =>
   };
   const a = byKey(was);
   const b = byKey(will);
-  const say = (x: Obj) => JSON.stringify(sorted(Object.fromEntries(Object.entries(x).filter(([k]) => !POSITION.has(k) && k !== "id" && k !== "from" && k !== "to" && k !== "branch"))));
-  const label = (k: string, x: Obj) => `${word} ${k}${x.type ? ` (${s(x.type)})` : ""}`;
+  const content = (x: Obj) => sorted(Object.fromEntries(Object.entries(x).filter(([k]) => !POSITION.has(k) && k !== "id" && k !== "from" && k !== "to" && k !== "branch"))) as Obj;
+  const same = (x: Obj) => JSON.stringify(content(x));
+  // A person reads these on a card: the screens' words, never the stored JSON.
+  const shown = (x: Obj) => {
+    const { data, ...rest } = content(x);
+    delete rest.type;
+    return say({ ...rest, ...(data as Obj | undefined) });
+  };
+  const label = (k: string, x: Obj) => `${word} ${k}${x.type ? ` (${say(s(x.type), "type")})` : ""}`;
   const out: string[] = [];
   for (const [k, x] of a) if (!b.has(k)) out.push(`${label(k, x)}: taken out`);
   for (const [k, x] of b) {
     const y = a.get(k);
-    if (!y) out.push(`${label(k, x)}: added ${say(x)}`);
-    else if (say(y) !== say(x)) out.push(`${label(k, x)}: ${say(y)} → ${say(x)}`);
+    if (!y) out.push(`${label(k, x)}: added ${shown(x)}`);
+    else if (same(y) !== same(x)) out.push(`${label(k, x)}: ${shown(y)} → ${shown(x)}`);
   }
   return out.length ? out : [`${word}s: no change`];
 }

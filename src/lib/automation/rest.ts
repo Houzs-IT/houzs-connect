@@ -406,7 +406,7 @@ export async function callRestApi(
       ...secretNotes,
       ...via,
       error: timedOut
-        ? `The other system did not answer within ${Math.round((opts?.timeoutMs ?? REST_TIMEOUT_MS) / 1000)} seconds.`
+        ? "The other system did not answer in time."
         : truncate(err?.message ?? String(e), REST_LOG_SNIPPET_CHARS),
     };
   }

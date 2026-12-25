@@ -124,7 +124,7 @@ async function main() {
   await failServer.close();
   assert(bad.ok === false, "500 must be reported as not ok");
   assert(bad.status === 500, `expected status 500, got ${bad.status}`);
-  assert(bad.error === "HTTP 500", `expected HTTP 500 error, got ${bad.error}`);
+  assert(bad.error === "The other system answered with an error (500).", `expected the step to say the other system failed, got ${bad.error}`);
   assert(bad.snippet.includes("Apps Script exception"), "failure body should be logged");
 
   // ── 4. Unreachable endpoint: the port we just closed. Resolves, no throw. ──
@@ -142,14 +142,14 @@ async function main() {
   const elapsed = Date.now() - startedAt;
   await hang.close();
   assert(timedOut.ok === false, "hung endpoint must be reported as not ok");
-  assert(/timeout/.test(timedOut.error ?? ""), `expected a timeout error, got ${timedOut.error}`);
+  assert(/did not answer in time/.test(timedOut.error ?? ""), `expected a timeout error, got ${timedOut.error}`);
   assert(elapsed < 5000, `timeout must abort promptly, took ${elapsed}ms`);
 
   // ── 6. Safety rails: non-http(s) schemes and empty/invalid URLs ──
   const scheme = await callRestApi({ url: "file:///etc/passwd" }, ctx);
   assert(scheme.ok === false && /protocol/.test(scheme.error ?? ""), "file: must be refused");
   const nourl = await callRestApi({}, ctx);
-  assert(nourl.ok === false && /no url/.test(nourl.error ?? ""), "missing url must be refused");
+  assert(nourl.ok === false && /No web address/.test(nourl.error ?? ""), "missing url must be refused");
   // An unresolved {{VAR}} degrades to "{VAR}" — must be refused, not requested.
   const unresolved = await callRestApi({ url: "{{ERP_WEBHOOK_URL}}" }, ctx);
   assert(unresolved.ok === false && /invalid url/.test(unresolved.error ?? ""), "unresolved url var must be refused");

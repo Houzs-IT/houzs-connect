@@ -8,7 +8,7 @@
 
 import { useShell } from "@/components/shell/ShellProvider";
 import { failWords } from "@/lib/failure-words";
-import { fmt } from "@/lib/i18n/dict";
+import { fmt, type Dict } from "@/lib/i18n/dict";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { approveAiAction, rejectAiAction } from "@/app/(app)/inbox/ai-draft-actions";
@@ -40,8 +40,7 @@ export type AiActionView = {
   file: AiFileView | null;
 };
 
-export function AiActionsList({ items }: { items: AiActionView[] | null }) {
-  const L = useShell().t.aiPage;
+export function AiActionsList({ items, words: L }: { items: AiActionView[] | null; words: Dict["aiPage"] }) {
   // null = the list could not be read, which is not the same as nothing waiting.
   if (!items) return <ReadFailed text={L.notRead} />;
   if (!items.length) return <p className="text-[13.5px] text-[var(--color-muted)]">{L.none}</p>;

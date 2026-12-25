@@ -2243,7 +2243,7 @@ const en = {
     title: "AI actions waiting for your approval",
     intro: "High-risk changes you asked for through Claude or ChatGPT happen only when you click Approve here. Check every value. If you do not approve within 24 hours, nothing happens. Replies to customers wait on the chat itself.",
     settings: "AI Connector settings",
-    notRead: "The actions waiting for your approval could not be loaded, so there may be some. Reload the page in a minute.",
+    notRead: "The actions waiting for your approval could not be read just now, so there may be some. Reload the page in a minute.",
     none: "Nothing is waiting for your approval.",
     highRisk: "High risk",
     proposedVia: "Proposed through {app} · {when}",

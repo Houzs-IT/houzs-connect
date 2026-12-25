@@ -9,6 +9,7 @@ import { originFor } from "@/lib/mcp/core";
 import { myBriefSettings } from "@/lib/mcp/proactive-run";
 import { listMyActions, pendingActionCount } from "@/lib/ai-drafts";
 import { AiActionsList } from "@/app/(app)/ai-actions/AiActionsList";
+import { getDict } from "@/lib/i18n/server";
 import { aiActionViews, changedAudiences } from "@/app/(app)/ai-actions/views";
 import { SettingsHead } from "../ui";
 import { AiConnectorClient } from "./AiConnectorClient";
@@ -61,7 +62,7 @@ export default async function AiConnectorPage() {
             <AiActionSwitches a={overview.actions} />
             <Section testId="ai-section-approvals" title={`AI actions waiting for your approval${approvals?.length ? ` (${approvals.length})` : ""}`} sub="High-risk actions you proposed through Claude or ChatGPT run only when you click Approve. Not approved within 24 hours, they expire and never run. Replies to customers wait on the chat itself.">
               <div className="px-4 py-3 sm:px-5">
-                <AiActionsList items={approvals} />
+                <AiActionsList items={approvals} words={(await getDict()).aiPage} />
               </div>
             </Section>
             <SwitchHistory version={switchState} />

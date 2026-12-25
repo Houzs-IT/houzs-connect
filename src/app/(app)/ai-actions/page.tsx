@@ -39,7 +39,7 @@ export default async function AiActionsPage() {
             </Link>
           </p>
         </div>
-        <AiActionsList items={views} />
+        <AiActionsList items={views} words={L} />
       </div>
     </PageChrome>
   );
