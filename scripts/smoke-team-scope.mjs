@@ -52,10 +52,10 @@ const body = (fn) => {
   return src.slice(from, next < 0 ? undefined : next);
 };
 const rm = body("removeAccess");
-assert(rm.indexOf("removeAccessRefusal(me, rs)") > 0 && rm.indexOf("removeAccessRefusal(me, rs)") < rm.indexOf("insert into connect.access_removed"), "removeAccess checks the scope before removing anything");
+assert(rm.indexOf("removeAccessRefusal(me, [...rs, ...elsewhere])") > 0 && rm.indexOf("removeAccessRefusal(me, [...rs, ...elsewhere])") < rm.indexOf("insert into connect.access_removed"), "removeAccess checks the scope before removing anything");
 const rs = body("restoreAccess");
 assert(rs.indexOf("restoreAccessRefusal(") > 0 && rs.indexOf("restoreAccessRefusal(") < rs.indexOf("delete from connect.access_removed"), "restoreAccess checks the scope before restoring anything");
-assert(/removed_by_role/.test(body("fetchTeam")) && /canRestore: !restoreAccessRefusal\(/.test(body("fetchTeam")), "the Team page shows Restore only when it would be allowed");
+assert(/removed_by_role/.test(body("fetchTeam")) && /canRestore: removedRows[\s\S]{0,200}every\(\(x\) => !restoreAccessRefusal\(/.test(body("fetchTeam")), "the Team page shows Restore only when it would be allowed");
 // Review of #277: the person's rows are found whatever the stored email's case. With
 // eq(member.email, …), "Alice@…" in another company was missed, so the scope check
 // saw only one company and an owner removed someone who also works elsewhere.
@@ -63,8 +63,8 @@ for (const [fn, b] of [["removeAccess", rm], ["restoreAccess", rs]]) {
   assert(!/eq\(member\.email, target\)/.test(b), `${fn} never compares the email case-sensitively`);
   assert(/lower\(\$\{member\.email\}\) = \$\{target\}/.test(b), `${fn} compares lower(member.email)`);
 }
-assert(/set\(\{ active: false \}\)\.where\(sql`lower\(\$\{member\.email\}\) = \$\{target\}`\)/.test(rm), "removeAccess deactivates every row of the person");
-assert(/update connect\.member set active = true\s+where lower\(email\) = \$\{target\}/.test(rs), "restoreAccess reactivates by lower(email)");
+assert(/set\(\{ active: false \}\)\.where\(sql`lower\(\$\{member\.email\}\) = \$\{target\} or \$\{member\.erpUserId\} = \$\{erpId\}::int`\)/.test(rm), "removeAccess deactivates every row of the person, by email and by ERP id");
+assert(/update connect\.member set active = true\s+where \(lower\(email\) = \$\{target\} or \(erp_user_id = \$\{saved\.id\}::int and email not like/.test(rs), "restoreAccess reactivates by lower(email) and ERP id");
 assert(!/^\s*["']use server["']/m.test(readFileSync(new URL("../src/lib/team-scope.ts", import.meta.url), "utf8")), "the scope rule is not itself a public server action");
 
 console.log(`smoke-team-scope: ok (${n} assertions)`);

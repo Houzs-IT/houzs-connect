@@ -49,7 +49,7 @@ const sessionMember = cache(async () => {
   // The ERP account behind it: still active, password not changed since (lib/session-ends.ts).
   if (!(await erpAccountAllows(db, m.id, sessionIssuedAt(token)))) return null;
   // Access removed on the Team page: signed out everywhere, not just at the next sign-in.
-  if (await isAccessRemoved(db, m.email)) return null;
+  if (await isAccessRemoved(db, m.email, m.erpUserId)) return null;
   // Audit trail: every write of this request is stamped with this person.
   await actAs(db, memberActor(m));
   return m;
@@ -67,7 +67,7 @@ async function actingAs(a: ActingMember) {
     with: { department: true },
   });
   if (!m || !m.active) return null;
-  if (await isAccessRemoved(db, m.email)) return null;
+  if (await isAccessRemoved(db, m.email, m.erpUserId)) return null;
   // The ERP account behind them must be active now (the token or session that confirmed was checked when it was used).
   if (!(await erpAccountAllows(db, m.id, "now"))) return null;
   // Audit trail: the person, through the connector.

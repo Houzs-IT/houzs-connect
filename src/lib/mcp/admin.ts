@@ -1,5 +1,6 @@
 // Reads for Settings → AI Connector, and the leak check.
 
+import { isAbout } from "@/lib/team-access";
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { ensureAccessTables } from "@/db/ensure-access";
@@ -123,7 +124,7 @@ export async function adminOverview(db: DB): Promise<AdminOverview> {
       from connect.member m join connect.company co on co.id = m.company_id
       where m.active and co.active
         and lower(m.email) not in (select email from connect.mcp_access)
-        and lower(m.email) not in (select email from connect.access_removed)
+        and not exists (select 1 from connect.access_removed ar where ${isAbout("ar", "m")})
       group by lower(m.email) order by 2
     `).catch(() => [] as Row[]),
     readSwitches(db),

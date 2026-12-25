@@ -44,6 +44,7 @@ import { BUILT_IN_FIELDS } from "@/lib/automation/vars";
 import { loadBilling, pickMonth } from "@/lib/billing";
 import { brandForCompanyId } from "@/lib/brand-company";
 import { resolveModules, roleModules } from "@/lib/module-access";
+import { aboutThem, LEFT, ticksOf } from "@/lib/team-access";
 import { NOTIFY_KINDS, loadPrefs } from "@/lib/notifications";
 import { CAPABILITIES, MATRIX_ROLES, can, companyMatrix, isAdminRole } from "@/lib/permissions";
 import { receiptAiState } from "@/lib/receipt-vision";
@@ -432,15 +433,13 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
       const { db, me } = ctx;
       await ensureAccessTables(db).catch(() => {});
       const [people, choices] = await Promise.all([
-        db.select({ email: member.email, name: member.name, role: member.role }).from(member).where(and(eq(member.companyId, me.companyId), eq(member.active, true))).orderBy(asc(member.name)),
-        db.execute(sql`select email, module, allowed from connect.module_access where company_id = ${me.companyId}`) as unknown as Promise<{ email: string; module: string; allowed: boolean }[]>,
+        db.select({ email: member.email, name: member.name, role: member.role, erpUserId: member.erpUserId }).from(member).where(and(eq(member.companyId, me.companyId), eq(member.active, true))).orderBy(asc(member.name)),
+        db.execute(sql`select email, erp_user_id, module, allowed from connect.module_access where company_id = ${me.companyId} order by set_at desc`) as unknown as Promise<{ email: string; erp_user_id: number | null; module: string; allowed: boolean }[]>,
       ]);
-      const byEmail = new Map<string, { module: string; allowed: boolean }[]>();
-      for (const c of choices) byEmail.set(c.email, [...(byEmail.get(c.email) ?? []), c]);
       return {
         canEdit: me.role === "SUPER_ADMIN",
         people: people.map((p) => {
-          const modules = resolveModules(p.role, byEmail.get(p.email.toLowerCase()) ?? []);
+          const modules = resolveModules(p.role, ticksOf(aboutThem(choices, p.email, p.erpUserId)));
           const base = roleModules(p.role);
           return { email: p.email, name: p.name, role: p.role, modules, custom: p.role !== "SUPER_ADMIN" && (modules.length !== base.length || modules.some((x) => !base.includes(x))) };
         }),
@@ -478,7 +477,8 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
         people: people.map((p) => ({
           id: p.id,
           name: p.name,
-          email: p.email,
+          // A row the ERP took away holds no address any more (lib/team-access.ts).
+          email: p.email.startsWith(LEFT) ? null : p.email,
           role: p.role,
           title: p.title,
           department: p.departmentId ? (deptName.get(p.departmentId) ?? null) : null,

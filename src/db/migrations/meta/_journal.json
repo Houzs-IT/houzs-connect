@@ -316,6 +316,13 @@
       "when": 1794660000000,
       "tag": "0045_session_ends",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1794746400000,
+      "tag": "0046_access_erp_user",
+      "breakpoints": true
     }
   ]
 }

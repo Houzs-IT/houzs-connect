@@ -263,9 +263,9 @@ export async function handleToken(db: DB, req: Request): Promise<Response> {
 
 /** The member a code / refresh token belongs to, if they may still connect. */
 async function liveMember(db: DB, memberId: string, connectedAt: IssuedAt): Promise<{ id: string; email: string } | null | "unknown"> {
-  const m = await db.query.member.findFirst({ where: and(eq(member.id, memberId), bypassReadCache()), columns: { id: true, email: true, role: true, active: true } });
+  const m = await db.query.member.findFirst({ where: and(eq(member.id, memberId), bypassReadCache()), columns: { id: true, email: true, role: true, active: true, erpUserId: true } });
   if (!m || !m.active) return null;
-  const removed = await isAccessRemoved(db, m.email).catch(() => "unknown" as const);
+  const removed = await isAccessRemoved(db, m.email, m.erpUserId).catch(() => "unknown" as const);
   if (removed) return removed === "unknown" ? "unknown" : null;
   // Connected before their ERP password changed, or the ERP account is off: connect again.
   const erp = await erpAccountState(db, m.id, connectedAt);

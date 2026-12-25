@@ -15,6 +15,7 @@ import { ensureAccessTables } from "@/db/ensure-access";
 import { member } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { myModules } from "@/lib/full-access";
+import { aboutThem, erpIdOfEmail, isAboutPerson, keepForFormerHolder, ticksOf } from "@/lib/team-access";
 import { isModule, resolveModules, roleModules, type Module } from "@/lib/module-access";
 
 export interface AccessPerson {
@@ -40,20 +41,19 @@ export async function fetchAccess(): Promise<AccessView> {
   await ensureAccessTables(db);
   const [members, choices] = await Promise.all([
     db.query.member.findMany({
-      columns: { email: true, name: true, role: true },
+      columns: { email: true, name: true, role: true, erpUserId: true },
       where: and(eq(member.companyId, me.companyId), eq(member.active, true), bypassReadCache()),
     }),
     db.execute(sql`
-      select email, module, allowed from connect.module_access where company_id = ${me.companyId} and ${bypassReadCache()}
-    `) as unknown as Promise<{ email: string; module: string; allowed: boolean }[]>,
+      select email, erp_user_id, module, allowed from connect.module_access where company_id = ${me.companyId} and ${bypassReadCache()}
+      order by set_at desc
+    `) as unknown as Promise<{ email: string; erp_user_id: number | null; module: string; allowed: boolean }[]>,
   ]);
-  const byEmail = new Map<string, { module: string; allowed: boolean }[]>();
-  for (const c of choices) byEmail.set(c.email, [...(byEmail.get(c.email) ?? []), c]);
   const RANK = ["SUPER_ADMIN", "OWNER", "ADMIN", "MANAGER", "AGENT", "SALES", "VIEWER", "DRIVER"];
   const rank = (r: string) => (RANK.indexOf(r) < 0 ? RANK.length : RANK.indexOf(r));
   const people = members
     .map((m) => {
-      const mine = byEmail.get(m.email.toLowerCase()) ?? [];
+      const mine = ticksOf(aboutThem(choices, m.email, m.erpUserId));
       const modules = resolveModules(m.role, mine);
       const base = roleModules(m.role);
       const custom = m.role !== "SUPER_ADMIN" && (modules.length !== base.length || modules.some((x) => !base.includes(x)));
@@ -99,14 +99,17 @@ export async function toggleModule(formData: FormData): Promise<void> {
   // Super Admins always keep everything.
   if (!target || target.role === "SUPER_ADMIN") return;
   const want = !on;
+  // The person's ERP id, whichever of their rows carries it: this one may be a manual grant.
+  const erpId = await erpIdOfEmail(db, email);
+  await keepForFormerHolder(db, "module_access", email, erpId, sql`r.company_id = ${me.companyId} and r.module = ${mod}`);
   if (roleModules(target.role).includes(mod) === want) {
-    // Back to what the role gives: nothing to remember.
-    await db.execute(sql`delete from connect.module_access where company_id = ${me.companyId} and email = ${email} and module = ${mod}`);
+    // Back to what the role gives: nothing to remember, under this address or an earlier one.
+    await db.execute(sql`delete from connect.module_access r where r.company_id = ${me.companyId} and ${isAboutPerson("r", email, erpId)} and r.module = ${mod}`);
   } else {
     await db.execute(sql`
-      insert into connect.module_access (company_id, email, module, allowed, set_by_member_id)
-      values (${me.companyId}, ${email}, ${mod}, ${want}, ${me.id})
-      on conflict (company_id, email, module) do update set allowed = excluded.allowed, set_by_member_id = excluded.set_by_member_id, set_at = now()
+      insert into connect.module_access (company_id, email, module, allowed, set_by_member_id, erp_user_id)
+      values (${me.companyId}, ${email}, ${mod}, ${want}, ${me.id}, ${erpId})
+      on conflict (company_id, email, module) do update set allowed = excluded.allowed, erp_user_id = excluded.erp_user_id, set_by_member_id = excluded.set_by_member_id, set_at = now()
     `);
   }
   revalidatePath("/settings/access");
@@ -120,6 +123,8 @@ export async function resetAccess(formData: FormData): Promise<void> {
   if (!email) return;
   const db = getDb();
   await ensureAccessTables(db);
-  await db.execute(sql`delete from connect.module_access where company_id = ${me.companyId} and email = ${email}`);
+  const erpId = await erpIdOfEmail(db, email);
+  await keepForFormerHolder(db, "module_access", email, erpId, sql`r.company_id = ${me.companyId}`);
+  await db.execute(sql`delete from connect.module_access r where r.company_id = ${me.companyId} and ${isAboutPerson("r", email, erpId)}`);
   revalidatePath("/settings/access");
 }

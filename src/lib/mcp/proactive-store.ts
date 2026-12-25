@@ -14,6 +14,7 @@
 // Every read that decides who gets mail compares against now() so Hyperdrive
 // never answers it from its read cache (src/db/fresh.ts), like store.ts.
 
+import { isAbout } from "@/lib/team-access";
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { ensureAccessTables } from "@/db/ensure-access";
@@ -95,7 +96,7 @@ export async function activeSubscribers(db: DB): Promise<Subscriber[]> {
     left join connect.company co on co.id = m.company_id
     where (b.brief_enabled or b.alerts_enabled)
       and m.active and coalesce(m.email, '') like '%@%'
-      and not exists (select 1 from connect.access_removed ar where ar.email = lower(m.email))
+      and not exists (select 1 from connect.access_removed ar where ${isAbout("ar", "m")})
       and (m.role::text in ('SUPER_ADMIN', 'OWNER') or exists (select 1 from connect.mcp_access a where a.email = lower(m.email)))
       and now() is not null
   `);

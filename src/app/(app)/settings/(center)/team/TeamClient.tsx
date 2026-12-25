@@ -162,7 +162,7 @@ export function TeamClient({
                 <div key={r.email} className="flex items-center gap-3 border-b border-[var(--color-border-subtle)] px-4 py-2.5 last:border-b-0">
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] font-semibold text-[var(--color-ink)]">{r.name}</span>
-                    <span className="block truncate font-code text-[11px] text-[var(--color-faint)]">{r.email}</span>
+                    <span className="block truncate font-code text-[11px] text-[var(--color-faint)]">{r.address}</span>
                   </span>
                   <span className="hidden text-[12px] text-[var(--color-muted)] sm:block">
                     {r.removedBy ? fmt(L.removedBy, { name: r.removedBy, d }) : fmt(L.removedOn, { d })}
