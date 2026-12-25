@@ -145,11 +145,11 @@ export default async function AutomationDetail({
           <form action={runTest}>
             <button
               type="submit"
-              title="Runs this flow once against the built-in test contact, not a real customer."
+              title={L.testRunHint}
               className="flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[var(--color-border)] px-3 text-[12.5px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
             >
               <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4l14 8-14 8z" /></svg>
-              Test run
+              {L.testRun}
             </button>
           </form>
           <div id="flow-save-slot" className="contents" />

@@ -28,11 +28,15 @@ function recordHref(r: TrailRow): string | null {
   return null;
 }
 
+const HIDDEN = /^(via|tier|status_code|actionId|action_id|.*(approval|confirmation|draft)_?[Ii]d)$/;
+
 function Fields({ r, w, names, locale }: { r: TrailRow; w: TrailWords; names: Names; locale: string }) {
   const before = (maskDeep(r.before) as Record<string, unknown> | null) ?? {};
   const after = (maskDeep(r.after) as Record<string, unknown> | null) ?? {};
-  const keys = r.changed ?? Object.keys(r.action === "delete" ? before : after);
-  if (!keys.length && !r.detail) return null;
+  // Internal ids and the connector's own bookkeeping say nothing to a person.
+  const keys = (r.changed ?? Object.keys(r.action === "delete" ? before : after)).filter((k) => !HIDDEN.test(k));
+  const detail = r.detail && Object.fromEntries(Object.entries(r.detail as Record<string, unknown>).filter(([k]) => !HIDDEN.test(k)));
+  if (!keys.length && !detail) return null;
   const show = (v: unknown) => shown(w, v, names, locale);
   return (
     <div className="mt-1.5 flex flex-col gap-0.5 text-[11.5px] text-[var(--color-muted)]">
@@ -43,7 +47,7 @@ function Fields({ r, w, names, locale }: { r: TrailRow; w: TrailWords; names: Na
         </div>
       ))}
       {keys.length > 12 && <div>{fmt(w.more, { n: keys.length - 12 })}</div>}
-      {r.detail && <div className="truncate">{show(maskDeep(r.detail))}</div>}
+      {detail && Object.keys(detail).length > 0 && <div className="truncate">{show(maskDeep(detail))}</div>}
     </div>
   );
 }
