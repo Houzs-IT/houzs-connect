@@ -21,7 +21,7 @@ import { WindowTimer } from "@/components/inbox/WindowTimer";
 import { getCurrentMember } from "@/lib/current-member";
 import { chatIsOfCompany } from "@/lib/file-access";
 import { can } from "@/lib/permissions";
-import { VIEWER_READ_ONLY, viewerReadOnly } from "@/lib/inbox-guard";
+import { viewerReadOnly } from "@/lib/inbox-guard";
 import { photoSrcs } from "@/lib/member-photo";
 import { PersonAvatar } from "@/components/PersonAvatar";
 import { ensureConversationMemberTable } from "@/db/ensure-conversation-member";
@@ -473,7 +473,7 @@ export default async function ConversationPage({
         <AiDrafts drafts={draftViews} canDecide={canDecideDrafts} />
         {readOnly ? (
           <p className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 text-[12.5px] text-[var(--color-muted)]">
-            {VIEWER_READ_ONLY}
+            {s.viewerOnly}
           </p>
         ) : (
           <Composer

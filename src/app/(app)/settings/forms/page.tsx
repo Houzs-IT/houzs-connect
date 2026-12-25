@@ -198,7 +198,7 @@ export default async function FormsPage({ searchParams }: { searchParams: Promis
           </div>
         ) : (
           <div className="flex min-w-0 flex-1 flex-col">
-            {!canEdit && <p className="px-5 py-2 text-[12.5px] text-[var(--color-muted)]">You can look at forms. Changing them needs the Manage settings right. Ask an admin.</p>}
+            {!canEdit && <p className="px-5 py-2 text-[12.5px] text-[var(--color-muted)]">{L.formsLookOnly}</p>}
             <fieldset disabled={!canEdit} className="contents">
               <FormBuilder
                 key={selected.id}

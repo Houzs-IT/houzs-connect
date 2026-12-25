@@ -385,6 +385,7 @@ const en = {
     tContact: "Send contact",
     closedBanner:
       "The 24-hour reply window is closed. WhatsApp will refuse a typed message to this customer. Send a template, or wait for them to write, which reopens the window for 24 hours.",
+    viewerOnly: "You can read this chat but not reply to it or change it. Ask an admin if you need more.",
     noReplyBanner:
       'Your role may not reply to customers (Settings → Roles & permissions: "Reply to customers"). You can still add internal notes.',
     overview: "Overview",
@@ -947,6 +948,7 @@ const en = {
     completed: "Completed",
   },
   tf: {
+    formsLookOnly: "You can look at forms but not change them. Ask an admin if you need to.",
     templates: "Templates",
     all: "All",
     approved: "Approved",
@@ -1154,6 +1156,7 @@ const en = {
     sentInChat: "sent in chat {when}",
     openConvo: "Open conversation",
     receipt: "Receipt",
+    receiptLimit: "The AI had already read today's maximum of {n} receipts, so this one was not read. Look at the picture and type the amount yourself.",
     receiptNote: "A summary of what was read. The image itself is in the conversation.",
     zoom: "Zoom",
     rotate: "Rotate",
@@ -2254,6 +2257,7 @@ const zh: Dict = {
     tContact: "发送联系人",
     closedBanner:
       "24 小时回复窗口已关闭，WhatsApp 会拒收打字消息。请发送模板，或等客户发消息，重新打开 24 小时窗口。",
+    viewerOnly: "你只能查看这个会话，不能回复或更改。需要的话请找管理员。",
     noReplyBanner: "你的角色不能回复客户（设置 → 角色与权限：“回复客户”）。你仍可添加内部备注。",
     overview: "概览",
     order: "订单",
@@ -2813,6 +2817,7 @@ const zh: Dict = {
     completed: "已完成",
   },
   tf: {
+    formsLookOnly: "你可以查看表单，但不能更改。需要的话请找管理员。",
     templates: "模板",
     all: "全部",
     approved: "已批准",
@@ -3018,6 +3023,7 @@ const zh: Dict = {
     sentInChat: "{when} 在聊天中发送",
     openConvo: "打开会话",
     receipt: "收据",
+    receiptLimit: "今天 AI 读收据的上限（{n} 张）已经用完，所以这张没有自动读取。请看图片，自己填金额。",
     receiptNote: "这是读取结果的摘要，原图在会话里。",
     zoom: "放大",
     rotate: "旋转",
