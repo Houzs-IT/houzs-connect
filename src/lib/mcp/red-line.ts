@@ -40,7 +40,6 @@ export const MUST_NEVER_OPEN: Record<string, string> = {
   api_mcp_oauth_authorize: "OAuth endpoint of the connector itself.",
   api_mcp_oauth_register: "OAuth endpoint of the connector itself.",
   api_mcp_oauth_token: "Token endpoint of the connector itself.",
-  api_mcp_unsubscribe: "Connector email unsubscribe link (token, no session).",
   // The connector's own switches, access and approvals: it never changes itself.
   turn_on_mcp: "The AI Connector's own access and settings: never changed through the connector itself.",
   set_mcp_action_switch: "The AI Connector's own action switches: never changed through the connector itself.",

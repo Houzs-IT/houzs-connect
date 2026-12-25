@@ -1,6 +1,8 @@
-// AI Connector round 4d: the morning brief email (D1), urgent alerts (D2) and
-// the Monday data-gaps list (D4) — the part that reads and sends. Pure logic is
-// in proactive.ts; storage in proactive-store.ts.
+// AI Connector round 4d: the morning brief (D1), urgent alerts (D2) and the
+// Monday data-gaps list (D4) — the part that reads and records. Nothing is
+// emailed: the notification bell says a brief or an alert is there, and the
+// brief opens on Settings -> AI Connector. Pure logic is in proactive.ts;
+// storage in proactive-store.ts.
 //
 // AS THE PERSON, ALWAYS. Each person gets a short-lived connector token of their
 // own (client mcpc_morning_brief), revoked in `finally` — the leak check's
@@ -13,25 +15,19 @@
 //
 // BOUNDED + IDEMPOTENT. Driven by /api/cron (every 2 minutes). At most
 // maxBriefsPerTick briefs and maxPeoplePerTick alert checks per tick, people one
-// at a time, a tickBudgetMs budget. One brief per person per Malaysia day (key
-// "brief" claimed before building); each alert key at most once per person per
-// day (claimed before sending). Every email is logged in mcp_proactive_sends —
-// never its body. No email is ever sent while mail is not configured.
+// at a time, a tickBudgetMs budget. One brief notice per person per Malaysia day
+// (key "brief"); each alert key at most once per person per day. Every notice is
+// a row in mcp_proactive_sends — never the content.
 
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
-import { mailOffReason, sendMail, type MailEnv, type MailMessage, type MailResult } from "@/lib/mail";
-
-/** How an email leaves. Default: Resend (lib/mail.ts). Tests pass a fake — nothing real is ever sent from a test. */
-export type Sender = (m: MailMessage) => Promise<MailResult>;
-const resend = (env: MailEnv): Sender => (m) => sendMail(env, m);
 import {
   alertsToSend,
-  buildAlertEmail,
-  buildBriefEmail,
+  buildBrief,
   computeAlerts,
   debounceSince,
   DEFAULT_SUBSCRIPTION,
+  noticeRows,
   isMonday,
   mytNow,
   pickTickWork,
@@ -50,9 +46,7 @@ import {
   recentSends,
   PROACTIVE_CLIENT_ID,
   releaseKeys,
-  saveSubscription,
   sentKeys,
-  unsubscribeToken,
   type Subscriber,
 } from "./proactive-store";
 import { moodScanAllowed } from "./round3";
@@ -67,11 +61,9 @@ export type Person = { memberId: string; email: string; name: string; company: s
 
 /** In words, for Settings -> AI Connector. */
 export const SCHEDULE_WORDS =
-  "Checked every 2 minutes by the Houzs Connect scheduler. Your brief goes out on the first check at or after your time; alerts are checked every 30 minutes, 08:00–22:00 Malaysia time.";
+  "Checked every 2 minutes by the Houzs Connect scheduler. Your brief is ready on the first check at or after your time; alerts are checked every 30 minutes, 08:00–22:00 Malaysia time.";
 
 export const settingsUrl = (origin: string) => `${origin}/settings/ai-connector`;
-export const unsubscribeUrl = (origin: string, token: string) => (token ? `${origin}/api/mcp/unsubscribe?t=${encodeURIComponent(token)}` : "");
-
 let clientReady = false;
 async function ensureProactiveClient(db: DB): Promise<void> {
   if (clientReady) return;
@@ -110,10 +102,10 @@ async function toolAs(db: DB, id: Identity, name: string, origin: string): Promi
   return v ? { ok: true, value: v } : { ok: false, message: "the answer could not be read" };
 }
 
-export type BuiltBrief = { ok: true; subject: string; html: string; text: string; items: number; unread: string[] } | { ok: false; message: string };
+export type BuiltBrief = { ok: true; subject: string; html: string; items: number; unread: string[] } | { ok: false; message: string };
 
 /** The brief AS THE PERSON: daily_brief (+ data_gaps on Monday / on request). */
-export async function buildBriefAs(db: DB, p: Person, id: Identity, origin: string, now: MytNow, opts: { withGaps: boolean; test?: boolean }): Promise<BuiltBrief> {
+export async function buildBriefAs(db: DB, p: Person, id: Identity, origin: string, now: MytNow, opts: { withGaps: boolean }): Promise<BuiltBrief> {
   const b = await toolAs(db, id, "daily_brief", origin);
   if (!b.ok) return { ok: false, message: `daily_brief: ${b.message}` };
   let gaps: Obj | null = null;
@@ -124,17 +116,15 @@ export async function buildBriefAs(db: DB, p: Person, id: Identity, origin: stri
     const gone = { unavailable: "not read", notRead: true };
     gaps = g.ok ? g.value : { contacts: gone, conversations: gone };
   }
-  const mail = buildBriefEmail({
+  const page = buildBrief({
     brief: b.value,
     gaps,
     name: p.name,
     company: p.company,
     date: now.day,
     settingsUrl: settingsUrl(origin),
-    unsubscribeUrl: unsubscribeUrl(origin, await unsubscribeToken(db, p.memberId)),
-    test: opts.test,
   });
-  return { ok: true, ...mail };
+  return { ok: true, ...page };
 }
 
 /** The alert reads AS THE PERSON. A read they may not make comes back null. Supervisor-only reads only for supervisors. */
@@ -153,66 +143,39 @@ async function alertReads(db: DB, id: Identity, now: MytNow) {
   return { waiting: val(waiting), myWaiting: null, reviewToday: val(today), reviewWeek: val(week) };
 }
 
-type PersonResult = { brief?: "sent" | "failed" | "already" | "gave-up"; alerts?: number; alertError?: string; noAccess?: boolean };
+type PersonResult = { brief?: "ready" | "already"; alerts?: number; alertError?: string; noAccess?: boolean };
 
-const BRIEF_TRIES = ["brief_try:1", "brief_try:2", "brief_try:3"];
-
-/** One person on one tick: the brief if due, then the alert check if due. Never throws. */
-async function runPerson(db: DB, send: Sender, s: Subscriber, now: MytNow, origin: string, wantBrief: boolean, wantAlerts: boolean): Promise<PersonResult> {
+/** One person on one tick: the brief notice if due, then the alert check if due. */
+async function runPerson(db: DB, s: Subscriber, now: MytNow, origin: string, wantBrief: boolean, wantAlerts: boolean): Promise<PersonResult> {
   const out: PersonResult = {};
   const p: Person = { memberId: s.memberId, email: s.email, name: s.name, company: s.company };
+  const note = (kind: "brief" | "alert", items: number, text: string, status: "sent" | "failed" = "sent") =>
+    logSend(db, { memberId: s.memberId, email: s.email, kind, day: now.day, items, providerId: null, status, note: text });
   try {
+    // The token also proves the person may still use the AI Connector.
     await withPersonToken(db, p, async (id) => {
       if (wantBrief) {
-        const claimed = await claimKeys(db, s.memberId, ["brief"], now.day);
-        if (!claimed.length) out.brief = "already";
-        else {
-          // At most three attempts a day: a broken brief must not retry every 2 minutes for hours.
-          let attempt = "";
-          for (const k of BRIEF_TRIES) if (!attempt && (await claimKeys(db, s.memberId, [k], now.day)).length) attempt = k;
-          if (!attempt) {
-            out.brief = "gave-up"; // keeps the "brief" claim: no more tries today
-          } else {
-            const withGaps = isMonday(now);
-            try {
-              const built = await buildBriefAs(db, p, id, origin, now, { withGaps });
-              if (!built.ok) throw new Error(built.message);
-              // A list that could not be read: try again on the next tick; the last try sends what there is, and says so.
-              if (built.unread.length && attempt !== BRIEF_TRIES[BRIEF_TRIES.length - 1]) throw new Error(`not read: ${built.unread.join("; ")}`);
-              const sent = await send({ to: s.email, subject: built.subject, html: built.html, text: built.text });
-              if (!sent.ok) throw new Error(sent.error);
-              await logSend(db, { memberId: s.memberId, email: s.email, kind: "brief", day: now.day, items: built.items, providerId: sent.id, status: "sent", note: withGaps ? "with data gaps" : "" });
-              out.brief = "sent";
-            } catch (e) {
-              const msg = e instanceof Error ? e.message : String(e);
-              if (attempt !== BRIEF_TRIES[BRIEF_TRIES.length - 1]) await releaseKeys(db, s.memberId, ["brief"], now.day).catch(() => {});
-              await logSend(db, { memberId: s.memberId, email: s.email, kind: "brief", day: now.day, items: 0, providerId: null, status: "failed", note: `${attempt}: ${msg}` });
-              out.brief = "failed";
-            }
-          }
-        }
+        // The brief itself is built when they open it, as them, so it is never out of date.
+        if ((await claimKeys(db, s.memberId, ["brief"], now.day)).length) {
+          await note("brief", 0, "");
+          out.brief = "ready";
+        } else out.brief = "already";
       }
       if (wantAlerts) {
         let claimed: string[] = [];
         try {
           const reads = await alertReads(db, id, now);
-          const nowMs = Date.now();
-          const alerts = computeAlerts({ origin, nowMs, role: id.me.role, ...reads });
+          const alerts = computeAlerts({ origin, nowMs: Date.now(), role: id.me.role, ...reads });
           const fresh = alertsToSend(alerts, await sentKeys(db, s.memberId, alerts.map((a) => a.key), debounceSince(now.day)), now.day);
           claimed = await claimKeys(db, s.memberId, fresh.map((a) => a.key), now.day);
           const due = fresh.filter((a) => claimed.includes(a.key));
-          if (due.length) {
-            const mail = buildAlertEmail({ alerts: due, date: now.day, settingsUrl: settingsUrl(origin), unsubscribeUrl: unsubscribeUrl(origin, await unsubscribeToken(db, s.memberId)) });
-            const sent = await send({ to: s.email, subject: mail.subject, html: mail.html, text: mail.text });
-            if (!sent.ok) throw new Error(sent.error);
-            await logSend(db, { memberId: s.memberId, email: s.email, kind: "alert", day: now.day, items: due.length, providerId: sent.id, status: "sent", note: [...new Set(due.map((a) => a.kind))].join(",") });
-          }
+          for (const row of noticeRows(due)) await note("alert", row.items, row.kind);
           out.alerts = due.length;
         } catch (e) {
-          // Give the keys back so the next check may send them.
+          // Give the keys back so the next check may tell them.
           await releaseKeys(db, s.memberId, claimed, now.day).catch(() => {});
           out.alertError = (e instanceof Error ? e.message : String(e)).slice(0, 120);
-          await logSend(db, { memberId: s.memberId, email: s.email, kind: "alert", day: now.day, items: 0, providerId: null, status: "failed", note: out.alertError });
+          await note("alert", 0, out.alertError, "failed");
         } finally {
           await markAlertChecked(db, s.memberId).catch(() => {});
         }
@@ -226,22 +189,17 @@ async function runPerson(db: DB, send: Sender, s: Subscriber, now: MytNow, origi
   return out;
 }
 
-export type TickSummary =
-  | { skipped: string }
-  | { subscribers: number; briefsSent: number; briefsFailed: number; alertEmails: number; alertLines: number; alertErrors: number; noAccess: number; peopleDone: number; peopleDeferred: number; ms: number };
+export type TickSummary = { subscribers: number; briefsReady: number; alertNotices: number; alertLines: number; alertErrors: number; noAccess: number; peopleDone: number; peopleDeferred: number; ms: number };
 
 /**
- * One scheduler tick (POST /api/cron). Does nothing at all while mail is not
- * configured. Otherwise: one query for the opted-in people, then the due briefs
- * and alert checks, bounded (proactive.pickTickWork + tickBudgetMs).
+ * One scheduler tick (POST /api/cron): one query for the opted-in people, then
+ * the due briefs and alert checks, bounded (proactive.pickTickWork + tickBudgetMs).
  */
-export async function runProactiveTick(db: DB, env: MailEnv, origin: string, at: Date = new Date(), send: Sender = resend(env)): Promise<TickSummary> {
-  const off = mailOffReason(env);
-  if (off) return { skipped: "email not configured" };
+export async function runProactiveTick(db: DB, origin: string, at: Date = new Date()): Promise<TickSummary> {
   const t0 = Date.now();
   const now = mytNow(at);
   const subs = await activeSubscribers(db);
-  const empty = { subscribers: subs.length, briefsSent: 0, briefsFailed: 0, alertEmails: 0, alertLines: 0, alertErrors: 0, noAccess: 0, peopleDone: 0, peopleDeferred: 0, ms: 0 };
+  const empty = { subscribers: subs.length, briefsReady: 0, alertNotices: 0, alertLines: 0, alertErrors: 0, noAccess: 0, peopleDone: 0, peopleDeferred: 0, ms: 0 };
   if (!subs.length) return { ...empty, ms: Date.now() - t0 };
   const work = pickTickWork(subs, now, await membersWithKey(db, "brief", now.day));
   const byId = new Map<string, { s: Subscriber; brief: boolean; alerts: boolean }>();
@@ -254,11 +212,10 @@ export async function runProactiveTick(db: DB, env: MailEnv, origin: string, at:
       continue;
     }
     try {
-      const r = await runPerson(db, send, s, now, origin, brief, alerts);
-      if (r.brief === "sent") c.briefsSent += 1;
-      if (r.brief === "failed") c.briefsFailed += 1;
+      const r = await runPerson(db, s, now, origin, brief, alerts);
+      if (r.brief === "ready") c.briefsReady += 1;
       if (r.alerts) {
-        c.alertEmails += 1;
+        c.alertNotices += 1;
         c.alertLines += r.alerts;
       }
       if (r.alertError) c.alertErrors += 1;
@@ -272,7 +229,7 @@ export async function runProactiveTick(db: DB, env: MailEnv, origin: string, at:
   return { ...c, ms: Date.now() - t0 };
 }
 
-/** The brief as it would be sent now — built as the person, NOT sent. */
+/** The brief as it is now, built as the person. */
 export async function previewBrief(db: DB, p: Person, origin: string, withGaps: boolean, at: Date = new Date()): Promise<BuiltBrief> {
   const now = mytNow(at);
   try {
@@ -282,35 +239,6 @@ export async function previewBrief(db: DB, p: Person, origin: string, withGaps: 
   }
 }
 
-/** "Send me a test brief now" — to the person's own email only, at most once per 10 minutes. */
-export async function sendTestBrief(db: DB, env: MailEnv, p: Person, origin: string, send: Sender = resend(env)): Promise<{ ok: true; sentTo: string; items: number } | { ok: false; error: string }> {
-  const off = mailOffReason(env);
-  if (off) return { ok: false, error: off };
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(p.email)) return { ok: false, error: "Your Connect account has no email address." };
-  const now = mytNow();
-  const bucket = `brief_test:${now.hhmm.slice(0, 4)}`; // HH:M — one per 10 minutes
-  if (!(await claimKeys(db, p.memberId, [bucket], now.day)).length) {
-    return { ok: false, error: "A test brief was sent in the last few minutes — check your inbox, or try again in 10 minutes." };
-  }
-  // Settings saved once, so the email carries a working unsubscribe link.
-  if (!(await getSubscription(db, p.memberId))) await saveSubscription(db, { memberId: p.memberId, ...DEFAULT_SUBSCRIPTION }, p.email);
-  let built: BuiltBrief;
-  try {
-    built = await withPersonToken(db, p, (id) => buildBriefAs(db, p, id, origin, now, { withGaps: true, test: true }));
-  } catch (e) {
-    built = { ok: false, message: e instanceof Error ? e.message : String(e) };
-  }
-  if (!built.ok) {
-    await releaseKeys(db, p.memberId, [bucket], now.day).catch(() => {});
-    await logSend(db, { memberId: p.memberId, email: p.email, kind: "brief_test", day: now.day, items: 0, providerId: null, status: "failed", note: built.message });
-    return { ok: false, error: `The brief could not be built: ${built.message}` };
-  }
-  const sent = await send({ to: p.email, subject: built.subject, html: built.html, text: built.text });
-  await logSend(db, { memberId: p.memberId, email: p.email, kind: "brief_test", day: now.day, items: built.items, providerId: sent.ok ? sent.id : null, status: sent.ok ? "sent" : "failed", note: sent.ok ? "with data gaps" : sent.error });
-  if (!sent.ok) return { ok: false, error: `The email could not be sent: ${sent.error}` };
-  return { ok: true, sentTo: p.email, items: built.items };
-}
-
 export type MyBriefSettings = {
   allowed: boolean;
   email: string;
@@ -318,14 +246,12 @@ export type MyBriefSettings = {
   subscription: { briefEnabled: boolean; briefTime: string; briefDays: "weekdays" | "daily"; alertsEnabled: boolean };
   thresholds: { label: string; value: string }[];
   schedule: string;
-  /** Why nothing is sent (no key / preview copy), or null when email works. */
-  mailOff: string | null;
   supervisor: boolean;
   recent: { at: string; kind: string; items: number; status: string; note: string }[];
 };
 
 /** Settings -> AI Connector: this person's own brief / alert settings (read-only thresholds included). */
-export async function myBriefSettings(db: DB, env: MailEnv, me: { id: string; email: string; role: string }, allowed: boolean): Promise<MyBriefSettings> {
+export async function myBriefSettings(db: DB, me: { id: string; email: string; role: string }, allowed: boolean): Promise<MyBriefSettings> {
   const sub = await getSubscription(db, me.id);
   const s = sub ?? { memberId: me.id, ...DEFAULT_SUBSCRIPTION };
   return {
@@ -335,7 +261,6 @@ export async function myBriefSettings(db: DB, env: MailEnv, me: { id: string; em
     subscription: { briefEnabled: s.briefEnabled, briefTime: s.briefTime, briefDays: s.briefDays, alertsEnabled: s.alertsEnabled },
     thresholds: thresholdsForDisplay(),
     schedule: SCHEDULE_WORDS,
-    mailOff: mailOffReason(env),
     supervisor: moodScanAllowed(me.role),
     recent: allowed ? await recentSends(db, me.id, 10) : [],
   };

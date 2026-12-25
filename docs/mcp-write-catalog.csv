@@ -171,7 +171,6 @@ set_mcp_action_switch,server_action,POST,action:(app)/settings/(center)/ai-conne
 mcp_leak_check,server_action,POST,action:(app)/settings/(center)/ai-connector/actions.ts#leakCheck,system,excluded,none,Run the AI Connector leak check.,-,,,,,The AI Connector's own self-test.
 save_my_brief_settings,server_action,POST,action:(app)/settings/(center)/ai-connector/actions.ts#saveMyBriefSettings,system,excluded,none,My morning brief / alerts settings.,-,,,,,The AI Connector's own access and settings: never changed through the connector itself.
 preview_my_brief,server_action,POST,action:(app)/settings/(center)/ai-connector/actions.ts#previewMyBrief,system,excluded,none,Preview my morning brief.,-,,,,,The AI Connector's own access and settings: never changed through the connector itself.
-send_my_test_brief,server_action,POST,action:(app)/settings/(center)/ai-connector/actions.ts#sendMyTestBrief,system,excluded,none,Email me a test brief.,-,,,,,The AI Connector's own access and settings: never changed through the connector itself.
 upload_my_photo,server_action,POST,action:(app)/settings/(center)/profile/actions.ts#uploadMyPhoto,account,high,update,Set my own photo; it replaces the one I have.,Signed in (the person's own profile).,fileId:id!,,/settings/profile,,
 remove_my_photo,server_action,POST,action:(app)/settings/(center)/profile/actions.ts#removeMyPhoto,account,high,update,Take my own photo off.,Signed in (the person's own profile).,,,/settings/profile,,
 set_notify_pref,server_action,POST,action:notify-actions.ts#setNotifyPref,account,normal,update,"Turn one kind of notification on or off for the person, in the browser or by email.",Signed in (their own preference).,kind:str! channel:enum:browser|email! on:bool!,,/settings/notifications,,
@@ -197,7 +196,6 @@ api_mcp_oauth_register,route,POST,/api/mcp/oauth/register,system,excluded,none,A
 api_mcp_oauth_token,route,POST,/api/mcp/oauth/token,system,excluded,none,AI Connector tokens (OAuth).,-,,,,,Token endpoint of the connector itself.
 api_mcp,route,POST,/api/mcp,system,excluded,none,The AI Connector (MCP) itself.,Connector token.,,,,,The MCP endpoint itself.
 api_mcp_delete,route,DELETE,/api/mcp,system,excluded,none,The AI Connector (MCP) session end (always 405).,-,,,,,The MCP endpoint itself.
-api_mcp_unsubscribe,route,POST,/api/mcp/unsubscribe,system,excluded,none,Unsubscribe from the brief emails by link.,The link's token.,,,,,"Connector email unsubscribe link (token, no session)."
 api_v1_messages,route,POST,/api/v1/messages,system,excluded,none,Send a template through the REST API.,A company API key (hc_).,,,,,"API-key integration endpoint, not a person's session."
 api_webhook_driver,route,POST,/api/webhooks/driver,system,excluded,none,Driver app webhook.,Shared secret.,,,,,Third-party webhook.
 api_webhook_erp,route,POST,/api/webhooks/erp,system,excluded,none,ERP webhook.,Shared secret.,,,,,Third-party webhook.

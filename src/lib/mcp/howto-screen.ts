@@ -169,7 +169,7 @@ export const SCREENS: Screen[] = [
     tabs: [],
     actions: [
       { label: "Connector URL", what: "The address to paste into Claude / ChatGPT.", keywords: ["connector url", "connect claude", "connect chatgpt"] },
-      { label: "Morning brief & alerts", what: "Turn on the morning email and urgent alerts.", keywords: ["morning brief", "alerts", "daily email", "早报"] },
+      { label: "Morning brief & alerts", what: "Turn on the morning brief and urgent alerts.", keywords: ["morning brief", "alerts", "daily brief", "早报"] },
       { label: "AI actions", what: "The switches for AI replies, assignments and notes (admin).", keywords: ["ai actions", "switch", "allow ai"] },
       { label: "Questions with no guide yet", what: "Help questions no guide answered (admin).", keywords: ["gap log", "unanswered questions"] },
     ],

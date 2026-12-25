@@ -2,13 +2,12 @@
 
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
-import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
 import { isMcpAdminRole, originFor } from "@/lib/mcp/core";
 import { parseSubscriptionInput } from "@/lib/mcp/proactive";
 import { saveSubscription } from "@/lib/mcp/proactive-store";
-import { previewBrief, sendTestBrief, type Person } from "@/lib/mcp/proactive-run";
+import { previewBrief, type Person } from "@/lib/mcp/proactive-run";
 import { companyName } from "@/lib/mcp/reads";
 import { runLeakCheck, type LeakReport } from "@/lib/mcp/admin";
 import { SWITCH_KEYS, setSwitches, switchName } from "@/lib/mcp/actions";
@@ -142,10 +141,10 @@ export async function saveMyBriefSettings(input: { briefEnabled: boolean; briefT
   await saveSubscription(s.db, parsed.value, s.me.email);
   revalidatePath(PATH);
   const on = [parsed.value.briefEnabled ? `morning brief at ${parsed.value.briefTime} (${parsed.value.briefDays})` : "", parsed.value.alertsEnabled ? "urgent alerts" : ""].filter(Boolean);
-  return { ok: true, message: on.length ? `Saved: ${on.join(" and ")} to ${s.me.email}.` : "Saved: no emails." };
+  return { ok: true, message: on.length ? `Saved: ${on.join(" and ")}, shown in your notifications.` : "Saved: nothing will be shown." };
 }
 
-/** The brief as it would be sent now, built as you — nothing is sent. */
+/** The brief as it is now, built as you. */
 export async function previewMyBrief(withGaps: boolean): Promise<{ ok: boolean; error?: string; subject?: string; html?: string; items?: number }> {
   const s = await briefPerson();
   if (!s) return { ok: false, error: "Sign in again." };
@@ -156,17 +155,4 @@ export async function previewMyBrief(withGaps: boolean): Promise<{ ok: boolean; 
   const b = await previewBrief(s.db, s.person, origin, !!withGaps);
   if (!b.ok) return { ok: false, error: `The brief could not be built: ${b.message}` };
   return { ok: true, subject: b.subject, html: b.html, items: b.items };
-}
-
-/** "Send me a test brief now" — to your own email only, at most once per 10 minutes. */
-export async function sendMyTestBrief(): Promise<Result> {
-  const s = await briefPerson();
-  if (!s) return { ok: false, error: "Sign in again." };
-  if (!s.allowed) return { ok: false, error: NOT_ALLOWED };
-  const h = await headers();
-  const host = h.get("host");
-  const origin = originFor(host, `${h.get("x-forwarded-proto") ?? "https"}://${host ?? "localhost"}`);
-  const r = await sendTestBrief(s.db, getCloudflareContext().env, s.person, origin);
-  revalidatePath(PATH);
-  return r.ok ? { ok: true, message: `Test brief sent to ${r.sentTo} (${r.items} item${r.items === 1 ? "" : "s"}).` } : { ok: false, error: r.error };
 }

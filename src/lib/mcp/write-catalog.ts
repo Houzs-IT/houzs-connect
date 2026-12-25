@@ -432,7 +432,6 @@ export const WRITE_CATALOG: WriteEntry[] = [
   no(AIC, "leakCheck", "mcp_leak_check", "system", "Run the AI Connector leak check.", CONNECTOR),
   no(AIC, "saveMyBriefSettings", "save_my_brief_settings", "system", "My morning brief / alerts settings.", CONNECTOR),
   no(AIC, "previewMyBrief", "preview_my_brief", "system", "Preview my morning brief.", CONNECTOR),
-  no(AIC, "sendMyTestBrief", "send_my_test_brief", "system", "Email me a test brief.", CONNECTOR),
 
   // ── The person's own settings ──
   act(MYPHOTO, "uploadMyPhoto", "upload_my_photo", "account", "high", "update", "Set my own photo; it replaces the one I have.", "Signed in (the person's own profile).", { fileId: "id!" }, { read: "/settings/profile", file: { use: "photo" } }),
@@ -464,7 +463,6 @@ export const WRITE_CATALOG: WriteEntry[] = [
   route("POST", "/api/mcp/oauth/token", "api_mcp_oauth_token", "system", "excluded", "none", "AI Connector tokens (OAuth).", "-", {}, { reason: "Token endpoint of the connector itself." }),
   route("POST", "/api/mcp", "api_mcp", "system", "excluded", "none", "The AI Connector (MCP) itself.", "Connector token.", {}, { reason: "The MCP endpoint itself." }),
   route("DELETE", "/api/mcp", "api_mcp_delete", "system", "excluded", "none", "The AI Connector (MCP) session end (always 405).", "-", {}, { reason: "The MCP endpoint itself." }),
-  route("POST", "/api/mcp/unsubscribe", "api_mcp_unsubscribe", "system", "excluded", "none", "Unsubscribe from the brief emails by link.", "The link's token.", {}, { reason: "Connector email unsubscribe link (token, no session)." }),
   route("POST", "/api/v1/messages", "api_v1_messages", "system", "excluded", "none", "Send a template through the REST API.", "A company API key (hc_).", {}, { reason: "API-key integration endpoint, not a person's session; the same send is send_template_message / start_conversation." }),
   route("POST", "/api/webhooks/driver", "api_webhook_driver", "system", "excluded", "none", "Driver app webhook.", "Shared secret.", {}, { reason: "Third-party webhook." }),
   route("POST", "/api/webhooks/erp", "api_webhook_erp", "system", "excluded", "none", "ERP webhook.", "Shared secret.", {}, { reason: "Third-party webhook." }),

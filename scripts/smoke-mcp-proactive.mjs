@@ -1,10 +1,9 @@
-// Pure smoke for AI Connector round 4d (src/lib/mcp/proactive.ts + lib/mail.ts):
+// Pure smoke for AI Connector round 4d (src/lib/mcp/proactive.ts):
 // the opt-in (off by default, validation, row reading), when a brief is due,
 // who one tick serves (bounded), the alerts per role (an agent never gets the
 // supervisor-only alerts), the debounce (at most once a day per alert), the
-// HTML builders (escaped, no full phone number, unsubscribe link, Monday data
-// gaps) and the mail switch (nothing is sent without a key or on a preview
-// copy). No DB, no network: the mail test uses a fake fetch.
+// HTML builder (escaped, no full phone number, Monday data gaps) and what the
+// notification bell is told. No DB, no network.
 
 import { register as registerCjs } from "tsx/cjs/api";
 import { register as registerEsm } from "tsx/esm/api";
@@ -19,8 +18,6 @@ function assert(cond, msg) {
 }
 
 const P = await import("../src/lib/mcp/proactive.ts");
-const M = await import("../src/lib/mail.ts");
-const S = await import("../src/lib/mcp/proactive-store.ts");
 const core = await import("../src/lib/mcp/core.ts");
 
 const ORIGIN = "https://chat.example";
@@ -113,63 +110,37 @@ const brief = {
   failedMessages: { failedLast24h: 4, latest: [{ to: "60111222333", error: "x" }] },
 };
 const gaps = { contacts: { noName: { count: 12, examples: [{ phone: "60111222333" }] }, noPhone: 2, phoneTooShort: { count: 1, examples: [] } }, conversations: { noAgentAssigned: 8, noAgentAssignedAndWaiting: 3, examples: [{ customer: "60177777777", department: "Delivery", waitingOnUs: true, url: `${ORIGIN}/inbox/open/c7` }] } };
-const mail = P.buildBriefEmail({ brief, gaps, name: "Lee Wei", company: "Houzs", date: today, settingsUrl: `${ORIGIN}/settings/ai-connector`, unsubscribeUrl: `${ORIGIN}/api/mcp/unsubscribe?t=abc` });
+const mail = P.buildBrief({ brief, gaps, name: "Lee Wei", company: "Houzs", date: today, settingsUrl: `${ORIGIN}/settings/ai-connector`, });
 assert(mail.subject.includes("6 items") && mail.items === 6, `subject counts the items (my waiting 2 + failed 4) (${mail.subject})`);
 assert(mail.html.includes("Good morning, Lee.") && mail.html.includes("Friday, 27 November 2026"), "greets by first name with the date");
 assert(!mail.html.includes("<script>") && mail.html.includes("&lt;script&gt;"), "HTML is escaped");
 assert(!mail.html.includes("javascript:"), "only http(s) links are rendered");
-for (const ph of ["60198765432", "60111222333", "60177777777"]) assert(!mail.html.includes(ph) && !mail.text.includes(ph), `no full phone number in the brief (${ph})`);
+for (const ph of ["60198765432", "60111222333", "60177777777"]) assert(!mail.html.includes(ph), `no full phone number in the brief (${ph})`);
 assert(mail.html.includes(`href="${ORIGIN}/inbox/open/c5"`), "lines link into Connect");
 assert(mail.html.includes("You do not have access to payments"), "a list the person may not read is named, not shown");
 assert(mail.html.includes("Monday: data to clean up") && mail.html.includes("Open chats with no one assigned"), "data gaps section when given");
-assert(mail.html.includes("api/mcp/unsubscribe?t=abc") && mail.text.includes("Unsubscribe:"), "unsubscribe link in HTML and text");
-assert(!P.buildBriefEmail({ brief, gaps: null, name: "", company: "", date: today, settingsUrl: "", unsubscribeUrl: "" }).html.includes("Monday: data"), "no gaps section on other days");
-assert(P.buildBriefEmail({ brief, name: "A", company: "", date: today, settingsUrl: "", unsubscribeUrl: "", test: true }).subject.startsWith("[Test] "), "a test brief says so");
-assert(P.buildBriefEmail({ brief: {}, name: "A", company: "", date: today, settingsUrl: "", unsubscribeUrl: "" }).html.includes("does not cover any of its lists"), "an empty brief explains why");
+assert(!P.buildBrief({ brief, gaps: null, name: "", company: "", date: today, settingsUrl: "" }).html.includes("Monday: data"), "no gaps section on other days");
+assert(P.buildBrief({ brief: {}, name: "A", company: "", date: today, settingsUrl: "" }).html.includes("does not cover any of its lists"), "an empty brief explains why");
 {
   // A list that could not be read is named; the brief never says "nothing" because of it.
   const gone = { unavailable: "Houzs Connect could not read that just now.", notRead: true };
-  const args = { name: "A", company: "", date: today, settingsUrl: "", unsubscribeUrl: "" };
-  const none = P.buildBriefEmail({ ...args, brief: { myConversations: gone, inbox: gone, paymentsToCheck: gone, failedMessages: gone } });
-  assert(none.unread.length === 4 && !/nothing needs a look|does not cover/.test(none.html + none.text) && none.subject.includes("some lists not read") && none.html.includes("Payments to check") && none.text.includes("Could not be read"), `all unread: said so (${none.subject})`);
-  const some = P.buildBriefEmail({ ...args, brief: { ...brief, myConversations: gone } });
+  const args = { name: "A", company: "", date: today, settingsUrl: "" };
+  const none = P.buildBrief({ ...args, brief: { myConversations: gone, inbox: gone, paymentsToCheck: gone, failedMessages: gone } });
+  assert(none.unread.length === 4 && !/nothing needs a look|does not cover/.test(none.html) && none.subject.includes("some lists not read") && none.html.includes("Payments to check"), `all unread: said so (${none.subject})`);
+  const some = P.buildBrief({ ...args, brief: { ...brief, myConversations: gone } });
   assert(some.unread.length === 1 && some.items === 4 && some.html.includes("Could not be read this morning") && some.html.includes("You do not have access to payments"), "one unread: named beside what was read");
-  const monday = P.buildBriefEmail({ ...args, brief, gaps: { contacts: gone, conversations: gaps.conversations } });
+  const monday = P.buildBrief({ ...args, brief, gaps: { contacts: gone, conversations: gaps.conversations } });
   assert(monday.unread.join() === "Contacts to clean up" && monday.html.includes("Contacts to clean up") && monday.html.includes("Open chats with no one assigned"), "Monday: a clean-up list not read is named too");
   assert(mail.unread.length === 0 && !mail.subject.includes("not read"), "no access is not 'not read'");
 }
-const am = P.buildAlertEmail({ alerts: sup, date: today, settingsUrl: `${ORIGIN}/settings/ai-connector`, unsubscribeUrl: `${ORIGIN}/api/mcp/unsubscribe?t=abc`, maxLines: 2 });
-assert(am.subject === `Houzs Connect alert: ${sup.length} new items need attention`, am.subject);
-assert(am.html.includes("…and") && am.html.includes("Unsubscribe"), "alert email caps its lines and carries the unsubscribe link");
-assert(!am.html.includes("60123456789"), "no phone number in the alert email");
+const rows = P.noticeRows(sup);
+assert(rows.map((r) => r.kind).join() === "wait,mood,complainer" && rows[0].items === 2, `one notice per kind (${JSON.stringify(rows)})`);
+assert(!JSON.stringify(rows).includes("Tan"), "a notice names no customer");
 assert(P.safeCustomer("Ali 60123456789") === "Ali 60•••••6789" && P.safeCustomer("") === "(no name)" && P.safeCustomer("Siti") === "Siti", "safeCustomer masks numbers, keeps names");
 assert(P.escapeHtml(`"'<>&`) === "&quot;&#39;&lt;&gt;&amp;", "escapeHtml");
 assert(P.thresholdsForDisplay().length >= 6 && P.thresholdsForDisplay().some((t) => t.value.includes("30 minutes")), "thresholds shown from the one config");
 
-// ── mail switch: nothing is sent without a key, or from a preview copy ──
-assert(M.mailOffReason({}) !== null && !M.mailConfigured({ BRIEF_MAIL_FROM: "a@b.c" }), "no key → off");
-assert(M.mailOffReason({ RESEND_API_KEY: "k", BRIEF_MAIL_FROM: "a@b.c", CONNECT_PREVIEW: "1" }).includes("preview"), "preview / staging never sends");
-assert(M.mailConfigured({ RESEND_API_KEY: "k", BRIEF_MAIL_FROM: "Houzs <a@b.c>" }), "key + from → on");
-assert(!(M.mailOffReason({}) ?? "").includes("undefined"), "the reason is plain words");
-let calls = 0;
-const fakeFetch = async (url, init) => {
-  calls++;
-  const b = JSON.parse(init.body);
-  assert(url === "https://api.resend.com/emails" && b.to[0] === "x@y.z" && init.headers.Authorization === "Bearer k", "Resend request shape");
-  return new Response(JSON.stringify({ id: "re_1" }), { status: 200 });
-};
-let res = await M.sendMail({}, { to: "x@y.z", subject: "s", html: "h", text: "t" }, fakeFetch);
-assert(!res.ok && calls === 0, "not configured → nothing is sent");
-res = await M.sendMail({ RESEND_API_KEY: "k", BRIEF_MAIL_FROM: "a@b.c" }, { to: "not-an-email", subject: "s", html: "h", text: "t" }, fakeFetch);
-assert(!res.ok && calls === 0, "a bad address → nothing is sent");
-res = await M.sendMail({ RESEND_API_KEY: "k", BRIEF_MAIL_FROM: "a@b.c" }, { to: "x@y.z", subject: "s", html: "h", text: "t" }, fakeFetch);
-assert(res.ok && res.id === "re_1" && calls === 1, "configured → one provider call");
-res = await M.sendMail({ RESEND_API_KEY: "k", BRIEF_MAIL_FROM: "a@b.c" }, { to: "x@y.z", subject: "s", html: "h", text: "t" }, async () => new Response(JSON.stringify({ message: "bad from" }), { status: 422 }));
-assert(!res.ok && res.error.includes("422"), "a provider refusal is reported");
-
-// ── tokens and clients ──
-assert(S.UNSUB_TOKEN_RE.test(core.randomToken(24)), "an unsubscribe token is what randomToken(24) makes");
-assert(!S.UNSUB_TOKEN_RE.test("short") && !S.UNSUB_TOKEN_RE.test("x".repeat(31) + "!"), "anything else is refused");
+// ── clients ──
 assert(core.isInternalClient("mcpc_morning_brief") && core.isInternalClient("mcpc_leak_check") && !core.isInternalClient("mcpc_abc"), "the brief's client is internal (never usable through OAuth)");
 
 console.log(`smoke-mcp-proactive: ok (${n} assertions)`);

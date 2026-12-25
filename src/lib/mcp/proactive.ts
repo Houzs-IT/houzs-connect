@@ -4,17 +4,17 @@
 // answers here; proactive-store.ts keeps the opt-ins, the debounce and the log.
 //
 //   D1  isBriefDue       is this person's brief due on this tick?
-//       buildBriefEmail  clean English HTML + text from daily_brief's answer;
+//       buildBrief       the page shown in the app, from daily_brief's answer;
 //                        Monday adds data_gaps' answer (D4).
 //   D2  computeAlerts    from the person's own reads: customers waiting longer
 //                        than X minutes (supervisors: everyone in their inbox;
 //                        agents: their own assigned chats), a spike in negative
 //                        mood today, a customer who becomes a repeat complainer.
-//       alertsToSend     the debounce: drop keys already sent in their window.
-//       buildAlertEmail  one email per tick with every new alert.
+//       alertsToSend     the debounce: drop keys already told in their window.
+//       noticeRows       what the bell is told, one row per kind.
 //
 // Every threshold lives in PROACTIVE_CONFIG (Settings -> AI Connector shows it
-// read-only). No phone number ever reaches an email: customer labels go through
+// read-only). No phone number ever reaches a brief or a notice: customer labels go through
 // safeCustomer (a name, else a masked number), and message snippets are clipped.
 
 import { maskPhone, moodScanAllowed } from "./round3";
@@ -46,8 +46,6 @@ export const PROACTIVE_CONFIG = {
     hoursMyt: { from: 8, to: 22 },
     /** A person's alerts are checked at most once in this many minutes. */
     checkEveryMinutes: 30,
-    /** At most this many alert lines per email (the rest are counted). */
-    maxLinesPerEmail: 10,
     /** At most this many people are checked on one tick (least recently checked first). */
     maxPeoplePerTick: 5,
   },
@@ -323,7 +321,7 @@ export function debounceSince(today: string, cfg: Partial<AlertCfg> = {}): strin
   return plusDays(today, -Math.max(1, c.complainerRepeatDays));
 }
 
-// ── email HTML ──────────────────────────────────────────────────────────────
+// ── brief HTML ──────────────────────────────────────────────────────────────
 
 export function escapeHtml(s: unknown): string {
   return str(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -365,18 +363,6 @@ function shell(title: string, introHtml: string, body: string, footer: string): 
 ${body}
 <tr><td style="padding:16px 20px;border-top:1px solid #ECEEF2;font-size:12px;color:#6B6B66">${footer}</td></tr>
 </table></td></tr></table></body></html>`;
-}
-
-function footerHtml(settingsUrl: string, unsubscribeUrl: string, why: string): string {
-  const s = safeLink(settingsUrl);
-  const u = safeLink(unsubscribeUrl);
-  return `${escapeHtml(why)} It shows only what your Houzs Connect access lets you see.<br>${s ? `<a href="${escapeHtml(s)}" style="color:#1F5FAD">Change the time or what you get</a>` : ""}${s && u ? " · " : ""}${u ? `<a href="${escapeHtml(u)}" style="color:#1F5FAD">Unsubscribe</a>` : ""}`;
-}
-
-function sectionsText(sections: Section[]): string {
-  return sections
-    .map((s) => [`${s.title}: ${s.count}`, ...s.lines.map((l) => `  - ${l.text}${safeLink(l.link) ? ` <${safeLink(l.link)}>` : ""}`), ...(s.more > 0 ? [`  …and ${s.more} more.`] : [])].join("\n"))
-    .join("\n\n");
 }
 
 const unavailable = (v: unknown): string | null => {
@@ -472,21 +458,19 @@ export function gapSections(gaps: Obj): Section[] {
   return out;
 }
 
-export type BriefEmailInputs = {
+export type BriefInputs = {
   /** daily_brief's answer (structuredContent / parsed text), as the person. */
   brief: Obj;
-  /** data_gaps' answer — Monday (and test briefs) only. */
+  /** data_gaps' answer — Monday only. */
   gaps?: Obj | null;
   name: string;
   company: string;
   date: string;
   settingsUrl: string;
-  unsubscribeUrl: string;
-  test?: boolean;
 };
 
-/** D1: the morning brief email. Clean English HTML + a plain-text part. */
-export function buildBriefEmail(x: BriefEmailInputs): { subject: string; html: string; text: string; items: number; unread: string[] } {
+/** D1: the morning brief, as clean English HTML. */
+export function buildBrief(x: BriefInputs): { subject: string; html: string; items: number; unread: string[] } {
   const { sections, noAccess, unread, items } = briefSections(x.brief);
   // Monday's clean-up lists, the same way.
   if (x.gaps && obj(x.gaps.contacts).notRead === true) unread.push("Contacts to clean up");
@@ -495,7 +479,7 @@ export function buildBriefEmail(x: BriefEmailInputs): { subject: string; html: s
   const gaps = x.gaps ? gapSections(x.gaps) : [];
   const first = (x.name || "").trim().split(/\s+/)[0] || "there";
   const dayWords = new Date(`${x.date}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-  const subject = `${x.test ? "[Test] " : ""}Your Houzs Connect morning brief — ${items} item${items === 1 ? "" : "s"}${unread.length ? ", some lists not read" : ""} · ${x.date}`;
+  const subject = `Your Houzs Connect morning brief — ${items} item${items === 1 ? "" : "s"}${unread.length ? ", some lists not read" : ""} · ${x.date}`;
   const intro = `Good morning, ${escapeHtml(first)}. ${escapeHtml(dayWords)}${x.company ? ` · ${escapeHtml(x.company)}` : ""}: ${items ? `<b>${items}</b> item${items === 1 ? "" : "s"} need${items === 1 ? "s" : ""} a look.` : unread.length ? "some lists could not be read, so this is not the whole picture." : "nothing needs a look right now."}`;
   let body = sections.length
     ? sections.map(sectionHtml).join("\n")
@@ -507,51 +491,14 @@ export function buildBriefEmail(x: BriefEmailInputs): { subject: string; html: s
   if (gaps.length) {
     body += `\n<tr><td style="padding:18px 20px 4px 20px;border-top:2px solid #E2E5EA"><h2 style="margin:0;font-size:17px;color:#1B1E24">Monday: data to clean up</h2><p style="margin:4px 0 0 0;font-size:13px;color:#4E5560">Gaps in what you can see, so the inbox and reports stay right.</p></td></tr>\n${gaps.map(sectionHtml).join("\n")}`;
   }
-  const footer = footerHtml(x.settingsUrl, x.unsubscribeUrl, x.test ? "A test brief you asked for on Settings › AI Connector." : "You get this because you turned on the morning brief on Settings › AI Connector.");
-  const html = shell(`${x.test ? "[Test] " : ""}Morning brief`, intro, body, footer);
-  const text = [
-    `Good morning, ${first}. ${dayWords}${x.company ? ` · ${x.company}` : ""}: ${items} item(s) need a look.`,
-    unreadLine ? `\n${unreadLine}` : "",
-    "",
-    sectionsText(sections),
-    noAccess.length ? `\n${noAccess.join(" ")}` : "",
-    gaps.length ? `\nMONDAY: DATA TO CLEAN UP\n\n${sectionsText(gaps)}` : "",
-    "",
-    safeLink(x.settingsUrl) ? `Change the time or what you get: ${safeLink(x.settingsUrl)}` : "",
-    safeLink(x.unsubscribeUrl) ? `Unsubscribe: ${safeLink(x.unsubscribeUrl)}` : "",
-  ].join("\n");
-  return { subject, html, text, items, unread };
+  const s = safeLink(x.settingsUrl);
+  const footer = `It shows only what your Houzs Connect access lets you see.${s ? `<br><a href="${escapeHtml(s)}" style="color:#1F5FAD">Change the time or what you get</a>` : ""}`;
+  return { subject, html: shell("Morning brief", intro, body, footer), items, unread };
 }
 
-const ALERT_TITLES: Record<AlertKind, string> = {
-  wait: "Customers waiting too long for a reply",
-  mywait: "Your chats waiting too long for your reply",
-  mood: "Negative mood today",
-  complainer: "Repeat complainers",
-};
-
-/** D2: one email with every new alert of this tick, grouped by kind. */
-export function buildAlertEmail(x: { alerts: Alert[]; date: string; settingsUrl: string; unsubscribeUrl: string; maxLines?: number }): { subject: string; html: string; text: string } {
-  const max = x.maxLines ?? PROACTIVE_CONFIG.alerts.maxLinesPerEmail;
-  const kinds: AlertKind[] = ["mywait", "wait", "mood", "complainer"];
-  let budget = max;
-  const sections: Section[] = [];
-  for (const k of kinds) {
-    const list = x.alerts.filter((a) => a.kind === k);
-    if (!list.length) continue;
-    const shown = list.slice(0, Math.max(0, budget));
-    budget -= shown.length;
-    sections.push({ title: ALERT_TITLES[k], count: list.length, lines: shown.map((a) => ({ text: `${a.title} — ${a.detail}`, link: a.link })), more: list.length - shown.length });
-  }
-  const n = x.alerts.length;
-  const subject = `Houzs Connect alert: ${n} new item${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} attention`;
-  const intro = `These became urgent since the last check (${escapeHtml(x.date)}). Each one is sent to you at most once a day.`;
-  const footer = footerHtml(x.settingsUrl, x.unsubscribeUrl, "You get this because you turned on urgent alerts on Settings › AI Connector.");
-  return {
-    subject,
-    html: shell("Urgent alerts", intro, sections.map(sectionHtml).join("\n"), footer),
-    text: [`These became urgent since the last check (${x.date}).`, "", sectionsText(sections), "", safeLink(x.settingsUrl) ? `Settings: ${safeLink(x.settingsUrl)}` : "", safeLink(x.unsubscribeUrl) ? `Unsubscribe: ${safeLink(x.unsubscribeUrl)}` : ""].join("\n"),
-  };
+/** D2: one row per kind of new alert, for the notification bell (no customer, no message). */
+export function noticeRows(alerts: Alert[]): { kind: AlertKind; items: number }[] {
+  return (["mywait", "wait", "mood", "complainer"] as const).map((kind) => ({ kind, items: alerts.filter((a) => a.kind === kind).length })).filter((r) => r.items > 0);
 }
 
 /** The threshold table the settings page shows (read-only). */
@@ -563,7 +510,7 @@ export function thresholdsForDisplay(): { label: string; value: string }[] {
     { label: "Negative mood spike (supervisors and admins)", value: `${a.moodSpikeMin} or more conversations with complaint words today (keyword hints)` },
     { label: "Repeat complainer (supervisors and admins)", value: `complaint words on 2+ days or in 3+ messages in the last ${a.complainerWindowDays} days; alerted again after ${a.complainerRepeatDays} days at most` },
     { label: "When alerts are checked", value: `every ${a.checkEveryMinutes} minutes, ${a.hoursMyt.from}:00–${a.hoursMyt.to}:00 Malaysia time` },
-    { label: "Each alert", value: "emailed to you at most once a day" },
-    { label: "Morning brief", value: `on the first check at or after your time (checks run every 2 minutes); skipped if not sent within ${PROACTIVE_CONFIG.briefLateCutoffHours} hours. Monday's brief adds the data to clean up.` },
+    { label: "Each alert", value: "shown in your notifications at most once a day" },
+    { label: "Morning brief", value: `on the first check at or after your time (checks run every 2 minutes); skipped if not ready within ${PROACTIVE_CONFIG.briefLateCutoffHours} hours. Monday's brief adds the data to clean up.` },
   ];
 }

@@ -1,5 +1,4 @@
 import { headers } from "next/headers";
-import { getCloudflareContext } from "@opennextjs/cloudflare";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { PageChrome } from "@/components/PageChrome";
@@ -25,7 +24,7 @@ export const dynamic = "force-dynamic";
  * their connected apps and how to connect; the connector admin (Super Admin)
  * also approves people, sees every lookup, disconnects anyone and runs
  * the leak check. Personal page: no company-settings module needed. Round 4d:
- * each allowed person opts in to a morning brief / urgent alerts by email here.
+ * each allowed person opts in to a morning brief / urgent alerts, shown in the app, here.
  *
  * One layout for every system (owner 2026-12-14): for the connector admin the
  * page starts with, top to bottom, (1) "Allow AI actions" with Turn all on /
@@ -44,7 +43,7 @@ export default async function AiConnectorPage() {
   const mine = await myConnector(db, me);
   const overview = mine.isAdmin ? await adminOverview(db) : null;
   // Round 4d: my morning brief + urgent alerts (opt-in, off by default).
-  const brief = await myBriefSettings(db, getCloudflareContext().env, me, mine.allowed);
+  const brief = await myBriefSettings(db, me, mine.allowed);
   // Round 2 A: high-risk actions proposed through the connector wait for this person's click on /ai-actions.
   const waiting = mine.allowed ? await pendingActionCount(db, me).catch(() => null) : 0;
   const myActions = overview ? await listMyActions(db, me).catch(() => null) : [];

@@ -30,7 +30,14 @@ export async function loadPrefs(memberId: string): Promise<Prefs> {
   return prefs;
 }
 
-export type Notice = { kind: NotifyKind; title: string; body: string; href: string; at: string };
+const ALERT_WORDS: Record<string, string> = {
+  wait: "Customers are waiting too long for a reply",
+  mywait: "Your chats are waiting too long for your reply",
+  mood: "Many unhappy messages today",
+  complainer: "A customer keeps complaining",
+};
+
+export type Notice = { kind: NotifyKind | "brief"; title: string; body: string; href: string; at: string };
 
 type FailedRow = {
   conversation_id: string;
@@ -168,6 +175,21 @@ export async function noticesSince(
     `);
     for (const r of rows) {
       out.push({ kind: "accessRequest", title: r.name || r.email, body: "Asks to use the AI Connector", href: "/settings/ai-connector", at: String(r.created_at) });
+    }
+  }
+  {
+    // The morning brief and urgent alerts they turned on (Settings → AI Connector). No table yet: skipped.
+    const rows = await q<{ kind: string; items: number; note: string; created_at: string }>(sql`
+      select s.kind, s.items, s.note, s.created_at from connect.mcp_proactive_sends s
+      join connect.member m on m.id = s.member_id
+      where lower(m.email) = (select lower(email) from connect.member where id = ${me.id})
+        and s.status = 'sent' and s.kind in ('brief', 'alert') and s.created_at > ${since.toISOString()}::timestamptz
+      order by s.created_at desc limit 5
+    `);
+    for (const r of rows) {
+      const at = String(r.created_at);
+      if (r.kind === "brief") out.push({ kind: "brief", title: "Your morning brief is ready", body: "Open it to see what needs a look today", href: "/settings/ai-connector?brief=1", at });
+      else out.push({ kind: "brief", title: ALERT_WORDS[r.note] ?? "Something needs attention", body: `${r.items} new`, href: "/inbox", at });
     }
   }
   if (prefs.failedSend.browser) {
