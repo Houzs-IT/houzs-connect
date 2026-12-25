@@ -22,13 +22,14 @@ export async function harness({ env = {} } = {}) {
   globalThis[Symbol.for("__cloudflare-context__")] = { env: bindings };
 
   const jar = new Map();
+  const reqHeaders = { host: "zz.localhost" };
   const stub = (name, exports) => {
     const path = require.resolve(name);
     require.cache[path] = { id: path, filename: path, loaded: true, exports };
   };
   stub("next/headers", {
     cookies: async () => ({ get: (k) => (jar.has(k) ? { name: k, value: jar.get(k) } : undefined), set: (k, v) => void jar.set(k, v), delete: (k) => void jar.delete(k) }),
-    headers: async () => new Headers({ host: "zz.localhost" }),
+    headers: async () => new Headers(reqHeaders),
   });
   stub("next/navigation", {
     redirect: (to) => { throw Object.assign(new Error("redirect"), { to }); },
@@ -58,6 +59,7 @@ export async function harness({ env = {} } = {}) {
     client,
     env: bindings,
     jar,
+    reqHeaders,
     T,
     id,
     mail,
