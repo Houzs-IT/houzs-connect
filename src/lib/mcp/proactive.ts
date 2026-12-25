@@ -480,7 +480,10 @@ export function buildBrief(x: BriefInputs): { subject: string; html: string; ite
   const first = (x.name || "").trim().split(/\s+/)[0] || "there";
   const dayWords = new Date(`${x.date}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   const subject = `Your Houzs Connect morning brief — ${items} item${items === 1 ? "" : "s"}${unread.length ? ", some lists not read" : ""} · ${x.date}`;
-  const intro = `Good morning, ${escapeHtml(first)}. ${escapeHtml(dayWords)}${x.company ? ` · ${escapeHtml(x.company)}` : ""}: ${items ? `<b>${items}</b> item${items === 1 ? "" : "s"} need${items === 1 ? "s" : ""} a look.` : unread.length ? "some lists could not be read, so this is not the whole picture." : "nothing needs a look right now."}`;
+  // Customers waiting are the whole Inbox's, so they are not in this person's items; the first line must still not say that nothing waits.
+  const waiting = unavailable(x.brief.inbox) ? 0 : num(obj(x.brief.inbox).waitingForUs);
+  const calm = waiting ? `nothing is waiting for you yourself. <b>${waiting}</b> customer${waiting === 1 ? " is" : "s are"} waiting for a reply.` : "nothing needs a look right now.";
+  const intro = `Good morning, ${escapeHtml(first)}. ${escapeHtml(dayWords)}${x.company ? ` · ${escapeHtml(x.company)}` : ""}: ${items ? `<b>${items}</b> item${items === 1 ? "" : "s"} need${items === 1 ? "s" : ""} a look.` : unread.length ? "some lists could not be read, so this is not the whole picture." : calm}`;
   let body = sections.length
     ? sections.map(sectionHtml).join("\n")
     : unread.length

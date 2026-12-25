@@ -132,6 +132,9 @@ assert(P.buildBrief({ brief: {}, name: "A", company: "", date: today, settingsUr
   const monday = P.buildBrief({ ...args, brief, gaps: { contacts: gone, conversations: gaps.conversations } });
   assert(monday.unread.join() === "Contacts to clean up" && monday.html.includes("Contacts to clean up") && monday.html.includes("Open chats with no one assigned"), "Monday: a clean-up list not read is named too");
   assert(mail.unread.length === 0 && !mail.subject.includes("not read"), "no access is not 'not read'");
+  const others = (waitingForUs) => P.buildBrief({ ...args, brief: { myConversations: { waitingForMyReply: 0, top: [] }, inbox: { waitingForUs, longestWaiting: [] } } });
+  assert(others(2).items === 0 && others(2).html.includes("<b>2</b> customers are waiting for a reply.") && !others(2).html.includes("nothing needs a look"), "customers waiting: the first line does not say that nothing needs a look");
+  assert(others(1).html.includes("<b>1</b> customer is waiting") && others(0).html.includes("nothing needs a look right now."), "one waiting, and none");
 }
 const rows = P.noticeRows(sup);
 assert(rows.map((r) => r.kind).join() === "wait,mood,complainer" && rows[0].items === 2, `one notice per kind (${JSON.stringify(rows)})`);

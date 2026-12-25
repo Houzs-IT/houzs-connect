@@ -2,13 +2,13 @@ import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { requestScope } from "@/lib/access-requests";
 import { ensureSettingsExtras } from "@/db/ensure-settings-extras";
+import { mayOpenOthers, nobodysChatForMe, stillActive, type ChatViewer } from "@/lib/chat-recipients";
 import { REMIND_AFTER_DAYS, SLA_MINUTES } from "@/lib/sla";
 
 /*
   What can reach a person, and their choice per kind (connect.notification_pref,
-  migration 0014). Browser alerts are shown by the open app (NotifyPoller);
-  email needs a mail service Connect does not have yet, so it is stored but
-  not sent.
+  migration 0014). Browser alerts are shown by the open app (NotifyPoller). Nothing is
+  emailed; the table's email column is kept but no screen offers it.
 */
 
 export const NOTIFY_KINDS = ["newMessage", "sla", "mention", "accessRequest", "failedSend", "noReply", "followUp"] as const;
@@ -68,14 +68,15 @@ export function clearFailureCache(): void {
 
 /**
  * Everything that happened for this person since `since`: customer messages in
- * chats assigned to them, chats of theirs crossing the SLA, @mentions in
+ * their chats (given to them, or nobody's and for them, lib/chat-recipients.ts),
+ * those chats crossing the SLA, @mentions in
  * Internal, new access requests if they can approve them, and chats still
  * waiting REMIND_AFTER_DAYS for a staff reply, and my own "Remind me" reminders that are due.
  */
 export async function noticesSince(
-  me: { id: string; companyId: string },
+  me: ChatViewer,
   since: Date,
-  opts: { approver: boolean; /** Sees every access request, not only their department's. */ allRequests?: boolean; /** Approves AI Connector requests. */ aiAdmin?: boolean; all?: boolean; /** Called when one kind could not be read; the rest still come back. */ onUnread?: () => void }
+  opts: { approver: boolean; /** Gives the final approval of access requests. */ finalApprover?: boolean; /** Sees every access request, not only their department's. */ allRequests?: boolean; /** Approves AI Connector requests. */ aiAdmin?: boolean; all?: boolean; /** Called when one kind could not be read; the rest still come back. */ onUnread?: () => void }
 ): Promise<Notice[]> {
   const db = getDb();
   const loaded = await loadPrefs(me.id);
@@ -100,14 +101,27 @@ export async function noticesSince(
   };
   const q = <T,>(s: ReturnType<typeof sql>): Promise<T[]> => read<T>(s).catch(skip);
 
+  // Chats active since a moment (a little early: last_message_at is stamped by the
+  // app, message times by the database). Keeps the per-chat reads to a few rows.
+  const activeSince = (d: Date) => sql`cv.last_message_at > ${new Date(d.getTime() - 5 * 60_000).toISOString()}::timestamptz`;
+  const approver = opts.approver;
+
   if (prefs.newMessage.browser) {
+    // One row per chat, its latest customer message. A chat nobody has leaves the
+    // list once somebody takes it or answers it.
     const rows = await q<{ conversation_id: string; name: string | null; phone: string; body: string | null; created_at: string }>(sql`
-      select distinct on (m.conversation_id) m.conversation_id, ct.name, ct.phone, m.body, m.created_at
-      from connect.message m
-      join connect.conversation cv on cv.id = m.conversation_id
+      select cv.id as conversation_id, ct.name, ct.phone, w.body, w.created_at
+      from connect.conversation cv
       join connect.contact ct on ct.id = cv.contact_id
-      where cv.assigned_agent_id = ${me.id} and m.direction = 'IN' and m.created_at > ${since.toISOString()}::timestamptz
-      order by m.conversation_id, m.created_at desc
+      cross join lateral (
+        select i.body, i.created_at from connect.message i
+        where i.conversation_id = cv.id and i.direction = 'IN'
+        order by i.created_at desc limit 1) w
+      where ${activeSince(since)} and w.created_at > ${since.toISOString()}::timestamptz
+        and (cv.assigned_agent_id = ${me.id}
+          or (${nobodysChatForMe(me, approver)} and cv.status <> 'CLOSED'
+            and not exists (select 1 from connect.message o where o.conversation_id = cv.id and o.direction = 'OUT' and not o.is_bot and o.created_at > w.created_at)))
+      order by (cv.assigned_agent_id = ${me.id}) desc nulls last, w.created_at desc
       limit 5
     `);
     for (const r of rows) {
@@ -116,20 +130,45 @@ export async function noticesSince(
   }
 
   if (prefs.sla.browser) {
-    // Chats of mine whose last customer message crossed the SLA in this window.
-    const from = new Date(since.getTime() - SLA_MINUTES * 60_000);
-    const rows = await q<{ id: string; name: string | null; phone: string }>(sql`
-      select cv.id, ct.name, ct.phone from connect.conversation cv
+    // Chats whose last customer message is still unanswered and crossed a limit in
+    // this window: at the limit whoever's chat it is, at twice the limit the next
+    // person up (the assignee's manager; for a department's unclaimed chat, the desk).
+    const lowest = new Date(since.getTime() - 2 * SLA_MINUTES * 60_000);
+    const crossed = (times: number) => {
+      const from = new Date(since.getTime() - times * SLA_MINUTES * 60_000);
+      return sql`w.last_in between ${from.toISOString()}::timestamptz and now() - make_interval(mins => ${times * SLA_MINUTES})`;
+    };
+    const myStaffs = mayOpenOthers(me)
+      ? sql`(cv.assigned_agent_id is not null and a.manager_id = ${me.id} and a.company_id = ${me.companyId} and ct.company_id = ${me.companyId} and ${stillActive(me.id)})`
+      : sql`false`;
+    const unclaimedElsewhere =
+      approver && me.seeAll && me.inbox
+        ? sql`(cv.assigned_agent_id is null and ct.company_id = ${me.companyId} and cv.assigned_department_id is not null
+            and cv.assigned_department_id is distinct from ${me.departmentId}::text and ${stillActive(me.id)})`
+        : sql`false`;
+    const rows = await q<{ id: string; name: string | null; phone: string; last_in: string | Date; agent_name: string | null; second: boolean | null }>(sql`
+      select cv.id, ct.name, ct.phone, w.last_in, a.name as agent_name, (${myStaffs} or ${unclaimedElsewhere}) as second
+      from connect.conversation cv
       join connect.contact ct on ct.id = cv.contact_id
-      where cv.assigned_agent_id = ${me.id} and cv.status <> 'CLOSED'
-        and (select max(i.created_at) from connect.message i where i.conversation_id = cv.id and i.direction = 'IN')
-          between ${from.toISOString()}::timestamptz and now() - make_interval(mins => ${SLA_MINUTES})
-        and coalesce((select max(o.created_at) from connect.message o where o.conversation_id = cv.id and o.direction = 'OUT'), 'epoch')
-          < (select max(i.created_at) from connect.message i where i.conversation_id = cv.id and i.direction = 'IN')
+      left join connect.member a on a.id = cv.assigned_agent_id
+      cross join lateral (select max(i.created_at) as last_in from connect.message i where i.conversation_id = cv.id and i.direction = 'IN') w
+      where ${activeSince(lowest)} and cv.status <> 'CLOSED'
+        and coalesce((select max(o.created_at) from connect.message o where o.conversation_id = cv.id and o.direction = 'OUT'), 'epoch') < w.last_in
+        and (((cv.assigned_agent_id = ${me.id} or ${nobodysChatForMe(me, approver)}) and ${crossed(1)})
+          or ((${myStaffs} or ${unclaimedElsewhere}) and ${crossed(2)}))
+      order by (cv.assigned_agent_id = ${me.id}) desc nulls last, w.last_in desc
       limit 5
     `);
     for (const r of rows) {
-      out.push({ kind: "sla", title: r.name || r.phone, body: `No reply for ${SLA_MINUTES} minutes`, href: `/inbox/${r.id}`, at: new Date().toISOString() });
+      const minutes = (r.second ? 2 : 1) * SLA_MINUTES;
+      const waited = `No reply for ${minutes} minutes`;
+      out.push({
+        kind: "sla",
+        title: r.name || r.phone,
+        body: !r.agent_name ? `Nobody has this chat. ${waited}` : r.second ? `${r.agent_name} has not replied for ${minutes} minutes` : waited,
+        href: `/inbox/${r.id}`,
+        at: new Date(new Date(r.last_in).getTime() + minutes * 60_000).toISOString(),
+      });
     }
   }
 
@@ -157,13 +196,26 @@ export async function noticesSince(
   }
 
   if (prefs.accessRequest.browser && opts.approver) {
-    const rows = await q<{ name: string; department: string | null; created_at: string }>(sql`
-      select r.name, r.department, r.created_at from connect.access_request r
-      where ${requestScope(me.id, opts.allRequests === true)} and r.created_at > ${since.toISOString()}::timestamptz and r.status = 'pending_manager'
+    // Step 1 reaches whoever can vouch for the department; step 2 reaches the
+    // final approvers, except the person who did step 1.
+    const sinceTs = sql`${since.toISOString()}::timestamptz`;
+    const forFinal = opts.finalApprover
+      ? sql`(r.status = 'pending_final' and r.manager_decided_at > ${sinceTs} and not exists (
+          select 1 from connect.member x join connect.member self on lower(self.email) = lower(x.email)
+          where x.id = r.manager_member_id and self.id = ${me.id}))`
+      : sql`false`;
+    const rows = await q<{ id: string; name: string; department: string | null; status: string; at: string }>(sql`
+      select r.id, r.name, r.department, r.status,
+        case when r.status = 'pending_final' then r.manager_decided_at else r.created_at end as at
+      from connect.access_request r
+      where ((r.status = 'pending_manager' and ${requestScope(me.id, opts.allRequests === true)} and r.created_at > ${sinceTs}) or ${forFinal})
+        and ${stillActive(me.id)}
+      order by at desc
       limit 5
     `);
     for (const r of rows) {
-      out.push({ kind: "accessRequest", title: r.name, body: r.department ?? "", href: "/settings/requests", at: String(r.created_at) });
+      const body = r.status === "pending_final" ? "Waiting for your final approval" : (r.department ?? "");
+      out.push({ kind: "accessRequest", title: r.name, body, href: `/settings/requests#request-${r.id}`, at: String(r.at) });
     }
   }
   if (prefs.accessRequest.browser && opts.aiAdmin) {

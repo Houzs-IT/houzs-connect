@@ -1,6 +1,6 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { redirect } from "next/navigation";
-import { and, eq, gt, ne } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { Sidebar } from "@/components/Sidebar";
 import { MobileTabBar } from "@/components/shell/MobileTabBar";
 import { ShellProvider } from "@/components/shell/ShellProvider";
@@ -13,18 +13,13 @@ import { getDensityCompact, getLang, getMenuCollapsed, getPanelCollapsed, getThe
 import { getDb } from "@/db/client";
 import { ensureContactColumns } from "@/db/ensure";
 import { ensureChannelColumns } from "@/db/ensure-channel";
-import { company, conversation } from "@/db/schema";
+import { company } from "@/db/schema";
 import { brandForCompany, themeCss } from "@/lib/company-brand";
 import { myModules } from "@/lib/full-access";
 import { getCurrentMember } from "@/lib/current-member";
 import { getMyPhotoSrc } from "@/lib/member-photo";
-import { bypassReadCache } from "@/db/fresh";
-import {
-  conversationCompanyWhere,
-  conversationVisibilityWhere,
-  getVisibility,
-} from "@/lib/access";
-import { can } from "@/lib/permissions";
+import { myUnreadChats } from "@/lib/chat-recipients";
+import { noticeRights } from "@/lib/notice-rights";
 import { internalUnreadTotal } from "./internal/data";
 import { itSupportConnected } from "@/lib/it-support/hub";
 import { HighlightFromUrl } from "@/components/shell/HighlightFromUrl";
@@ -58,20 +53,11 @@ export default async function AppLayout({
   // Online status (lib/presence.ts): any page render counts as being here.
   await touchPresence(me.id);
 
-  const allMembers = await db.query.member.findMany({
-    columns: { id: true, managerId: true },
-  });
-  const vis = getVisibility(me, allMembers, await can(me, "seeAll"));
-  const unread = await db.$count(
-    conversation,
-    and(
-      conversationCompanyWhere(db, me.companyId),
-      conversationVisibilityWhere(vis),
-      bypassReadCache(),
-      gt(conversation.unreadCount, 0),
-      ne(conversation.status, "CLOSED")
-    )
-  );
+  // The modules this person opens here: their role, with any Settings → Access ticks (lib/full-access.ts).
+  const modules = await myModules();
+  // Inbox's badge: unread chats that are mine (lib/chat-recipients.ts).
+  const { viewer, approver } = await noticeRights(me, modules);
+  const unread = await myUnreadChats(db, viewer, approver);
 
   // Internal's badge: unread messages in my channels and DMs.
   const internalUnread = await internalUnreadTotal(me.companyId, me.id);
@@ -87,8 +73,6 @@ export default async function AppLayout({
   const here = await db.query.company.findFirst({ columns: { name: true }, where: eq(company.id, me.companyId) });
   const brand = brandForCompany(here?.name);
   const theme = themeCss(brand.key);
-  // The modules this person opens here: their role, with any Settings → Access ticks (lib/full-access.ts).
-  const modules = await myModules();
 
   // Shell: 64px rail · [module secondary menu] · page column, with the phone
   // tab bar underneath below `md`. Module layouts render their SecondaryMenu

@@ -83,6 +83,27 @@ Connector").
 | `src/components/shell/HighlightFromUrl.tsx`, `src/lib/highlight-match.ts` | round 5: `?highlight=<label>` outlines the button a how-to link points at (English or the same label in Chinese) |
 | `scripts/smoke-mcp.mjs`, `scripts/smoke-mcp-actions.mjs`, `scripts/smoke-mcp-proactive.mjs`, `scripts/smoke-mcp-howto.mjs`, `scripts/smoke-mcp-db.mjs` | pure, pure (4b / 4c with fakes), pure (4d), pure (round 5 honesty: pages, labels, gates, errors) and real-Postgres tests (CI) |
 
+## 6b. Notices: who is told
+
+The bell, the browser alerts and the number on Inbox. Code: `src/lib/notifications.ts`,
+`src/lib/chat-recipients.ts` (whose chat it is), `src/lib/notice-rights.ts`; test
+`scripts/smoke-notice-recipients.mjs`. Nothing is emailed, so
+Settings -> Notifications offers the browser switch only.
+
+- A chat somebody has: that person only.
+- A chat nobody has: the active members of its department who may open it (they have the
+  Inbox module; drivers open only chats given to them). With no department: the approvers
+  who see every chat. Never another company.
+- A customer message: one notice per chat, showing the latest. For a chat nobody has it
+  goes once somebody takes the chat or a person answers (an automatic reply does not).
+- Past the reply limit (`SLA_MINUTES`): the assignee; unanswered at twice the limit, also
+  the assignee's manager, if they may open the chat. A chat nobody has: its department at
+  the limit (no department: the approvers), and at twice the limit the approvers too.
+- An access request: the department's approvers first; once they approve, the final
+  approvers (not the one who did the first step). The notice opens it on
+  Settings -> Access requests. "AI Connector" requests have one step (Super Admin).
+- The number on Inbox: unread open chats that are yours by the first two rules.
+
 ## 7. Build phases
 
 - **Phase 0 — Foundation (DONE):** repo, schema, DB, Houzs seed (8 members/org chart,

@@ -33,10 +33,10 @@ export function NotifyPrefs({ initial, kinds }: { initial: Prefs; kinds: readonl
   const [asked, setAsked] = useState<string | null>(null);
   const state = asked ?? browserState;
 
-  const set = (k: NotifyKind, ch: "browser" | "email", v: boolean) => {
-    setPrefs((p) => ({ ...p, [k]: { ...p[k], [ch]: v } }));
+  const set = (k: NotifyKind, v: boolean) => {
+    setPrefs((p) => ({ ...p, [k]: { ...p[k], browser: v } }));
     start(async () => {
-      await setNotifyPref(k, ch, v);
+      await setNotifyPref(k, "browser", v);
     });
   };
 
@@ -59,24 +59,19 @@ export function NotifyPrefs({ initial, kinds }: { initial: Prefs; kinds: readonl
       </section>
 
       <section className="overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)]">
-        <div className="grid grid-cols-[1fr_90px_90px] border-b border-[var(--color-border)] px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--color-faint)]">
+        <div className="grid grid-cols-[1fr_90px] border-b border-[var(--color-border)] px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--color-faint)]">
           <span />
           <span className="text-center">{L.nBrowser}</span>
-          <span className="text-center">{L.nEmail}</span>
         </div>
         {kinds.map((k) => (
-          <div key={k} className="grid grid-cols-[1fr_90px_90px] items-center border-b border-[var(--color-border-subtle)] px-4 py-3 last:border-0">
+          <div key={k} className="grid grid-cols-[1fr_90px] items-center border-b border-[var(--color-border-subtle)] px-4 py-3 last:border-0">
             <span className="text-[13.5px] text-[var(--color-ink)]">{L.nkinds[k]}</span>
             <span className="flex justify-center">
-              <Toggle on={prefs[k].browser} onChange={(v) => set(k, "browser", v)} />
-            </span>
-            <span className="flex justify-center">
-              <Toggle on={prefs[k].email} onChange={(v) => set(k, "email", v)} />
+              <Toggle on={prefs[k].browser} onChange={(v) => set(k, v)} />
             </span>
           </div>
         ))}
       </section>
-      <p className="text-[12px] text-[var(--color-faint)]">{L.nEmailOff}</p>
     </div>
   );
 }
