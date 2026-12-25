@@ -1,7 +1,7 @@
 name: CI
 
-# PR-level gate. Connect otherwise only has deploy-on-main (deploy.yml), so a PR
-# could merge blind. This proves, before merge, that the tree typechecks, lints,
+# The gate before a merge, and again before a release: deploy.yml runs all of it on
+# main and publishes only when it passes. It proves that the tree typechecks, lints,
 # the OpenNext/Cloudflare build succeeds on Linux (it cannot be built on the
 # Windows dev machine), and — crucially — that a human-built ACTION_CALLBACK
 # automation actually RUNS end to end when the ERP webhook fires it, asserted
@@ -9,10 +9,11 @@ name: CI
 on:
   pull_request:
     branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
