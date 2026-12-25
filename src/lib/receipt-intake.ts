@@ -1,5 +1,8 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { getDb } from "@/db/client";
+import { sql } from "drizzle-orm";
+import { getDb, type DB } from "@/db/client";
+import { ensureReceiptReads } from "@/db/ensure-receipt-reads";
+import { RECEIPT_LIMIT_NOTE, RECEIPT_READS_PER_DAY } from "@/lib/receipt-limit";
 import { payment as paymentTable } from "@/db/schema";
 import { downloadMedia } from "@/lib/whatsapp/download";
 import { paidBy, readingNote, readReceipt, receiptVisionConfigured } from "@/lib/receipt-vision";
@@ -12,6 +15,8 @@ import { paidBy, readingNote, readReceipt, receiptVisionConfigured } from "@/lib
     message (posters, product photos, screenshots).
   - Claude cannot be asked (no key, Meta or API down) -> a blank payment, as
     before, so a real slip is never dropped.
+  - The company's daily limit of readings is reached -> a blank payment that
+    says so, for a person to fill in.
 */
 
 type Intake = {
@@ -22,9 +27,30 @@ type Intake = {
   caption: string | null;
 };
 
+/**
+ * Take one of the company's readings for today. One upsert, so pictures arriving
+ * together get different counts. A counter that cannot be written lets the
+ * reading through, logged: a real slip is never dropped because of it.
+ */
+export async function takeReceiptRead(db: DB, contactId: string): Promise<boolean> {
+  try {
+    await ensureReceiptReads(db);
+    const r = (await db.execute(sql`
+      insert into "connect"."receipt_read_count" as t (company_id, day, n)
+      select company_id, (now() at time zone 'Asia/Kuala_Lumpur')::date, 1 from "connect"."contact" where id = ${contactId}
+      on conflict (company_id, day) do update set n = t.n + 1
+      returning n
+    `)) as unknown as { n: number | string }[];
+    return Number(r[0]?.n ?? 0) <= RECEIPT_READS_PER_DAY;
+  } catch (e) {
+    console.error("RECEIPT_LIMIT_UNAVAILABLE", e);
+    return true;
+  }
+}
+
 async function intake(p: Intake): Promise<void> {
   const db = getDb();
-  const blank = () =>
+  const blank = (note?: string) =>
     db.insert(paymentTable).values({
       contactId: p.contactId,
       conversationId: p.conversationId,
@@ -33,12 +59,16 @@ async function intake(p: Intake): Promise<void> {
       referenceNo: null,
       orderRef: p.orderRef,
       receiptMediaUrl: p.mediaId ? `whatsapp-media:${p.mediaId}` : null,
-      ocrRawText: p.caption,
+      ocrRawText: [p.caption, note].filter(Boolean).join(" · ") || null,
       status: "PENDING",
     });
 
   if (!p.mediaId || !receiptVisionConfigured()) {
     await blank();
+    return;
+  }
+  if (!(await takeReceiptRead(db, p.contactId))) {
+    await blank(RECEIPT_LIMIT_NOTE);
     return;
   }
   const file = await downloadMedia(p.mediaId);

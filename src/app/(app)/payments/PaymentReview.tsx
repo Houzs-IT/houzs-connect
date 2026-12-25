@@ -1,5 +1,6 @@
 "use client";
 
+import { RECEIPT_LIMIT_NOTE } from "@/lib/receipt-limit";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
@@ -244,6 +245,7 @@ export function PaymentReview({
             </>
           )}
           {!p.hasImage && <p className="mt-2 text-[11.5px] text-[var(--color-faint)]">{L.receiptNote}</p>}
+          {p.ocrRawText?.includes(RECEIPT_LIMIT_NOTE) && <p className="mt-2 text-[12px] font-medium text-[var(--color-warning)]">{RECEIPT_LIMIT_NOTE}</p>}
           {p.ocrRawText && (
             <details className="mt-2 text-[12px] text-[var(--color-muted)]">
               <summary className="cursor-pointer text-[12px] font-semibold text-[var(--color-ink)]">{L.ocrText}</summary>
