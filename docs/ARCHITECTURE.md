@@ -102,6 +102,10 @@ Settings -> Notifications offers the browser switch only.
 - An access request: the department's approvers first; once they approve, the final
   approvers (not the one who did the first step). The notice opens it on
   Settings -> Access requests. "AI Connector" requests have one step (Super Admin).
+- The person who asked gets no message (Connect has no way to send mail). They see the
+  answer when they sign in with their ERP password: waiting, or refused with the reason,
+  on the sign-in page; approved (or refused while they already have access) as a line at
+  the top of the app on the first sign-in after the decision.
 - The number on Inbox: unread open chats that are yours by the first two rules.
 
 ## 7. Build phases

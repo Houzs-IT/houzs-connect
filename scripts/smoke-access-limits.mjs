@@ -116,6 +116,82 @@ try {
   const marks = Object.fromEntries((await client`select id, sessions_valid_after from connect.member where email = ${h.mail("both")}`).map((x) => [x.id, x.sessions_valid_after]));
   check(marks[h.id("hkman")] && !marks[h.id("hzman")], "its own session ends, the Houzs one stays");
 
+  // ── the answer to a request, told at sign-in ──
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) =>
+    String(url).startsWith("https://hookka.example.test")
+      ? new Response(JSON.stringify({ ok: true, user: { email: JSON.parse(opts.body).email, name: "ZZTEST asker" } }), { status: 200 })
+      : realFetch(url, opts);
+  const signIn = async (key) => {
+    h.jar.clear();
+    const form = new FormData();
+    form.set("email", h.mail(key));
+    form.set("password", "zz");
+    try {
+      return await login.login({}, form);
+    } catch (e) {
+      if (!e.to) throw e;
+      return { to: e.to };
+    }
+  };
+  const asks = (key) => client`insert into connect.access_request (id, company_id, name, email, department) values (${h.id(`req-${key}`)}, ${h.id("a")}, 'ZZTEST', ${h.mail(key)}, 'ZZ')`;
+  const answerFlag = () => h.jar.has("hc_access_answer");
+  h.reqHeaders.host = "hookka.localhost";
+  h.reqHeaders["cf-connecting-ip"] = ip("asker");
+
+  await asks("waits");
+  r = await signIn("waits");
+  check(r.answer?.status === "waiting" && !r.canRequest && !r.error, "waiting for an answer: sign-in says so");
+
+  await asks("refused");
+  await h.as("super");
+  check((await access.rejectRequest(h.id("req-refused"), "ZZ wrong department")).ok, "refused");
+  r = await signIn("refused");
+  check(r.answer?.status === "refused" && r.answer.reason === "ZZ wrong department" && r.canRequest, "refused: sign-in says so, with the reason, and they may ask again");
+
+  await client`insert into connect.access_removed (email, removed_at) values (${h.mail("back")}, now() - interval '1 hour')`;
+  await client`insert into connect.access_request (id, company_id, name, email, status, created_at) values (${h.id("req-back-old")}, ${h.id("a")}, 'ZZTEST', ${h.mail("back")}, 'rejected', now() - interval '2 hours')`;
+  r = await signIn("back");
+  check(!r.answer && /was removed/.test(r.error), "removed: a request from before the removal is not its answer");
+  await asks("back");
+  r = await signIn("back");
+  check(r.answer?.status === "waiting" && !r.error, "removed and asked again: told it is waiting");
+
+  await asks("yes");
+  await h.as("super");
+  check((await access.approveFinal(h.id("req-yes"), "AGENT", [h.id("hk")], false)).ok, "approved");
+  r = await signIn("yes");
+  check(r.to === "/" && answerFlag(), "approved: the first sign-in after it goes in and says so");
+  r = await signIn("yes");
+  check(r.to === "/" && !answerFlag(), "and is not told again");
+  await client`insert into connect.access_request (id, company_id, name, email, department) values (${h.id("req-more")}, ${h.id("a")}, 'ZZTEST', ${h.mail("yes")}, 'ZZ')`;
+  await h.as("super");
+  await access.rejectRequest(h.id("req-more"), "");
+  r = await signIn("yes");
+  check(r.to === "/" && answerFlag(), "refused while having access: told at the next sign-in");
+
+  // Switching company while signed in is not a sign-in that told them anything.
+  await client`insert into connect.access_request (id, company_id, name, email, department) values (${h.id("req-switch")}, ${h.id("a")}, 'ZZTEST', ${h.mail("yes")}, 'ZZ')`;
+  await h.as("super");
+  await access.rejectRequest(h.id("req-switch"), "");
+  await client`insert into connect.audit_trail (table_name, action, record_id, actor_kind, actor_email, detail)
+    values ('auth', 'sign_in', ${h.id("yes")}, 'member', ${h.mail("yes")}, jsonb_build_object('how', 'carried over'))`;
+  r = await signIn("yes");
+  check(r.to === "/" && answerFlag(), "switching company first does not use the answer up");
+
+  await client`insert into connect.member (id, company_id, name, email, role, login_system) values (${h.id("away")}, ${h.id("a")}, 'ZZTEST away', ${h.mail("away")}, 'SALES', 'hookka')`;
+  await asks("away");
+  await h.as("super");
+  await access.rejectRequest(h.id("req-away"), "");
+  r = await signIn("away");
+  check(r.go?.includes("&answer=1"), "the address handed to the other site carries the answer flag");
+  const { NextRequest } = h.require("next/server");
+  const arrived = await h.app("src/app/api/session/handoff/route.ts").GET(new NextRequest(r.go));
+  check(arrived.cookies.get("hc_access_answer")?.value === "1", "and arriving there keeps it");
+
+  globalThis.fetch = realFetch;
+  h.reqHeaders.host = "zz.localhost";
+
   // ── staging sign-ins (last: this makes the staff table, which every session check then reads) ──
   staffTableIsOurs = !(await client`select to_regclass('public.users') as t`)[0].t;
   await h.as("admin");

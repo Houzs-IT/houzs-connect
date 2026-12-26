@@ -128,7 +128,7 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
   };
   const plainInput =
     "h-[44px] w-full rounded-[10px] border border-[var(--color-border)] bg-white px-3.5 text-[14px] text-[var(--color-ink)] outline-none placeholder:text-[var(--color-faint)] focus:border-[var(--color-accent)] focus:shadow-[0_0_0_3px_var(--color-accent-ring)]";
-  const message = state.error ?? (signOutUnfinished ? SIGN_OUT_UNFINISHED : null);
+  const message = state.error ?? (signOutUnfinished && !state.answer ? SIGN_OUT_UNFINISHED : null);
   const error = message ? (lang === "zh" ? inChinese(message) : message) : null;
 
   const input = `h-[44px] w-full rounded-[10px] border bg-white px-3.5 text-[14px] text-[var(--color-ink)] outline-none transition-shadow placeholder:text-[var(--color-faint)] focus:shadow-[0_0_0_3px_var(--color-accent-ring)] ${
@@ -303,6 +303,12 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
                     {error}
                   </p>
                 )}
+                {state.answer && (
+                  <div role="status" className="rounded-[8px] border border-[var(--color-border)] bg-white px-3 py-2.5 text-[13px] leading-relaxed text-[var(--color-ink)]">
+                    <p>{state.answer.status === "waiting" ? L.answerWaiting : state.answer.status === "approved" ? L.answerApproved : L.answerRefused}</p>
+                    {state.answer.reason && <p className="mt-1 break-words text-[var(--color-muted)]">{fmt(L.answerReason, { reason: state.answer.reason })}</p>}
+                  </div>
+                )}
                 {state.canRequest && (
                   <button
                     type="button"
@@ -417,7 +423,8 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
                 </ol>
                 <button
                   type="button"
-                  onClick={() => setPanel("none")}
+                  // A fresh page: the answer to an earlier request must not read as this one's.
+                  onClick={() => (state.answer ? window.location.reload() : setPanel("none"))}
                   className="mt-4 h-[44px] w-full rounded-[10px] bg-[var(--color-accent)] text-[14px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)]"
                 >
                   {L.back}

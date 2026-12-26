@@ -14,6 +14,7 @@ import { mayUse, sessionStillValidFor } from "@/lib/member-login";
 import { erpAccountAllows, retireSession, spendToken } from "@/lib/session-ends";
 import { isAccessRemoved } from "@/lib/team-access";
 import { memberActor, recordAuditEvent } from "@/lib/audit-trail";
+import { ACCESS_ANSWER_COOKIE } from "@/lib/i18n/dict";
 
 export async function GET(req: NextRequest) {
   // From the address the browser asked for: under `next dev`, req.url carries
@@ -59,6 +60,7 @@ export async function GET(req: NextRequest) {
     path: "/",
     maxAge: 7 * 24 * 3600,
   });
+  if (req.nextUrl.searchParams.get("answer") === "1") res.cookies.set(ACCESS_ANSWER_COOKIE, "1", { path: "/", maxAge: 600, sameSite: "lax", secure: true });
   // The pass rides in the address; keep it out of any page the browser might share.
   res.headers.set("referrer-policy", "no-referrer");
   return res;

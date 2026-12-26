@@ -10,6 +10,8 @@ import { bypassReadCache } from "@/db/fresh";
 import { verifyTurnstile } from "@/lib/turnstile";
 import { company, member } from "@/db/schema";
 import { brandForCompany, brandForHost, companyOrigin, pickLoginRow } from "@/lib/company-brand";
+import { requestAnswer, type RequestAnswer } from "@/lib/access-requests";
+import { ACCESS_ANSWER_COOKIE } from "@/lib/i18n/dict";
 import { askErp, configuredErps, OTHER_ERPS, type OtherErp } from "@/lib/erp-logins";
 import { loginOrder, noCompanyFor, rowsForSystem, type LoginSystem } from "@/lib/login-erp";
 import { memberLogins } from "@/lib/member-login";
@@ -93,6 +95,8 @@ type LoginState = {
   twoStep?: { system: OtherErp | "houzs"; systemName: string; challenge: string };
   /** Signed in, on another company's address: the browser goes here (LoginView). */
   go?: string;
+  /** Where their access request stands, shown with or instead of the error. */
+  answer?: RequestAnswer;
 };
 
 /** Who the password belongs to. houzs carries the Houzs ERP role, which its synced rows follow. */
@@ -252,8 +256,13 @@ export async function login(
   const unread = { error: UNREAD };
   const removed = await isAccessRemoved(db, email, null).catch(() => null);
   if (removed === null) return unread;
+  // Not read: the sign-in answers as it would without a request.
+  const asked = () => requestAnswer(db, email).catch(() => null);
+  const told = (a: RequestAnswer): RequestAnswer => ({ status: a.status, reason: a.reason });
   const refuseRemoved = async () => {
     await signInRefused(db, email, "access removed");
+    const a = await asked();
+    if (a?.afterRemoval && a.status !== "approved") return { answer: told(a) };
     return { error: "Your access to Houzs Connect was removed. Ask an admin to restore it." };
   };
   if (removed) return refuseRemoved();
@@ -275,9 +284,13 @@ export async function login(
   const m = pickLoginRow(opened, host);
   if (!m) {
     await signInRefused(db, email, all.length ? `no company of ${verifiedBy}` : "no company access", verifiedBy);
-    if (all.length) return { error: noCompanyFor(verifiedBy) };
-    // The password was right and there is nothing of theirs here: offer the request form.
-    return { error: NO_ACCESS, canRequest: { email, name: who.name } };
+    const a = await asked();
+    if (all.length) return { error: noCompanyFor(verifiedBy), ...(a && (a.status === "waiting" || a.news) ? { answer: told(a) } : {}) };
+    // The password was right and there is nothing of theirs here: the answer to their request, or the form.
+    if (a?.status === "waiting") return { answer: told(a) };
+    const canRequest = { email, name: who.name };
+    if (a?.status === "refused") return { answer: told(a), canRequest };
+    return { error: NO_ACCESS, canRequest };
   }
   // Removed under an address the ERP has since changed.
   const removedBefore = await isAccessRemoved(db, email, m.erpUserId).catch(() => null);
@@ -313,6 +326,10 @@ export async function login(
       .where(eq(member.id, m.id));
   }
 
+  // Read before this sign-in is recorded: an answer is new until the first sign-in after it.
+  const answered = await asked();
+  const news = !!answered?.news && answered.status !== "waiting";
+
   const h = await headers();
   await recordAuditEvent(db, {
     table: "auth",
@@ -331,11 +348,13 @@ export async function login(
   const mcpReturn = jar.get(MCP_RETURN_COOKIE)?.value ?? "";
   const mcp = /^mcpa_[A-Za-z0-9_-]{10,64}$/.test(mcpReturn) ? mcpReturn : "";
   if (mcpReturn) jar.delete(MCP_RETURN_COOKIE);
-  if (origin) return { go: `${origin}/api/session/handoff?t=${encodeURIComponent(await signHandoff(m.id, secret))}&next=%2Finbox${mcp ? `&mcp=${mcp}` : ""}` };
+  if (origin) return { go: `${origin}/api/session/handoff?t=${encodeURIComponent(await signHandoff(m.id, secret))}&next=%2Finbox${mcp ? `&mcp=${mcp}` : ""}${news ? "&answer=1" : ""}` };
 
   const token = await signSession(m.id, secret);
   await retireSession(db, jar.get(SESSION_COOKIE)?.value, secret);
   jar.set(SESSION_COOKIE, token, SESSION_COOKIE_OPTIONS);
+  if (news) jar.set(ACCESS_ANSWER_COOKIE, "1", { path: "/", maxAge: 600, sameSite: "lax", secure: true });
+  else jar.delete(ACCESS_ANSWER_COOKIE);
   redirect(mcp ? `/api/mcp/oauth/authorize?request=${mcp}` : "/");
 }
 
