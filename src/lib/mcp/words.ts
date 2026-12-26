@@ -1,6 +1,7 @@
 // What a person reads on a card: field names and values in the screens' own words. Pure. Action ids, field keys and
 // read paths travel in the answer's own fields, never on a card.
 import { whenWords } from "@/app/(app)/campaigns/spec";
+import { oneLine } from "./safe-text";
 
 type Obj = Record<string, unknown>;
 
@@ -39,7 +40,7 @@ export function say(value: unknown, key = "", depth = 0): string {
   if (typeof value === "string") {
     if (ISO.test(value) && !Number.isNaN(Date.parse(value))) return whenWords(new Date(value));
     if (CODE_KEY.test(key) && CODE_VALUE.test(value)) return PAIRS[`${key}:${value}`] ?? value[0].toUpperCase() + value.slice(1).toLowerCase().replace(/_/g, " ");
-    return JSON.stringify(value);
+    return oneLine(JSON.stringify(value));
   }
   if (depth > 8) return "(more detail than can be listed)";
   if (Array.isArray(value)) {
