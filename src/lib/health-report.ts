@@ -81,6 +81,7 @@ export async function gatherHealth(now = new Date()): Promise<HealthReport> {
     db,
     storage,
     messages: null,
+    size: null,
     automations: null,
     drip: null,
     payments: null,
@@ -94,11 +95,12 @@ export async function gatherHealth(now = new Date()): Promise<HealthReport> {
     // Waiting is looked for up to a week back, so an old stuck row does not warn for ever.
     const [r] = await rows<NonNullable<HealthInput["messages"]>>(sql`
       select
-        count(*) filter (where created_at >= now() - interval '24 hours')::int as "out24h",
-        count(*) filter (where status = 'FAILED' and created_at >= now() - interval '24 hours')::int as "failed24h",
-        count(*) filter (where status = 'QUEUED' and created_at < now() - interval '15 minutes')::int as "waiting"
+        count(*) filter (where direction = 'IN' and created_at >= now() - interval '24 hours')::int as "in24h",
+        count(*) filter (where direction = 'OUT' and created_at >= now() - interval '24 hours')::int as "out24h",
+        count(*) filter (where direction = 'OUT' and status = 'FAILED' and created_at >= now() - interval '24 hours')::int as "failed24h",
+        count(*) filter (where direction = 'OUT' and status = 'QUEUED' and created_at < now() - interval '15 minutes')::int as "waiting"
       from connect.message
-      where direction = 'OUT' and created_at >= now() - interval '7 days'
+      where created_at >= now() - interval '7 days'
     `);
     const failed = await rows<{ at: string | Date; reason: string | null }>(sql`
       select created_at as at,
@@ -109,6 +111,18 @@ export async function gatherHealth(now = new Date()): Promise<HealthReport> {
     `);
     for (const f of failed) problems.push({ at: iso(f.at), what: "A message could not be sent", where: "WhatsApp", error: f.reason });
     return r;
+  });
+
+  // The database is shared with the ERP (wrangler.toml), so its whole size and
+  // the connect schema's own tables and indexes are said apart.
+  input.size = await read("size", async () => {
+    const [r] = await rows<{ database: string; connect: string }>(sql`
+      select pg_database_size(current_database())::text as "database",
+        coalesce(sum(pg_total_relation_size(c.oid)), 0)::text as "connect"
+      from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'connect' and c.relkind in ('r', 'm') and now() is not null
+    `);
+    return { databaseBytes: Number(r.database), connectBytes: Number(r.connect) };
   });
 
   input.automations = await read("automations", async () => {
