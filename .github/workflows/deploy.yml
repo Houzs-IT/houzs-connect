@@ -14,11 +14,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Did the pull request already pass these checks on the very same files?
+  proved:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      passed: ${{ steps.look.outputs.passed }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: look
+        run: node scripts/ci-already-passed.mjs ci.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   tests:
+    needs: proved
+    if: ${{ !cancelled() && needs.proved.outputs.passed != 'true' }}
     uses: ./.github/workflows/ci.yml
 
   deploy:
-    needs: tests
+    needs: [proved, tests]
+    # Publishes only on a pass: the checks just run, or the pull request's on these files.
+    if: ${{ !cancelled() && (needs.tests.result == 'success' || (needs.tests.result == 'skipped' && needs.proved.outputs.passed == 'true')) }}
     runs-on: ubuntu-latest
     env:
       CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE: "postgresql://user:pass@localhost:5432/placeholder"
