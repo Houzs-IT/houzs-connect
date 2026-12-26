@@ -70,4 +70,8 @@ assert(/@media \(pointer: coarse\) \{\s*input,\s*textarea,\s*select \{\s*font-si
 assert(read("src/app/(app)/inbox/layout.tsx").includes("photo: await getMyPhotoSrc()"), "the chat list's top bar gets the photo");
 assert(!/bg-\[rgba\(2/.test(list) && read("src/app/globals.css").split("--color-row-overdue:").length === 3, "row colours have a light and a dark value");
 
+// ── Reopening on the sign-in page does not ask a signed-in person again ──
+assert(/signout !== "unfinished" && \(await getCurrentMember\(\)\)\) redirect\("\/"\)/.test(read("src/app/login/page.tsx")), "the sign-in page lets a signed-in person straight in");
+assert(JSON.parse(read("public/site.webmanifest")).start_url === "/", "the home-screen icon opens the app, not the page it was added from");
+
 console.log(`smoke-mobile-chat-actions: ${n} assertions passed`);
