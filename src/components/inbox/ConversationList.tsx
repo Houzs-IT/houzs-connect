@@ -874,9 +874,9 @@ function Row({
   const s = useShell().t.service;
   const unread = c.unread > 0;
   const bg = active
-    ? "bg-[rgba(224,239,242,0.55)]"
+    ? "bg-[var(--color-row-active)]"
     : overdue
-      ? "bg-[rgba(246,239,217,0.55)] hover:bg-[var(--color-surface-2)]"
+      ? "bg-[var(--color-row-overdue)] hover:bg-[var(--color-surface-2)]"
       : "bg-[var(--color-surface)] hover:bg-[var(--color-surface-2)]";
   const time = listTime(c.lastAt, yesterdayLabel);
   const timeCls = unread

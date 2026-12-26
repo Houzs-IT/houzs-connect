@@ -66,4 +66,8 @@ assert(/navigator\.onLine\) router\.refresh\(\)/.test(read("src/app/(app)/intern
 // ── iPhone: a field under 16px makes Safari zoom in and stay zoomed ──
 assert(/@media \(pointer: coarse\) \{\s*input,\s*textarea,\s*select \{\s*font-size: 16px;/.test(read("src/app/globals.css")), "fields are 16px on a touch screen");
 
+// ── The list keeps the person's photo and stays readable in dark mode ──
+assert(read("src/app/(app)/inbox/layout.tsx").includes("photo: await getMyPhotoSrc()"), "the chat list's top bar gets the photo");
+assert(!/bg-\[rgba\(2/.test(list) && read("src/app/globals.css").split("--color-row-overdue:").length === 3, "row colours have a light and a dark value");
+
 console.log(`smoke-mobile-chat-actions: ${n} assertions passed`);
