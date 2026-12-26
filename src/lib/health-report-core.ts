@@ -29,7 +29,8 @@ export type HealthInput = {
   buildId: string;
   db: Probe;
   storage: { bound: boolean; ok: boolean; latency_ms: number };
-  messages: { out24h: number; failed24h: number; waiting: number } | null;
+  messages: { in24h: number; out24h: number; failed24h: number; waiting: number } | null;
+  size: { databaseBytes: number; connectBytes: number } | null;
   automations: { failedCalls24h: number; stuck: number; overdue: number } | null;
   drip: { overdue: number } | null;
   payments: { pending: number; manyTries: number; blocked: number } | null;
@@ -102,6 +103,46 @@ function messageChecks(m: HealthInput["messages"]): HealthCheck[] {
   ];
 }
 
+// The last 24 hours lie wholly on Monday to Friday, Malaysia time (UTC+8, no
+// daylight saving): both ends are weekdays. A quiet weekend is not a fault.
+function weekdayWindow(now: Date): boolean {
+  return [now.getTime(), now.getTime() - 86_400_000].every((ms) => {
+    const day = new Date(ms + 8 * 3_600_000).getUTCDay();
+    return day >= 1 && day <= 5;
+  });
+}
+
+// Load is information, not an alarm, except when nothing at all moved: then
+// messages may not be reaching Connect.
+function trafficCheck(m: HealthInput["messages"], now: Date): HealthCheck {
+  if (!m) return unread("traffic", "Messages handled");
+  const total = m.in24h + m.out24h;
+  const silent = total === 0 && weekdayWindow(now);
+  return check(
+    "traffic",
+    "Messages handled",
+    String(total),
+    silent ? "warning" : "ok",
+    silent ? "No messages in 24 h on weekdays: WhatsApp intake may be broken" : `${plural(total, "message")} in 24 h`,
+    "Send a WhatsApp message to the company number. If it does not appear in the Inbox, tell IT."
+  );
+}
+
+const size = (bytes: number) =>
+  bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`;
+
+// A measurement only: the disk limit is not known to this code, so no level is invented.
+function sizeCheck(s: HealthInput["size"]): HealthCheck {
+  if (!s) return unread("db_size", "Database size");
+  return check(
+    "db_size",
+    "Database size",
+    size(s.databaseBytes),
+    "ok",
+    `${size(s.databaseBytes)} in the database shared with the ERP, ${size(s.connectBytes)} of it Connect's`
+  );
+}
+
 function automationChecks(a: HealthInput["automations"], d: HealthInput["drip"]): HealthCheck[] {
   const failed = a ? a.failedCalls24h + a.stuck : 0;
   return [
@@ -169,9 +210,14 @@ function tickCheck(t: HealthInput["ticks"]): HealthCheck {
 export function buildHealthReport(i: HealthInput): HealthReport {
   const counts: Record<string, number> = {};
   if (i.messages) {
+    counts.messages_in_24h = i.messages.in24h;
     counts.messages_out_24h = i.messages.out24h;
     counts.messages_failed_24h = i.messages.failed24h;
     counts.messages_waiting_over_15m = i.messages.waiting;
+  }
+  if (i.size) {
+    counts.database_size_mb = Math.round(i.size.databaseBytes / 1024 ** 2);
+    counts.connect_size_mb = Math.round(i.size.connectBytes / 1024 ** 2);
   }
   if (i.automations) {
     counts.automation_failed_calls_24h = i.automations.failedCalls24h;
@@ -203,7 +249,7 @@ export function buildHealthReport(i: HealthInput): HealthReport {
   );
   // With the database down the other reads were not tried: five "could not be checked" lines would bury the one fault.
   const checks = i.db.ok
-    ? [database, storage, ...messageChecks(i.messages), ...automationChecks(i.automations, i.drip), paymentCheck(i.payments), tickCheck(i.ticks)]
+    ? [database, storage, trafficCheck(i.messages, i.now), sizeCheck(i.size), ...messageChecks(i.messages), ...automationChecks(i.automations, i.drip), paymentCheck(i.payments), tickCheck(i.ticks)]
     : [database, storage];
 
   const published = publishedAt(i.buildId, i.now);
