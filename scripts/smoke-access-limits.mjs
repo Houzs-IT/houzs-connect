@@ -170,7 +170,15 @@ try {
   r = await signIn("yes");
   check(r.to === "/" && answerFlag(), "refused while having access: told at the next sign-in");
 
-  // Signed in on one company's address, carried to another's: the answer goes along.
+  // Switching company while signed in is not a sign-in that told them anything.
+  await client`insert into connect.access_request (id, company_id, name, email, department) values (${h.id("req-switch")}, ${h.id("a")}, 'ZZTEST', ${h.mail("yes")}, 'ZZ')`;
+  await h.as("super");
+  await access.rejectRequest(h.id("req-switch"), "");
+  await client`insert into connect.audit_trail (table_name, action, record_id, actor_kind, actor_email, detail)
+    values ('auth', 'sign_in', ${h.id("yes")}, 'member', ${h.mail("yes")}, jsonb_build_object('how', 'carried over'))`;
+  r = await signIn("yes");
+  check(r.to === "/" && answerFlag(), "switching company first does not use the answer up");
+
   await client`insert into connect.member (id, company_id, name, email, role, login_system) values (${h.id("away")}, ${h.id("a")}, 'ZZTEST away', ${h.mail("away")}, 'SALES', 'hookka')`;
   await asks("away");
   await h.as("super");

@@ -45,7 +45,8 @@ export type RequestAnswer = { status: "waiting" | "approved" | "refused"; reason
 
 /**
  * The answer to the newest request for this email, told at sign-in (Connect
- * sends no message). `news`: decided since their last successful sign-in.
+ * sends no message). `news`: decided since their last successful sign-in with a password (a
+ * company switch carries a `how` and does not count).
  * `afterRemoval`: asked after any removal of their access. Only for somebody
  * whose password has just been checked.
  */
@@ -55,7 +56,7 @@ export async function requestAnswer(db: DB, email: string): Promise<(RequestAnsw
     select r.status, r.reject_reason,
       coalesce(r.final_decided_at > coalesce((
         select max(s.at) from connect.audit_trail s
-        where s.table_name = 'auth' and s.action = 'sign_in' and lower(s.actor_email) = ${e}
+        where s.table_name = 'auth' and s.action = 'sign_in' and lower(s.actor_email) = ${e} and s.detail->>'how' is null
       ), '-infinity'::timestamptz), false) as news,
       coalesce(r.created_at > (select x.removed_at from connect.access_removed x where x.email = ${e}), true) as after_removal
     from connect.access_request r
