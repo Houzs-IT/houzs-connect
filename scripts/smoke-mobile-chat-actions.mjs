@@ -57,4 +57,10 @@ for (const [src, fn] of [
 ]) assert(/if \(!auth\) return false;[^]*return true;$/.test(bodyOf(src, fn)), `${fn} answers false when refused and true when done`);
 assert(bodyOf(inbox, "enrollConversationInDrip").includes('return result === "enrolled";'), "joining a drip is done only when it happened");
 
+// ── No connection: the chat stays on screen ──
+const live = read("src/components/inbox/LiveRefresh.tsx");
+assert(!/catch \{[^}]*refresh\(\)/.test(live) && live.split("refresh();").length === 4, "a poll that did not get through does not refresh the page");
+assert(/const refresh = \(\) => \{[^}]*if \(!navigator\.onLine\)/.test(live) && live.includes('addEventListener("online", onOnline)'), "offline waits, and coming back online catches up");
+assert(/navigator\.onLine\) router\.refresh\(\)/.test(read("src/app/(app)/internal/LiveRefresh.tsx")), "team chat waits too");
+
 console.log(`smoke-mobile-chat-actions: ${n} assertions passed`);
