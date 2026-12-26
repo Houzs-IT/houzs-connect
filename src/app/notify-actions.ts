@@ -30,7 +30,9 @@ export async function recentNotices(): Promise<{ items: Notice[]; unread: boolea
   const { viewer, final, approver } = await noticeRights(me);
   const allRequests = final || isAdminRole(me.role);
   const items = await noticesSince(viewer, new Date(Date.now() - 86_400_000), { approver, finalApprover: final, allRequests, aiAdmin: isMcpAdminRole(me.role), all: true, onUnread: () => (unread = true) });
-  return { items: items.slice(0, 12), unread };
+  // Not cut again here: every kind is already limited, and the last rows are the
+  // customers who have waited longest.
+  return { items, unread };
 }
 
 /** Save one choice on Settings → Notifications. */
