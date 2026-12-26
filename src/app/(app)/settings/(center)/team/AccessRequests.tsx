@@ -185,7 +185,7 @@ export function AccessRequests({
             ))}
           </div>
           {setting?.already && (
-            <label className="flex items-start gap-2 rounded-[8px] bg-[var(--color-pastel-orange)] p-2.5 text-[12.5px] text-[var(--color-pastel-orange-ink)]">
+            <label className="flex items-start gap-2 rounded-[8px] bg-[var(--color-pastel-orange)] p-2.5 text-[12.5px] text-[var(--color-ink)]">
               <input type="checkbox" checked={knows} onChange={(e) => setKnows(e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-accent)]" />
               <span>
                 {setting.already.role
