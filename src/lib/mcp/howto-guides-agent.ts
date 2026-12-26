@@ -255,7 +255,7 @@ export const AGENT_GUIDES: HowtoGuide[] = [
     fields: [],
     steps: [
       { text: "Open \"Service\" and open the conversation.", page: "/inbox", highlight: "Service" },
-      { text: "When the customer's question is fully answered, click \"Resolve\" in the header. On a resolved chat the same button says \"Reopen\".", page: null, highlight: "Resolve" },
+      { text: "When the customer's question is fully answered, click \"Resolve\" in the header, then \"Resolve\" again to confirm. On a resolved chat the same button says \"Reopen\".", page: null, highlight: "Resolve" },
       { text: "To wait for the customer instead, open the \"Conversation actions\" menu (⋯) and click \"Mark as pending\".", page: null, highlight: "Conversation actions" },
       { text: "To hand it back for anyone to pick up, use \"Conversation actions\" → \"Push to queue\". \"Mark as unread\" keeps it bold in your list as a reminder.", page: null, highlight: null },
     ],

@@ -19,11 +19,73 @@ import {
 import { useShell } from "@/components/shell/ShellProvider";
 import { exportChatPng } from "@/components/inbox/export-png";
 import { formatBytes } from "@/lib/whatsapp/media-limits";
+import { fmt } from "@/lib/i18n/dict";
+import { useToast } from "@/components/Toast";
 import { pendingToggle } from "./pending-toggle";
+import { useChatAction } from "./useChatAction";
 
-async function setPendingStatus(fd: FormData, status: "PENDING" | "OPEN") {
+export async function setPendingStatus(fd: FormData, status: "PENDING" | "OPEN") {
   fd.set("status", status);
-  await setConversationStatus(fd);
+  return setConversationStatus(fd);
+}
+
+/** About how big each export is, asked for each time the menu opens; the choices work before it comes. */
+export type ExportSizes = { text: number; pictures: number } | null;
+export function fetchExportSizes(conversationId: string): Promise<ExportSizes> {
+  return fetch(`/inbox/${conversationId}/export?info=1`)
+    .then((r) => (r.ok ? (r.json() as Promise<ExportSizes>) : null))
+    .catch(() => null);
+}
+
+/** WhatsApp's own Export chat (HC-0303): a .zip with the chat as text and as
+ *  bubbles, each message dated to the second with its sender. Plain links:
+ *  the browser downloads the file; inbox/[id]/export decides who may. */
+export function ExportChoices({
+  conversationId,
+  sizes,
+  onDone,
+  itemCls,
+}: {
+  conversationId: string;
+  sizes: ExportSizes;
+  onDone: () => void;
+  itemCls: string;
+}) {
+  const { t, lang } = useShell();
+  const s = t.service;
+  const toast = useToast();
+  const [pngBusy, setPngBusy] = useState(false);
+  const cls = `flex w-full items-baseline justify-between gap-2 disabled:text-[var(--color-muted)] ${itemCls}`;
+  const size = (n: number) => (
+    <span className="shrink-0 text-[11.5px] tabular-nums text-[var(--color-faint)]">~{formatBytes(n)}</span>
+  );
+  return (
+    <>
+      <a href={`/inbox/${conversationId}/export`} download onClick={onDone} className={cls}>
+        <span>{s.exportText}</span>
+        {sizes && size(sizes.text)}
+      </a>
+      <button
+        type="button"
+        disabled={pngBusy}
+        onClick={async () => {
+          setPngBusy(true);
+          try {
+            await exportChatPng(conversationId, lang);
+            onDone();
+          } catch {
+            toast(s.exportPngFailed, "error");
+          } finally {
+            setPngBusy(false);
+          }
+        }}
+        className={cls}
+      >
+        <span>{pngBusy ? s.exportPngBusy : s.exportPng}</span>
+        {!pngBusy && sizes && size(sizes.pictures)}
+      </button>
+    </>
+  );
 }
 
 export function ConversationMenu({
@@ -43,31 +105,26 @@ export function ConversationMenu({
   /** Live drips the agent can enrol this contact into (inbox menu). */
   drips?: { id: string; name: string }[];
 }) {
-  const { t, lang } = useShell();
+  const { t } = useShell();
   const s = t.service;
+  const run = useChatAction();
   const [open, setOpen] = useState(false);
-  const [pngBusy, setPngBusy] = useState(false);
-  // About how big each export is, shown beside its choice. Asked for each time the menu
-  // opens; the choices work before it comes.
-  const [sizes, setSizes] = useState<{ text: number; pictures: number } | null>(null);
+  const [sizes, setSizes] = useState<ExportSizes>(null);
 
   function toggle() {
     const next = !open;
     setOpen(next);
     if (next) {
       setSizes(null);
-      fetch(`/inbox/${conversationId}/export?info=1`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then(setSizes)
-        .catch(() => {});
+      void fetchExportSizes(conversationId).then(setSizes);
     }
   }
 
-  const items: { label: string; run: (fd: FormData) => Promise<void> }[] = readOnly ? [] : [
-    { label: s.markUnread, run: markConversationUnread },
-    { label: s[pendingToggle(pending).label], run: (fd) => setPendingStatus(fd, pendingToggle(pending).status) },
-    { label: s.pushQueue, run: pushConversationToQueue },
-    ...(canAssign ? [{ label: s.unassign, run: unassignConversation }] : []),
+  const items: { label: string; done: string; run: (fd: FormData) => Promise<boolean> }[] = readOnly ? [] : [
+    { label: s.markUnread, done: s.chatUnread, run: markConversationUnread },
+    { label: s[pendingToggle(pending).label], done: pending ? s.chatNotPending : s.chatPending, run: (fd) => setPendingStatus(fd, pendingToggle(pending).status) },
+    { label: s.pushQueue, done: s.chatQueued, run: pushConversationToQueue },
+    ...(canAssign ? [{ label: s.unassign, done: s.chatUnassigned, run: unassignConversation }] : []),
   ];
 
   return (
@@ -92,8 +149,7 @@ export function ConversationMenu({
               <form
                 key={it.label}
                 action={async (fd) => {
-                  await it.run(fd);
-                  setOpen(false);
+                  if (await run(it.run, fd, it.done)) setOpen(false);
                 }}
               >
                 <input type="hidden" name="conversationId" value={conversationId} />
@@ -105,45 +161,16 @@ export function ConversationMenu({
                 </button>
               </form>
             ))}
-            {/* WhatsApp's own Export chat (HC-0303): a .zip with the chat as text and as
-                bubbles, each message dated to the second with its sender. Plain links:
-                the browser downloads the file; inbox/[id]/export decides who may. */}
             <div className="border-t border-[var(--color-border)] pt-1">
               <div className="px-3 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">
                 {s.exportChat}
               </div>
-              <a
-                href={`/inbox/${conversationId}/export`}
-                download
-                onClick={() => setOpen(false)}
-                className="flex w-full items-baseline justify-between gap-2 px-3 py-2 text-left text-[13px] text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-2)]"
-              >
-                <span>{s.exportText}</span>
-                {sizes && (
-                  <span className="shrink-0 text-[11.5px] tabular-nums text-[var(--color-faint)]">~{formatBytes(sizes.text)}</span>
-                )}
-              </a>
-              <button
-                type="button"
-                disabled={pngBusy}
-                onClick={async () => {
-                  setPngBusy(true);
-                  try {
-                    await exportChatPng(conversationId, lang);
-                    setOpen(false);
-                  } catch {
-                    alert(s.exportPngFailed);
-                  } finally {
-                    setPngBusy(false);
-                  }
-                }}
-                className="flex w-full items-baseline justify-between gap-2 px-3 py-2 text-left text-[13px] text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-2)] disabled:text-[var(--color-muted)]"
-              >
-                <span>{pngBusy ? s.exportPngBusy : s.exportPng}</span>
-                {!pngBusy && sizes && (
-                  <span className="shrink-0 text-[11.5px] tabular-nums text-[var(--color-faint)]">~{formatBytes(sizes.pictures)}</span>
-                )}
-              </button>
+              <ExportChoices
+                conversationId={conversationId}
+                sizes={sizes}
+                onDone={() => setOpen(false)}
+                itemCls="px-3 py-2 text-left text-[13px] text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-2)]"
+              />
             </div>
             {!readOnly && drips.length > 0 && (
               <div className="border-t border-[var(--color-border)] pt-1">
@@ -154,8 +181,7 @@ export function ConversationMenu({
                   <form
                     key={d.id}
                     action={async (fd) => {
-                      await enrollConversationInDrip(fd);
-                      setOpen(false);
+                      if (await run(enrollConversationInDrip, fd, fmt(s.chatInDrip, { name: d.name }), s.chatNotInDrip)) setOpen(false);
                     }}
                   >
                     <input type="hidden" name="conversationId" value={conversationId} />

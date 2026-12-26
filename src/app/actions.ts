@@ -169,35 +169,37 @@ export async function listQuickReplies(): Promise<{ shortcut: string; body: stri
 }
 
 /** Assign a conversation to an agent and/or department. */
-export async function assignConversation(formData: FormData) {
+export async function assignConversation(formData: FormData): Promise<boolean> {
   const conversationId = String(formData.get("conversationId") ?? "");
   const agentId = String(formData.get("assignedAgentId") ?? "");
   const departmentId = String(formData.get("assignedDepartmentId") ?? "");
-  if (!conversationId) return;
+  if (!conversationId) return false;
 
   const set: { assignedAgentId?: string | null; assignedDepartmentId?: string | null } = {};
   if (formData.has("assignedAgentId")) set.assignedAgentId = agentId || null;
   if (formData.has("assignedDepartmentId")) set.assignedDepartmentId = departmentId || null;
-  if (!Object.keys(set).length) return;
+  if (!Object.keys(set).length) return false;
 
   const auth = await authorizeConversation(conversationId, "assign");
-  if (!auth) return;
+  if (!auth) return false;
   await assignConversationCore(auth.db, auth.me, auth.convo, set);
   revalidatePath(`/inbox/${conversationId}`);
   revalidatePath("/inbox");
+  return true;
 }
 
 /** Change conversation status (OPEN / CLOSED / QUEUE / PENDING). */
-export async function setConversationStatus(formData: FormData) {
+export async function setConversationStatus(formData: FormData): Promise<boolean> {
   const conversationId = String(formData.get("conversationId") ?? "");
   const status = String(formData.get("status") ?? "OPEN").toUpperCase();
-  if (!conversationId || !["OPEN", "CLOSED", "QUEUE", "PENDING"].includes(status)) return;
+  if (!conversationId || !["OPEN", "CLOSED", "QUEUE", "PENDING"].includes(status)) return false;
 
   const auth = await authorizeConversation(conversationId);
-  if (!auth) return;
+  if (!auth) return false;
   await setConversationStatusCore(auth.db, auth.me, auth.convo, status as ConversationStatus);
   revalidatePath(`/inbox/${conversationId}`);
   revalidatePath("/inbox");
+  return true;
 }
 
 /** Add or remove a tag on a conversation + its contact. */

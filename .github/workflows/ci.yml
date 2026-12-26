@@ -70,6 +70,9 @@ jobs:
       - name: Remove from pending smoke test (pure, no DB)
         run: node scripts/smoke-remove-pending.mjs
 
+      - name: Phone chat actions smoke test (pure)
+        run: node scripts/smoke-mobile-chat-actions.mjs
+
       # 2026-12-22: a link sent in a conversation is clickable.
       - name: Chat links smoke test (pure, no DB)
         run: node scripts/smoke-chat-links.mjs

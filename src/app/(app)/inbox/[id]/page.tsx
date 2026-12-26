@@ -11,6 +11,7 @@ import { PendingSendsProvider } from "@/components/inbox/PendingSends";
 import { AiDrafts, type AiDraftView } from "@/components/inbox/AiDrafts";
 import { approvalFileView, editable as draftEditable, listDrafts, mayApprove } from "@/lib/ai-drafts";
 import { ContactPanel, type FirstReply } from "@/components/inbox/ContactPanel";
+import { ChatActionsSheet } from "@/components/inbox/ChatActionsSheet";
 import { ConversationMenu } from "@/components/inbox/ConversationMenu";
 import { AssignButton, RemindButton, ResolveButton } from "@/components/inbox/HeaderActions";
 import { myChatReminder } from "@/lib/chat-reminder";
@@ -429,7 +430,6 @@ export default async function ConversationPage({
             <div className="hidden md:block">
               <RemindButton conversationId={convo.id} remindAt={remindAt?.toISOString() ?? null} />
             </div>
-            {/* A phone keeps the header to name + menu, like the design. */}
             {!readOnly && (
             <div className="hidden md:block">
               <ResolveButton conversationId={convo.id} closed={convo.status === "CLOSED"} />
@@ -440,8 +440,26 @@ export default async function ConversationPage({
             <PanelToggle />
             {/* The panel (and its menu) is hidden below xl or when put away; keep the actions. */}
             <MenuWithoutPanel>
-              <ConversationMenu conversationId={convo.id} pending={convo.status === "PENDING"} drips={liveDrips} canAssign={canAssign} readOnly={readOnly} />
+              <div className="hidden md:block">
+                <ConversationMenu conversationId={convo.id} pending={convo.status === "PENDING"} drips={liveDrips} canAssign={canAssign} readOnly={readOnly} />
+              </div>
             </MenuWithoutPanel>
+            {/* A phone keeps the header to name + menu, like the design; the three
+                buttons above are in this menu there. */}
+            <div className="md:hidden">
+              <ChatActionsSheet
+                conversationId={convo.id}
+                status={convo.status}
+                agentId={convo.assignedAgentId}
+                departmentId={convo.assignedDepartmentId}
+                members={members.map((m) => ({ id: m.id, name: m.name }))}
+                departments={departments.map((d) => ({ id: d.id, name: d.name }))}
+                remindAt={remindAt?.toISOString() ?? null}
+                drips={liveDrips}
+                canAssign={canAssign}
+                readOnly={readOnly}
+              />
+            </div>
           </div>
         </div>
 
