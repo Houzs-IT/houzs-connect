@@ -12,10 +12,6 @@ export type Crumb = string | { label: string; href: string };
  *
  * On a phone only the last crumb shows, as the page title — the language
  * switch and the rest of the navigation live in the tab bar's "More" sheet.
- *
- * No notification bell yet: there is no notification feed to point it at, and
- * a bell that never rings is worse than none (same reason the old fake search
- * box was removed).
  */
 export function Topbar({
   crumbs,
