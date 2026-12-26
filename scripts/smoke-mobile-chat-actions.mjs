@@ -60,7 +60,7 @@ assert(bodyOf(inbox, "enrollConversationInDrip").includes('return result === "en
 // ── No connection: the chat stays on screen ──
 const live = read("src/components/inbox/LiveRefresh.tsx");
 assert(!/catch \{[^}]*refresh\(\)/.test(live) && live.split("refresh();").length === 4, "a poll that did not get through does not refresh the page");
-assert(/if \(!navigator\.onLine\)/.test(live) && live.includes('addEventListener("online", onOnline)'), "offline waits, and coming back online catches up");
+assert(/const refresh = \(\) => \{[^}]*if \(!navigator\.onLine\)/.test(live) && live.includes('addEventListener("online", onOnline)'), "offline waits, and coming back online catches up");
 assert(/navigator\.onLine\) router\.refresh\(\)/.test(read("src/app/(app)/internal/LiveRefresh.tsx")), "team chat waits too");
 
 console.log(`smoke-mobile-chat-actions: ${n} assertions passed`);

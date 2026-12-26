@@ -45,15 +45,16 @@ export function LiveRefresh({
     let stopped = false;
 
     const refresh = () => {
+      // Asked here, not before the poll: the connection can drop while the answer is on its way.
+      if (!navigator.onLine) {
+        seen = null;
+        return;
+      }
       refreshedAt = Date.now();
       router.refresh();
     };
 
     const tick = async () => {
-      if (!navigator.onLine) {
-        seen = null;
-        return;
-      }
       if (!pulse) return refresh();
       if (asking) return;
       asking = true;
