@@ -517,3 +517,14 @@
   font-weight: 600;
   box-shadow: 0 2px 6px rgb(0 0 0 / 0.25);
 }
+
+/* iPhone Safari zooms the whole page in when a field under 16px is tapped and stays
+   zoomed after it is left, so the sides of every later screen are cut off. Outside
+   the layers so it wins over the text-[13px] utilities; mouse screens keep their size. */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
