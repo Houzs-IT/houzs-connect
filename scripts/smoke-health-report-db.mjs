@@ -1,0 +1,141 @@
+// Real-Postgres smoke for the self-report to the IT Hub (src/lib/health-report.ts):
+// every read runs against the real tables, nothing happens without the hub key,
+// sends are throttled by one marker row, and a refusal or a dead database never
+// throws into the cron tick. The hub itself is a stubbed fetch.
+//
+// Usage (throwaway local Postgres only; it empties the tables it fills):
+//   DATABASE_URL='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' \
+//     node scripts/smoke-health-report-db.mjs
+
+import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
+import { register as registerCjs } from "tsx/cjs/api";
+import { register as registerEsm } from "tsx/esm/api";
+
+registerCjs();
+registerEsm();
+// A .ts module arrives under "default" on some Node builds.
+const load = async (path) => {
+  const m = await import(path);
+  return m.default ?? m;
+};
+
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+let n = 0;
+function assert(cond, msg) {
+  n++;
+  if (!cond) throw new Error(`ASSERT FAILED: ${msg}`);
+}
+
+const url = process.env.DATABASE_URL;
+if (!url) throw new Error("DATABASE_URL is not set (a throwaway localhost Postgres).");
+const host = new URL(url).hostname;
+if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(host)) throw new Error(`Refusing a non-localhost database (${host}).`);
+
+const env = { DATABASE_URL: url, FILES: { get: async () => null } };
+const context = { env };
+globalThis[Symbol.for("__cloudflare-context__")] = context;
+
+const sent = [];
+let answer = () => new Response('{"ok":true}', { status: 201 });
+globalThis.fetch = async (to, init) => {
+  sent.push({ to: String(to), init });
+  return answer();
+};
+
+const { scriptDb } = await load("./_env.ts");
+const { db, sql: client } = scriptDb();
+const { migrate } = await import("drizzle-orm/postgres-js/migrator");
+await migrate(db, { migrationsFolder: resolve(projectRoot, "src/db/migrations"), migrationsSchema: "connect", migrationsTable: "__drizzle_migrations" });
+const { getDb } = await load("../src/db/client.ts");
+const { ensureDripTables } = await load("../src/db/ensure-drip.ts");
+const { ensureAutomationRunColumns } = await load("../src/db/ensure-automation-run.ts");
+const { ensurePaymentErpColumns } = await load("../src/lib/sync/erp-payments.ts");
+await ensureDripTables(getDb());
+await ensureAutomationRunColumns(getDb());
+await ensurePaymentErpColumns(getDb());
+const { sendHealthReportToHub, gatherHealth } = await load("../src/lib/health-report.ts");
+
+const cleanup = async () => {
+  await client`delete from connect.message where id like 'zz-hr-%'`;
+  await client`delete from connect.automation_run where id like 'zz-hr-%'`;
+  await client`delete from connect.drip_enrollment where id like 'zz-hr-%'`;
+  await client`delete from connect.payment where id like 'zz-hr-%'`;
+  await client`delete from connect.webhook_event where id like 'zz-hr-%' or id = 'health-report'`;
+};
+await cleanup();
+
+// 1. Not set up: nothing read, written or sent.
+assert("skipped" in (await sendHealthReportToHub()), "no URL, no key: skipped");
+env.IT_HUB_URL = "https://hub.test/";
+assert("skipped" in (await sendHealthReportToHub()), "no key: skipped");
+assert(sent.length === 0, "nothing sent");
+assert((await client`select 1 from connect.webhook_event where id = 'health-report'`).length === 0, "nothing written");
+
+const before = (await gatherHealth()).counts;
+const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+const msg = (id, status, min, payload = null) => client`
+  insert into connect.message (id, conversation_id, direction, status, body, interactive_payload, created_at)
+  values (${id}, 'zz-hr-conv', 'OUT', ${status}, 'private words', ${payload}::text::jsonb, ${ago(min)})`;
+await msg("zz-hr-m1", "FAILED", 5, JSON.stringify({ kind: "send_error", reason: "Refused for +60123456789" }));
+await msg("zz-hr-m2", "QUEUED", 30);
+await msg("zz-hr-m3", "QUEUED", 1);
+await msg("zz-hr-m4", "SENT", 1);
+const run = (id, status, min, log, resumeMin = null) => client`
+  insert into connect.automation_run (id, automation_id, status, log, resume_at, created_at, updated_at)
+  values (${id}, 'zz-hr-a', ${status}, ${log}::text::jsonb, ${resumeMin === null ? null : ago(resumeMin)}, ${ago(min)}, ${ago(min)})`;
+await run("zz-hr-r1", "completed", 5, JSON.stringify([{ type: "call_rest_api", ok: false, at: ago(5) }]));
+await run("zz-hr-r2", "completed", 5, JSON.stringify([{ type: "call_rest_api", ok: true, at: ago(5) }]));
+await run("zz-hr-r3", "running", 40, "[]");
+await run("zz-hr-r4", "waiting", 3000, "[]", 60);
+await client`insert into connect.drip_enrollment (id, drip_id, contact_id, status, next_run_at) values ('zz-hr-d1', 'zz-hr-d', 'zz-hr-c', 'active', ${ago(60)})`;
+const pay = (id, sync) => client`
+  insert into connect.payment (id, contact_id, status, erp_sync) values (${id}, 'zz-hr-c', 'VERIFIED', ${sync}::text::jsonb)`;
+await pay("zz-hr-p1", JSON.stringify({ status: "PENDING", attempts: 12 }));
+await pay("zz-hr-p2", JSON.stringify({ status: "BLOCKED", attempts: 1 }));
+await pay("zz-hr-p3", JSON.stringify({ status: "SYNCED", attempts: 1 }));
+await client`insert into connect.webhook_event (id, source, event_type, payload, created_at)
+  values ('zz-hr-w1', 'cron', 'cron:tick:error', ${JSON.stringify({ errors: { drip: "boom" } })}::text::jsonb, ${ago(10)})`;
+
+// 2. Every read works and counts the right rows.
+env.IT_HUB_API_KEY = "test-key";
+const first = await sendHealthReportToHub();
+assert(first.sent === true && first.status === 201, `sent: ${JSON.stringify(first)}`);
+assert(sent[0].to === "https://hub.test/api/v1/sys/health", `address: ${sent[0].to}`);
+assert(sent[0].init.headers.Authorization === "Bearer test-key" && sent[0].init.signal, "signed, with a time limit");
+const report = JSON.parse(sent[0].init.body);
+assert(report.ok && report.db.ok && report.storage.ok, "database and files answer");
+assert(!report.checks.some((c) => c.value === "?"), `every read worked: ${JSON.stringify(report.checks)}`);
+const added = (k) => report.counts[k] - (before[k] ?? 0);
+for (const [k, want] of Object.entries({
+  messages_out_24h: 4, messages_failed_24h: 1, messages_waiting_over_15m: 1,
+  automation_failed_calls_24h: 1, automation_stuck: 1, automation_overdue: 1,
+  drip_overdue: 1, payments_pending_erp: 1, payments_blocked_erp: 1, tick_errors_24h: 1,
+})) assert(added(k) === want, `${k}: ${added(k)} (want ${want})`);
+assert(report.problems.some((p) => p.where === "drip" && p.error === "boom"), "the failed job is listed");
+assert(report.problems.some((p) => p.where === "WhatsApp"), "the failed message is listed");
+assert(!/private words|123456789/.test(sent[0].init.body), "no message text or phone number leaves");
+
+// 3. Throttled; a refusal is recorded on the one marker row and does not throw.
+assert("skipped" in (await sendHealthReportToHub()) && sent.length === 1, "throttled");
+await client`update connect.webhook_event set created_at = ${ago(5)} where id = 'health-report'`;
+answer = () => new Response("no", { status: 401 });
+const refused = await sendHealthReportToHub();
+assert(refused.sent === false && refused.status === 401, "a refusal is returned");
+await client`update connect.webhook_event set created_at = ${ago(5)} where id = 'health-report'`;
+answer = () => { throw new Error("network down"); };
+assert((await sendHealthReportToHub()).sent === false, "no network does not throw");
+const marks = await client`select event_type from connect.webhook_event where source = 'hub-health'`;
+assert(marks.length === 1 && marks[0].event_type === "hub:health:error", `one row: ${JSON.stringify(marks)}`);
+await cleanup();
+
+// 4. A dead database is still reported, as not ok.
+answer = () => new Response("{}", { status: 201 });
+env.DATABASE_URL = "postgres://postgres:postgres@localhost:1/postgres?sslmode=disable";
+context.env = { ...env }; // a new key, so getDb() opens a new client
+assert((await sendHealthReportToHub()).sent === true, "sent without a database");
+const dead = JSON.parse(sent.at(-1).init.body);
+assert(dead.ok === false && dead.db.ok === false, `not ok: ${sent.at(-1).init.body}`);
+
+console.log(`health report db smoke: ${n} assertions passed`);
+process.exit(0);

@@ -6,6 +6,7 @@ import { resumeDueDelays, sendDueScheduledCampaigns } from "@/lib/automation/swe
 import { sweepStageClock } from "@/lib/automation/stage-sweep";
 import { sendWhatsAppUsageToHub } from "@/lib/billing-hub";
 import { advanceDueDripEnrollments } from "@/lib/drip";
+import { sendHealthReportToHub } from "@/lib/health-report";
 import { ensureMcpTables } from "@/db/ensure-mcp";
 import { dropOldAiFiles } from "@/lib/mcp/ai-files";
 import { originFor } from "@/lib/mcp/core";
@@ -26,7 +27,8 @@ import { withEgressCaller } from "@houzs-it/egress-tracking";
  * request context where getDb() and secrets behave exactly as in any request (a
  * Worker scheduled() handler cannot call getDb() directly). It runs the time-based
  * sweeps: resume Delay runs that are due, send scheduled campaigns that are
- * due, once a day send the WhatsApp spend per company to the IT Hub, and the AI
+ * due, once a day send the WhatsApp spend per company to the IT Hub, about every 4
+ * minutes send it Connect's own health report, and the AI
  * Connector's morning briefs / urgent alerts (round 4d, lib/mcp/proactive-run.ts;
  * skipped entirely while email is not configured). Each sweep is isolated so one failing does not block the others, and a
  * summary is written to System Logs (webhook_event, source "cron").
@@ -129,6 +131,13 @@ export async function POST(req: NextRequest) {
     summary.mcpQuestionsCleared = await purgeOldQuestions(getDb(), QUESTION_RETENTION_DAYS);
   } catch (e) {
     errors.mcpQuestions = e instanceof Error ? e.message : String(e);
+  }
+
+  // Last, so it sees what this tick did. About every 4 minutes; nothing without the hub key (lib/health-report.ts).
+  try {
+    summary.health = await withEgressCaller("cron:health", () => sendHealthReportToHub());
+  } catch (e) {
+    errors.health = e instanceof Error ? e.message : String(e);
   }
 
   const hadError = Object.keys(errors).length > 0;
