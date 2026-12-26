@@ -66,7 +66,7 @@ export const LEAD_GUIDES: HowtoGuide[] = [
       { text: "Narrow the agents report to one team with the department picker (\"All departments\").", page: "/dashboard?tab=support", highlight: "All departments" },
       { text: "Click \"Export\" for the figures as a file.", page: "/dashboard", highlight: "Export" },
     ],
-    checkBefore: ["Reply times count from the customer's message to the first reply, including automations; per-agent columns count human replies."],
+    checkBefore: ["Reply times count from the customer's message to the first reply by a person; automatic replies do not count. Per-agent columns also count human replies only."],
     result: ["You know who is slow and where the backlog is; act on it from Service (\"Overdue\", \"Assign\")."],
     warnings: [],
     undo: "Nothing to undo — the Dashboard only reads.",

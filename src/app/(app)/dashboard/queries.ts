@@ -161,7 +161,7 @@ const measureReplies = cache(async (companyId: string, fromMs: number, toMs: num
 /**
  * Average first-reply time per Malaysian calendar day, aligned to w.buckets, in
  * MINUTES (0 for a day with no measured first reply). Same measurement as
- * replyStats (first inbound -> first outbound, automations included), bucketed
+ * replyStats (first inbound -> first human reply), bucketed
  * by the day of the customer's first message so the dashboard can show the
  * trend, not just one headline number. Its own message walk so replyStats — the
  * load-bearing FRT query — stays untouched.
