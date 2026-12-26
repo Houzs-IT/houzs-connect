@@ -7,6 +7,7 @@ import { MobileTabBar } from "@/components/shell/MobileTabBar";
 import { ShellProvider } from "@/components/shell/ShellProvider";
 import { CommandPalette } from "@/components/shell/CommandPalette";
 import { PresencePing } from "@/components/shell/PresencePing";
+import { PageTimer } from "@/components/shell/PageTimer";
 import { NotifyPoller } from "@/components/shell/NotifyPoller";
 import { UpdateBanner } from "@/components/shell/UpdateBanner";
 import { AccessAnswerBanner } from "@/components/shell/AccessAnswerBanner";
@@ -90,6 +91,7 @@ export default async function AppLayout({
   return (
     <ShellProvider lang={await getLang()} menuCollapsed={await getMenuCollapsed()} panelCollapsed={await getPanelCollapsed()} densityCompact={await getDensityCompact()} theme={await getTheme()}>
       <PresencePing />
+      <PageTimer />
       <NotifyPoller />
       <UpdateBanner />
       <CommandPalette />
