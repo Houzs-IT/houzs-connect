@@ -191,6 +191,7 @@ set_all_mcp_action_switches,route,POST,/api/ai-connector/admin/actions/all,syste
 api_erp_password_changed,route,POST,/api/erp/password-changed,system,excluded,none,Hookka or Conts says an account's password changed: its sessions end here.,That ERP's sign-in key.,,,,,"Called by the ERPs, not a person's session."
 api_cron,route,POST,/api/cron,system,excluded,none,The scheduler tick.,Cron secret.,,,,,Cron endpoint.
 api_demo_reply,route,POST,/api/demo/reply,system,excluded,none,DEMO: fake a customer's reply.,Signed in; refused in LIVE.,,,,,Demo / test endpoint (refused in LIVE).
+api_page_speed,route,POST,/api/page-speed,system,excluded,none,Page timings from the browser.,Signed in.,,,,,"Internal telemetry, not a person's action."
 it_support_create_ticket,route,POST,/api/it-support/tickets,it_support,normal,create,"Report a problem to IT (title, description, kind, urgency); files are not sent this way.",Signed in (the IT Hub link checks the person).,title:str! description:text type:str priority:str occurred_at:str page_url:str module:str,,,,
 it_support_reply_ticket,route,POST,/api/it-support/tickets/[code]/replies,it_support,normal,create,Reply to one of the person's IT requests (text only).,Signed in; the person's own request at the IT Hub.,code:str! body:text!,code,,,
 it_support_confirm_fixed,route,POST,/api/it-support/tickets/[code]/confirm,it_support,normal,update,Confirm an IT request is fixed (Done -> Closed).,Signed in; the person's own request at the IT Hub.,code:str!,code,,,

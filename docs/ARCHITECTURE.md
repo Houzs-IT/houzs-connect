@@ -109,6 +109,17 @@ Settings -> Notifications offers the browser switch only.
   the top of the app on the first sign-in after the decision.
 - The number on Inbox: unread open chats that are yours by the first two rules.
 
+## 6c. Page timings
+
+How long each signed-in page takes to show, sent to the Houzs IT Hub's System health page. No table here.
+
+- Browser: `components/shell/PageTimer.tsx` (production builds only), with `lib/page-speed.ts` (the meter),
+  `lib/page-speed-moves.ts` (a move starts at `instrumentation-client.ts` and ends when the page is shown with no
+  `.skeleton` left) and the list of page patterns. A new page under `app/(app)` goes on that list.
+- Server: `POST /api/page-speed` checks the rows, answers at once and passes them on (`lib/page-speed-hub.ts`).
+  Previews and staging pass nothing on.
+- Check: `node scripts/smoke-page-speed.mjs`.
+
 ## 7. Build phases
 
 - **Phase 0 — Foundation (DONE):** repo, schema, DB, Houzs seed (8 members/org chart,

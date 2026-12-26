@@ -1,0 +1,90 @@
+"use client";
+
+// How long each signed-in page takes to show, for the IT Hub's System health
+// page. Sums are sent every few minutes and when the tab is hidden; only page
+// patterns leave the browser. Nothing here may disturb the page.
+
+import { usePathname } from "next/navigation";
+import { useEffect, useRef } from "react";
+import { createPageSpeed, SEND_EVERY_MS, type PageSpeedRow } from "@/lib/page-speed";
+import { createMoves } from "@/lib/page-speed-moves";
+
+/** The page load itself is timed once. */
+let loadTimed = false;
+
+/** Raw fetch: a failure is silent, never retried. */
+function send(rows: PageSpeedRow[]) {
+  try {
+    fetch("/api/page-speed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rows }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {}
+}
+
+/** Was this document loaded at this path? Not so after signing in, which arrives by a move from /login. */
+function loadedAt(path: string) {
+  const [entry] = performance.getEntriesByType("navigation");
+  return !!entry && new URL(entry.name).pathname === path;
+}
+
+export function PageTimer() {
+  const path = usePathname();
+  const shown = useRef(path);
+  useEffect(() => {
+    shown.current = path;
+  }, [path]);
+
+  useEffect(() => {
+    if (process.env.NODE_ENV !== "production") return;
+    const speed = createPageSpeed({
+      send,
+      // Tailwind md: below it the phone tab bar shows.
+      isPhone: () => window.innerWidth < 768,
+      now: () => performance.now(),
+      afterPaint: (run) => requestAnimationFrame(() => requestAnimationFrame(run)),
+      setTimer: (run, ms) => window.setTimeout(run, ms),
+      clearTimer: (timer) => window.clearTimeout(timer as number),
+    });
+    const moves = createMoves({
+      speed,
+      shown: () => shown.current,
+      loading: () => document.querySelector(".skeleton") !== null,
+      now: () => performance.now(),
+      every: (run, ms) => window.setInterval(run, ms),
+      stop: (timer) => window.clearInterval(timer as number),
+    });
+
+    const onMove = (e: Event) => {
+      try {
+        const to = new URL((e as CustomEvent<string>).detail, location.href);
+        if (!document.hidden && to.origin === location.origin) moves.moveTo(to.pathname);
+      } catch {}
+    };
+    const leave = () => {
+      moves.drop();
+      speed.tabHidden();
+    };
+    const onVisibility = () => {
+      if (document.hidden) leave();
+    };
+    window.addEventListener("connect:move", onMove);
+    window.addEventListener("pagehide", leave);
+    document.addEventListener("visibilitychange", onVisibility);
+    const sender = window.setInterval(() => speed.flush(false), SEND_EVERY_MS);
+    if (!loadTimed && !document.hidden && loadedAt(shown.current)) moves.firstLoad(shown.current);
+    loadTimed = true;
+
+    return () => {
+      window.removeEventListener("connect:move", onMove);
+      window.removeEventListener("pagehide", leave);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearInterval(sender);
+      moves.drop();
+      speed.flush(true);
+    };
+  }, []);
+  return null;
+}
