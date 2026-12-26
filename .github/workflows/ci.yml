@@ -37,7 +37,7 @@ jobs:
       DATABASE_URL: "postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable"
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 11
       - uses: actions/setup-node@v4
@@ -414,6 +414,8 @@ jobs:
       # Sign-in tries are limited per address and at the two-step code.
       - name: Sign-in tries smoke test (real Postgres)
         run: node scripts/smoke-signin-tries.mjs
+      - name: Access limits smoke
+        run: node scripts/smoke-access-limits.mjs
 
       # A company's daily limit on reading receipts with AI; the receipt is kept.
       - name: Receipt limit smoke test (real Postgres)

@@ -5,8 +5,8 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
 import { SESSION_COOKIE, sessionIssuedAt, verifySession } from "@/lib/erp-auth";
-import { mayUse, sessionStillValidFor } from "@/lib/member-login";
-import { erpAccountAllows, isTokenSpent } from "@/lib/session-ends";
+import { mayUse, sessionStateFor } from "@/lib/member-login";
+import { erpAccountAllows, erpAccountState, tokenState } from "@/lib/session-ends";
 import { isAccessRemoved } from "@/lib/team-access";
 import { actAs, memberActor } from "@/lib/audit-trail";
 import { actingMember, type ActingMember } from "@/lib/acting-member";
@@ -21,6 +21,11 @@ import { actingMember, type ActingMember } from "@/lib/acting-member";
  * section; without memoisation that is one signature verification and one
  * `member` round-trip each time, on the critical path.
  */
+const trouble = cache(() => ({ unread: false }));
+
+/** Nobody signed in, because a check could not be read just now: "try again", never "sign in again". Ask after getCurrentMember(). */
+export const sessionUnread = (): boolean => trouble().unread;
+
 const sessionMember = cache(async () => {
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE)?.value;
@@ -35,7 +40,12 @@ const sessionMember = cache(async () => {
 
   const db = getDb();
   // Signed out: this session is over wherever a copy of it is.
-  if (await isTokenSpent(db, token)) return null;
+  const unread = () => {
+    trouble().unread = true;
+    return null;
+  };
+  const spent = await tokenState(db, token);
+  if (spent !== "open") return spent === "unknown" ? unread() : null;
   const m = await db.query.member.findFirst({
     where: eq(member.id, memberId),
     with: { department: true },
@@ -45,9 +55,11 @@ const sessionMember = cache(async () => {
   // A sign-in rule changed for this row since the session was signed (its
   // login_system marker, lib/member-login.ts): signed out.
   // Fails closed: a cut-off that cannot be read ends the session.
-  if (!(await sessionStillValidFor(db, m.id, sessionIssuedAt(token)))) return null;
+  const cutOff = await sessionStateFor(db, m.id, sessionIssuedAt(token));
+  if (cutOff !== "ok") return cutOff === "unknown" ? unread() : null;
   // The ERP account behind it: still active, password not changed since (lib/session-ends.ts).
-  if (!(await erpAccountAllows(db, m.id, sessionIssuedAt(token)))) return null;
+  const account = await erpAccountState(db, m.id, sessionIssuedAt(token));
+  if (account !== "ok") return account === "unknown" ? unread() : null;
   // Access removed on the Team page: signed out everywhere, not just at the next sign-in.
   if (await isAccessRemoved(db, m.email, m.erpUserId)) return null;
   // Audit trail: every write of this request is stamped with this person.

@@ -5,12 +5,12 @@ import { resetLinks } from "@/lib/reset-links";
 import { LoginView } from "./LoginView";
 
 /** Sign-in: the language comes from the same cookie as the rest of the app. */
-export default async function LoginPage({ searchParams }: { searchParams: Promise<{ request?: string }> }) {
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ request?: string; signout?: string }> }) {
   // /login?request=1 is the link handed out by Settings → Team → Invite person.
-  const { request } = await searchParams;
+  const { request, signout } = await searchParams;
   return (
     <ShellProvider lang={await getLang()} menuCollapsed={false}>
-      <LoginView openRequest={request === "1"} resetLinks={resetLinks(getCloudflareContext().env)} />
+      <LoginView openRequest={request === "1"} signOutUnfinished={signout === "unfinished"} resetLinks={resetLinks(getCloudflareContext().env)} />
     </ShellProvider>
   );
 }

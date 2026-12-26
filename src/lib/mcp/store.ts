@@ -159,6 +159,15 @@ export async function createCode(db: DB, a: { clientId: string; memberId: string
   return code;
 }
 
+/** Whose sign-in code it is, without using it up. */
+export async function codeOwner(db: DB, code: string, clientId: string): Promise<{ memberId: string; issuedAt: number } | null> {
+  const r = (await rows(db, sql`
+    select member_id, expires_at from connect.mcp_oauth_codes
+    where code_hash = ${await sha256Hex(code)} and client_id = ${clientId} and used_at is null and expires_at > now()
+  `))[0];
+  return r ? { memberId: s(r, "member_id"), issuedAt: new Date(r.expires_at as string | Date).getTime() - CODE_TTL_MS } : null;
+}
+
 /** Single use: the UPDATE claims the code; a replay finds used_at set and fails. */
 export async function consumeCode(db: DB, code: string): Promise<{ clientId: string; memberId: string; redirectUri: string; codeChallenge: string; issuedAt: number } | null> {
   const r = (await rows(db, sql`

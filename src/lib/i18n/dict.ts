@@ -1649,6 +1649,8 @@ const en = {
     arNote: "Sent only when no automation is already handling the customer, and at most one automatic reply per customer message.",
     days: { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" } as Record<string, string>,
     reqTitle: "Access requests · {n} waiting",
+    alreadyHere: "This person already has access as {role} ({companies}). Tick to change it to what you chose here.",
+    alreadyRemoved: "This person's access was removed before. Tick to give it back.",
     reqSub: "Sent from the sign-in page. Department manager first, then Super Admin",
     deptManager: "Dept. manager",
     superAdmin: "Super Admin",
@@ -2191,7 +2193,7 @@ const en = {
   trail: {
     actions: {
       create: "added", update: "changed", delete: "removed", revoke: "ended", reply: "sent", status: "changed the status of", approve: "approved", reject: "rejected",
-      sign_in: "signed in", sign_out: "signed out", sign_in_failed: "tried to sign in (wrong details)", sign_in_blocked: "tried to sign in (blocked)", switch_company: "switched company",
+      sign_in: "signed in", sign_out: "signed out", sessions_ended: "was signed out by their ERP", staging_login_set: "set a staging sign-in", sign_in_failed: "tried to sign in (wrong details)", sign_in_blocked: "tried to sign in (blocked)", switch_company: "switched company",
       login_system_changed: "changed how somebody signs in", phone_changed: "changed a phone number", export: "exported", exported: "exported", merged: "merged",
       assigned: "assigned", unassigned: "unassigned", watcher_added: "added a watcher to", watcher_removed: "removed a watcher from", queued: "put in the queue",
       navigate: "opened", outbound_call: "called another system about", ai_action_proposed: "proposed through AI", ai_action_expired: "let an AI action expire", ai_draft_created: "drafted through AI", ai_draft_expired: "let an AI draft expire",
@@ -3872,6 +3874,8 @@ const zh: Dict = {
     arNote: "只有在没有自动化正在处理该客户时才发送，且每条客户消息最多一个自动回复。",
     days: { mon: "周一", tue: "周二", wed: "周三", thu: "周四", fri: "周五", sat: "周六", sun: "周日" } as Record<string, string>,
     reqTitle: "开通申请 · {n} 个待处理",
+    alreadyHere: "这个人已经有权限：{role}（{companies}）。打勾后会改成您现在选的。",
+    alreadyRemoved: "这个人的权限之前被拿掉了。打勾后会还给他们。",
     reqSub: "来自登录页。先由部门主管通过，再由 Super Admin 最终通过",
     deptManager: "部门主管",
     superAdmin: "Super Admin",
@@ -4413,7 +4417,7 @@ const zh: Dict = {
   trail: {
     actions: {
       create: "新增了", update: "修改了", delete: "删除了", revoke: "停用了", reply: "发出了", status: "改了状态：", approve: "批准了", reject: "拒绝了",
-      sign_in: "登录", sign_out: "退出登录", sign_in_failed: "登录失败（资料不对）", sign_in_blocked: "登录被挡下", switch_company: "切换了公司",
+      sign_in: "登录", sign_out: "退出登录", sessions_ended: "被他们的 ERP 登出", staging_login_set: "设定了测试站登录", sign_in_failed: "登录失败（资料不对）", sign_in_blocked: "登录被挡下", switch_company: "切换了公司",
       login_system_changed: "改了登录方式：", phone_changed: "改了电话号码：", export: "导出了", exported: "导出了", merged: "合并了",
       assigned: "分配了", unassigned: "取消分配：", watcher_added: "添加了关注人：", watcher_removed: "移除了关注人：", queued: "放回排队：",
       navigate: "打开了", outbound_call: "向别的系统发送了", ai_action_proposed: "经 AI 提出了", ai_action_expired: "AI 操作过期：", ai_draft_created: "经 AI 起草了", ai_draft_expired: "AI 草稿过期：",
