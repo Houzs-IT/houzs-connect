@@ -25,6 +25,7 @@ const ip = (n) => `zz-${h.T}-${n}`;
 const request = (key, over = {}) => submitAccessRequest({ name: `ZZTEST ${key}`, email: h.mail(key), phone: "", department: "ZZ Sales", note: "", ...over });
 const pendingId = async (key) => (await client`select id from connect.access_request where email = ${h.mail(key)} order by created_at desc limit 1`)[0]?.id;
 
+let staffTableIsOurs = false;
 try {
   await store.mcpDb(db);
   await h.company("a");
@@ -116,12 +117,15 @@ try {
   check(marks[h.id("hkman")] && !marks[h.id("hzman")], "its own session ends, the Houzs one stays");
 
   // ── staging sign-ins (last: this makes the staff table, which every session check then reads) ──
+  staffTableIsOurs = !(await client`select to_regclass('public.users') as t`)[0].t;
   await h.as("admin");
   h.env.CONNECT_STAGING = "1";
   r = await staging.createStagingLogin({ email: h.mail("super"), name: "ZZ", role: "ADMIN" });
   check(!r.ok && /Super Admin/.test(r.error), "a staging password of a Super Admin is set by a Super Admin");
   delete h.env.CONNECT_STAGING;
 } finally {
+  // Left behind, it would end the sessions of every later test that shares this database.
+  if (staffTableIsOurs) await client`drop table if exists public.users`.catch(() => {});
   await client`delete from connect.houzs_code_attempt where key like ${`%${h.T}%`}`.catch(() => {});
   await client`delete from connect.access_request where email like ${`${h.T}%`}`.catch(() => {});
   await client`delete from connect.access_removed where email like ${`${h.T}%`}`.catch(() => {});
