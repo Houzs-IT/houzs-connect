@@ -82,6 +82,7 @@ Connector").
 | `src/lib/mcp/howto-screen.ts`, `howto-shots.ts`, `howto-shots-data.ts`, `scripts/capture-help-shots.mjs`, `scripts/help-shots-demo.ts`, `public/help-shots/` | round 5b: `explain_screen`, `where_is`, `show_me` (the WebP itself + box); screenshots captured from a throwaway local DB with demo data only |
 | `src/components/shell/HighlightFromUrl.tsx`, `src/lib/highlight-match.ts` | round 5: `?highlight=<label>` outlines the button a how-to link points at (English or the same label in Chinese) |
 | `scripts/smoke-mcp.mjs`, `scripts/smoke-mcp-actions.mjs`, `scripts/smoke-mcp-proactive.mjs`, `scripts/smoke-mcp-howto.mjs`, `scripts/smoke-mcp-db.mjs` | pure, pure (4b / 4c with fakes), pure (4d), pure (round 5 honesty: pages, labels, gates, errors) and real-Postgres tests (CI) |
+| new pages and actions | `smoke-mcp-howto.mjs` fails on a page under `src/app/(app)` with no `SCREENS` entry unless it is on its `NO_SCREEN` list; `smoke-mcp-write-catalog.mjs` fails on a `"use server"` function or module it cannot see |
 
 ## 6b. Notices: who is told
 
