@@ -6,6 +6,7 @@ import { viewerReadOnly } from "@/lib/inbox-guard";
 import { requireModule } from "@/lib/full-access";
 import { companyChoices, isSuperAdmin } from "@/lib/companies";
 import { getDict } from "@/lib/i18n/server";
+import { getMyPhotoSrc } from "@/lib/member-photo";
 import { Topbar } from "@/components/Topbar";
 import { ConversationList } from "@/components/inbox/ConversationList";
 import { ConversationListSkeleton } from "@/components/inbox/ConversationListSkeleton";
@@ -77,7 +78,7 @@ export default async function InboxLayout({
         <Topbar
           crumbs={[t.nav.inbox, t.page.allConversations]}
           mobileTitle={t.nav.inbox}
-          current={me}
+          current={{ ...me, photo: await getMyPhotoSrc() }}
           companies={await companyChoices(getDb(), me)}
           canCreateCompany={isSuperAdmin(me.role)}
         />

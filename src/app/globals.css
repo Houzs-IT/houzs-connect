@@ -60,6 +60,9 @@
   --color-rail-active: rgba(56, 160, 184, 0.24); /* active icon tile */
   --rail-gradient: linear-gradient(180deg, #1a2744 0%, #111a30 45%, #0b1020 100%);
 
+  --color-row-active: rgba(224, 239, 242, 0.55); /* selected list or table row */
+  --color-row-overdue: rgba(246, 239, 217, 0.55); /* chat past its reply time */
+
   --color-in: #ffffff; /* inbound chat bubble */
   --color-out: #e0eff2; /* outbound bubble — petrol soft tint */
 
@@ -176,6 +179,9 @@
   --color-brand-bright: #e0b464;
   --color-brand-soft: #2a2213;
   --color-brand-ink: #e6c583;
+
+  --color-row-active: #15333d;
+  --color-row-overdue: #2a2211;
 
   --color-in: #1c2433;
   --color-out: #16333d;
