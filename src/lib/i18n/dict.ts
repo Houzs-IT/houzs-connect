@@ -1,14 +1,12 @@
 /**
- * Connect's two languages. English is the default; Chinese is a per-person
- * choice stored in the `hc_lang` cookie so the server renders the right one on
- * the first paint (no English flash before a client effect swaps it).
+ * Connect's words. Everyone sees English (`getLang` in ./server.ts); the Chinese
+ * set is kept, and kept complete by its type, but no screen offers it.
  *
  * Shared by server and client code — nothing here may import `next/headers`.
  */
 export type Lang = "en" | "zh";
 
-export const LANG_COOKIE = "hc_lang";
-/** Secondary-menu collapse, remembered per browser the same way. */
+/** Secondary-menu collapse, remembered per browser. */
 export const MENU_COOKIE = "hc_menu";
 /** "0" when this browser put the customer panel beside a conversation away. */
 export const PANEL_COOKIE = "hc_panel";
@@ -32,10 +30,6 @@ export const ACCESS_ANSWER_COOKIE = "hc_access_answer";
 export type Theme = "light" | "dark";
 export function parseTheme(v: string | undefined | null): Theme {
   return v === "dark" ? "dark" : "light";
-}
-
-export function parseLang(v: string | undefined | null): Lang {
-  return v === "zh" ? "zh" : "en";
 }
 
 const en = {

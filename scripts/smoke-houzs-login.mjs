@@ -154,7 +154,7 @@ try {
   await L.houzsPasswordStep(seen, { email: mail("due"), password: PW, ip: "203.0.113.9" }, SECRET);
   const reads = asked.filter((q) => /password_hash/.test(q));
   assert(reads.length === 1 && /now\(\) is not null/.test(reads[0]), "the account is read fresh");
-  assert(readFileSync(resolve(projectRoot, "src/app/login/LoginView.tsx"), "utf8").includes(`"${L.CHOOSE_NEW_PASSWORD}":`), "the sign-in page says it in Chinese too");
+  assert(!/[\u4e00-\u9fff]/.test(readFileSync(resolve(projectRoot, "src/app/login/LoginView.tsx"), "utf8")), "the sign-in page is English only");
 
   // No two-step: signed in on the password, as before.
   let r = await L.houzsPasswordStep(db, { email: mail("plain"), password: PW, ip: "203.0.113.1" }, SECRET);

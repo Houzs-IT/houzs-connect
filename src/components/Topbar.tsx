@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { CompanyChoice } from "@/lib/companies";
-import { CompanySwitcher, LangToggle, MenuExpandButton, UserMenu } from "./shell/TopbarControls";
+import { CompanySwitcher, MenuExpandButton, UserMenu } from "./shell/TopbarControls";
 import { OnlinePeople } from "./shell/OnlinePeople";
 import { NotifyBell } from "./shell/NotifyBell";
 
@@ -76,7 +76,6 @@ export function Topbar({
 
       <div className={`${center ? "md:ml-0" : ""} ml-auto flex items-center gap-2`}>
         <CompanySwitcher companies={companies} canCreateCompany={canCreateCompany} className="hidden md:block" />
-        <LangToggle className="hidden md:flex" />
         {actions}
         <OnlinePeople className="hidden md:block" />
         <NotifyBell />

@@ -38,40 +38,6 @@ export function MenuExpandButton() {
 }
 
 /**
- * EN / 中文 segmented switch. `pill` is the Dashboard header's version: round,
- * white track, ink-filled active segment.
- */
-export function LangToggle({ className = "", pill = false }: { className?: string; pill?: boolean }) {
-  const { lang, setLang } = useShell();
-  const seg = (on: boolean) =>
-    pill
-      ? `cursor-pointer rounded-full px-[11px] py-[5px] text-[12px] font-semibold transition-colors ${
-          on ? "bg-[var(--color-rail)] text-white" : "text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
-        }`
-      : `cursor-pointer rounded-[6px] px-2.5 py-[3px] text-[12px] font-semibold transition-colors ${
-          on
-            ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[0_1px_2px_rgba(17,24,16,0.1)]"
-            : "text-[var(--color-faint)] hover:text-[var(--color-ink)]"
-        }`;
-  return (
-    <div
-      role="group"
-      aria-label="Language"
-      className={`flex border border-[var(--color-border)] p-0.5 ${
-        pill ? "rounded-full bg-[var(--color-surface)]" : "rounded-[8px] bg-[var(--color-surface-2)]"
-      } ${className}`}
-    >
-      <button type="button" aria-pressed={lang === "en"} onClick={() => setLang("en")} className={seg(lang === "en")}>
-        EN
-      </button>
-      <button type="button" aria-pressed={lang === "zh"} onClick={() => setLang("zh")} className={seg(lang === "zh")}>
-        中文
-      </button>
-    </div>
-  );
-}
-
-/**
  * Company switcher, as in the Houzs ERP: the company you are working in, and
  * the others you may open. Picking one re-signs the session there and stays on
  * the same section. Shown only when there is somewhere else to go.
