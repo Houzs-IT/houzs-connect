@@ -910,13 +910,13 @@ function Row({
             {preview(c, s)}
           </p>
           <div className="flex items-center gap-1.5 whitespace-nowrap text-[10.5px]">
-            {c.orderRef && <span className="font-semibold text-[var(--color-brand)]">{c.orderRef}</span>}
+            {c.orderRef && <span className="shrink-0 font-semibold text-[var(--color-brand)]">{c.orderRef}</span>}
             <span className="min-w-0 flex-1 truncate text-[var(--color-faint)]">{c.department}</span>
             {c.waitingSince && <SlaTimer since={c.waitingSince} compact />}
             {tag1 && (
-              <span className="flex items-center gap-[3px] font-semibold" style={{ color: tag1.color }}>
-                <span className="h-[5px] w-[5px] rounded-full bg-current" />
-                {tag1.name}
+              <span className="flex min-w-0 items-center gap-[3px] font-semibold" style={{ color: tag1.color }}>
+                <span className="h-[5px] w-[5px] shrink-0 rounded-full bg-current" />
+                <span className="truncate">{tag1.name}</span>
               </span>
             )}
           </div>

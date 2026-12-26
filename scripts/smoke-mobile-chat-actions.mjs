@@ -63,4 +63,7 @@ assert(!/catch \{[^}]*refresh\(\)/.test(live) && live.split("refresh();").length
 assert(/const refresh = \(\) => \{[^}]*if \(!navigator\.onLine\)/.test(live) && live.includes('addEventListener("online", onOnline)'), "offline waits, and coming back online catches up");
 assert(/navigator\.onLine\) router\.refresh\(\)/.test(read("src/app/(app)/internal/LiveRefresh.tsx")), "team chat waits too");
 
+// ── iPhone: a field under 16px makes Safari zoom in and stay zoomed ──
+assert(/@media \(pointer: coarse\) \{\s*input,\s*textarea,\s*select \{\s*font-size: 16px;/.test(read("src/app/globals.css")), "fields are 16px on a touch screen");
+
 console.log(`smoke-mobile-chat-actions: ${n} assertions passed`);
