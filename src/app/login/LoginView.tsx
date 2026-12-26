@@ -423,7 +423,8 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
                 </ol>
                 <button
                   type="button"
-                  onClick={() => setPanel("none")}
+                  // A fresh page: the answer to an earlier request must not read as this one's.
+                  onClick={() => (state.answer ? window.location.reload() : setPanel("none"))}
                   className="mt-4 h-[44px] w-full rounded-[10px] bg-[var(--color-accent)] text-[14px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)]"
                 >
                   {L.back}
