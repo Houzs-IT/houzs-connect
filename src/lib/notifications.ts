@@ -37,7 +37,7 @@ const ALERT_WORDS: Record<string, string> = {
   complainer: "A customer keeps complaining",
 };
 
-export type Notice = { kind: NotifyKind | "brief"; title: string; body: string; href: string; at: string };
+export type Notice = { kind: NotifyKind | "brief"; title: string; body: string; href: string; /** ISO, UTC: safe to compare as text. */ at: string };
 
 type FailedRow = {
   conversation_id: string;
@@ -342,5 +342,10 @@ export async function noticesSince(
     }
   }
 
-  return out.sort((a, b) => (a.at < b.at ? 1 : -1));
+  // The database writes a time as "2026-12-26 13:55:00+00", the reply-time notices as
+  // "2026-12-26T13:48:00.000Z". Compared as text the second always wins on the same day,
+  // which put them on top and kept the bell's red dot off. One form for all.
+  return out
+    .map((n) => ({ ...n, at: new Date(n.at).toISOString() }))
+    .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
 }

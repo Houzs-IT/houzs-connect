@@ -147,6 +147,23 @@ try {
   await say("w", 61);
   assert((await told("sla", "w", 2, false)) === "mgr", "the alert at twice the limit reaches the manager; the assignee had theirs earlier");
 
+  // ── The order of the bell, across kinds ──
+  await wipe();
+  await chat("late", { agent: "agent" });
+  await say("late", 40); // passed the limit 10 minutes ago
+  await chat("fresh", { agent: "agent" });
+  await say("fresh", 2);
+  for (const [key, days] of [["d2", 2], ["d5", 5]]) {
+    await chat(key, { agent: "agent" });
+    await say(key, days * 1440);
+  }
+  const bell = await noticesSince(viewer("agent"), new Date(Date.now() - 86_400_000), { approver: false, all: true });
+  const order = bell.map((x) => `${x.kind}:${x.href.replace("/inbox/zz-nr-", "")}`).join();
+  assert(order === "newMessage:fresh,sla:late,newMessage:late,noReply:d2,noReply:d5", `newest first whatever the kind (${order})`);
+  assert(bell.every((x) => x.at === new Date(x.at).toISOString()), "every time has one form, so the bell can compare them");
+  assert(bell[0].at > bell.find((x) => x.kind === "sla").at, "a message after a late chat is newer than what was seen: the red dot shows");
+  await wipe();
+
   // ── An access request, both steps ──
   await client`delete from connect.access_request where id like 'zz-nr-%'`;
   await client`insert into connect.access_request (id, company_id, name, email, department, status)
