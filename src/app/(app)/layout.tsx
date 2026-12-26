@@ -8,6 +8,7 @@ import { ShellProvider } from "@/components/shell/ShellProvider";
 import { CommandPalette } from "@/components/shell/CommandPalette";
 import { PresencePing } from "@/components/shell/PresencePing";
 import { NotifyPoller } from "@/components/shell/NotifyPoller";
+import { ToastProvider } from "@/components/Toast";
 import { UpdateBanner } from "@/components/shell/UpdateBanner";
 import { AccessAnswerBanner } from "@/components/shell/AccessAnswerBanner";
 import { requestAnswer } from "@/lib/access-requests";
@@ -97,6 +98,7 @@ export default async function AppLayout({
       <HighlightFromUrl />
       {/* On :root, so dialogs and menus rendered outside the shell take the colours too. */}
       {theme ? <style>{theme}</style> : null}
+      <ToastProvider>
       <div data-shell className="flex h-dvh flex-col overflow-hidden">
         {staging ? (
           <div className="shrink-0 bg-amber-400 px-3 py-0.5 text-center text-xs font-semibold text-amber-950">
@@ -110,6 +112,7 @@ export default async function AppLayout({
         </div>
         <MobileTabBar unread={unread} internalUnread={internalUnread} itSupport={itSupport} modules={modules} />
       </div>
+      </ToastProvider>
     </ShellProvider>
   );
 }

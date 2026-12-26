@@ -308,6 +308,27 @@
     transform: translateY(0);
   }
 }
+/* The bottom sheet and the short message (components/BottomSheet.tsx, Toast.tsx).
+   No fill after the end: a sheet pulled down sets its own transform. */
+@keyframes sheetUp {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes sheetFade {
+  from {
+    opacity: 0;
+  }
+}
+.sheet-up {
+  animation: sheetUp 0.22s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.sheet-fade {
+  animation: sheetFade 0.2s ease-out;
+}
+.toast-in {
+  animation: rise 0.2s ease-out;
+}
 .animate-rise {
   animation: rise 0.4s cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }

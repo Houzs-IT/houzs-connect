@@ -10,8 +10,12 @@ import { IconClose, IconSearch } from "@/components/icons";
 import { SearchableSelect } from "@/components/SearchableSelect";
 import { useShell } from "@/components/shell/ShellProvider";
 import { SlaTimer, isOverdue } from "./SlaTimer";
-import { fetchConversations, fetchOverdueChats, openConversationInScope, searchConversations } from "@/app/(app)/inbox/actions";
+import { fetchConversations, fetchOverdueChats, markConversationUnread, openConversationInScope, searchConversations } from "@/app/(app)/inbox/actions";
+import { setPendingStatus } from "./ConversationMenu";
 import { NewConversation } from "./NewConversation";
+import { pendingToggle } from "./pending-toggle";
+import { SwipeRow, type SwipeAction } from "./SwipeRow";
+import { useChatAction } from "./useChatAction";
 
 export type ConversationListItem = {
   id: string;
@@ -226,6 +230,7 @@ export function ConversationList({
   hasMore,
   me,
   canStart,
+  canChange,
   homeCompanyId,
   showOrigin = false,
 }: {
@@ -240,6 +245,8 @@ export function ConversationList({
   me: { id: string; departmentId: string | null; memberIds?: string[] };
   /** "Reply to customers": without it there is no New conversation. */
   canStart: boolean;
+  /** Not a viewer: a row may be marked unread or pending (lib/inbox-guard.ts). */
+  canChange: boolean;
   /** The rail spans more than one number, so each row says which it came in on. */
   showOrigin?: boolean;
 }) {
@@ -308,7 +315,7 @@ export function ConversationList({
     } finally {
       if (seq === searchSeq.current) setSearching(false);
     }
-  }, []);
+  }, [setServerHits]);
   useEffect(() => {
     const term = q.trim();
     // All state changes run in the timer callback (never synchronously in the
@@ -512,6 +519,43 @@ export function ConversationList({
 
   const nFilters = activeFilterCount(filters);
 
+  // ── Swipe left on a phone: Unread / Pending ─────────────────────────────
+  const [swipedId, setSwipedId] = useState<string | null>(null);
+  const run = useChatAction();
+  // The first page comes back fresh from the server after a change; rows this
+  // component fetched itself ("Load more", search) do not, so they are updated here.
+  const patchRow = (id: string, to: Partial<ConversationListItem>) => {
+    const put = (list: ConversationListItem[]) => list.map((c) => (c.id === id ? { ...c, ...to } : c));
+    setOlder(put);
+    setServerHits((hits) => hits && put(hits));
+  };
+  const swipeActions = (c: ConversationListItem): SwipeAction[] => {
+    const pending = c.status === "PENDING";
+    const next = pendingToggle(pending);
+    return [
+      // Nothing to do on a chat that is unread already.
+      ...(c.unread > 0
+        ? []
+        : [{
+            key: "unread",
+            label: s.swipeUnread,
+            tone: "accent" as const,
+            run: async () => {
+              if (await run(markConversationUnread, { conversationId: c.id }, s.chatUnread)) patchRow(c.id, { unread: 1 });
+            },
+          }]),
+      {
+        key: "pending",
+        label: pending ? s.swipeNotPending : s.swipePending,
+        tone: "warning",
+        run: async () => {
+          const ok = await run((fd) => setPendingStatus(fd, next.status), { conversationId: c.id }, pending ? s.chatNotPending : s.chatPending);
+          if (ok) patchRow(c.id, { status: next.status });
+        },
+      },
+    ];
+  };
+
   return (
     <div className="relative flex w-full shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)] md:w-[320px]">
       {/* Search · density · filters */}
@@ -641,7 +685,7 @@ export function ConversationList({
         </div>
       )}
 
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto" onScroll={() => setSwipedId(null)}>
         {/* Search states — "failed" is told apart from "no results" so an agent
             on weak wifi does not read a connectivity error as "doesn't exist". */}
         {searchActive && searchFailed && (
@@ -669,7 +713,7 @@ export function ConversationList({
         )}
         {rows.map((c) => {
           const foreign = c.companyId !== homeCompanyId;
-          return (
+          const row = (
           <Row
             key={c.id}
             c={c}
@@ -686,6 +730,18 @@ export function ConversationList({
             deliveryLabel={s.delivery}
             yesterdayLabel={s.yesterday}
           />
+          );
+          // Another company's chat is changed only after switching into it, so it does not swipe.
+          if (!narrow || !canChange || foreign) return row;
+          return (
+            <SwipeRow
+              key={c.id}
+              actions={swipeActions(c)}
+              open={swipedId === c.id}
+              onOpen={(o) => setSwipedId((id) => (o ? c.id : id === c.id ? null : id))}
+            >
+              {row}
+            </SwipeRow>
           );
         })}
 

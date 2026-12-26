@@ -400,10 +400,10 @@ export async function searchConversations(
  * number is gone by the time an agent asks for this, and the only thing the
  * action promises is that the row comes back under the Unread tab.
  */
-export async function markConversationUnread(formData: FormData) {
+export async function markConversationUnread(formData: FormData): Promise<boolean> {
   const conversationId = String(formData.get("conversationId") ?? "");
   const auth = await authorizeConversation(conversationId);
-  if (!auth) return;
+  if (!auth) return false;
 
   await auth.db
     .update(conversation)
@@ -411,6 +411,7 @@ export async function markConversationUnread(formData: FormData) {
     .where(eq(conversation.id, conversationId));
   revalidatePath(`/inbox/${conversationId}`);
   revalidatePath("/inbox");
+  return true;
 }
 
 /**
@@ -462,10 +463,10 @@ async function markLatestInboundRead(db: DB, conversationId: string, channelId: 
 }
 
 /** Hand a conversation back to the shared queue. */
-export async function pushConversationToQueue(formData: FormData) {
+export async function pushConversationToQueue(formData: FormData): Promise<boolean> {
   const conversationId = String(formData.get("conversationId") ?? "");
   const auth = await authorizeConversation(conversationId);
-  if (!auth) return;
+  if (!auth) return false;
 
   await auth.db
     .update(conversation)
@@ -480,16 +481,18 @@ export async function pushConversationToQueue(formData: FormData) {
   });
   revalidatePath(`/inbox/${conversationId}`);
   revalidatePath("/inbox");
+  return true;
 }
 
 /** Enrol this conversation's contact into a drip campaign (the inbox menu). */
-export async function enrollConversationInDrip(formData: FormData) {
+export async function enrollConversationInDrip(formData: FormData): Promise<boolean> {
   const conversationId = String(formData.get("conversationId") ?? "");
   const dripId = String(formData.get("dripId") ?? "");
   const auth = await authorizeConversation(conversationId);
-  if (!auth || !dripId) return;
-  await enrollContactInDrip(auth.db, dripId, auth.convo.contactId);
+  if (!auth || !dripId) return false;
+  const result = await enrollContactInDrip(auth.db, dripId, auth.convo.contactId);
   revalidatePath(`/inbox/${conversationId}`);
+  return result === "enrolled";
 }
 
 /**
@@ -603,10 +606,10 @@ export async function removeChatMember(formData: FormData) {
  * Drop the agent assignment, leaving the department alone — "unassign" here
  * means "nobody owns this right now", not "take it out of the department".
  */
-export async function unassignConversation(formData: FormData) {
+export async function unassignConversation(formData: FormData): Promise<boolean> {
   const conversationId = String(formData.get("conversationId") ?? "");
   const auth = await authorizeConversation(conversationId, "assign");
-  if (!auth) return;
+  if (!auth) return false;
 
   await auth.db
     .update(conversation)
@@ -621,6 +624,7 @@ export async function unassignConversation(formData: FormData) {
   });
   revalidatePath(`/inbox/${conversationId}`);
   revalidatePath("/inbox");
+  return true;
 }
 
 /**

@@ -16,7 +16,8 @@ import {
   setAutomationRunPaused,
   setContactMarketingOptIn,
 } from "@/app/(app)/inbox/actions";
-import { assignConversation, toggleConversationTag } from "@/app/actions";
+import { toggleConversationTag } from "@/app/actions";
+import { AssignForm } from "./AssignForm";
 import type { AutomationProgress } from "@/lib/automation/progress";
 import type { Dict } from "@/lib/i18n/dict";
 
@@ -151,30 +152,28 @@ export async function ContactPanel({
           {!canAssign ? (
             <span className="truncate">{members.find((m) => m.id === agentId)?.name ?? s.unassignedOpt}</span>
           ) : (
-          <form action={assignConversation}>
-            <input type="hidden" name="conversationId" value={conversationId} />
+          <AssignForm conversationId={conversationId} members={members}>
             <SubmitSelect name="assignedAgentId" defaultValue={agentId ?? ""} className={SELECT} aria-label={s.agent}>
               <option value="">{s.unassignedOpt}</option>
               {members.map((m) => (
                 <option key={m.id} value={m.id}>{m.name}</option>
               ))}
             </SubmitSelect>
-          </form>
+          </AssignForm>
           )}
 
           <span className="text-[var(--color-muted)]">{s.department}</span>
           {!canAssign ? (
             <span className="truncate">{departments.find((d) => d.id === departmentId)?.name ?? s.none}</span>
           ) : (
-          <form action={assignConversation}>
-            <input type="hidden" name="conversationId" value={conversationId} />
+          <AssignForm conversationId={conversationId} departments={departments}>
             <SubmitSelect name="assignedDepartmentId" defaultValue={departmentId ?? ""} className={SELECT} aria-label={s.department}>
               <option value="">{s.none}</option>
               {departments.map((d) => (
                 <option key={d.id} value={d.id}>{d.name}</option>
               ))}
             </SubmitSelect>
-          </form>
+          </AssignForm>
           )}
 
           <span className="text-[var(--color-muted)]">{s.firstReply}</span>
