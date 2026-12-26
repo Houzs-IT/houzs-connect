@@ -115,6 +115,14 @@ jobs:
       - name: Egress count smoke test (real Postgres)
         run: node scripts/smoke-egress.mjs
 
+      # 2026-12-26: Connect's self-report to the IT Hub: shape, limits and levels,
+      # then every read on real tables, no-op without the key, and the throttle.
+      - name: Health report smoke test (pure, no DB)
+        run: node scripts/smoke-health-report.mjs
+
+      - name: Health report smoke test (real Postgres)
+        run: node scripts/smoke-health-report-db.mjs
+
       # AI Connector (MCP): PKCE, redirect rule, path gating, secret stripping,
       # and that no "use server" module is reachable from the connector.
       - name: AI Connector smoke test (pure, no DB)

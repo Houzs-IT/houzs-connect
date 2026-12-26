@@ -1,0 +1,228 @@
+// The self-report Connect sends the Houzs IT Hub (POST /api/v1/sys/health): its
+// shape, the hub's limits and what each number means. Pure, so
+// scripts/smoke-health-report.mjs checks it without a database; the reads and the
+// send are in health-report.ts.
+//
+// Levels: the hub pages IT on `db.ok = false`, on failed storage and on any
+// "critical" check, so critical means "something is not working now". A backlog
+// that is merely there is "ok" or "warning".
+
+export type HealthStatus = "ok" | "warning" | "critical" | "off";
+export type HealthCheck = { key: string; label: string; value: string; status: HealthStatus; summary: string; detail?: string };
+export type HealthProblem = { at: string; what: string; where?: string | null; error?: string | null };
+export type Probe = { ok: boolean; latency_ms: number; error?: string };
+
+export type HealthReport = {
+  ok: boolean;
+  time: string;
+  published_at?: string;
+  db: Probe;
+  storage?: { bound: boolean; ok: boolean; latency_ms: number };
+  counts: Record<string, number>;
+  checks: HealthCheck[];
+  problems: HealthProblem[];
+};
+
+/** null = that read did not work, which is said as such and never counted as zero. */
+export type HealthInput = {
+  now: Date;
+  buildId: string;
+  db: Probe;
+  storage: { bound: boolean; ok: boolean; latency_ms: number };
+  messages: { out24h: number; failed24h: number; waiting: number } | null;
+  automations: { failedCalls24h: number; stuck: number; overdue: number } | null;
+  drip: { overdue: number } | null;
+  payments: { pending: number; manyTries: number; blocked: number } | null;
+  ticks: { errors24h: number; errors1h: number } | null;
+  problems: HealthProblem[];
+};
+
+/** Hub limits (docs/system-api.md of the IT Hub, read 2026-12-26). */
+export const MAX_COUNTS = 40;
+export const MAX_CHECKS = 40;
+export const MAX_PROBLEMS = 30;
+
+/** An error or reason without the values it may carry: query parameters, emails, phone numbers, URL queries. */
+export function scrub(text: unknown): string {
+  return String(text ?? "")
+    .split(/\r?\nparams:/)[0]
+    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "(email)")
+    .replace(/\?[^\s"']+/g, "?...")
+    .replace(/\+?\d[\d -]{6,}\d/g, "(number)")
+    .trim();
+}
+
+// next.config.ts stamps a commit id in CI (not a time, so nothing is sent) or a
+// base-36 millisecond clock on a local build.
+export function publishedAt(buildId: string, now: Date): string | undefined {
+  if (!/^[0-9a-z]{8}$/.test(buildId)) return undefined;
+  const ms = parseInt(buildId, 36);
+  return ms >= Date.UTC(2025, 0, 1) && ms <= now.getTime() + 86_400_000 ? new Date(ms).toISOString() : undefined;
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function check(key: string, label: string, value: string, status: HealthStatus, summary: string, detail?: string): HealthCheck {
+  return {
+    key,
+    label,
+    value: value.slice(0, 40),
+    status,
+    summary: summary.slice(0, 200),
+    ...(detail && status !== "ok" ? { detail: detail.slice(0, 400) } : {}),
+  };
+}
+
+const unread = (key: string, label: string) =>
+  check(key, label, "?", "warning", "Could not be checked.", "IT: look at the Worker logs for HEALTH_REPORT.");
+
+function messageChecks(m: HealthInput["messages"]): HealthCheck[] {
+  if (!m) return [unread("messages_failed", "Messages not delivered"), unread("messages_waiting", "Messages waiting to send")];
+  // Half of everything failing, on more than a handful, is sending broken and not a few bad phone numbers.
+  const broken = m.failed24h >= 20 && m.failed24h * 2 >= m.out24h;
+  return [
+    check(
+      "messages_failed",
+      "Messages not delivered",
+      String(m.failed24h),
+      broken ? "critical" : m.failed24h ? "warning" : "ok",
+      m.failed24h ? `${m.failed24h} of ${m.out24h} messages sent in 24 hours failed` : `${plural(m.out24h, "message")} sent in 24 hours, none failed`,
+      broken
+        ? "Most messages are failing. Check the WhatsApp account and its payment in Meta, then System Logs."
+        : "Open System Logs, Message history, filter Failed, and resend or call the customer."
+    ),
+    check(
+      "messages_waiting",
+      "Messages waiting to send",
+      String(m.waiting),
+      m.waiting >= 50 ? "critical" : m.waiting ? "warning" : "ok",
+      m.waiting ? `${plural(m.waiting, "message")} still not sent after 15 minutes` : "Nothing is stuck waiting",
+      "Open System Logs, Message history, filter Waiting. If the number keeps growing, tell IT."
+    ),
+  ];
+}
+
+function automationChecks(a: HealthInput["automations"], d: HealthInput["drip"]): HealthCheck[] {
+  const failed = a ? a.failedCalls24h + a.stuck : 0;
+  return [
+    a
+      ? check(
+          "automation_failed",
+          "Automations with errors",
+          String(failed),
+          failed ? "warning" : "ok",
+          failed ? `${a.failedCalls24h} could not reach another system, ${a.stuck} stopped halfway (24 hours)` : "No automation errors in 24 hours",
+          "Open the automation's run history. If an order was not updated, update it in the ERP by hand."
+        )
+      : unread("automation_failed", "Automations with errors"),
+    a
+      ? check(
+          "automation_overdue",
+          "Delayed automation steps",
+          String(a.overdue),
+          a.overdue >= 50 ? "critical" : a.overdue ? "warning" : "ok",
+          a.overdue ? `${plural(a.overdue, "step")} more than 15 minutes late` : "Delayed steps run on time",
+          "The scheduler is behind. If this does not go down in 30 minutes, tell IT."
+        )
+      : unread("automation_overdue", "Delayed automation steps"),
+    d
+      ? check(
+          "drip_overdue",
+          "Follow-up messages",
+          String(d.overdue),
+          d.overdue >= 50 ? "critical" : d.overdue ? "warning" : "ok",
+          d.overdue ? `${plural(d.overdue, "follow-up")} more than 15 minutes late` : "Follow-ups are sent on time",
+          "The scheduler is behind. If this does not go down in 30 minutes, tell IT."
+        )
+      : unread("drip_overdue", "Follow-up messages"),
+  ];
+}
+
+function paymentCheck(p: HealthInput["payments"]): HealthCheck {
+  if (!p) return unread("erp_payments", "Payments to the ERP");
+  const waiting = p.pending + p.blocked;
+  return check(
+    "erp_payments",
+    "Payments to the ERP",
+    String(waiting),
+    p.blocked || p.manyTries ? "warning" : "ok",
+    waiting
+      ? `${p.pending} being sent (${p.manyTries} tried 10 times or more), ${p.blocked} need a person`
+      : "Every confirmed payment is in the ERP",
+    "Open Payments, read the reason on each one, and key it in on the order in the ERP if it cannot be sent."
+  );
+}
+
+function tickCheck(t: HealthInput["ticks"]): HealthCheck {
+  if (!t) return unread("scheduled_jobs", "Scheduled jobs");
+  return check(
+    "scheduled_jobs",
+    "Scheduled jobs",
+    String(t.errors24h),
+    // The tick runs every 2 minutes, so 15 failures in an hour is half of all runs.
+    t.errors1h >= 15 ? "critical" : t.errors24h ? "warning" : "ok",
+    t.errors24h ? `${plural(t.errors24h, "run")} had an error in 24 hours, ${t.errors1h} in the last hour` : "No errors in 24 hours",
+    "Open System Logs and look at the cron errors. Tell IT if they keep coming."
+  );
+}
+
+export function buildHealthReport(i: HealthInput): HealthReport {
+  const counts: Record<string, number> = {};
+  if (i.messages) {
+    counts.messages_out_24h = i.messages.out24h;
+    counts.messages_failed_24h = i.messages.failed24h;
+    counts.messages_waiting_over_15m = i.messages.waiting;
+  }
+  if (i.automations) {
+    counts.automation_failed_calls_24h = i.automations.failedCalls24h;
+    counts.automation_stuck = i.automations.stuck;
+    counts.automation_overdue = i.automations.overdue;
+  }
+  if (i.drip) counts.drip_overdue = i.drip.overdue;
+  if (i.payments) {
+    counts.payments_pending_erp = i.payments.pending;
+    counts.payments_blocked_erp = i.payments.blocked;
+  }
+  if (i.ticks) counts.tick_errors_24h = i.ticks.errors24h;
+
+  const database = check(
+    "database",
+    "Database",
+    i.db.ok ? `${i.db.latency_ms} ms` : "Down",
+    i.db.ok ? "ok" : "critical",
+    i.db.ok ? "Answering" : "The database did not answer",
+    "Staff cannot read or send chats. IT: check Supabase and Hyperdrive now."
+  );
+  const storage = check(
+    "files",
+    "File storage",
+    !i.storage.bound ? "Missing" : i.storage.ok ? "OK" : "Down",
+    !i.storage.bound || !i.storage.ok ? "critical" : "ok",
+    !i.storage.bound ? "File storage is not connected" : i.storage.ok ? "Answering" : "File storage did not answer",
+    "Photos and files in chats may not open. IT: check the R2 bucket."
+  );
+  // With the database down the other reads were not tried: five "could not be checked" lines would bury the one fault.
+  const checks = i.db.ok
+    ? [database, storage, ...messageChecks(i.messages), ...automationChecks(i.automations, i.drip), paymentCheck(i.payments), tickCheck(i.ticks)]
+    : [database, storage];
+
+  const published = publishedAt(i.buildId, i.now);
+  return {
+    ok: i.db.ok,
+    time: i.now.toISOString(),
+    ...(published ? { published_at: published } : {}),
+    db: { ...i.db, ...(i.db.error ? { error: i.db.error.slice(0, 200) } : {}) },
+    storage: i.storage,
+    counts: Object.fromEntries(Object.entries(counts).slice(0, MAX_COUNTS)),
+    checks: checks.slice(0, MAX_CHECKS),
+    problems: [...i.problems]
+      .sort((a, b) => b.at.localeCompare(a.at))
+      .slice(0, MAX_PROBLEMS)
+      .map((p) => ({
+        at: p.at.slice(0, 40),
+        what: p.what.slice(0, 200),
+        where: p.where ? p.where.slice(0, 120) : null,
+        error: p.error ? scrub(p.error).slice(0, 300) : null,
+      })),
+  };
+}
