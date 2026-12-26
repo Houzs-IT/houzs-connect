@@ -108,6 +108,13 @@ Settings -> Notifications offers the browser switch only.
   answer when they sign in with their ERP password: waiting, or refused with the reason,
   on the sign-in page; approved (or refused while they already have access) as a line at
   the top of the app on the first sign-in after the decision.
+- The bell has two groups (`src/lib/notice-groups.ts`, test `scripts/smoke-notice-groups.mjs`).
+  "To do": chats waiting for a reply (one row per chat, longest wait first), reminders due,
+  messages not delivered, access requests still waiting, urgent alerts. "Updates": customer
+  messages, colleagues, the morning brief. The number on the bell counts "To do" and stays
+  until it is dealt with; not delivered and urgent alerts have no "done", so they leave
+  after a day. The red dot shows only when nothing is to do and an update is new. Each
+  group opens with 5 rows, at least one of every kind.
 - The number on Inbox: unread open chats that are yours by the first two rules.
 
 ## 7. Build phases

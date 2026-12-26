@@ -162,6 +162,24 @@ try {
   assert(order === "newMessage:fresh,sla:late,newMessage:late,noReply:d2,noReply:d5", `newest first whatever the kind (${order})`);
   assert(bell.every((x) => x.at === new Date(x.at).toISOString()), "every time has one form, so the bell can compare them");
   assert(bell[0].at > bell.find((x) => x.kind === "sla").at, "a message after a late chat is newer than what was seen: the red dot shows");
+  assert(bell.find((x) => x.kind === "sla").since === bell.find((x) => x.kind === "newMessage" && x.href.endsWith("late")).at, "a waiting chat says when the customer wrote");
+  // The number on the bell counts them all; a browser alert never shows more than 5.
+  await wipe();
+  for (let i = 0; i < 7; i++) {
+    await chat(`many${i}`, i ? { agent: "agent" } : {});
+    await say(`many${i}`, 2 * 1440 + i);
+  }
+  const waits = async (who, all) => (await noticesSince(viewer(who), new Date(Date.now() - (all ? 1440 : 1500) * 60_000), { approver: approvers.has(who), all })).filter((x) => x.kind === "noReply");
+  assert((await waits("agent", true)).length === 6, "the bell lists every chat still waiting, not 5");
+  assert((await waits("agent", true)).every((x) => x.note === undefined), "my own chats carry no note");
+  assert((await waits("boss", true)).map((x) => x.note).join() === "Nobody has this chat", "a chat nobody has says so");
+  await wipe();
+  for (let i = 0; i < 7; i++) {
+    await chat(`new${i}`, { agent: "agent" });
+    await say(`new${i}`, 1);
+  }
+  const fresh = async (all) => (await noticesSince(viewer("agent"), new Date(Date.now() - 5 * 60_000), { approver: false, all })).length;
+  assert((await fresh(true)) === 7 && (await fresh(false)) === 5, "7 new messages: all in the bell, 5 browser alerts");
   await wipe();
 
   // ── An access request, both steps ──
@@ -172,6 +190,9 @@ try {
     (await noticesSince(viewer(who), new Date(Date.now() - 3600_000), { approver: true, finalApprover: final, allRequests: final, all: true }))
       .filter((x) => x.href === "/settings/requests#request-zz-nr-r1");
   assert((await requests("mate", false)).length === 1, "step 1 reaches an approver of the department");
+  await client`update connect.access_request set created_at = now() - interval '3 days' where id = 'zz-nr-r1'`;
+  assert((await requests("mate", false)).length === 1, "the bell keeps a request until it is decided, however old");
+  assert((await noticesSince(viewer("mate"), new Date(Date.now() - 3600_000), { approver: true })).every((x) => x.kind !== "accessRequest"), "the browser alert does not repeat an old one");
   await client`update connect.access_request set status = 'pending_final', manager_member_id = 'zz-nr-mate', manager_decided_at = now() where id = 'zz-nr-r1'`;
   const [waiting] = await requests("boss", true);
   assert(waiting?.body === "Waiting for your final approval", "step 2 reaches the final approver");

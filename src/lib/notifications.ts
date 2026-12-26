@@ -37,7 +37,28 @@ const ALERT_WORDS: Record<string, string> = {
   complainer: "A customer keeps complaining",
 };
 
-export type Notice = { kind: NotifyKind | "brief"; title: string; body: string; href: string; /** ISO, UTC: safe to compare as text. */ at: string };
+export type Notice = {
+  kind: NotifyKind | "brief";
+  title: string;
+  body: string;
+  href: string;
+  /** ISO, UTC: safe to compare as text. */
+  at: string;
+  /** Who it is about, without the words a browser alert puts in the title. */
+  name?: string;
+  /** sla and noReply: when the customer wrote, ISO. */
+  since?: string;
+  /** sla and noReply: whose chat it is, when it is not the reader's own. */
+  note?: string;
+  /** brief: an urgent alert, not the morning brief. */
+  alert?: boolean;
+};
+
+/**
+ * Rows of one kind the bell reads. It counts what is still to do, so it needs them all;
+ * from 100 the number reads "99+". A browser alert shows 5 at most.
+ */
+export const BELL_ROWS = 100;
 
 type FailedRow = {
   conversation_id: string;
@@ -105,6 +126,7 @@ export async function noticesSince(
   // app, message times by the database). Keeps the per-chat reads to a few rows.
   const activeSince = (d: Date) => sql`cv.last_message_at > ${new Date(d.getTime() - 5 * 60_000).toISOString()}::timestamptz`;
   const approver = opts.approver;
+  const max = opts.all ? BELL_ROWS : 5;
 
   if (prefs.newMessage.browser) {
     // One row per chat, its latest customer message. A chat nobody has leaves the
@@ -122,7 +144,7 @@ export async function noticesSince(
           or (${nobodysChatForMe(me, approver)} and cv.status <> 'CLOSED'
             and not exists (select 1 from connect.message o where o.conversation_id = cv.id and o.direction = 'OUT' and not o.is_bot and o.created_at > w.created_at)))
       order by (cv.assigned_agent_id = ${me.id}) desc nulls last, w.created_at desc
-      limit 5
+      limit ${max}
     `);
     for (const r of rows) {
       out.push({ kind: "newMessage", title: r.name || r.phone, body: r.body ?? "", href: `/inbox/${r.conversation_id}`, at: String(r.created_at) });
@@ -157,7 +179,7 @@ export async function noticesSince(
         and (((cv.assigned_agent_id = ${me.id} or ${nobodysChatForMe(me, approver)}) and ${crossed(1)})
           or ((${myStaffs} or ${unclaimedElsewhere}) and ${crossed(2)}))
       order by (cv.assigned_agent_id = ${me.id}) desc nulls last, w.last_in desc
-      limit 5
+      limit ${max}
     `);
     for (const r of rows) {
       const minutes = (r.second ? 2 : 1) * SLA_MINUTES;
@@ -168,6 +190,8 @@ export async function noticesSince(
         body: !r.agent_name ? `Nobody has this chat. ${waited}` : r.second ? `${r.agent_name} has not replied for ${minutes} minutes` : waited,
         href: `/inbox/${r.id}`,
         at: new Date(new Date(r.last_in).getTime() + minutes * 60_000).toISOString(),
+        since: new Date(r.last_in).toISOString(),
+        note: !r.agent_name ? "Nobody has this chat" : r.second ? `${r.agent_name}'s chat` : undefined,
       });
     }
   }
@@ -182,7 +206,7 @@ export async function noticesSince(
         and exists (select 1 from connect.internal_channel_member x where x.channel_id = c.id and x.member_id = ${me.id} and x.state = 'member' and not x.muted)
         and (m.mentions ? ${me.id} or m.mentions ? 'channel' or c.kind = 'dm')
       order by m.created_at desc
-      limit 5
+      limit ${max}
     `);
     for (const r of rows) {
       out.push({
@@ -198,7 +222,8 @@ export async function noticesSince(
   if (prefs.accessRequest.browser && opts.approver) {
     // Step 1 reaches whoever can vouch for the department; step 2 reaches the
     // final approvers, except the person who did step 1.
-    const sinceTs = sql`${since.toISOString()}::timestamptz`;
+    // The bell lists every request still waiting, however old.
+    const sinceTs = opts.all ? sql`'-infinity'::timestamptz` : sql`${since.toISOString()}::timestamptz`;
     const forFinal = opts.finalApprover
       ? sql`(r.status = 'pending_final' and r.manager_decided_at > ${sinceTs} and not exists (
           select 1 from connect.member x join connect.member self on lower(self.email) = lower(x.email)
@@ -211,7 +236,7 @@ export async function noticesSince(
       where ((r.status = 'pending_manager' and ${requestScope(me.id, opts.allRequests === true)} and r.created_at > ${sinceTs}) or ${forFinal})
         and ${stillActive(me.id)}
       order by at desc
-      limit 5
+      limit ${max}
     `);
     for (const r of rows) {
       const body = r.status === "pending_final" ? "Waiting for your final approval" : (r.department ?? "");
@@ -222,8 +247,8 @@ export async function noticesSince(
     // Someone asking to use the AI Connector (Settings → AI Connector). No table yet: skipped.
     const rows = await q<{ name: string | null; email: string; created_at: string }>(sql`
       select name, email, created_at from connect.mcp_access_requests
-      where status = 'pending' and created_at > ${since.toISOString()}::timestamptz
-      order by created_at desc limit 5
+      where status = 'pending' ${opts.all ? sql`` : sql`and created_at > ${since.toISOString()}::timestamptz`}
+      order by created_at desc limit ${max}
     `);
     for (const r of rows) {
       out.push({ kind: "accessRequest", title: r.name || r.email, body: "Asks to use the AI Connector", href: "/settings/ai-connector", at: String(r.created_at) });
@@ -241,7 +266,7 @@ export async function noticesSince(
     for (const r of rows) {
       const at = String(r.created_at);
       if (r.kind === "brief") out.push({ kind: "brief", title: "Your morning brief is ready", body: "Open it to see what needs a look today", href: "/settings/ai-connector?brief=1", at });
-      else out.push({ kind: "brief", title: ALERT_WORDS[r.note] ?? "Something needs attention", body: `${r.items} new`, href: "/inbox", at });
+      else out.push({ kind: "brief", title: ALERT_WORDS[r.note] ?? "Something needs attention", body: `${r.items} new`, href: "/inbox", at, alert: true });
     }
   }
   if (prefs.failedSend.browser) {
@@ -271,7 +296,7 @@ export async function noticesSince(
             (r.sent_by_member_id === null &&
               (r.assigned_agent_id === me.id || (opts.approver && r.assigned_agent_id === null && r.company_id === me.companyId)))
         )
-        .slice(0, 5);
+        .slice(0, max);
     } else {
       const mine = sql`(m.sent_by_member_id = ${me.id} or (m.sent_by_member_id is null and (cv.assigned_agent_id = ${me.id}${
         opts.approver ? sql` or (cv.assigned_agent_id is null and ct.company_id = ${me.companyId})` : sql``
@@ -285,6 +310,7 @@ export async function noticesSince(
         body: r.reason || "WhatsApp did not deliver this message",
         href: `/inbox/${r.conversation_id}`,
         at: String(r.at),
+        name: r.name || r.phone,
       });
     }
   }
@@ -299,8 +325,8 @@ export async function noticesSince(
     const mine = sql`(cv.assigned_agent_id = ${me.id}${
       opts.approver ? sql` or (cv.assigned_agent_id is null and ct.company_id = ${me.companyId})` : sql``
     })`;
-    const rows = await q<{ id: string; name: string | null; phone: string; at: string }>(sql`
-      select cv.id, ct.name, ct.phone, w.last_in + make_interval(days => ${REMIND_AFTER_DAYS}) as at
+    const rows = await q<{ id: string; name: string | null; phone: string; at: string; last_in: string | Date; mine: boolean | null }>(sql`
+      select cv.id, ct.name, ct.phone, w.last_in, (cv.assigned_agent_id = ${me.id}) as mine, w.last_in + make_interval(days => ${REMIND_AFTER_DAYS}) as at
       from connect.conversation cv
       join connect.contact ct on ct.id = cv.contact_id
       cross join lateral (select max(i.created_at) as last_in from connect.message i where i.conversation_id = cv.id and i.direction = 'IN') w
@@ -308,7 +334,7 @@ export async function noticesSince(
         and w.last_in ${opts.all ? sql`<=` : sql`between ${from} and`} now() - make_interval(days => ${REMIND_AFTER_DAYS})
         and not exists (select 1 from connect.message o where o.conversation_id = cv.id and o.direction = 'OUT' and not o.is_bot and o.created_at > w.last_in)
       order by w.last_in
-      limit 5
+      limit ${max}
     `);
     for (const r of rows) {
       out.push({
@@ -317,6 +343,8 @@ export async function noticesSince(
         body: `No staff reply for ${REMIND_AFTER_DAYS} day${REMIND_AFTER_DAYS === 1 ? "" : "s"}`,
         href: `/inbox/${r.id}`,
         at: String(r.at),
+        since: new Date(r.last_in).toISOString(),
+        note: r.mine ? undefined : "Nobody has this chat",
       });
     }
   }
@@ -335,7 +363,7 @@ export async function noticesSince(
       where (r.member_id = ${me.id} or ${forAssignee}) and r.cleared_at is null
         and r.remind_at ${opts.all ? sql`<=` : sql`between ${since.toISOString()}::timestamptz and`} now()
       order by r.remind_at desc
-      limit 5
+      limit ${max}
     `);
     for (const r of rows) {
       out.push({ kind: "followUp", title: r.name || r.phone, body: r.setter === me.id ? "Reminder you set" : `Reminder ${r.setterName} set on your chat`, href: `/inbox/${r.id}`, at: String(r.at) });

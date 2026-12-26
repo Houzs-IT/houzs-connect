@@ -22,7 +22,10 @@ export async function checkNotices(since: string): Promise<Notice[]> {
   return noticesSince(viewer, Number.isNaN(from.getTime()) || from < floor ? floor : from, { approver, finalApprover: final, allRequests, aiAdmin: isMcpAdminRole(me.role) });
 }
 
-/** The bell in the top bar: the last day of everything, newest first, and whether part of it could not be read. */
+/**
+ * The bell in the top bar: the last day of everything plus what is still waiting, newest first,
+ * and whether part of it could not be read. Grouped on the screen (lib/notice-groups.ts).
+ */
 export async function recentNotices(): Promise<{ items: Notice[]; unread: boolean }> {
   const me = await getCurrentMember();
   if (!me) return { items: [], unread: false };
@@ -30,9 +33,8 @@ export async function recentNotices(): Promise<{ items: Notice[]; unread: boolea
   const { viewer, final, approver } = await noticeRights(me);
   const allRequests = final || isAdminRole(me.role);
   const items = await noticesSince(viewer, new Date(Date.now() - 86_400_000), { approver, finalApprover: final, allRequests, aiAdmin: isMcpAdminRole(me.role), all: true, onUnread: () => (unread = true) });
-  // Not cut again here: every kind is already limited, and the last rows are the
-  // customers who have waited longest.
-  return { items, unread };
+  // One line each on the screen: no need to send whole messages every minute.
+  return { items: items.map((n) => ({ ...n, body: n.body.slice(0, 160) })), unread };
 }
 
 /** Save one choice on Settings → Notifications. */
