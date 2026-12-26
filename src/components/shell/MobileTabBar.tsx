@@ -17,7 +17,6 @@ import {
 import { IT_SUPPORT_NAV, NAV, SETTINGS_NAV, isActive, type NavItem } from "./nav";
 import { useItUnread } from "../it-support/useItSupportShell";
 import { useShell } from "./ShellProvider";
-import { LangToggle } from "./TopbarControls";
 
 type Tab = { href: string; label: string; Icon: NavItem["Icon"]; match: string[]; badge?: number };
 
@@ -186,11 +185,7 @@ export function MobileTabBar({
             })}
           </div>
 
-          <div className="mt-4 flex items-center justify-between border-t border-[var(--color-border-subtle)] pt-3">
-            <span className="text-[13px] text-[var(--color-muted)]">{t.shell.language}</span>
-            <LangToggle />
-          </div>
-          <form action={logout} className="mt-2">
+          <form action={logout} className="mt-4 border-t border-[var(--color-border-subtle)] pt-3">
             <button
               type="submit"
               tabIndex={open ? 0 : -1}

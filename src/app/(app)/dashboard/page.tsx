@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { CompanySwitcher, LangToggle } from "@/components/shell/TopbarControls";
+import { CompanySwitcher } from "@/components/shell/TopbarControls";
 import { HouzsConnectMarkThemed } from "@/components/brand/HouzsConnectLogo";
 import { getDb } from "@/db/client";
 import { companyChoices, isSuperAdmin } from "@/lib/companies";
@@ -143,7 +143,6 @@ export default async function DashboardPage({
               </Suspense>
             </span>
             <CompanySwitcher companies={await companyChoices(getDb(), me)} canCreateCompany={isSuperAdmin(me.role)} className="hidden md:block" />
-            <LangToggle pill />
             {canExport && <a
               href={`/dashboard/export?period=${w.days}`}
               className="hidden h-[38px] md:flex items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 text-[12.5px] font-semibold text-[var(--color-ink)] hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)]"

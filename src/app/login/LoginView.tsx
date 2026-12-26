@@ -14,53 +14,7 @@ import { submitAccessRequest } from "./request-actions";
   a teal glow, a field of faint stars, and a white glass card.
 */
 
-/** The action's own sentences, in the viewer's language. */
-const ZH_ERRORS: Record<string, string> = {
-  "Verification failed. Please try again.": "人机验证未通过，请重试。",
-  "Wrong email or password.": "邮箱或密码错误。",
-  "Sign-in is not set up yet. Ask IT.": "登录功能尚未设置好，请联系 IT。",
-  "Your access to Houzs Connect was removed. Ask an admin to restore it.": "您的 Houzs Connect 权限已被移除，请让管理员恢复。",
-  "Your access could not be checked just now. Try again in a moment.": "暂时无法检查您的权限，请稍后再试。",
-  "Your ERP account could not be checked. Try again in a moment, or ask an admin.": "无法检查您的 ERP 账号，请稍后再试，或联系管理员。",
-  "This account cannot sign in right now.": "此账号目前无法登录。",
-  "Enter your email and password.": "请输入邮箱和密码。",
-  "Cannot reach the staff directory. Ask IT to grant access.": "无法连接员工目录，请联系 IT。",
-  "Your account has no access to Connect yet. Request access below, or ask an admin to press Sync from ERP on the Team page.":
-    "您的账号还没有 Connect 权限。请在下面申请，或请管理员在团队页面点「从 ERP 同步」。",
-  "Your Houzs ERP account opens no company in Connect. Sign in with the ERP account of the company you work in, or ask a Super Admin.":
-    "您的 Houzs ERP 账号无法进入 Connect 的任何公司。请用您所在公司的 ERP 账号登录，或联系超级管理员。",
-  "Your Hookka ERP account opens no company in Connect. Sign in with the ERP account of the company you work in, or ask a Super Admin.":
-    "您的 Hookka ERP 账号无法进入 Connect 的任何公司。请用您所在公司的 ERP 账号登录，或联系超级管理员。",
-  "Your Conts ERP account opens no company in Connect. Sign in with the ERP account of the company you work in, or ask a Super Admin.":
-    "您的 Conts ERP 账号无法进入 Connect 的任何公司。请用您所在公司的 ERP 账号登录，或联系超级管理员。",
-  "You are signed out in this browser, but the sign-out could not be saved. On a shared computer, sign in and sign out again in a minute.": "这个浏览器已经登出，但登出没有存好。如果是共用电脑，请过一分钟再登录一次并登出。",
-  "Enter the code from your authenticator app.": "请输入验证器 App 上的验证码。",
-  "Too many wrong codes. Enter your email and password again.": "验证码错误次数过多，请重新输入邮箱和密码。",
-  "That code is not right.": "验证码不正确。",
-  "Enter your email and password again.": "请重新输入邮箱和密码。",
-  "Too many attempts. Please wait a few minutes and try again.": "尝试次数过多，请等几分钟后再试。",
-  "This sign-in attempt expired. Enter your email and password again.": "本次登录已过期，请重新输入邮箱和密码。",
-  "That code was already used. Wait for the next one.": "此验证码已使用过，请等待下一个验证码。",
-  "Enter the 6-digit code from your authenticator app. Backup codes work on the Houzs ERP only.": "请输入验证器 App 上的 6 位验证码。备用码只能在 Houzs ERP 使用。",
-  "Choose a new password in the Houzs ERP first, then sign in here with it.": "请先到 Houzs ERP 设置新密码，再用新密码在这里登录。",
-  "Two-step sign-in cannot be checked here right now. Sign in to the Houzs ERP, or ask IT.": "目前无法在此验证两步登录。请登录 Houzs ERP，或联系 IT。",
-};
-
 const SIGN_OUT_UNFINISHED = "You are signed out in this browser, but the sign-out could not be saved. On a shared computer, sign in and sign out again in a minute.";
-
-/** The sentences that name an ERP. */
-const ZH_PATTERNS: [RegExp, (erp: string) => string][] = [
-  [/^Cannot reach (.+) right now\. Try again in a moment\.$/, (erp) => `暂时连不上 ${erp}，请稍后再试。`],
-  [/^Wrong email or password, or (.+) could not be reached\. Try again in a moment\.$/, (erp) => `邮箱或密码错误，或暂时连不上 ${erp}。请稍后再试。`],
-];
-const inChinese = (message: string): string => {
-  if (ZH_ERRORS[message]) return ZH_ERRORS[message];
-  for (const [pattern, say] of ZH_PATTERNS) {
-    const m = message.match(pattern);
-    if (m) return say(m[1]);
-  }
-  return message;
-};
 
 function Eye({ off }: { off: boolean }) {
   return (
@@ -105,7 +59,7 @@ const LOGO_SCALE = 1.3;
 export type ResetLink = { name: string; href: string };
 
 export function LoginView({ openRequest = false, signOutUnfinished = false, resetLinks }: { openRequest?: boolean; signOutUnfinished?: boolean; resetLinks: ResetLink[] }) {
-  const { t, lang, setLang } = useShell();
+  const { t } = useShell();
   const L = t.login;
   const [state, formAction, pending] = useActionState(login, {});
   // Signed in on another company's address: carry on there (login/actions.ts).
@@ -128,8 +82,7 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
   };
   const plainInput =
     "h-[44px] w-full rounded-[10px] border border-[var(--color-border)] bg-white px-3.5 text-[14px] text-[var(--color-ink)] outline-none placeholder:text-[var(--color-faint)] focus:border-[var(--color-accent)] focus:shadow-[0_0_0_3px_var(--color-accent-ring)]";
-  const message = state.error ?? (signOutUnfinished && !state.answer ? SIGN_OUT_UNFINISHED : null);
-  const error = message ? (lang === "zh" ? inChinese(message) : message) : null;
+  const error = state.error ?? (signOutUnfinished && !state.answer ? SIGN_OUT_UNFINISHED : null);
 
   const input = `h-[44px] w-full rounded-[10px] border bg-white px-3.5 text-[14px] text-[var(--color-ink)] outline-none transition-shadow placeholder:text-[var(--color-faint)] focus:shadow-[0_0_0_3px_var(--color-accent-ring)] ${
     error ? "border-[var(--color-danger)] focus:border-[var(--color-danger)]" : "border-[var(--color-border)] focus:border-[var(--color-accent)]"
@@ -158,21 +111,6 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
 
       {/* Cloudflare Turnstile script (bot-check on the sign-in form below). */}
       <Script src="https://challenges.cloudflare.com/turnstile/v0/api.js" strategy="afterInteractive" />
-
-      {/* Language */}
-      <div className="absolute right-4 top-4 z-20 flex rounded-full border border-white/20 bg-white/5 p-0.5 md:right-8 md:top-6">
-        {(["en", "zh"] as const).map((l) => (
-          <button
-            key={l}
-            type="button"
-            onClick={() => setLang(l)}
-            aria-pressed={lang === l}
-            className={`rounded-full px-3 py-1 text-[12px] font-semibold ${lang === l ? "bg-white text-[#0b1020]" : "text-white/80 hover:text-white"}`}
-          >
-            {l === "en" ? "EN" : "中文"}
-          </button>
-        ))}
-      </div>
 
       <div className="relative z-10 mx-auto flex min-h-screen max-w-6xl flex-col items-center justify-center gap-10 px-5 pb-8 pt-20 lg:flex-row lg:justify-between lg:px-16 lg:py-12">
         {/* Brand */}
