@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, lt, ne, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import {
@@ -63,8 +64,18 @@ export type ReplyStats = {
  * The reply RATE (asked / answered) still counts ANY reply, bot or human.
  * Timing is in business-open seconds when the company has hours configured
  * (reused from the auto-reply settings), else plain wall-clock.
+ *
+ * Three Overview cards ask for the same windows, so within one page render each
+ * window is read and measured once. Outside a render (export, AI Connector)
+ * every call measures afresh. Treat the result as read-only: it is shared.
  */
-export async function replyStats(companyId: string, from: Date, to?: Date): Promise<ReplyStats> {
+export function replyStats(companyId: string, from: Date, to?: Date): Promise<ReplyStats> {
+  return measureReplies(companyId, from.getTime(), to?.getTime());
+}
+
+const measureReplies = cache(async (companyId: string, fromMs: number, toMs: number | undefined): Promise<ReplyStats> => {
+  const from = new Date(fromMs);
+  const to = toMs === undefined ? undefined : new Date(toMs);
   const db = getDb();
   const cfg = await loadBusinessHours(db, companyId);
   const rows = await db
@@ -145,7 +156,7 @@ export async function replyStats(companyId: string, from: Date, to?: Date): Prom
     byAgent,
     businessHours: hasBusinessHours(cfg),
   };
-}
+});
 
 /**
  * Average first-reply time per Malaysian calendar day, aligned to w.buckets, in
