@@ -128,7 +128,7 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
   };
   const plainInput =
     "h-[44px] w-full rounded-[10px] border border-[var(--color-border)] bg-white px-3.5 text-[14px] text-[var(--color-ink)] outline-none placeholder:text-[var(--color-faint)] focus:border-[var(--color-accent)] focus:shadow-[0_0_0_3px_var(--color-accent-ring)]";
-  const message = state.error ?? (signOutUnfinished ? SIGN_OUT_UNFINISHED : null);
+  const message = state.error ?? (signOutUnfinished && !state.answer ? SIGN_OUT_UNFINISHED : null);
   const error = message ? (lang === "zh" ? inChinese(message) : message) : null;
 
   const input = `h-[44px] w-full rounded-[10px] border bg-white px-3.5 text-[14px] text-[var(--color-ink)] outline-none transition-shadow placeholder:text-[var(--color-faint)] focus:shadow-[0_0_0_3px_var(--color-accent-ring)] ${
@@ -302,6 +302,12 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
                     <span className="grid h-4 w-4 place-items-center rounded-full bg-[var(--color-danger)] text-[10px] text-white">!</span>
                     {error}
                   </p>
+                )}
+                {state.answer && (
+                  <div role="status" className="rounded-[8px] border border-[var(--color-border)] bg-white px-3 py-2.5 text-[13px] leading-relaxed text-[var(--color-ink)]">
+                    <p>{state.answer.status === "waiting" ? L.answerWaiting : state.answer.status === "approved" ? L.answerApproved : L.answerRefused}</p>
+                    {state.answer.reason && <p className="mt-1 break-words text-[var(--color-muted)]">{fmt(L.answerReason, { reason: state.answer.reason })}</p>}
+                  </div>
                 )}
                 {state.canRequest && (
                   <button

@@ -1,4 +1,5 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
 import { Sidebar } from "@/components/Sidebar";
@@ -8,6 +9,9 @@ import { CommandPalette } from "@/components/shell/CommandPalette";
 import { PresencePing } from "@/components/shell/PresencePing";
 import { NotifyPoller } from "@/components/shell/NotifyPoller";
 import { UpdateBanner } from "@/components/shell/UpdateBanner";
+import { AccessAnswerBanner } from "@/components/shell/AccessAnswerBanner";
+import { requestAnswer } from "@/lib/access-requests";
+import { ACCESS_ANSWER_COOKIE } from "@/lib/i18n/dict";
 import { touchPresence } from "@/lib/presence";
 import { getDensityCompact, getLang, getMenuCollapsed, getPanelCollapsed, getTheme } from "@/lib/i18n/server";
 import { getDb } from "@/db/client";
@@ -76,6 +80,9 @@ export default async function AppLayout({
   const brand = brandForCompany(here?.name);
   const theme = themeCss(brand.key);
 
+  // A new answer to their access request, flagged at sign-in (login/actions.ts).
+  const answer = (await cookies()).has(ACCESS_ANSWER_COOKIE) ? await requestAnswer(db, me.email).catch(() => null) : null;
+
   // Shell: 64px rail · [module secondary menu] · page column, with the phone
   // tab bar underneath below `md`. Module layouts render their SecondaryMenu
   // as the first child of the row; every page renders its own column
@@ -96,6 +103,7 @@ export default async function AppLayout({
             STAGING - test data only, WhatsApp is off
           </div>
         ) : null}
+        {answer && answer.status !== "waiting" ? <AccessAnswerBanner status={answer.status} reason={answer.reason} /> : null}
         <div className="flex min-h-0 flex-1">
           <Sidebar unread={unread} internalUnread={internalUnread} live={live} itSupport={itSupport} logo={brand.key === "houzs" ? null : brand.mark} modules={modules} me={{ name: me.name, photo: await getMyPhotoSrc() }} />
           <div className="flex min-w-0 flex-1">{children}</div>

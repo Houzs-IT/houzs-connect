@@ -26,6 +26,9 @@ export const CONTACTS_COLS_COOKIE = "hc_contacts_cols";
  *  renders `data-theme` on the first paint — no light flash before hydration. */
 export const THEME_COOKIE = "hc_theme";
 
+/** Set for a few minutes at sign-in when there is a new answer to an access request (login/actions.ts). */
+export const ACCESS_ANSWER_COOKIE = "hc_access_answer";
+
 export type Theme = "light" | "dark";
 export function parseTheme(v: string | undefined | null): Theme {
   return v === "dark" ? "dark" : "light";
@@ -1340,7 +1343,12 @@ const en = {
     send: "Send request",
     sending: "Sending…",
     sentTitle: "Request sent",
-    sentBody: "We will let your department manager know. You can sign in once both steps are done.",
+    sentBody: "We will not email or message you. To see the answer, sign in on this page later with your ERP email and password. If you are approved you go straight into Connect. If not, this page tells you.",
+    answerWaiting: "Your request has not been answered yet. Sign in here again later to see the answer.",
+    answerApproved: "Your access request was approved.",
+    answerRefused: "Your access request was refused. If you think this is a mistake, talk to your manager.",
+    answerRefusedKept: "Your new access request was refused. Your access stays as it was.",
+    answerReason: "Reason: {reason}",
     step1: "Department manager approves",
     step2: "Super Admin sets role & companies",
     errName: "Enter your name and department.",
@@ -3575,7 +3583,12 @@ const zh: Dict = {
     send: "提交申请",
     sending: "提交中…",
     sentTitle: "申请已提交",
-    sentBody: "我们会通知你的部门主管。两步都通过后即可登录。",
+    sentBody: "我们不会发邮件或信息给您。要看结果，请稍后在此页面用您的 ERP 邮箱和密码登录。通过了会直接进入 Connect；没通过，这个页面会告诉您。",
+    answerWaiting: "您的申请还没有结果。请稍后再登录查看。",
+    answerApproved: "您的使用申请已通过。",
+    answerRefused: "您的使用申请未获批准。如果您认为有误，请找您的主管。",
+    answerRefusedKept: "您的新申请未获批准。您原有的权限不变。",
+    answerReason: "原因：{reason}",
     step1: "部门主管通过",
     step2: "Super Admin 设定角色和公司",
     errName: "请填写姓名和部门。",
