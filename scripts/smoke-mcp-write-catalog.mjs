@@ -2,6 +2,7 @@
 // have exactly one entry in src/lib/mcp/write-catalog.ts, or CI fails:
 //   - every export of every "use server" module under src/app, and
 //   - every POST / PUT / PATCH / DELETE handler of every route.ts.
+// A "use server" function inside another file, or a module outside src/app, fails.
 // Also: every offered (normal / high) entry has exactly one binding in
 // write-registry.ts and no excluded entry has one; the bindings call the very
 // export the entry names; docs/mcp-write-catalog.csv matches the catalog
@@ -11,6 +12,7 @@
 import { readFileSync, readdirSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { register as registerCjs } from "tsx/cjs/api";
 import { register as registerEsm } from "tsx/esm/api";
 
@@ -25,16 +27,47 @@ function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERT FAILED: ${msg}`);
 }
 
-function files(dir) {
+function files(dir, ext = /\.(ts|tsx)$/) {
   const out = [];
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
-    if (statSync(p).isDirectory()) out.push(...files(p));
-    else if (/\.(ts|tsx)$/.test(name)) out.push(p);
+    if (statSync(p).isDirectory()) out.push(...files(p, ext));
+    else if (ext.test(name)) out.push(p);
   }
   return out;
 }
 const rel = (p) => relative(appDir, p).split(sep).join("/");
+
+// ── server actions the catalogue cannot see ──
+// It reads "use server" modules under src/app only, so one written anywhere else is refused.
+const srcDir = resolve(root, "src");
+const isUseServer = (st) => ts.isExpressionStatement(st) && ts.isStringLiteral(st.expression) && st.expression.text === "use server";
+// The directive counts only among the leading string statements.
+const directive = (statements) => {
+  for (const st of statements) {
+    if (!ts.isExpressionStatement(st) || !ts.isStringLiteral(st.expression)) return false;
+    if (isUseServer(st)) return true;
+  }
+  return false;
+};
+const unseen = [];
+for (const f of files(srcDir, /\.(ts|tsx|js|jsx|mjs)$/)) {
+  const code = readFileSync(f, "utf8");
+  if (!code.includes("use server")) continue;
+  const tree = ts.createSourceFile(f, code, ts.ScriptTarget.Latest, true);
+  const where = relative(root, f).split(sep).join("/");
+  if (directive(tree.statements) && !(f.startsWith(appDir + sep) && /\.tsx?$/.test(f) && /^\s*["']use server["']/.test(code)))
+    unseen.push(`${where}: put this "use server" file under src/app, as .ts or .tsx, with "use server" as its very first line.`);
+  const visit = (node) => {
+    if (ts.isFunctionLike(node) && node.body && ts.isBlock(node.body) && directive(node.body.statements)) {
+      const line = tree.getLineAndCharacterOfPosition(node.body.getStart(tree)).line + 1;
+      unseen.push(`${where}:${line}: move this "use server" function into an actions.ts file under src/app whose first line is "use server".`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+}
+assert(unseen.length === 0, `the AI connector's write list cannot see these server actions. Move them, then add each to src/lib/mcp/write-catalog.ts:\n  ${unseen.join("\n  ")}`);
 
 // ── what the code has ──
 const found = new Map(); // key -> description

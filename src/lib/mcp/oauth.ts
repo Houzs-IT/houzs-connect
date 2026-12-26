@@ -8,7 +8,7 @@ import type { DB } from "@/db/client";
 import type { CurrentMember } from "@/lib/current-member";
 import { CORS_HEADERS, REDIRECT_HOSTS, appLabel, isInternalClient, isLoopbackRedirect, knownApp, esc, pkceS256, validCodeChallenge, validCodeVerifier, validRedirectUri } from "./core";
 import {
-  consumeCode,
+  codeOwner, consumeCode,
   createAuthRequest,
   createCode,
   getAuthRequest,
@@ -237,6 +237,9 @@ export async function handleToken(db: DB, req: Request): Promise<Response> {
   if (f.grant_type === "authorization_code") {
     if (!f.code || !f.code_verifier) return err("invalid_request", "code and code_verifier are required");
     if (!validCodeVerifier(f.code_verifier)) return err("invalid_grant", "code_verifier is malformed");
+    // Read BEFORE the code is used up: "try again in a moment" has to work a moment later.
+    const own = await codeOwner(db, f.code, clientId);
+    if (own && (await liveMember(db, own.memberId, own.issuedAt)) === "unknown") return later();
     const rec = await consumeCode(db, f.code);
     if (!rec || rec.clientId !== clientId) return err("invalid_grant", "Code is invalid, used or expired");
     if (f.redirect_uri && f.redirect_uri !== rec.redirectUri) return err("invalid_grant", "redirect_uri mismatch");

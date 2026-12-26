@@ -10,6 +10,8 @@ import { bypassReadCache } from "@/db/fresh";
 import { verifyTurnstile } from "@/lib/turnstile";
 import { company, member } from "@/db/schema";
 import { brandForCompany, brandForHost, companyOrigin, pickLoginRow } from "@/lib/company-brand";
+import { requestAnswer, type RequestAnswer } from "@/lib/access-requests";
+import { ACCESS_ANSWER_COOKIE } from "@/lib/i18n/dict";
 import { askErp, configuredErps, OTHER_ERPS, type OtherErp } from "@/lib/erp-logins";
 import { loginOrder, noCompanyFor, rowsForSystem, type LoginSystem } from "@/lib/login-erp";
 import { memberLogins } from "@/lib/member-login";
@@ -27,7 +29,9 @@ import {
   isLockedOut,
   recentFailedFromIp,
   recentFailedSignIns,
+  givePasswordTryBack,
   reserveAttempt,
+  takePasswordTry,
   TOO_MANY_ATTEMPTS,
   TOO_MANY_CODES,
   WRONG_CODE_REASON,
@@ -82,6 +86,8 @@ async function signInBlocked(db: ReturnType<typeof getDb>, email: string, reason
 
 const NO_ACCESS = "Your account has no access to Connect yet. Request access below, or ask an admin to press Sync from ERP on the Team page.";
 
+const UNREAD = "Your access could not be checked just now. Try again in a moment.";
+
 type LoginState = {
   error?: string;
   canRequest?: { email: string; name: string };
@@ -89,6 +95,8 @@ type LoginState = {
   twoStep?: { system: OtherErp | "houzs"; systemName: string; challenge: string };
   /** Signed in, on another company's address: the browser goes here (LoginView). */
   go?: string;
+  /** Where their access request stands, shown with or instead of the error. */
+  answer?: RequestAnswer;
 };
 
 /** Who the password belongs to. houzs carries the Houzs ERP role, which its synced rows follow. */
@@ -182,6 +190,14 @@ export async function login(
       return { error: TOO_MANY_ATTEMPTS };
     }
 
+    const tried = await takePasswordTry(db, email, ip);
+    if (tried === "unread") return { error: UNREAD };
+    if (tried === "stop") {
+      await signInBlocked(db, email);
+      return { error: TOO_MANY_ATTEMPTS };
+    }
+    const giveBack = () => givePasswordTryBack(db, email, ip);
+
     // Each ERP vouches only for its own companies (lib/login-erp.ts). The Houzs ERP
     // checks its lockout, password and two-step code (lib/houzs-login.ts); an active
     // Houzs account's wrong password ends here. Hookka and Conts are asked
@@ -193,22 +209,29 @@ export async function login(
         if (h.kind === "ok") {
           who = { email, name: h.who.name, houzs: { id: h.who.id, roleName: h.who.roleName } };
           verifiedBy = "houzs";
+          await giveBack();
           break;
         }
+        if (h.kind === "twoStep") await giveBack();
         if (h.kind === "twoStep") return { twoStep: { system: "houzs", systemName: "Houzs ERP", challenge: h.challenge } };
         if (h.kind === "wrongPassword") {
           await signInRefused(db, email, "wrong email or password", "houzs");
           return { error: "Wrong email or password." };
         }
-        if (h.kind !== "notHouzs") return houzsStopped(db, h);
+        if (h.kind !== "notHouzs") {
+          await giveBack();
+          return houzsStopped(db, h);
+        }
         continue;
       }
       const a = await askErp(env, k, { email, password }, ip);
       if (a.kind === "ok") {
         who = { email: a.email, name: a.name, houzs: null };
         verifiedBy = k;
+        await giveBack();
         break;
       }
+      if (a.kind === "twoStep") await giveBack();
       if (a.kind === "twoStep") return { twoStep: { system: k, systemName: OTHER_ERPS[k].name, challenge: a.challenge } };
       if (a.kind === "stopped") return { error: a.message };
       if (a.kind === "unreachable") unreachable ??= k;
@@ -230,11 +253,16 @@ export async function login(
   // not globally unique (the same person recurs once per company).
   // Connect's own decisions (lib/team-access.ts): access removed here, or a
   // role an admin picked here instead of the one the ERP maps to.
-  const unread = { error: "Your access could not be checked just now. Try again in a moment." };
+  const unread = { error: UNREAD };
   const removed = await isAccessRemoved(db, email, null).catch(() => null);
   if (removed === null) return unread;
+  // Not read: the sign-in answers as it would without a request.
+  const asked = () => requestAnswer(db, email).catch(() => null);
+  const told = (a: RequestAnswer): RequestAnswer => ({ status: a.status, reason: a.reason });
   const refuseRemoved = async () => {
     await signInRefused(db, email, "access removed");
+    const a = await asked();
+    if (a?.afterRemoval && a.status !== "approved") return { answer: told(a) };
     return { error: "Your access to Houzs Connect was removed. Ask an admin to restore it." };
   };
   if (removed) return refuseRemoved();
@@ -249,15 +277,20 @@ export async function login(
     .orderBy(asc(company.createdAt));
   // Each row's marker (lib/member-login.ts): a Hookka / Conts row a Super Admin marked "houzs".
   const marks = await memberLogins(db, found.map((r) => r.id));
+  if (marks.failed) return unread;
   const all = found.map((r) => ({ ...r, loginSystem: marks.get(r.id)?.loginSystem ?? null }));
   // Only the rows the ERP that checked the password opens (review of #277, M3; owner decision 2026-12-16).
   const opened = rowsForSystem(all, verifiedBy);
   const m = pickLoginRow(opened, host);
   if (!m) {
     await signInRefused(db, email, all.length ? `no company of ${verifiedBy}` : "no company access", verifiedBy);
-    if (all.length) return { error: noCompanyFor(verifiedBy) };
-    // The password was right and there is nothing of theirs here: offer the request form.
-    return { error: NO_ACCESS, canRequest: { email, name: who.name } };
+    const a = await asked();
+    if (all.length) return { error: noCompanyFor(verifiedBy), ...(a && (a.status === "waiting" || a.news) ? { answer: told(a) } : {}) };
+    // The password was right and there is nothing of theirs here: the answer to their request, or the form.
+    if (a?.status === "waiting") return { answer: told(a) };
+    const canRequest = { email, name: who.name };
+    if (a?.status === "refused") return { answer: told(a), canRequest };
+    return { error: NO_ACCESS, canRequest };
   }
   // Removed under an address the ERP has since changed.
   const removedBefore = await isAccessRemoved(db, email, m.erpUserId).catch(() => null);
@@ -293,6 +326,10 @@ export async function login(
       .where(eq(member.id, m.id));
   }
 
+  // Read before this sign-in is recorded: an answer is new until the first sign-in after it.
+  const answered = await asked();
+  const news = !!answered?.news && answered.status !== "waiting";
+
   const h = await headers();
   await recordAuditEvent(db, {
     table: "auth",
@@ -311,11 +348,13 @@ export async function login(
   const mcpReturn = jar.get(MCP_RETURN_COOKIE)?.value ?? "";
   const mcp = /^mcpa_[A-Za-z0-9_-]{10,64}$/.test(mcpReturn) ? mcpReturn : "";
   if (mcpReturn) jar.delete(MCP_RETURN_COOKIE);
-  if (origin) return { go: `${origin}/api/session/handoff?t=${encodeURIComponent(await signHandoff(m.id, secret))}&next=%2Finbox${mcp ? `&mcp=${mcp}` : ""}` };
+  if (origin) return { go: `${origin}/api/session/handoff?t=${encodeURIComponent(await signHandoff(m.id, secret))}&next=%2Finbox${mcp ? `&mcp=${mcp}` : ""}${news ? "&answer=1" : ""}` };
 
   const token = await signSession(m.id, secret);
   await retireSession(db, jar.get(SESSION_COOKIE)?.value, secret);
   jar.set(SESSION_COOKIE, token, SESSION_COOKIE_OPTIONS);
+  if (news) jar.set(ACCESS_ANSWER_COOKIE, "1", { path: "/", maxAge: 600, sameSite: "lax", secure: true });
+  else jar.delete(ACCESS_ANSWER_COOKIE);
   redirect(mcp ? `/api/mcp/oauth/authorize?request=${mcp}` : "/");
 }
 
@@ -331,9 +370,14 @@ export async function logout() {
   // Ended on the server too, so a copy of the cookie stops working with it.
   const token = jar.get(SESSION_COOKIE)?.value;
   const secret = getCloudflareContext().env.SESSION_SECRET;
+  let ended = true;
   if (token && secret && (await verifySession(token, secret))) {
-    await spendToken(getDb(), token, Date.now() + SESSION_TTL_MS).catch((e) => console.error("[logout] the session could not be ended on the server", e));
+    const end = () => spendToken(getDb(), token, Date.now() + SESSION_TTL_MS);
+    ended = await end().catch(end).then(() => true, (e) => {
+      console.error("[logout] the session could not be ended on the server", e);
+      return false;
+    });
   }
   jar.delete(SESSION_COOKIE);
-  redirect("/login");
+  redirect(ended ? "/login" : "/login?signout=unfinished");
 }

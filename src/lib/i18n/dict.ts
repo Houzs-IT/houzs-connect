@@ -26,6 +26,9 @@ export const CONTACTS_COLS_COOKIE = "hc_contacts_cols";
  *  renders `data-theme` on the first paint — no light flash before hydration. */
 export const THEME_COOKIE = "hc_theme";
 
+/** Set for a few minutes at sign-in when there is a new answer to an access request (login/actions.ts). */
+export const ACCESS_ANSWER_COOKIE = "hc_access_answer";
+
 export type Theme = "light" | "dark";
 export function parseTheme(v: string | undefined | null): Theme {
   return v === "dark" ? "dark" : "light";
@@ -1364,7 +1367,12 @@ const en = {
     send: "Send request",
     sending: "Sending…",
     sentTitle: "Request sent",
-    sentBody: "We will let your department manager know. You can sign in once both steps are done.",
+    sentBody: "We will not email or message you. To see the answer, sign in on this page later with your ERP email and password. If you are approved you go straight into Connect. If not, this page tells you.",
+    answerWaiting: "Your request has not been answered yet. Sign in here again later to see the answer.",
+    answerApproved: "Your access request was approved.",
+    answerRefused: "Your access request was refused. If you think this is a mistake, talk to your manager.",
+    answerRefusedKept: "Your new access request was refused. Your access stays as it was.",
+    answerReason: "Reason: {reason}",
     step1: "Department manager approves",
     step2: "Super Admin sets role & companies",
     errName: "Enter your name and department.",
@@ -1577,7 +1585,7 @@ const en = {
     reqPageSub: "People asking to use Connect",
     reqNone: "No requests are waiting.",
     tellTitle: "Tell them",
-    tellBody: "Nothing is sent to them. Copy this and send it on WhatsApp or email.",
+    tellBody: "Nothing is sent to them. They see the answer the next time they sign in. To tell them now, copy this and send it on WhatsApp or email.",
     tellCopy: "Copy message",
     tellClose: "Close",
     msgApproved: "Hi {name}, your access to Houzs Connect is ready. Open {url} and sign in with {email}.",
@@ -1673,6 +1681,8 @@ const en = {
     arNote: "Sent only when no automation is already handling the customer, and at most one automatic reply per customer message.",
     days: { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" } as Record<string, string>,
     reqTitle: "Access requests · {n} waiting",
+    alreadyHere: "This person already has access as {role} ({companies}). Tick to change it to what you chose here.",
+    alreadyRemoved: "This person's access was removed before. Tick to give it back.",
     reqSub: "Sent from the sign-in page. Department manager first, then Super Admin",
     deptManager: "Dept. manager",
     superAdmin: "Super Admin",
@@ -1683,7 +1693,7 @@ const en = {
     setAccess: "Set access for {name}",
     pickCompanies: "Companies",
     rejectTitle: "Reject {name}’s request?",
-    reason: "Reason (optional)",
+    reason: "Reason (optional, they will see it)",
     confirm: "Confirm",
     cancel: "Cancel",
     rolesEdit: "Changes save straight away and apply to this company.",
@@ -2215,7 +2225,7 @@ const en = {
   trail: {
     actions: {
       create: "added", update: "changed", delete: "removed", revoke: "ended", reply: "sent", status: "changed the status of", approve: "approved", reject: "rejected",
-      sign_in: "signed in", sign_out: "signed out", sign_in_failed: "tried to sign in (wrong details)", sign_in_blocked: "tried to sign in (blocked)", switch_company: "switched company",
+      sign_in: "signed in", sign_out: "signed out", sessions_ended: "was signed out by their ERP", staging_login_set: "set a staging sign-in", sign_in_failed: "tried to sign in (wrong details)", sign_in_blocked: "tried to sign in (blocked)", switch_company: "switched company",
       login_system_changed: "changed how somebody signs in", phone_changed: "changed a phone number", export: "exported", exported: "exported", merged: "merged",
       assigned: "assigned", unassigned: "unassigned", watcher_added: "added a watcher to", watcher_removed: "removed a watcher from", queued: "put in the queue",
       navigate: "opened", outbound_call: "called another system about", ai_action_proposed: "proposed through AI", ai_action_expired: "let an AI action expire", ai_draft_created: "drafted through AI", ai_draft_expired: "let an AI draft expire",
@@ -3621,7 +3631,12 @@ const zh: Dict = {
     send: "提交申请",
     sending: "提交中…",
     sentTitle: "申请已提交",
-    sentBody: "我们会通知你的部门主管。两步都通过后即可登录。",
+    sentBody: "我们不会发邮件或信息给您。要看结果，请稍后在此页面用您的 ERP 邮箱和密码登录。通过了会直接进入 Connect；没通过，这个页面会告诉您。",
+    answerWaiting: "您的申请还没有结果。请稍后再登录查看。",
+    answerApproved: "您的使用申请已通过。",
+    answerRefused: "您的使用申请未获批准。如果您认为有误，请找您的主管。",
+    answerRefusedKept: "您的新申请未获批准。您原有的权限不变。",
+    answerReason: "原因：{reason}",
     step1: "部门主管通过",
     step2: "Super Admin 设定角色和公司",
     errName: "请填写姓名和部门。",
@@ -3827,7 +3842,7 @@ const zh: Dict = {
     reqPageSub: "想使用 Connect 的人",
     reqNone: "没有待处理的申请。",
     tellTitle: "通知对方",
-    tellBody: "系统不会发任何消息给对方。请复制下面的内容，用 WhatsApp 或邮件发给对方。",
+    tellBody: "系统不会发任何消息给对方，对方下次登录时会看到结果。如要现在告诉对方，请复制下面的内容，用 WhatsApp 或邮件发给对方。",
     tellCopy: "复制消息",
     tellClose: "关闭",
     msgApproved: "{name} 您好，您的 Houzs Connect 权限已开通。请打开 {url}，用 {email} 登录。",
@@ -3920,6 +3935,8 @@ const zh: Dict = {
     arNote: "只有在没有自动化正在处理该客户时才发送，且每条客户消息最多一个自动回复。",
     days: { mon: "周一", tue: "周二", wed: "周三", thu: "周四", fri: "周五", sat: "周六", sun: "周日" } as Record<string, string>,
     reqTitle: "开通申请 · {n} 个待处理",
+    alreadyHere: "这个人已经有权限：{role}（{companies}）。打勾后会改成您现在选的。",
+    alreadyRemoved: "这个人的权限之前被拿掉了。打勾后会还给他们。",
     reqSub: "来自登录页。先由部门主管通过，再由 Super Admin 最终通过",
     deptManager: "部门主管",
     superAdmin: "Super Admin",
@@ -3930,7 +3947,7 @@ const zh: Dict = {
     setAccess: "为 {name} 设定权限",
     pickCompanies: "公司",
     rejectTitle: "拒绝 {name} 的申请？",
-    reason: "原因（可选）",
+    reason: "原因（可选，对方会看到）",
     confirm: "确认",
     cancel: "取消",
     rolesEdit: "修改即时保存，只作用于这家公司。",
@@ -4461,7 +4478,7 @@ const zh: Dict = {
   trail: {
     actions: {
       create: "新增了", update: "修改了", delete: "删除了", revoke: "停用了", reply: "发出了", status: "改了状态：", approve: "批准了", reject: "拒绝了",
-      sign_in: "登录", sign_out: "退出登录", sign_in_failed: "登录失败（资料不对）", sign_in_blocked: "登录被挡下", switch_company: "切换了公司",
+      sign_in: "登录", sign_out: "退出登录", sessions_ended: "被他们的 ERP 登出", staging_login_set: "设定了测试站登录", sign_in_failed: "登录失败（资料不对）", sign_in_blocked: "登录被挡下", switch_company: "切换了公司",
       login_system_changed: "改了登录方式：", phone_changed: "改了电话号码：", export: "导出了", exported: "导出了", merged: "合并了",
       assigned: "分配了", unassigned: "取消分配：", watcher_added: "添加了关注人：", watcher_removed: "移除了关注人：", queued: "放回排队：",
       navigate: "打开了", outbound_call: "向别的系统发送了", ai_action_proposed: "经 AI 提出了", ai_action_expired: "AI 操作过期：", ai_draft_created: "经 AI 起草了", ai_draft_expired: "AI 草稿过期：",

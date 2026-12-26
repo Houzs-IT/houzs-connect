@@ -74,6 +74,7 @@ import { errorForLog } from "@/lib/safe-error";
 import { withSendReceipt } from "@/lib/whatsapp/send-receipt";
 import { NO_ANSWER } from "@/lib/whatsapp/window";
 import { listDiff } from "./list-diff";
+import { manyLines } from "./safe-text";
 import { label, say } from "./words";
 import { NO_PHONE_CHANGE, waDigits } from "@/lib/contact-edit-guard";
 import { PHOTO_UPLOAD_MAX_BYTES } from "@/lib/member-photo-limits";
@@ -706,7 +707,8 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
   const firm = (await deps.companyName?.().catch(() => "")) ?? "";
   // The stage lines already say a tag can start an automation.
   const also = e.id === "toggle_conversation_tag" && lines.some((x) => x.includes("start an automation")) ? [] : alsoHappens(e.id, changes, b.view);
-  const summary =
+  // Names and phone numbers reach the card outside say(), so the whole card is made safe to read here.
+  const summary = manyLines(
     `${title(e.id, changes, recordName(about, b.view, changes), e.summary)}\n` +
     (firm ? `Company: ${firm}\n` : "") +
     (about.length ? `${about.join("\n")}\n` : "") +
@@ -723,16 +725,17 @@ export async function proposeChange(deps: CatalogDeps, actionId: unknown, target
     (erp ? `ERP: ${erp}\n` : "") +
     (twin ? `Careful: ${twin}\n` : "") +
     (group?.warnings ?? []).map((w) => `Careful: ${w}\n`).join("") +
-    "Nothing has been done yet. It runs as you, with your own access. To go ahead, say yes here.";
+    "Nothing has been done yet. It runs as you, with your own access. To go ahead, say yes here.",
+  );
   const typed = typedConfirmation(e, b.view, changes);
   // The red "This removes…" banner on the Approve page. A stage tag going ON is
   // not a removal of its own record, but it does take other tags away, so it
   // carries the banner too, with its own words.
   const removal = isRemoval(e, changes) && e.removal
-    ? { lines, what: e.removal.what, part: e.removal.part ?? null, undo: e.removal.undo }
+    ? { lines: lines.map(manyLines), what: e.removal.what, part: e.removal.part ?? null, undo: e.removal.undo }
     : stage && "lines" in stage && stage.lines.length
       ? {
-          lines,
+          lines: lines.map(manyLines),
           what: "the other stages of this tag's line, off the customer AND off every chat they have (listed above)",
           part: "The customer, this chat and the tag being put on all stay",
           undo: "put those tags back by hand, one by one",

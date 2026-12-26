@@ -33,6 +33,7 @@ export function AccessRequests({
   const [rejecting, setRejecting] = useState<AccessRequest | null>(null);
   const [role, setRole] = useState("AGENT");
   const [picked, setPicked] = useState<string[]>([]);
+  const [knows, setKnows] = useState(false);
   const [reason, setReason] = useState("");
   // What to tell the person: nothing is sent to them, the admin copies it.
   const [told, setTold] = useState<{ message: string; warnings: string[] } | null>(null);
@@ -135,6 +136,7 @@ export function AccessRequests({
                   onClick={() => {
                     setSetting(r);
                     setRole("AGENT");
+                    setKnows(false);
                     setPicked(companies[0] ? [companies[0].id] : []);
                   }}
                   className="h-[32px] rounded-[8px] bg-[var(--color-accent)] px-3 text-[12.5px] font-semibold text-white shadow-[var(--shadow-primary)] disabled:opacity-40"
@@ -182,17 +184,28 @@ export function AccessRequests({
               </label>
             ))}
           </div>
+          {setting?.already && (
+            <label className="flex items-start gap-2 rounded-[8px] bg-[var(--color-pastel-orange)] p-2.5 text-[12.5px] text-[var(--color-ink)]">
+              <input type="checkbox" checked={knows} onChange={(e) => setKnows(e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-accent)]" />
+              <span>
+                {setting.already.role
+                  ? fmt(L.alreadyHere, { role: t.role[setting.already.role] ?? setting.already.role, companies: setting.already.companies.join(", ") })
+                  : L.alreadyRemoved}
+              </span>
+            </label>
+          )}
+          {error && <p role="alert" className="text-[12.5px] text-[var(--color-danger)]">{error}</p>}
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setSetting(null)} className="h-[34px] rounded-[8px] border border-[var(--color-border)] px-3 text-[13px] font-semibold">
               {L.cancel}
             </button>
             <button
               type="button"
-              disabled={pending || !picked.length}
+              disabled={pending || !picked.length || (!!setting?.already && !knows)}
               onClick={() =>
                 setting &&
                 run(
-                  () => approveFinal(setting.id, role, picked),
+                  () => approveFinal(setting.id, role, picked, knows),
                   (res) => {
                     approved(setting, res.accounts ?? []);
                     setSetting(null);

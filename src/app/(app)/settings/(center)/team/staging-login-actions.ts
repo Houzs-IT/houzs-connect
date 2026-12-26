@@ -6,6 +6,7 @@ import { sql } from "drizzle-orm";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
+import { recordAuditEvent } from "@/lib/audit-trail";
 import { isAdminRole } from "@/lib/permissions";
 import {
   STAFF_TABLES_DDL,
@@ -44,6 +45,11 @@ export async function createStagingLogin(input: {
   const db = getDb();
   for (const ddl of STAFF_TABLES_DDL) await db.execute(sql.raw(ddl));
 
+  const above = (await db.execute(sql`
+    select 1 from connect.member where lower(email) = ${email} and role::text in ('SUPER_ADMIN', 'OWNER') limit 1
+  `)) as unknown as unknown[];
+  if (above.length && me.role !== "SUPER_ADMIN") return { ok: false, error: "Only a Super Admin can give this person a new password." };
+
   const password = newStaffPassword();
   const hash = await hashStaffPassword(password);
   const rows = (await db.execute(sql`
@@ -74,6 +80,7 @@ export async function createStagingLogin(input: {
     `);
   }
 
+  await recordAuditEvent(db, { table: "auth", recordId: email, action: "staging_login_set", detail: { role, reset: (rows[0]?.existed ?? 0) > 0 } });
   revalidatePath("/settings/team");
   return { ok: true, email, password, reset: (rows[0]?.existed ?? 0) > 0 };
 }

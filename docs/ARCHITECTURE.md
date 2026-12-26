@@ -82,6 +82,7 @@ Connector").
 | `src/lib/mcp/howto-screen.ts`, `howto-shots.ts`, `howto-shots-data.ts`, `scripts/capture-help-shots.mjs`, `scripts/help-shots-demo.ts`, `public/help-shots/` | round 5b: `explain_screen`, `where_is`, `show_me` (the WebP itself + box); screenshots captured from a throwaway local DB with demo data only |
 | `src/components/shell/HighlightFromUrl.tsx`, `src/lib/highlight-match.ts` | round 5: `?highlight=<label>` outlines the button a how-to link points at (English or the same label in Chinese) |
 | `scripts/smoke-mcp.mjs`, `scripts/smoke-mcp-actions.mjs`, `scripts/smoke-mcp-proactive.mjs`, `scripts/smoke-mcp-howto.mjs`, `scripts/smoke-mcp-db.mjs` | pure, pure (4b / 4c with fakes), pure (4d), pure (round 5 honesty: pages, labels, gates, errors) and real-Postgres tests (CI) |
+| new pages and actions | `smoke-mcp-howto.mjs` fails on a page under `src/app/(app)` with no `SCREENS` entry unless it is on its `NO_SCREEN` list; `smoke-mcp-write-catalog.mjs` fails on a `"use server"` function or module it cannot see |
 
 ## 6b. Notices: who is told
 
@@ -102,6 +103,10 @@ Settings -> Notifications offers the browser switch only.
 - An access request: the department's approvers first; once they approve, the final
   approvers (not the one who did the first step). The notice opens it on
   Settings -> Access requests. "AI Connector" requests have one step (Super Admin).
+- The person who asked gets no message (Connect has no way to send mail). They see the
+  answer when they sign in with their ERP password: waiting, or refused with the reason,
+  on the sign-in page; approved (or refused while they already have access) as a line at
+  the top of the app on the first sign-in after the decision.
 - The number on Inbox: unread open chats that are yours by the first two rules.
 
 ## 7. Build phases

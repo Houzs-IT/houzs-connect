@@ -77,11 +77,11 @@ console.log(`mcp words: ${open.length} open actions, no codes on any card.`);
 
 // A card's first line says this change on this record, what else it does, and what became of it once decided.
 {
-  const T = await import("../src/lib/mcp/titles.ts");
-  const A = await import("../src/lib/mcp/also.ts");
-  const W = await import("../src/lib/mcp/words.ts");
-  const C = await import("../src/lib/mcp/write-catalog.ts");
-  const Y = await import("../src/app/(app)/automations/copy.ts");
+  const T = await load("../src/lib/mcp/titles.ts");
+  const A = await load("../src/lib/mcp/also.ts");
+  const W = await load("../src/lib/mcp/words.ts");
+  const C = await load("../src/lib/mcp/write-catalog.ts");
+  const Y = await load("../src/app/(app)/automations/copy.ts");
   const open = Object.values(C).find(Array.isArray).filter((e) => e.tier !== "excluded");
   const need = (ok, what) => { if (!ok) throw new Error("ASSERT FAILED: " + what); };
   const missing = open.filter((e) => !T.TITLES[e.id]).map((e) => e.id);
@@ -125,8 +125,29 @@ console.log(`mcp words: ${open.length} open actions, no codes on any card.`);
 }
 
 {
-  const { noAccessWords } = await import("../src/app/(app)/no-access/words.ts");
+  const { noAccessWords } = await load("../src/app/(app)/no-access/words.ts");
   const en = noAccessWords("en", "Campaigns", false), zh = noAccessWords("zh", "群发", false);
   if (en.title !== "You cannot open Campaigns" || !en.ask.includes("admin") || !zh.title.includes("群发") || !noAccessWords("en", null, true).title.includes("Team")) throw new Error("ASSERT FAILED: a closed page names itself and whom to ask");
   console.log("ok   a closed page names itself and whom to ask");
+}
+
+// A name or value with a character that draws nothing, or turns the reading order round, is written out on the card.
+{
+  const S = await load("../src/lib/mcp/safe-text.ts");
+  const W = await load("../src/lib/mcp/words.ts");
+  const need = (ok, what) => { if (!ok) throw new Error("ASSERT FAILED: " + what); };
+  const hidden = ["\u202e", "\u2066", "\u200b", "\u200f", "\ufeff", "\u2800", "\u0085"];
+  const e = open.find((x) => x.id === "rename_contact") ?? open.find((x) => Object.values(x.body).some((v) => v.startsWith("str")));
+  need(e, "an action that takes text");
+  for (const ch of hidden) {
+    const code = `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`;
+    need(W.say(`RM 100${ch}001`, "name") === `"RM 100${code}001"`, `a value holding ${code} is written out`);
+    need(S.manyLines(`Customer: ZZ${ch}Tan\nCompany: One`) === `Customer: ZZ${code}Tan\nCompany: One`, `a name holding ${code} is written out and the lines stay`);
+    view.name = `ZZTEST${ch}Lim`;
+    const text = await cardOf(e);
+    view.name = "ZZTEST Lim";
+    need(!text.includes(ch), `no ${code} reaches the card of ${e.id}`);
+  }
+  for (const fine of ["ZZTEST 林先生", "Café Ñandú", "👨\u200d👩\u200d👧", "❤️", "தமிழ்"]) need(W.say(fine, "name") === JSON.stringify(fine), `${fine} stays as it is`);
+  console.log("mcp words: hidden characters are written out, names in any language stay.");
 }

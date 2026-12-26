@@ -4,6 +4,9 @@
 // own text, and page gates that equal the app's requireModule / requireAdmin.
 // No DB, no network.
 
+import { readdirSync } from "node:fs";
+import { sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { register as registerCjs } from "tsx/cjs/api";
 import { register as registerEsm } from "tsx/esm/api";
 import { appGuards, labelInSource, quotedLabels, routeExists, corpus } from "./lib/frontend-honesty.mjs";
@@ -281,6 +284,57 @@ for (const g of HOWTO_GUIDES.filter((x) => /campaign|broadcast/.test(x.id) && x.
   // Help data never names a real person: the demo seed only uses invented names.
   const seed = (await import("node:fs")).readFileSync(new URL("./help-shots-demo.ts", import.meta.url), "utf8");
   assert(!/@(gmail|houzscentury)\.com/.test(seed) && /\(demo\)/.test(seed), "the screenshot seed holds only invented demo people");
+}
+
+// ── every page has a screen-guide entry ──
+{
+  // Pages under src/app/(app) left out of SCREENS. A line goes away once its page is described.
+  const DETAIL = "One record opened from its list page; the screen guide matches only /inbox/:id by pattern.";
+  const LOGS_TAB = "A tab of System Logs, named in the /logs entry.";
+  const NO_GATE = "Settings page with no entry in PAGE_GATES (howto-types.ts), which a screen needs.";
+  const NO_SCREEN = {
+    "/ai-actions": "The approval page for actions proposed through the AI Connector itself.",
+    "/no-access": "Shown when a person may not open a page; nothing to do on it.",
+    "/automations/:id": DETAIL,
+    "/campaigns/:id": DETAIL,
+    "/internal/:id": DETAIL,
+    "/settings/templates/:id": DETAIL,
+    "/settings/forms/:id": DETAIL,
+    "/campaigns/new": "The wizard behind New campaign on the /campaigns entry.",
+    "/settings/templates/new": "The form behind New template on the /settings/templates entry.",
+    "/internal/browse": "Opened by Browse channels on the /internal entry.",
+    "/internal/search": "The results of Search messages on the /internal entry.",
+    "/logs/activity": LOGS_TAB,
+    "/logs/changes": LOGS_TAB,
+    "/logs/webhooks": LOGS_TAB,
+    "/settings/billing": NO_GATE,
+    "/settings/developers": NO_GATE,
+    "/settings/files": NO_GATE,
+    "/settings/forms": NO_GATE,
+    "/settings/integrations": NO_GATE,
+    "/settings/numbers": NO_GATE,
+    "/settings/requests": NO_GATE,
+  };
+  const { SCREENS } = await import("../src/lib/mcp/howto-screen.ts");
+  const described = new Set(SCREENS.map((s) => s.path.split("?")[0]));
+  const appDir = fileURLToPath(new URL("../src/app/(app)", import.meta.url));
+  const pages = new Map(
+    readdirSync(appDir, { recursive: true })
+      .map((f) => f.split(sep).join("/"))
+      .filter((f) => /(^|\/)page\.tsx$/.test(f))
+      .map((f) => ["/" + f.split("/").slice(0, -1).filter((p) => !/^\(.*\)$/.test(p)).join("/").replace(/\[(\w+)\]/g, ":$1"), `src/app/(app)/${f}`])
+  );
+  assert(pages.size > 30, "the page walk finds the app's pages");
+  none(
+    [...pages].filter(([route]) => !described.has(route) && !(route in NO_SCREEN)).map(([route, file]) =>
+      `${file}: the AI cannot explain this screen. Add an entry with path "${route}" to SCREENS in src/lib/mcp/howto-screen.ts (and its gate to PAGE_GATES in howto-types.ts), or add "${route}": "why not" to NO_SCREEN in scripts/smoke-mcp-howto.mjs.`),
+    "every page has a screen-guide entry"
+  );
+  none(
+    Object.keys(NO_SCREEN).filter((route) => !pages.has(route) || described.has(route) || !NO_SCREEN[route]).map((route) =>
+      `Delete the "${route}" line from NO_SCREEN in scripts/smoke-mcp-howto.mjs (the page is gone or already described), or give it a reason.`),
+    "the left-out list only holds what is still needed"
+  );
 }
 
 console.log(`smoke-mcp-howto: ${n} assertions passed (${HOWTO_GUIDES.length} guides, ${ref.GLOSSARY.length} terms, ${ref.ERRORS.length} errors)`);

@@ -36,11 +36,11 @@ jobs:
       # Plain CI service container speaks no TLS -> sslmode=disable (getSql honors it).
       DATABASE_URL: "postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable"
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 11
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: pnpm
@@ -57,6 +57,9 @@ jobs:
       # and WHATSAPP_MODE=LIVE before touching anything.
       - name: Smoke script guards (no DB, no network)
         run: node scripts/smoke-script-guards.mjs
+
+      - name: When a release may reuse a pass
+        run: node scripts/smoke-ci-already-passed.mjs
 
       # Audit 2026-12-17: a chat picture sits in a fixed frame, so the thread does
       # not jump while it loads.
@@ -180,14 +183,6 @@ jobs:
       # tools, own visibility + modules, blocked paths, refresh, disconnect, leak check.
       - name: AI Connector smoke test (real Postgres)
         run: node scripts/smoke-mcp-db.mjs
-
-      # Role x action x what goes wrong, generated from the write catalogue
-      # (25 Dec 2026): a chat reassigned, resolved or past its 24 hours between
-      # the card and the yes, a blocked or opted-out customer, another company's
-      # record, a double or late yes, WhatsApp refusing or not answering …
-      # An action added to those areas without a sample fails here.
-      - name: AI Connector scenario matrix (real Postgres)
-        run: node scripts/smoke-mcp-matrix.mjs
 
       # Every opened action is wired to real code, the catalogue names the same
       # export the registry calls, and each one is either driven end to end or
@@ -417,6 +412,8 @@ jobs:
       # Sign-in tries are limited per address and at the two-step code.
       - name: Sign-in tries smoke test (real Postgres)
         run: node scripts/smoke-signin-tries.mjs
+      - name: Access limits smoke
+        run: node scripts/smoke-access-limits.mjs
 
       # A company's daily limit on reading receipts with AI; the receipt is kept.
       - name: Receipt limit smoke test (real Postgres)
@@ -435,6 +432,59 @@ jobs:
       # may see, not only the ones the inbox list has loaded.
       - name: Overdue longest wait smoke test (real Postgres)
         run: node scripts/smoke-overdue-longest.mjs
+
+  # Beside `verify`, not after it: these two are the long ones.
+  scenarios:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Plain CI service container speaks no TLS -> sslmode=disable (getSql honors it).
+      DATABASE_URL: "postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install deps
+        run: pnpm install --frozen-lockfile
+
+      # Role x action x what goes wrong, generated from the write catalogue
+      # (25 Dec 2026): a chat reassigned, resolved or past its 24 hours between
+      # the card and the yes, a blocked or opted-out customer, another company's
+      # record, a double or late yes, WhatsApp refusing or not answering …
+      # An action added to those areas without a sample fails here.
+      - name: AI Connector scenario matrix (real Postgres)
+        run: node scripts/smoke-mcp-matrix.mjs
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install deps
+        run: pnpm install --frozen-lockfile
 
       - name: Build (OpenNext, Linux)
         # Mirrors deploy.yml's build; the placeholder Hyperdrive URL lets the

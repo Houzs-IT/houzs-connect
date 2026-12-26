@@ -105,7 +105,7 @@ assert(/markerRefusal\(me,/.test(ml) && /action: "login_system_changed"/.test(ml
 assert(!/^\s*["']use server["']/m.test(ml), "member-login.ts is not a public server action");
 assert(/no\(TEAM, "setHouzsLogin", "set_houzs_login"/.test(src("../src/lib/mcp/write-catalog.ts")) && !/setHouzsLogin|setLoginSystem|set_houzs_login/.test(src("../src/lib/mcp/write-registry.ts")), "excluded from the AI Connector's catalogue and absent from its registry");
 const cm = src("../src/lib/current-member.ts");
-assert(/sessionStillValidFor\(db, m\.id, sessionIssuedAt\(token\)\)/.test(cm), "a web session signed before a marker change, or whose cut-off cannot be read, is refused");
+assert(/sessionStateFor\(db, m\.id, sessionIssuedAt\(token\)\);\s*if \(cutOff !== "ok"\) return/.test(cm), "a web session signed before a marker change, or whose cut-off cannot be read, is refused");
 assert(/sessionStillValidFor\(db, m\.id, handoffIssuedAt\(pass\)\)/.test(src("../src/app/api/session/handoff/route.ts")), "and so is a handoff pass");
 assert(!/\.catch\(\(\) => undefined\)/.test(ml) && /pgCode\(e\) !== "42P01"\) throw e/.test(ml) && /db\.transaction\(/.test(ml) && /insertAuditEvent\(t,/.test(ml), "setLoginSystem: one transaction, audit inside it, only a missing table passed over");
 
