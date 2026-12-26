@@ -33,11 +33,13 @@ function rig() {
     setTimer: (run, ms) => set(run, ms),
     clearTimer: (t) => timers.delete(t),
   });
-  const page = { shown: "/dashboard", loading: false };
+  const page = { shown: "/dashboard", loading: false, entry: {} };
   const moves = createMoves({
     speed,
     shown: () => page.shown,
     loading: () => page.loading,
+    address: () => page.shown,
+    entry: () => page.entry,
     now: () => clock,
     every: (run, ms) => set(run, ms, ms),
     stop: (t) => timers.delete(t),
@@ -174,6 +176,26 @@ test("a second tap keeps the first start, a redirect takes the new name", () => 
   r.pass(500); r.moves.moveTo("/settings/requests");
   r.pass(450); r.page.shown = "/settings/profile"; r.pass(700);
   assert.deepEqual(r.times(), [["/settings/profile", 1, 1020]]);
+});
+
+test("a page that sends the person on while it opens is one wait, under the page they land on", () => {
+  const r = rig();
+  r.moves.moveTo("/settings"); r.pass(300);
+  r.page.shown = "/settings"; r.page.loading = true; r.pass(400);
+  r.moves.moveTo("/settings/profile", true); r.page.loading = false; r.pass(500);
+  r.page.shown = "/settings/profile"; r.pass(700);
+  assert.deepEqual(r.times(), [["/settings/profile", 1, 1320]]);
+  r.moves.moveTo("/settings"); r.pass(300); r.moves.moveTo("/login", true); r.pass(70_000);
+  assert.deepEqual(r.rows(), []);
+  assert.equal(r.timers.size, 0);
+});
+
+test("a move the server sends straight back is not a page stuck for a minute", () => {
+  const r = rig();
+  r.moves.moveTo("/contacts"); r.pass(500);
+  r.page.entry = {}; r.pass(70_000);
+  assert.deepEqual(r.rows(), []);
+  assert.equal(r.timers.size, 0);
 });
 
 test("going back before the target arrived counts only a real wait", () => {

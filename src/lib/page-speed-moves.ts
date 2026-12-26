@@ -30,7 +30,7 @@ export function pageOf(path: string): string | null {
 
 export const LOOK_EVERY_MS = 100;
 
-type Move = { from: string; to: string; since: number; timer: unknown };
+type Move = { from: string; to: string; entry: unknown; since: number; timer: unknown };
 
 export function createMoves(deps: {
   speed: Pick<ReturnType<typeof createPageSpeed>, "openPage" | "renamePage" | "requestStarted">;
@@ -38,6 +38,10 @@ export function createMoves(deps: {
   shown: () => string;
   /** Is a loading skeleton still on the page? */
   loading: () => boolean;
+  /** The path in the address bar. */
+  address: () => string;
+  /** history.state: the router writes a new object each time it shows a result. */
+  entry: () => unknown;
   /** Milliseconds since the page load started. */
   now: () => number;
   every: (run: () => void, ms: number) => unknown;
@@ -50,20 +54,29 @@ export function createMoves(deps: {
     move = null;
   };
 
+  const drop = () => {
+    forget();
+    deps.speed.openPage(null);
+  };
+
   const begin = (from: string, to: string, startedAt: number) => {
     forget();
     const page = pageOf(to);
     deps.speed.openPage(page, startedAt);
     if (!page) return;
     const done = deps.speed.requestStarted();
-    const mine: Move = { from, to, since: deps.now(), timer: null };
+    const mine: Move = { from, to, entry: deps.entry(), since: deps.now(), timer: null };
     move = mine;
     mine.timer = deps.every(() => {
       // The meter has given up on it by now.
       if (deps.now() - mine.since >= GIVE_UP_MS) return forget();
       const at = deps.shown();
       if (at !== mine.to) {
-        if (at === mine.from) return; // not there yet
+        if (at === mine.from) {
+          // Sent straight back to the page it started from: it will never arrive.
+          if (deps.address() === at && deps.entry() !== mine.entry) drop();
+          return; // not there yet
+        }
         mine.to = at; // redirected
         deps.speed.renamePage(pageOf(at));
       }
@@ -79,16 +92,21 @@ export function createMoves(deps: {
       begin(path, path, 0);
     },
     /** A move inside the app has started. Only the search part changing is not a move. */
-    moveTo(path: string) {
+    moveTo(path: string, replace = false) {
       if (move?.to === path) return;
+      // The page sends the person on while it opens (/settings on a wide screen): the same wait goes on.
+      if (replace && move && path !== deps.shown()) {
+        const page = pageOf(path);
+        deps.speed.renamePage(page);
+        if (!page) return forget();
+        Object.assign(move, { from: deps.shown(), to: path, entry: deps.entry() });
+        return;
+      }
       if (path !== deps.shown()) begin(deps.shown(), path, deps.now());
       // Back to the page on screen before the other one arrived.
-      else if (move && move.from !== move.to) this.drop();
+      else if (move && move.from !== move.to) drop();
     },
     /** The tab was hidden, or the timer is going away. */
-    drop() {
-      forget();
-      deps.speed.openPage(null);
-    },
+    drop,
   };
 }

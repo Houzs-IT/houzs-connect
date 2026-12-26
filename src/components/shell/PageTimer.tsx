@@ -26,8 +26,12 @@ function send(rows: PageSpeedRow[]) {
 
 /** Was this document loaded at this path? Not so after signing in, which arrives by a move from /login. */
 function loadedAt(path: string) {
-  const [entry] = performance.getEntriesByType("navigation");
-  return !!entry && new URL(entry.name).pathname === path;
+  try {
+    const [entry] = performance.getEntriesByType("navigation");
+    return !!entry && new URL(entry.name).pathname === path;
+  } catch {
+    return false; // an older browser gives no address here
+  }
 }
 
 export function PageTimer() {
@@ -52,6 +56,8 @@ export function PageTimer() {
       speed,
       shown: () => shown.current,
       loading: () => document.querySelector(".skeleton") !== null,
+      address: () => location.pathname,
+      entry: () => history.state,
       now: () => performance.now(),
       every: (run, ms) => window.setInterval(run, ms),
       stop: (timer) => window.clearInterval(timer as number),
@@ -59,8 +65,9 @@ export function PageTimer() {
 
     const onMove = (e: Event) => {
       try {
-        const to = new URL((e as CustomEvent<string>).detail, location.href);
-        if (!document.hidden && to.origin === location.origin) moves.moveTo(to.pathname);
+        const { url, replace } = (e as CustomEvent<{ url: string; replace: boolean }>).detail;
+        const to = new URL(url, location.href);
+        if (!document.hidden && to.origin === location.origin) moves.moveTo(to.pathname, replace);
       } catch {}
     };
     const leave = () => {
