@@ -111,7 +111,7 @@ export type Switches = { main: boolean; high: boolean; modules: Partial<Record<W
 export const SWITCH_PAGE = "/settings/ai-connector";
 export const SWITCH_PAGE_NAME = "Settings → AI Connector";
 /** Who may change them (switch-guard.ts: a Super Admin, on that page, never through the AI). */
-export const SWITCH_WHO = 'a Super Admin of this company, signed in to Houzs Connect on that page. A switch can never be changed through the AI Connector, by anyone.';
+export const SWITCH_WHO = 'a Super Admin, signed in to Houzs Connect on that page. The switches are the same for every company. A switch can never be changed through the AI Connector, by anyone.';
 
 /**
  * While the connector cannot change anything, what exactly would have to be

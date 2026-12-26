@@ -1,5 +1,6 @@
 import { sql, type SQL } from "drizzle-orm";
-import { getDb } from "@/db/client";
+import { getDb, type DB } from "@/db/client";
+import { bypassReadCache } from "@/db/fresh";
 import { ensureAccessTables } from "@/db/ensure-access";
 
 /*
@@ -19,7 +20,34 @@ export type AccessRequest = {
   status: "pending_manager" | "pending_final" | "approved" | "rejected";
   managerName: string | null;
   createdAt: Date;
+  /** This email already has access, or had it taken away: approving changes that. */
+  already: AlreadyHere | null;
 };
+
+export type AlreadyHere = { role: string | null; companies: string[]; removed: boolean };
+
+/** What an email already has here; null = nobody. */
+export async function alreadyHere(db: DB, email: string): Promise<AlreadyHere | null> {
+  const e = email.trim().toLowerCase();
+  const r = (await db.execute(sql`
+    select (select array_agg(c.name order by c.name) from connect.member m join connect.company c on c.id = m.company_id
+              where lower(m.email) = ${e} and m.active) as companies,
+      (select m.role::text from connect.member m where lower(m.email) = ${e} and m.active
+        order by (m.role::text = 'SUPER_ADMIN') desc, (m.role::text = 'OWNER') desc, (m.role::text = 'ADMIN') desc limit 1) as role,
+      exists (select 1 from connect.access_removed x where x.email = ${e}) as removed
+    where ${bypassReadCache()}
+  `)) as unknown as { companies: string[] | null; role: string | null; removed: boolean }[];
+  const x = r[0];
+  return x && (x.role || x.removed) ? { role: x.role, companies: x.companies ?? [], removed: x.removed } : null;
+}
+
+/** The companies this person holds an active row in. */
+export async function companiesOf(db: DB, email: string): Promise<Set<string>> {
+  const r = (await db.execute(sql`
+    select m.company_id as id from connect.member m where lower(m.email) = ${email.trim().toLowerCase()} and m.active and m.status <> 'disabled' and ${bypassReadCache()}
+  `)) as unknown as { id: string }[];
+  return new Set(r.map((x) => x.id));
+}
 
 /** Requests land in the home company — the first one. */
 export async function homeCompanyId(): Promise<string | null> {
@@ -64,7 +92,9 @@ export async function openRequests(memberId: string, all: boolean): Promise<Acce
     created_at: string | Date;
     manager_name: string | null;
   }[];
-  return rows.map((r) => ({
+  const already = await Promise.all(rows.map((r) => alreadyHere(db, r.email)));
+  return rows.map((r, i) => ({
+    already: already[i],
     id: r.id,
     name: r.name,
     email: r.email,

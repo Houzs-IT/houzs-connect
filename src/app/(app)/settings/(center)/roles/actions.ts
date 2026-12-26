@@ -15,6 +15,8 @@ export async function setPermission(role: string, capability: string, allowed: b
   if (!(MATRIX_ROLES as readonly string[]).includes(role) || !(CAPABILITIES as readonly string[]).includes(capability)) {
     return { ok: false, error: "Unknown role or permission." };
   }
+  // Handing on the two rights that hand out rights stays with a Super Admin.
+  if (me.role !== "SUPER_ADMIN" && (capability === "approveFinal" || capability === "manageSys")) return { ok: false, error: "Only a Super Admin can change this permission." };
   const db = getDb();
   await ensureAccessTables(db);
   await db.execute(sql`

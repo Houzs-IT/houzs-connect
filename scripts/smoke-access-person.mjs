@@ -239,7 +239,7 @@ try {
   await remove("a");
   await sync(sales(P1, "b"));
   await client`insert into connect.access_request (id, company_id, name, email, status) values ('zz-person-req', ${X}, 'ZZ Two', ${at("a")}, 'pending_final')`;
-  assert((await approveFinal("zz-person-req", "AGENT", [Y])).ok, "the new holder is approved");
+  assert((await approveFinal("zz-person-req", "AGENT", [Y], true)).ok, "the new holder is approved");
   await sync(sales(P1, "b"));
   assert(!(await isAccessRemoved(db, at("a"), null)) && (await closed(P1)), "which does not let the first person back in");
   const shown = (await team.fetchTeam()).removed.find((r) => r.name === `ZZ ${P1}`);
@@ -282,7 +282,7 @@ try {
     await sync(sales(P1, "a", [995102]));
     await sync(sales(P1, "b", [995102]));
     await client`insert into connect.access_request (id, company_id, name, email, status) values ('zz-person-new', ${X}, 'ZZ New', ${at("a")}, 'pending_final')`;
-    assert((await approveFinal("zz-person-new", "SALES", [X])).ok, "the newcomer is approved");
+    assert((await approveFinal("zz-person-new", "SALES", [X], true)).ok, "the newcomer is approved");
     assert((await rowsOf(P1)).every((r) => r.email === at("b") || (!r.active && r.email.startsWith("left:"))), "no row of the first person still has the address they left");
   };
   const later = () => sync(sales(P1, "b", [995102]));
@@ -303,7 +303,7 @@ try {
     await arrive();
     await remove("b");
     await client`insert into connect.access_request (id, company_id, name, email, status) values ('zz-person-again', ${X}, 'ZZ New', ${at("a")}, 'pending_final')`;
-    const again = await approveFinal("zz-person-again", "SALES", [Y]);
+    const again = await approveFinal("zz-person-again", "SALES", [Y], true);
     assert(again.ok, `the approval went through${how} (${again.error})`);
     await later();
     assert(await closed(P1), `approving the newcomer does not let the first person back in${how}`);
@@ -458,7 +458,7 @@ try {
   await remove("b");
   await client`insert into connect.member (id, company_id, name, email, role) values ('zz-person-tick', ${Y}, 'ZZ One', ${at("b")}, 'SALES')`;
   await client`insert into connect.access_request (id, company_id, name, email, status) values ('zz-person-both', ${X}, 'ZZ One', ${at("b")}, 'pending_final')`;
-  await approveFinal("zz-person-both", "SALES", [X]);
+  await approveFinal("zz-person-both", "SALES", [X], true);
   await sync(sales(P1, "b", [995101]));
   assert(await open(P1), "approving them opens their ERP rows too");
 
@@ -483,7 +483,7 @@ try {
   assert((await client`select erp_user_id as id from connect.role_override where email = ${at("b")}`)[0].id === P1, "a role picked while they are out is theirs");
   await client`update connect.access_removed set email = ${at("a")} where erp_user_id = ${P1}`;
   await client`insert into connect.access_request (id, company_id, name, email, status) values ('zz-person-back', ${X}, 'ZZ One', ${at("b")}, 'pending_final')`;
-  assert((await approveFinal("zz-person-back", "SALES", [X])).ok && !(await isAccessRemoved(db, at("b"), P1)), "approving them clears a removal saved under the earlier address");
+  assert((await approveFinal("zz-person-back", "SALES", [X], true)).ok && !(await isAccessRemoved(db, at("b"), P1)), "approving them clears a removal saved under the earlier address");
 
   // ── A choice saved before the ERP id was kept, on an address two people have had ──
   await start(sales(P3, "a", [995102]));
@@ -539,7 +539,7 @@ try {
   await client`update connect.access_removed set email = ${at("a")} where erp_user_id = ${P1}`;
   jar.set("hc_session", await auth.signSession(BOSS, SECRET));
   await client`insert into connect.access_request (id, company_id, name, email, status) values ('zz-person-req2', ${X}, 'ZZ One', ${at("b")}, 'pending_final')`;
-  assert((await approveFinal("zz-person-req2", "AGENT", [X])).ok && !(await isAccessRemoved(db, at("b"), P1)), "approving them again lets them in");
+  assert((await approveFinal("zz-person-req2", "AGENT", [X], true)).ok && !(await isAccessRemoved(db, at("b"), P1)), "approving them again lets them in");
 
   // ── A company's own admin stays inside their company ──
   await start(sales(P1, "a"));
@@ -574,7 +574,7 @@ try {
   await team.toggleAccess(form({ email: at("a"), name: "ZZ One", role: "OWNER", companyId: Y, on: "0" }));
   assert((await roleNow(P1)) === "OWNER" && (await client`select role::text as role from connect.member where email = ${at("a")} and company_id = ${Y}`)[0]?.role === "OWNER", "a company added for an Owner keeps Owner");
   await client`insert into connect.access_request (id, company_id, name, email, status) values ('zz-person-role', ${X}, 'ZZ New', ${at("new")}, 'pending_final')`;
-  assert((await approveFinal("zz-person-role", "MANAGER", [X])).ok && (await overrides("new")) === "MANAGER", "the role chosen at approval is Connect's own choice");
+  assert((await approveFinal("zz-person-role", "MANAGER", [X], true)).ok && (await overrides("new")) === "MANAGER", "the role chosen at approval is Connect's own choice");
   await client`update connect.member set erp_user_id = ${P2} where email = ${at("new")}`;
   await sync(sales(P1, "a"), sales(P2, "new"));
   assert((await roleNow(P2)) === "MANAGER", "so the nightly copy keeps it");
@@ -603,7 +603,7 @@ try {
   jar.set("hc_session", await auth.signSession("zz-person-mgr", SECRET));
   assert((await approveAsManager("zz-person-r2")).ok === false && (await approveAsManager("zz-person-r1")).ok === true, "and decides only those");
   jar.set("hc_session", await auth.signSession(BOSS, SECRET));
-  const decided = await approveFinal("zz-person-r1", "AGENT", [X]);
+  const decided = await approveFinal("zz-person-r1", "AGENT", [X], true);
   assert(decided.ok && decided.accounts.length === 1 && decided.accounts[0].erp === "Houzs ERP" && decided.accounts[0].found === false, "approval says when the ERP has no account for the address");
 
   // ── A refused tick says why; a turned-down AI request is said, and alerts only its approver ──

@@ -414,6 +414,8 @@ jobs:
       # Sign-in tries are limited per address and at the two-step code.
       - name: Sign-in tries smoke test (real Postgres)
         run: node scripts/smoke-signin-tries.mjs
+      - name: Access limits smoke
+        run: node scripts/smoke-access-limits.mjs
 
       # A company's daily limit on reading receipts with AI; the receipt is kept.
       - name: Receipt limit smoke test (real Postgres)

@@ -33,6 +33,7 @@ const ZH_ERRORS: Record<string, string> = {
     "您的 Hookka ERP 账号无法进入 Connect 的任何公司。请用您所在公司的 ERP 账号登录，或联系超级管理员。",
   "Your Conts ERP account opens no company in Connect. Sign in with the ERP account of the company you work in, or ask a Super Admin.":
     "您的 Conts ERP 账号无法进入 Connect 的任何公司。请用您所在公司的 ERP 账号登录，或联系超级管理员。",
+  "You are signed out in this browser, but the sign-out could not be saved. On a shared computer, sign in and sign out again in a minute.": "这个浏览器已经登出，但登出没有存好。如果是共用电脑，请过一分钟再登录一次并登出。",
   "Enter the code from your authenticator app.": "请输入验证器 App 上的验证码。",
   "Too many wrong codes. Enter your email and password again.": "验证码错误次数过多，请重新输入邮箱和密码。",
   "That code is not right.": "验证码不正确。",
@@ -44,6 +45,8 @@ const ZH_ERRORS: Record<string, string> = {
   "Choose a new password in the Houzs ERP first, then sign in here with it.": "请先到 Houzs ERP 设置新密码，再用新密码在这里登录。",
   "Two-step sign-in cannot be checked here right now. Sign in to the Houzs ERP, or ask IT.": "目前无法在此验证两步登录。请登录 Houzs ERP，或联系 IT。",
 };
+
+const SIGN_OUT_UNFINISHED = "You are signed out in this browser, but the sign-out could not be saved. On a shared computer, sign in and sign out again in a minute.";
 
 /** The sentences that name an ERP. */
 const ZH_PATTERNS: [RegExp, (erp: string) => string][] = [
@@ -101,7 +104,7 @@ const LOGO_SCALE = 1.3;
 
 export type ResetLink = { name: string; href: string };
 
-export function LoginView({ openRequest = false, resetLinks }: { openRequest?: boolean; resetLinks: ResetLink[] }) {
+export function LoginView({ openRequest = false, signOutUnfinished = false, resetLinks }: { openRequest?: boolean; signOutUnfinished?: boolean; resetLinks: ResetLink[] }) {
   const { t, lang, setLang } = useShell();
   const L = t.login;
   const [state, formAction, pending] = useActionState(login, {});
@@ -125,7 +128,8 @@ export function LoginView({ openRequest = false, resetLinks }: { openRequest?: b
   };
   const plainInput =
     "h-[44px] w-full rounded-[10px] border border-[var(--color-border)] bg-white px-3.5 text-[14px] text-[var(--color-ink)] outline-none placeholder:text-[var(--color-faint)] focus:border-[var(--color-accent)] focus:shadow-[0_0_0_3px_var(--color-accent-ring)]";
-  const error = state.error ? (lang === "zh" ? inChinese(state.error) : state.error) : null;
+  const message = state.error ?? (signOutUnfinished ? SIGN_OUT_UNFINISHED : null);
+  const error = message ? (lang === "zh" ? inChinese(message) : message) : null;
 
   const input = `h-[44px] w-full rounded-[10px] border bg-white px-3.5 text-[14px] text-[var(--color-ink)] outline-none transition-shadow placeholder:text-[var(--color-faint)] focus:shadow-[0_0_0_3px_var(--color-accent-ring)] ${
     error ? "border-[var(--color-danger)] focus:border-[var(--color-danger)]" : "border-[var(--color-border)] focus:border-[var(--color-accent)]"

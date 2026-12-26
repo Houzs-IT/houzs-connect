@@ -207,6 +207,52 @@ export async function clearUserAttempts(db: DB, email: string): Promise<void> {
   await db.execute(sql`delete from "connect"."houzs_code_attempt" where key = ${"u:" + email.trim().toLowerCase()}`);
 }
 
+// ── Password tries ──
+// Taken before a password is checked, in one statement each, so tries sent at the
+// same moment are counted one by one. Per email and address: the ERP's own number.
+// Per address: as for failed sign-ins above. Per email from anywhere, except from an
+// address this person has signed in from in the last 30 days: other people's tries
+// never stop somebody at their own desk or on their own phone.
+export const PASSWORD_MAX_PER_EMAIL = 30;
+
+const passwordKeys = (email: string, ip: string | null) => ({ pair: `p:${email}|${ip ?? ""}`, address: `pi:${ip ?? ""}`, email: `pe:${email}` });
+
+async function hasSignedInFrom(db: DB, email: string, ip: string | null): Promise<boolean> {
+  if (!ip) return false;
+  try {
+    const r = await rowsOf<{ one: number }>(db, sql`
+      select 1 as one from "connect"."audit_trail" s
+      where s.table_name = 'auth' and s.action = 'sign_in' and lower(s.actor_email) = ${email}
+        and s.detail ->> 'ip' = ${ip}::text and s.at > now() - interval '30 days' limit 1
+    `);
+    return r.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** "unread" = the counter could not be reached: no password is checked. */
+export async function takePasswordTry(db: DB, email: string, ip: string | null): Promise<"ok" | "stop" | "unread"> {
+  const k = passwordKeys(email, ip);
+  try {
+    if (!(await reserveAttempt(db, k.pair, LOCKOUT_MAX_FAILURES))) return "stop";
+    if (ip && !(await reserveAttempt(db, k.address, IP_LOCKOUT_MAX_FAILURES))) return "stop";
+    if (await hasSignedInFrom(db, email, ip)) return "ok";
+    return (await reserveAttempt(db, k.email, PASSWORD_MAX_PER_EMAIL)) ? "ok" : "stop";
+  } catch (e) {
+    console.error("[login] password tries could not be counted: sign-in refused", e);
+    return "unread";
+  }
+}
+
+/** The password was right, or was never checked: the try does not count. */
+export async function givePasswordTryBack(db: DB, email: string, ip: string | null): Promise<void> {
+  const k = passwordKeys(email, ip);
+  await db.execute(sql`
+    update "connect"."houzs_code_attempt" set n = greatest(n - 1, 0) where key in (${k.pair}, ${k.address}, ${k.email})
+  `).catch((e) => console.error("[login] a password try could not be given back", e));
+}
+
 // ── TOTP (the ERP's services/totp.ts, ported so codes match exactly) ──
 
 const STEP_SECONDS = 30;

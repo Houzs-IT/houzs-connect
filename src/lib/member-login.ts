@@ -19,7 +19,7 @@ import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { auditActorOf, insertAuditEvent } from "@/lib/audit-trail";
 import { ensureAuditTrail } from "@/db/ensure-audit-trail";
-import { asLoginSystem, markerRefusal, type LoginSystem } from "@/lib/login-erp";
+import { asLoginSystem, markerRefusal, rowSystem, type LoginSystem } from "@/lib/login-erp";
 import { applyOnce } from "@/db/ensure-once";
 
 const rowsOf = async <T,>(db: DB, q: ReturnType<typeof sql>) => (await db.execute(q)) as unknown as T[];
@@ -91,9 +91,15 @@ export async function memberLogins(db: DB, ids: string[]): Promise<Map<string, M
  * counts: its cut-off could be read and it was signed after it. Fail closed.
  */
 export async function sessionStillValidFor(db: DB, memberId: string, issuedAtMs: number | null): Promise<boolean> {
+  return (await sessionStateFor(db, memberId, issuedAtMs)) === "ok";
+}
+
+/** "unknown" = the cut-off could not be read right now. */
+export async function sessionStateFor(db: DB, memberId: string, issuedAtMs: number | null): Promise<"ok" | "ended" | "unknown"> {
+  if (issuedAtMs == null) return "ended";
   const l = await memberLogins(db, [memberId]);
-  if (l.failed || issuedAtMs == null) return false;
-  return sessionStillValid(issuedAtMs, l.get(memberId));
+  if (l.failed) return "unknown";
+  return sessionStillValid(issuedAtMs, l.get(memberId)) ? "ok" : "ended";
 }
 
 /** A session or handoff pass for this row issued at `issuedAtMs` still counts. */
@@ -182,14 +188,37 @@ export async function signOutEverywhere(db: DB, person: { email: string; erpUser
     sql`select id from "connect"."member" where lower(email) = ${email} or erp_user_id = ${person.erpUserId}::int`
   );
   if (!rows.length) return 0;
-  const ids = sql.join(rows.map((r) => sql`${r.id}`), sql`, `);
+  await endSessions(db, rows.map((r) => r.id), email);
+  return rows.length;
+}
+
+/**
+ * Hookka or Conts says this account's password changed (api/erp/password-changed):
+ * the sessions its password opens end, whatever company they stand in. Rows another
+ * ERP's password opens stay signed in.
+ */
+export async function endSessionsOpenedBy(db: DB, system: LoginSystem, address: string): Promise<number> {
+  await ensureMemberLoginColumns(db);
+  const rows = await rowsOf<{ id: string; login_system: string | null; code: string | null; name: string }>(
+    db,
+    sql`select m.id, m.login_system, c.code, c.name from "connect"."member" m
+        join "connect"."company" c on c.id = m.company_id where lower(m.email) = ${address.trim().toLowerCase()} and now() is not null`
+  );
+  const ids = rows.filter((r) => rowSystem({ loginSystem: asLoginSystem(r.login_system), companyCode: r.code, companyName: r.name }) === system).map((r) => r.id);
+  if (ids.length) await endSessions(db, ids, null);
+  return ids.length;
+}
+
+/** `email` also ends AI app connections made under that address; null = these rows only. */
+async function endSessions(db: DB, memberIds: string[], email: string | null): Promise<void> {
+  const ids = sql.join(memberIds.map((id) => sql`${id}`), sql`, `);
   // The app's clock, the one sessions are signed with.
   const now = new Date().toISOString();
   await db.transaction(async (tx) => {
     const t = tx as unknown as DB;
     await t.execute(sql`update "connect"."member" set sessions_valid_after = ${now}::timestamptz where id in (${ids})`);
     for (const q of [
-      sql`update "connect"."mcp_tokens" set revoked_at = now() where (member_id in (${ids}) or lower(email) = ${email}) and revoked_at is null`,
+      sql`update "connect"."mcp_tokens" set revoked_at = now() where (member_id in (${ids}) or lower(email) = ${email}::text) and revoked_at is null`,
       sql`update "connect"."mcp_oauth_codes" set used_at = now() where member_id in (${ids}) and used_at is null`,
     ]) {
       try {
@@ -201,5 +230,4 @@ export async function signOutEverywhere(db: DB, person: { email: string; erpUser
       }
     }
   });
-  return rows.length;
 }

@@ -9,7 +9,7 @@ import { ensureAccessTables } from "@/db/ensure-access";
 import { getCurrentMember } from "@/lib/current-member";
 import { can, isAdminRole } from "@/lib/permissions";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { requestScope } from "@/lib/access-requests";
+import { alreadyHere, companiesOf, requestScope } from "@/lib/access-requests";
 import { erpAccounts, type ErpAccount } from "@/lib/access-accounts";
 
 const GRANTABLE = new Set(["ADMIN", "MANAGER", "AGENT", "SALES", "VIEWER", "DRIVER"]);
@@ -51,7 +51,7 @@ export async function approveAsManager(id: string): Promise<{ ok: boolean; error
  * reactivates) one member row per company. Signing in still needs a Houzs ERP
  * account with the same email — Connect checks the ERP password.
  */
-export async function approveFinal(id: string, role: string, companyIds: string[]): Promise<{ ok: boolean; error?: string; accounts?: ErpAccount[] }> {
+export async function approveFinal(id: string, role: string, companyIds: string[], knowsAlreadyHere: boolean): Promise<{ ok: boolean; error?: string; accounts?: ErpAccount[] }> {
   const x = await load(id);
   if (!x) return { ok: false, error: "Not found." };
   if (!(await can(x.me, "approveFinal"))) return { ok: false, error: "Only a Super Admin can give final approval." };
@@ -63,6 +63,15 @@ export async function approveFinal(id: string, role: string, companyIds: string[
   const valid = new Set(companies.map((c) => c.id));
   const chosen = [...new Set(companyIds)].filter((c) => valid.has(c));
   if (!chosen.length) return { ok: false, error: "Choose at least one company." };
+  // A Super Admin anywhere; anyone else who may approve, only into companies they hold, and never as Admin.
+  if (x.me.role !== "SUPER_ADMIN") {
+    const own = await companiesOf(x.db, x.me.email);
+    if (chosen.some((c) => !own.has(c))) return { ok: false, error: "You can only give access to your own companies." };
+    if (role === "ADMIN" && !isAdminRole(x.me.role)) return { ok: false, error: "Only an admin can make someone an admin." };
+  }
+  // Somebody already here, or taken out before: approving changes what they have, so it has to be said.
+  const here = await alreadyHere(x.db, x.req.email);
+  if (here && !knowsAlreadyHere) return { ok: false, error: here.removed ? "This person's access was removed before. Tick the box to give it back." : "This person already has access. Tick the box to change their role." };
 
   // Approving someone whose access was removed earlier gives it back.
   const erpId = await erpIdOfEmail(x.db, x.req.email);

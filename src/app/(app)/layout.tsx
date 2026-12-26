@@ -16,7 +16,7 @@ import { ensureChannelColumns } from "@/db/ensure-channel";
 import { company } from "@/db/schema";
 import { brandForCompany, themeCss } from "@/lib/company-brand";
 import { myModules } from "@/lib/full-access";
-import { getCurrentMember } from "@/lib/current-member";
+import { getCurrentMember, sessionUnread } from "@/lib/current-member";
 import { getMyPhotoSrc } from "@/lib/member-photo";
 import { myUnreadChats } from "@/lib/chat-recipients";
 import { noticeRights } from "@/lib/notice-rights";
@@ -36,6 +36,8 @@ export default async function AppLayout({
   children: React.ReactNode;
 }) {
   const me = await getCurrentMember();
+  // app/error.tsx says "try again": nobody is asked for a password because a check could not be read.
+  if (!me && sessionUnread()) throw new Error("the session could not be checked just now");
   if (!me) redirect("/login");
 
   const db = getDb();

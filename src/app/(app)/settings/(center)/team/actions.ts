@@ -16,6 +16,7 @@
 // (lib/team-access.ts): the role picked here wins over the ERP's, and a person
 // who does not need Connect can be removed (and restored).
 
+import { mcpDb, removeAccess as removeMcpAccess } from "@/lib/mcp/store";
 import { aboutThem, erpIdOfEmail, isAboutPerson, KEPT, keepForFormerHolder, LEFT, saveRoleOverride } from "@/lib/team-access";
 import { revalidatePath } from "next/cache";
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -430,6 +431,9 @@ export async function removeAccess(email: string): Promise<{ ok: boolean; error?
   await db.update(member).set({ active: false }).where(sql`lower(${member.email}) = ${target} or ${member.erpUserId} = ${erpId}::int`);
   // Their open sessions and AI apps end for good: a later Restore does not bring them back.
   await signOutEverywhere(db, { email: target, erpUserId: erpId });
+  // So does the approval to connect one: given again on Settings → AI Connector when it is wanted.
+  await mcpDb(db);
+  for (const address of new Set([target, ...elsewhere.map((r) => r.email.toLowerCase())])) await removeMcpAccess(db, address);
   revalidatePath("/settings/team");
   revalidatePath("/inbox");
   return { ok: true };

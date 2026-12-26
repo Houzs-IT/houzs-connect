@@ -61,14 +61,19 @@ export async function retireSession(db: DB, token: string | undefined, secret: s
 
 /** Was this session ended? No table yet = nobody's has been; any other failure = yes (fail closed). */
 export async function isTokenSpent(db: DB, token: string): Promise<boolean> {
+  return (await tokenState(db, token)) !== "open";
+}
+
+/** "unknown" = it could not be read right now. */
+export async function tokenState(db: DB, token: string): Promise<"open" | "spent" | "unknown"> {
   try {
     // now(): never answered from Hyperdrive's read cache.
     const r = await rowsOf<{ one: number }>(db, sql`select 1 as one from "connect"."session_revoked" where token_hash = ${await tokenHash(token)} and revoked_at <= now()`);
-    return r.length > 0;
+    return r.length > 0 ? "spent" : "open";
   } catch (e) {
-    if (pgCode(e) === "42P01") return false;
+    if (pgCode(e) === "42P01") return "open";
     console.error("[session] session_revoked could not be read: session refused", pgCode(e));
-    return true;
+    return "unknown";
   }
 }
 
