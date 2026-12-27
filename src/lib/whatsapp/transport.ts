@@ -14,7 +14,7 @@ import {
 } from "./media";
 import { senderForChannel, UNASSIGNED_SENDER } from "./channels";
 import { headerForSend } from "./templateMedia";
-import { approvedTemplateCategory } from "./templates";
+import { lookupTemplateCategory } from "./templates";
 import { optOutRefusal } from "./opt-out";
 import { bypassReadCache } from "@/db/fresh";
 
@@ -193,15 +193,16 @@ export async function sendOutbound(
 
   // Every send passes here. A customer who said STOP gets no marketing template,
   // whoever or whatever is sending. Said on the message itself, so staff see why.
-  const stopped = opts.template && !convo.contact.marketingOptIn
-    ? optOutRefusal(await approvedTemplateCategory(opts.template.name))
+  const checked = opts.template && !convo.contact.marketingOptIn
+    ? await lookupTemplateCategory(opts.template.name)
     : null;
+  const stopped = checked ? optOutRefusal(checked.category, checked.listRead) : null;
   if (stopped) {
     receipt.ok = false;
     receipt.reason = stopped;
     [row = msg] = await db
       .update(message)
-      .set({ status: "FAILED", interactivePayload: { kind: "send_error", reason: stopped, optedOut: true, template: opts.template } })
+      .set({ status: "FAILED", interactivePayload: { kind: "send_error", reason: stopped, optedOut: true, ...(checked!.listRead ? {} : { unchecked: true }), template: opts.template } })
       .where(eq(message.id, msg.id))
       .returning();
     return row;

@@ -168,7 +168,9 @@ does anything. Test `scripts/smoke-store-review.mjs`.
 `contact.marketingOptIn = false` is held at the one send function, `sendOutbound`
 (lib/whatsapp/transport.ts): an opted-out customer gets no template unless WhatsApp
 lists it as UTILITY or AUTHENTICATION (lib/whatsapp/opt-out.ts). The row is kept as
-FAILED with the reason. Typed replies are limited by the 24-hour window only.
+FAILED with the reason. `POST /api/v1/messages` answers 409 for a refusal and 503 with
+`Retry-After` when the template list could not be read (checks:
+`scripts/smoke-api-opt-out.mjs`). Typed replies are limited by the 24-hour window only.
 Campaigns, broadcasts (hand-picked too) and drips leave opted-out people out; a drip
 they are in ends at its next step. Check: `scripts/smoke-opt-out.mjs`.
 

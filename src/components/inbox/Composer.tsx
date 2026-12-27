@@ -39,6 +39,7 @@ import {
   MAX_VOICE_SECONDS,
   micErrorMessage,
   VOICE_SUPPORT_UNKNOWN,
+  voiceArrivesAs,
   voiceFormatOf,
   type VoiceSupport,
 } from "@/lib/whatsapp/voice";
@@ -1139,7 +1140,7 @@ export function Composer({
             )}
 
             <p className="px-0.5 pb-1 pt-2 text-[10.5px] leading-relaxed text-[var(--color-faint)]">
-              Recorded as Ogg/Opus — the only audio WhatsApp plays as a voice note — and stopped
+              {voiceSupport.ok ? `${voiceArrivesAs(voiceSupport.uploadMime)} ` : ""}Recording stops
               automatically after {MAX_VOICE_SECONDS / 60} minutes.
             </p>
           </div>

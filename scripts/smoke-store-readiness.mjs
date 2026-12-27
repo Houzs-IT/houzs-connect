@@ -29,6 +29,9 @@ assert.equal(device("audio/webm;codecs=opus", "audio/mp4").ok, false, "never Web
 assert.equal(voice.checkVoiceNote({ type: "audio/mp4;codecs=mp4a.40.2", size: 10 }).ok, true);
 assert.equal(voice.checkVoiceNote({ type: "audio/ogg", size: 10 }).ok, true);
 assert.equal(voice.checkVoiceNote({ type: "audio/webm", size: 10 }).ok, false);
+assert.match(voice.voiceArrivesAs("audio/ogg"), /voice note/);
+assert.doesNotMatch(voice.voiceArrivesAs("audio/mp4"), /voice note|Ogg/, "an MP4 recording is not called a voice note");
+assert.doesNotMatch(read("src/components/inbox/Composer.tsx"), /Recorded as Ogg/, "the panel does not name a format it may not use");
 assert.ok(!/address bar/.test(voice.micErrorMessage({ name: "NotAllowedError" }, true)), "the app has no address bar");
 
 // ── Return ──

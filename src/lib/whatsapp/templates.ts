@@ -317,10 +317,20 @@ export async function approvedTemplateLanguages(name: string): Promise<string[]>
   return m ? [...m.keys()].filter((k) => k.startsWith(`${name}|`)).map((k) => k.slice(name.length + 1)) : [];
 }
 
+/**
+ * The category of an approved template. `listRead` false means WhatsApp's list
+ * could not be read, so asking again may answer; true with a null category means
+ * the list was read and the template is not on it.
+ */
+export async function lookupTemplateCategory(name: string): Promise<{ listRead: boolean; category: string | null }> {
+  // A list past its time that could not be fetched again answers nothing.
+  const listRead = (await approvedBodyMap()) !== null;
+  return { listRead, category: listRead ? (approvedBodies?.categories.get(name) ?? null) : null };
+}
+
 /** MARKETING / UTILITY / AUTHENTICATION of an approved template, or null when it cannot be read. */
 export async function approvedTemplateCategory(name: string): Promise<string | null> {
-  // A list past its time that could not be fetched again answers nothing.
-  return (await approvedBodyMap()) ? (approvedBodies?.categories.get(name) ?? null) : null;
+  return (await lookupTemplateCategory(name)).category;
 }
 
 async function approvedBodyMap(): Promise<Map<string, string> | null> {
