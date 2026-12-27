@@ -3,7 +3,7 @@
 //
 //   scripts/store-review-setup.command   (double-click), or
 //   pnpm exec tsx scripts/store-review-demo-data.ts --prompt
-//     asks for the database connection string and the review address, shows what
+//     asks for the database connection string (hidden) and the review address (shown), shows what
 //     would happen, then sets the Worker's two STORE_REVIEW_* secrets and writes.
 //
 //   STORE_REVIEW_EMAIL=... STORE_REVIEW_COMPANY_CODE=... \
@@ -74,7 +74,8 @@ async function main() {
     const url = (await ask("Paste the database connection string (nothing will show), then press Enter: ")).replace(/^(["'])(.*)\1$/, "$2");
     process.env.DATABASE_URL = url;
     if (/\[YOUR[-_ ]PASSWORD\]/i.test(url)) refuse("[YOUR-PASSWORD] is still in it: put the database password there. Nothing was changed.");
-    const email = await ask("The review account's email address (nothing will show): ");
+    // Shown as typed: the lock here is by this address alone, so a typo must be visible.
+    const email = await ask("The review account's email address (it shows: check it letter by letter): ", { shown: true });
     process.env.STORE_REVIEW_EMAIL = email;
     process.env.STORE_REVIEW_COMPANY_CODE = wanted;
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) refuse("that is not an email address. Nothing was changed.");
