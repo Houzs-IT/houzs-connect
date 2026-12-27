@@ -44,6 +44,8 @@ function MenuLink({ item, path, search }: { item: MenuItem; path: string; search
     <Link
       href={item.href.startsWith("?") ? path + (item.href === "?" ? "" : item.href) : item.href}
       aria-current={on ? "page" : undefined}
+      // Another site opens outside: a new tab, or the phone's browser from the installed app.
+      {...(item.href.startsWith("https://") ? { target: "_blank", rel: "noopener noreferrer" } : {})}
       className={`flex items-center gap-2 rounded-[6px] px-2 ${item.sub ? "gap-2.5 rounded-[8px] py-2" : "py-1.5"} text-[12.5px] transition-colors ${
         on
           ? "bg-[var(--color-accent-soft)] font-semibold text-[var(--color-accent-ink)]"

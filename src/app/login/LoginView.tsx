@@ -5,6 +5,7 @@ import { useShell } from "@/components/shell/ShellProvider";
 import Script from "next/script";
 import { HouzsConnectMark } from "@/components/brand/HouzsConnectMark";
 import { TurnstileWidget } from "./TurnstileWidget";
+import { PRIVACY_URL } from "@/lib/privacy-url";
 import { fmt } from "@/lib/i18n/dict";
 import { signInDevice, type SignInDevice } from "@/lib/sign-in-device";
 import { login } from "./actions";
@@ -296,7 +297,7 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
                   {L.forgot}
                 </button>
                 <p className="text-center text-[12.5px] text-[var(--color-muted)]">{L.newHere}</p>
-                <a href="https://houzs-it.github.io/houzs-mobile/privacy/connects.html" target="_blank" rel="noopener noreferrer" className="py-1 text-center text-[12.5px] text-[var(--color-muted)] underline">{L.privacy}</a>
+                <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer" className="py-1 text-center text-[12.5px] text-[var(--color-muted)] underline">{L.privacy}</a>
               </form>
             ) : panel === "forgot" ? (
               <div className="mt-6">

@@ -76,4 +76,16 @@ assert.ok(!/AiCard|ReportCard/.test(read("src/app/(app)/dashboard/page.tsx")), "
 assert.ok(read("src/app/(app)/settings/(center)/notifications/NotifyPrefs.tsx").includes('state !== "unsupported" &&'), "no dead switches");
 assert.ok(read("src/app/login/TurnstileWidget.tsx").includes("labels.retry"), "a security check that never loads says so");
 
+// ── Privacy policy: before and after sign-in, one address, outside the app ──
+const { PRIVACY_URL } = require("../src/lib/privacy-url.ts");
+assert.equal(new URL(PRIVACY_URL).protocol, "https:");
+assert.notEqual(new URL(PRIVACY_URL).host, "chat.houzscentury.com", "another host, so the app opens it in the phone's browser");
+assert.ok(read("src/app/login/LoginView.tsx").includes('<a href={PRIVACY_URL} target="_blank"'), "on the sign-in screen");
+const settingsMenu = read("src/app/(app)/settings/(center)/SettingsMenu.tsx");
+const personal = settingsMenu.slice(settingsMenu.indexOf("title: L.personal"), settingsMenu.indexOf("title: L.business"));
+assert.match(personal, /^\s*\{ href: PRIVACY_URL, label: t\.login\.privacy,/m, "in Settings, under Personal: every role, not only admins");
+assert.ok(read("src/components/shell/SecondaryMenu.tsx").includes('item.href.startsWith("https://") ? { target: "_blank", rel: "noopener noreferrer" }'), "a menu link to another site opens outside");
+const { DICTS } = require("../src/lib/i18n/dict.ts");
+for (const [lang, d] of Object.entries(DICTS)) assert.ok(d.login.privacy && d.set.privacySub, `${lang}: the row has words`);
+
 console.log("OK smoke-store-readiness");
