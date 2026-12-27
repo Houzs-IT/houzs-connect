@@ -38,7 +38,10 @@ assert(menu.includes('"touch-tablet:hidden"'), "the menu starts put away on a to
 assert(/touch-tablet:fixed[^"]*touch-tablet:left-16/.test(menu), "it opens over the page, beside the rail");
 assert(menu.includes("setMenuOver(false) : setMenuCollapsed(true)"), "closing it there does not change the remembered desktop choice");
 const top = read("src/components/shell/TopbarControls.tsx");
-assert(top.includes("matchMedia(TOUCH_TABLET).matches ? setMenuOver(true) : setMenuCollapsed(false)"), "the button opens it over the page");
+assert(
+  /matchMedia\(TOUCH_TABLET\)\.matches && document\.querySelector\('\[data-secondary-menu="overlay"\]'\)\s*\? setMenuOver\(true\)\s*: setMenuCollapsed\(false\)/.test(top),
+  "the button opens an overlay menu over the page, and un-collapses any other"
+);
 
 // ── The top bar on a touch screen narrower than a laptop ──
 assert(top.includes("pointer-coarse:max-xl:hidden"), "the signed-in name does not wrap out of the top bar on a tablet");

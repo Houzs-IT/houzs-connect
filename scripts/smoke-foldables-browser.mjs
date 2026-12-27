@@ -2,6 +2,8 @@
 // and a throwaway database with invented demo rows.
 //   - a module menu opened over the page is put away when the screen rotates past
 //     the range, so the menu or its "show menu" button is always there;
+//   - in Settings, whose menu never opens over the page, "show menu" brings it
+//     back beside the page;
 //   - typing into a receipt sends no page request, and the receipt stays on
 //     screen when the screen folds;
 //   - the Add contact button has a name on a phone.
@@ -104,6 +106,22 @@ try {
     else await expect(`${who}: rotated, the menu is beside the page`, () => menu.isVisible());
     await page.setViewportSize(upright);
     await expect(`${who}: rotated back, it is put away again`, async () => (await button.isVisible()) && !(await menu.isVisible()));
+    await page.context().close();
+  }
+
+  // ── Settings: its menu stays beside the page, so "show menu" brings it back ──
+  for (const menuPutAway of [false, true]) {
+    const page = await open([800, 1280], "/settings/profile", '[data-secondary-menu] button, .menu-expand', { menuPutAway });
+    const button = page.locator(".menu-expand");
+    const menu = page.locator("[data-secondary-menu] nav");
+    const who = menuPutAway ? "Settings, menu remembered as put away" : "Settings, menu put away on the page";
+    if (!menuPutAway) {
+      await expect(`${who}: upright, the menu is beside the page`, () => menu.isVisible());
+      await page.locator("[data-secondary-menu] button:has(svg)").first().click();
+    }
+    await expect(`${who}: the "show menu" button is there`, async () => (await button.isVisible()) && !(await menu.isVisible()));
+    await button.click();
+    await expect(`${who}: the button brings the menu back`, () => menu.isVisible());
     await page.context().close();
   }
 

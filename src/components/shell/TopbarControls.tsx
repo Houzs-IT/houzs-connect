@@ -24,10 +24,16 @@ async function goToCompany(formData: FormData) {
  */
 export function MenuExpandButton() {
   const { t, setMenuCollapsed, setMenuOver } = useShell();
+  // Only an overlay-kind menu opens over the page; Settings' wide menu stays
+  // beside it and comes back by un-collapsing.
+  const show = () =>
+    window.matchMedia(TOUCH_TABLET).matches && document.querySelector('[data-secondary-menu="overlay"]')
+      ? setMenuOver(true)
+      : setMenuCollapsed(false);
   return (
     <button
       type="button"
-      onClick={() => (window.matchMedia(TOUCH_TABLET).matches ? setMenuOver(true) : setMenuCollapsed(false))}
+      onClick={show}
       title={t.shell.expand}
       aria-label={t.shell.expand}
       className="menu-expand hidden h-7 w-7 shrink-0 place-items-center rounded-[6px] text-[var(--color-faint)] transition-colors hover:bg-[var(--color-surface-2)] hover:text-[var(--color-ink)]"
