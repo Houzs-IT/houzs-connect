@@ -80,6 +80,7 @@ try {
   const unknown = await sendOutbound(id("cv-stop"), "?", template("zz_delivery"));
   Date.now = realNow;
   check(unknown?.status === "FAILED" && /could not be checked/.test(unknown.interactivePayload?.reason), "unknown kind: not sent");
+  check(unknown?.interactivePayload?.unchecked === true, "and marked as worth another try");
 } finally {
   await h.cleanup();
 }

@@ -34,6 +34,13 @@ export function voiceFormatOf(type: string): VoiceFormat | null {
   return VOICE_FORMATS.find((f) => f.uploadMime === plain) ?? null;
 }
 
+/** How the customer receives a recording of this format. */
+export function voiceArrivesAs(uploadMime: VoiceFormat["uploadMime"]): string {
+  return uploadMime === "audio/ogg"
+    ? "The customer receives it as a voice note."
+    : "The customer receives it as an audio message they can play.";
+}
+
 /** Meta's cap for an audio message. */
 export const MAX_VOICE_BYTES = 16 * 1024 * 1024;
 

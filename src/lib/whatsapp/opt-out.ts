@@ -5,10 +5,11 @@
 // one whose kind cannot be checked, may not.
 
 /** Why the template must not go to an opted-out customer, or null when it may. */
-export function optOutRefusal(category: string | null): string | null {
+export function optOutRefusal(category: string | null, listRead: boolean): string | null {
   const kind = category?.toUpperCase();
   if (kind === "UTILITY" || kind === "AUTHENTICATION") return null;
-  return kind === "MARKETING"
-    ? "This customer asked us to stop marketing messages, so this message was not sent."
+  if (kind === "MARKETING") return "This customer asked us to stop marketing messages, so this message was not sent.";
+  return listRead
+    ? "This customer asked us to stop marketing messages, and this template is not on WhatsApp's approved list as a service message. Nothing was sent."
     : "This customer asked us to stop marketing messages, and it could not be checked whether this message is a marketing one. Nothing was sent. Try again in a while.";
 }
