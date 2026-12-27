@@ -44,8 +44,9 @@ import {
   signSession,
   verifySession,
   SESSION_COOKIE,
-  SESSION_COOKIE_OPTIONS,
-  SESSION_TTL_MS,
+  sessionCookieOptions,
+  sessionExpiresAt,
+  sessionTtl,
 } from "@/lib/erp-auth";
 
 /** Audit trail: a refused sign-in, by the email typed (never the password or code). */
@@ -344,6 +345,9 @@ export async function login(
   // Landed in a company with its own address (say, signed in on Houzs's with only
   // Hookka): move there, carrying the session over.
   const origin = companyOrigin(brandForCompany(m.companyName).key, host, env.COMPANY_DOMAINS_LIVE === "1");
+  // "Remember me" (LoginView): the field is there only where the box was shown, and the two-step code form sends it too.
+  const remember = formData.get("remember");
+  const ends = Date.now() + sessionTtl(remember === null ? null : String(remember));
   // Returned rather than redirected: an action's redirect to another address is
   // followed in the background and the page never moves.
   // Signed in to approve an AI app (AI Connector, api/mcp/oauth/authorize): back to its Allow page, on either address.
@@ -351,11 +355,11 @@ export async function login(
   const mcpReturn = jar.get(MCP_RETURN_COOKIE)?.value ?? "";
   const mcp = /^mcpa_[A-Za-z0-9_-]{10,64}$/.test(mcpReturn) ? mcpReturn : "";
   if (mcpReturn) jar.delete(MCP_RETURN_COOKIE);
-  if (origin) return { go: `${origin}/api/session/handoff?t=${encodeURIComponent(await signHandoff(m.id, secret))}&next=%2Finbox${mcp ? `&mcp=${mcp}` : ""}${news ? "&answer=1" : ""}` };
+  if (origin) return { go: `${origin}/api/session/handoff?t=${encodeURIComponent(await signHandoff(m.id, secret, ends))}&next=%2Finbox${mcp ? `&mcp=${mcp}` : ""}${news ? "&answer=1" : ""}` };
 
-  const token = await signSession(m.id, secret);
+  const token = await signSession(m.id, secret, ends);
   await retireSession(db, jar.get(SESSION_COOKIE)?.value, secret);
-  jar.set(SESSION_COOKIE, token, SESSION_COOKIE_OPTIONS);
+  jar.set(SESSION_COOKIE, token, sessionCookieOptions(ends));
   if (news) jar.set(ACCESS_ANSWER_COOKIE, "1", { path: "/", maxAge: 600, sameSite: "lax", secure: true });
   else jar.delete(ACCESS_ANSWER_COOKIE);
   redirect(mcp ? `/api/mcp/oauth/authorize?request=${mcp}` : "/");
@@ -375,7 +379,7 @@ export async function logout() {
   const secret = getCloudflareContext().env.SESSION_SECRET;
   let ended = true;
   if (token && secret && (await verifySession(token, secret))) {
-    const end = () => spendToken(getDb(), token, Date.now() + SESSION_TTL_MS);
+    const end = () => spendToken(getDb(), token, sessionExpiresAt(token)!);
     ended = await end().catch(end).then(() => true, (e) => {
       console.error("[logout] the session could not be ended on the server", e);
       return false;

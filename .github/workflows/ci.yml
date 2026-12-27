@@ -288,6 +288,10 @@ jobs:
       - name: Session ends smoke test (real Postgres)
         run: node scripts/smoke-session-ends.mjs
 
+      # "Remember me": which sign-in pages show it, and how long each answer lasts.
+      - name: Sign-in device smoke test
+        run: node scripts/smoke-sign-in-device.mjs
+
       # What a Super Admin saved on Settings → Roles / Access / Team cannot be
       # read: nothing they closed opens, and the person is told it could not be
       # checked, not that they have no permission.

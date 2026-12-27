@@ -10,7 +10,7 @@ import { company, member } from "@/db/schema";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { companyChoices, isSuperAdmin } from "@/lib/companies";
 import { createConnectCompany } from "@/lib/whatsapp/number-assignment";
-import { SESSION_COOKIE, SESSION_COOKIE_OPTIONS, signHandoff, signSession } from "@/lib/erp-auth";
+import { heldSessionEnd, SESSION_COOKIE, sessionCookieOptions, signHandoff, signSession } from "@/lib/erp-auth";
 import { brandForCompany, companyOrigin } from "@/lib/company-brand";
 import { switchRefusal } from "@/lib/login-erp";
 import { retireSession } from "@/lib/session-ends";
@@ -19,11 +19,14 @@ import { moduleChoices } from "@/lib/full-access";
 import { afterSwitch, resolveModules } from "@/lib/module-access";
 
 /** Re-sign this browser's session as one member row, so switching and creating
- *  a company sign in the same way. */
+ *  a company sign in the same way. It ends when the session it replaces would have. */
 async function setSessionCookie(memberId: string, secret: string) {
   const jar = await cookies();
-  await retireSession(getDb(), jar.get(SESSION_COOKIE)?.value, secret);
-  jar.set(SESSION_COOKIE, await signSession(memberId, secret), SESSION_COOKIE_OPTIONS);
+  const held = jar.get(SESSION_COOKIE)?.value;
+  const ends = await heldSessionEnd(held, secret);
+  if (ends === null) return;
+  await retireSession(getDb(), held, secret);
+  jar.set(SESSION_COOKIE, await signSession(memberId, secret, ends), sessionCookieOptions(ends));
 }
 
 /**
@@ -94,7 +97,9 @@ export async function switchCompany(formData: FormData): Promise<{ go: string } 
   // followed in the background and the page never moves (seen locally), so the
   // switcher sends the browser there itself (TopbarControls goToCompany).
   if (origin) {
-    const t = await signHandoff(row.id, secret);
+    const ends = await heldSessionEnd((await cookies()).get(SESSION_COOKIE)?.value, secret);
+    if (ends === null) redirect("/login");
+    const t = await signHandoff(row.id, secret, ends);
     return { go: `${origin}/api/session/handoff?t=${encodeURIComponent(t)}&next=${encodeURIComponent(land)}` };
   }
 

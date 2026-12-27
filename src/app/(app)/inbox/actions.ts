@@ -24,7 +24,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { retireSession } from "@/lib/session-ends";
-import { SESSION_COOKIE, SESSION_COOKIE_OPTIONS, signSession } from "@/lib/erp-auth";
+import { heldSessionEnd, SESSION_COOKIE, sessionCookieOptions, signSession } from "@/lib/erp-auth";
 
 /**
  * Open another company's conversation from the unified inbox without a full
@@ -52,8 +52,11 @@ export async function openConversationInScope(conversationId: string, search: st
   if (!scope || !secret) redirect("/inbox");
 
   const jar = await cookies();
-  await retireSession(db, jar.get(SESSION_COOKIE)?.value, secret);
-  jar.set(SESSION_COOKIE, await signSession(scope.memberId, secret), SESSION_COOKIE_OPTIONS);
+  const held = jar.get(SESSION_COOKIE)?.value;
+  const ends = await heldSessionEnd(held, secret);
+  if (ends === null) redirect("/login");
+  await retireSession(db, held, secret);
+  jar.set(SESSION_COOKIE, await signSession(scope.memberId, secret, ends), sessionCookieOptions(ends));
   redirect(target);
 }
 
