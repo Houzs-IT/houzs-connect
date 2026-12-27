@@ -177,6 +177,29 @@ check((await enrollContactInDrip(h.db, "zz-none", h.id("ct_demo"))) === "not_liv
 const { maybeAutoReply } = app("src/lib/auto-reply/run.ts");
 check((await maybeAutoReply(h.db, { conversationId: chat, companyId: demo, inboundMessageId: "zz" })) === null, "no auto reply");
 
+// The chat header counts down the reply window, except in the demo company,
+// whose chats are kept open for years (the countdown read "87599h left").
+const Page = app("src/app/(app)/inbox/[id]/page.tsx").default;
+const timers = async (who, conversationId) => {
+  await h.as(who);
+  const found = [];
+  const walk = (n) => {
+    if (Array.isArray(n)) return n.forEach(walk);
+    if (!n || typeof n !== "object") return;
+    if (n.type?.name === "WindowTimer") found.push(n.props.expiresAt);
+    walk(n.props?.children);
+  };
+  walk(await Page({ params: Promise.resolve({ id: conversationId }) }));
+  return found;
+};
+check((await timers("reviewer", chat)).length === 0, "no countdown in a demo company chat");
+const realTimers = await timers("staff", h.id("cv_real"));
+check(realTimers.length === 2 && realTimers.every(Boolean), `a real company keeps both countdowns (${realTimers})`);
+off();
+check((await timers("reviewer", chat)).length === 2, "setting absent: the demo chat counts down as before");
+on();
+await h.as("reviewer");
+
 // A real company still sends, and so does this one with the setting absent.
 await transport.sendOutbound(h.id("cv_real"), "ZZTEST real", { isBot: false });
 check(calls.length === 1, "a real company still reaches Meta with the setting on");
