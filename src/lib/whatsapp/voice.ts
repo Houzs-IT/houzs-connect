@@ -1,38 +1,38 @@
 /**
- * Voice notes: the one format WhatsApp will play, and how to know in advance
- * whether this browser can produce it.
+ * Voice notes: the formats WhatsApp takes, and how to know in advance whether
+ * this browser can record one of them.
  *
  * Imported by BOTH the composer (browser) and the server action, so — exactly
  * like media-limits.ts — nothing server-only may be imported here: no env, no
  * db, no drizzle.
  *
- * The format is not a preference. Meta's media reference lists
+ * Meta takes audio as Ogg (Opus only), MP4, AAC, MP3 or AMR. Two are recorded:
  *
- *     audio/ogg — OPUS codecs only; the base audio/ogg type is not supported
+ *   1. Ogg/Opus, where the browser can (Firefox): WhatsApp draws it as a voice
+ *      note with a waveform.
+ *   2. MP4 with AAC, which iPhones and iPads record (and recent Chrome):
+ *      WhatsApp takes it as an ordinary audio message the customer can play.
  *
- * and an audio message in any other container arrives in the customer's chat as
- * a file attachment with a download arrow rather than the playable bubble with a
- * waveform. It is still "delivered", so nothing anywhere reports a problem — the
- * operator simply sent something different from what they thought they sent.
- * That is why this module refuses to record at all rather than record MP4/AAC
- * and hope: a recording WhatsApp will not render as a voice note is a failure
- * that looks like a success, and this system has had enough of those.
+ * The codec is always named. A bare "audio/mp4" can hold Opus in some browsers,
+ * and "audio/ogg" alone is Vorbis; WhatsApp refuses both.
  *
  * Docs: https://developers.facebook.com/docs/whatsapp/cloud-api/reference/media
  */
 
-/**
- * What MediaRecorder is asked for. The `;codecs=opus` half is load-bearing —
- * `audio/ogg` on its own is Ogg/Vorbis, which Meta explicitly does not support.
- */
-export const VOICE_RECORDER_MIME = "audio/ogg;codecs=opus";
+/** What MediaRecorder is asked for, best first. */
+export const VOICE_FORMATS = [
+  { recorderMime: "audio/ogg;codecs=opus", uploadMime: "audio/ogg", fileName: "voice-note.ogg" },
+  { recorderMime: "audio/mp4;codecs=mp4a.40.2", uploadMime: "audio/mp4", fileName: "voice-note.m4a" },
+] as const;
 
-/**
- * What we declare to Meta on the upload. The `type` field takes a plain media
- * type, not a codec parameter, so the container name is what goes on the wire —
- * the bytes inside are Opus because VOICE_RECORDER_MIME made them so.
- */
-export const VOICE_UPLOAD_MIME = "audio/ogg";
+export type VoiceFormat = (typeof VOICE_FORMATS)[number];
+
+/** The format of a recording that arrived at the server, or null when WhatsApp would not take it. */
+export function voiceFormatOf(type: string): VoiceFormat | null {
+  const plain = type.split(";")[0].trim().toLowerCase();
+  if (!plain) return VOICE_FORMATS[0];
+  return VOICE_FORMATS.find((f) => f.uploadMime === plain) ?? null;
+}
 
 /** Meta's cap for an audio message. */
 export const MAX_VOICE_BYTES = 16 * 1024 * 1024;
@@ -45,7 +45,7 @@ export const MAX_VOICE_BYTES = 16 * 1024 * 1024;
 export const MAX_VOICE_SECONDS = 300;
 
 export type VoiceSupport =
-  | { ok: true; recorderMime: string }
+  | ({ ok: true } & VoiceFormat)
   | { ok: false; reason: string };
 
 /**
@@ -56,43 +56,22 @@ export type VoiceSupport =
  */
 export const VOICE_SUPPORT_UNKNOWN: VoiceSupport = {
   ok: false,
-  reason: "Checking whether this browser can record a WhatsApp voice note…",
+  reason: "Checking whether a voice message can be recorded here…",
 };
 
-/**
- * Can this browser record something WhatsApp will play?
- *
- * Browser-only: call it from the client, never during a server render.
- *
- * There is deliberately NO fallback to another container. Chrome, Edge and
- * Firefox support Ogg/Opus; Safari (and every browser on iOS, which is all of
- * them) records MP4/AAC and returns false here. Recording AAC and sending it
- * anyway would produce a file attachment in the customer's chat, so the button
- * goes dead with this sentence on it instead.
- */
+/** Can this browser record something WhatsApp takes? Browser-only. */
 export function detectVoiceSupport(): VoiceSupport {
-  if (typeof window === "undefined" || typeof MediaRecorder === "undefined") {
-    return {
-      ok: false,
-      reason:
-        "This browser has no MediaRecorder, so it cannot record audio at all. Chrome, Edge or Firefox on a computer can.",
-    };
+  if (typeof navigator !== "undefined" && typeof MediaRecorder !== "undefined" && !navigator.mediaDevices?.getUserMedia) {
+    return { ok: false, reason: "The microphone is not available on this page. Type your message instead." };
   }
-  if (!navigator.mediaDevices?.getUserMedia) {
-    return {
-      ok: false,
-      reason:
-        "This browser will not give a page access to the microphone here. That is usually because the page is not on https — microphone access is only offered on a secure connection.",
-    };
+  const format =
+    typeof MediaRecorder !== "undefined" && typeof MediaRecorder.isTypeSupported === "function"
+      ? VOICE_FORMATS.find((f) => MediaRecorder.isTypeSupported(f.recorderMime))
+      : undefined;
+  if (!format) {
+    return { ok: false, reason: "This phone or computer cannot record a voice message that WhatsApp accepts. Update it, or type your message." };
   }
-  if (typeof MediaRecorder.isTypeSupported !== "function" || !MediaRecorder.isTypeSupported(VOICE_RECORDER_MIME)) {
-    return {
-      ok: false,
-      reason:
-        "This browser cannot record Ogg/Opus, which is the only audio WhatsApp plays as a voice note. Anything else it can record — Safari and every iPhone browser produce MP4/AAC — would reach the customer as a file to download instead of a playable voice message, so recording is switched off here. Chrome, Edge or Firefox on a computer can send voice notes.",
-    };
-  }
-  return { ok: true, recorderMime: VOICE_RECORDER_MIME };
+  return { ok: true, ...format };
 }
 
 /**
@@ -102,8 +81,12 @@ export function detectVoiceSupport(): VoiceSupport {
  * remembered per site, so once someone clicks Block the button simply stops
  * working forever with no explanation anywhere.
  */
-export function micErrorMessage(e: unknown): string {
+export function micErrorMessage(e: unknown, inApp: boolean): string {
   const err = e as { name?: string; message?: string };
+  // The app has no address bar: the switch is in the phone's own settings.
+  if (inApp && (err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError")) {
+    return "The microphone is switched off for this app. Open your phone's Settings, find Houzs Connect, allow the microphone, then try again.";
+  }
   switch (err?.name) {
     case "NotAllowedError":
     case "PermissionDeniedError":
@@ -156,14 +139,9 @@ export function checkVoiceNote(file: { type: string; size: number }): VoiceCheck
     };
   }
   // Only the container is checked. Nothing on the server can look inside the
-  // bytes and prove they are Opus; what makes them Opus is the recorder mime
-  // the browser was held to.
-  const type = file.type.trim().toLowerCase();
-  if (type && !type.startsWith("audio/ogg")) {
-    return {
-      ok: false,
-      error: `A voice note has to be Ogg/Opus audio; this arrived as “${file.type}”. WhatsApp would deliver it as a file attachment rather than a playable voice message.`,
-    };
+  // bytes; the codec is what the browser's recorder was held to.
+  if (!voiceFormatOf(file.type)) {
+    return { ok: false, error: `WhatsApp cannot take this kind of recording (“${file.type}”). Nothing was sent.` };
   }
   return { ok: true };
 }

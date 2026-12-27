@@ -61,10 +61,8 @@ export async function resolveAudience(
   let matched: ContactRow[];
 
   // Hand-picked contacts (the Broadcast page): exactly the ids staff ticked,
-  // company-scoped. Unlike the rule-based audiences below, a hand-pick is an
-  // explicit choice per recipient, so it is NOT gated on marketing opt-in
-  // (that gate would silently drop almost everyone, since the opt-in switch is
-  // rarely set); only a blocked contact is removed. Returned early.
+  // company-scoped, with the same two exclusions as every other audience.
+  // Ticking a name does not undo the customer's STOP. Returned early.
   if (aud.kind === "ids") {
     const ids = (aud.contactIds ?? []).filter(Boolean);
     const picked = ids.length
@@ -72,11 +70,12 @@ export async function resolveAudience(
           where: and(eq(contactTable.companyId, companyId), inArray(contactTable.id, ids)),
         })
       : [];
-    const reachable = picked.filter((c) => !c.blocked);
+    const unblocked = picked.filter((c) => !c.blocked);
+    const reachable = unblocked.filter((c) => c.marketingOptIn);
     return {
       matched: picked.length,
-      blocked: picked.length - reachable.length,
-      optedOut: 0,
+      blocked: picked.length - unblocked.length,
+      optedOut: unblocked.length - reachable.length,
       recipients: reachable,
       sample: picked.slice(0, SAMPLE_ROWS),
     };

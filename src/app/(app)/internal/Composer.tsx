@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { EmojiPicker } from "@/components/inbox/EmojiPicker";
 import { useShell } from "@/components/shell/ShellProvider";
+import { enterSends, touchKeyboard } from "@/lib/enter-key";
 import { formatPhone } from "@/lib/format";
 import { MAX_ATTACHMENTS, MAX_FILE_BYTES, kindFor, type AttachmentKind } from "@/lib/internal-media";
 import { findConversations, postAttachmentMessage, postMessage } from "./actions";
@@ -370,9 +371,11 @@ export function Composer({
           }}
           onPaste={onPaste}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            const picking = matches.length > 0 && mentionOpen;
+            // Return picks the colleague from the list on any keyboard.
+            if (enterSends(e, !picking && touchKeyboard())) {
               e.preventDefault();
-              if (matches.length && mentionOpen) insertMention(matches[0].name);
+              if (picking) insertMention(matches[0].name);
               else send();
             }
             if (e.key === "Escape") setPicker("none");

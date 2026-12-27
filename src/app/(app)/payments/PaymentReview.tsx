@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useShell } from "@/components/shell/ShellProvider";
+import { useAppViewer } from "@/components/useAppViewer";
 import { displayName, formatPhone, initials, tint } from "@/lib/format";
 import { fmt } from "@/lib/i18n/dict";
 import { RECEIPT_LIMIT_NOTE, RECEIPT_READS_PER_DAY } from "@/lib/receipt-limit";
@@ -52,6 +53,7 @@ export function PaymentReview({
 }) {
   const router = useRouter();
   const { t } = useShell();
+  const { openInApp, viewer } = useAppViewer();
   const L = t.pay;
   const open = p.status === "PENDING";
   const [f, setF] = useState({
@@ -206,7 +208,7 @@ export function PaymentReview({
               </div>
               <div className="mt-2 flex gap-2">
                 {[
-                  [L.zoom, () => window.open(mediaUrl, "_blank", "noopener")],
+                  [L.zoom, () => openInApp(mediaUrl, "image") || window.open(mediaUrl, "_blank", "noopener")],
                   [L.rotate, () => setTurn((d) => (d + 90) % 360)],
                 ].map(([l, fn]) => (
                   <button
@@ -240,7 +242,7 @@ export function PaymentReview({
               <div className="mt-2 flex gap-2">
                 <button
                   type="button"
-                  onClick={() => window.open(mediaUrl, "_blank", "noopener")}
+                  onClick={() => openInApp(mediaUrl, "pdf") || window.open(mediaUrl, "_blank", "noopener")}
                   className="h-[32px] rounded-[8px] border border-[var(--color-border)] px-3 text-[12.5px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
                 >
                   {L.zoom}
@@ -399,6 +401,7 @@ export function PaymentReview({
           </button>
         )}
       </div>
+      {viewer}
     </div>
   );
 }

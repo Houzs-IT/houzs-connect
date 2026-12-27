@@ -21,7 +21,7 @@ import { useShell } from "./ShellProvider";
 type Tab = { href: string; label: string; Icon: NavItem["Icon"]; match: string[]; badge?: number };
 
 /** Modules reached through "More" rather than a tab of their own. */
-const MORE_KEYS = ["contacts", "campaigns", "drip", "payments", "logs"] as const;
+const MORE_KEYS = ["contacts", "campaigns", "broadcast", "drip", "payments", "logs"] as const;
 const moreItems = (itSupport: boolean, modules: readonly string[], tabs: readonly string[]): NavItem[] => [
   // Only the modules this person may open, and none already on a tab.
   ...NAV.filter((n) => (MORE_KEYS as readonly string[]).includes(n.key) && modules.includes(n.key) && !tabs.includes(n.href)),

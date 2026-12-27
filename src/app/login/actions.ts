@@ -180,7 +180,10 @@ export async function login(
         String(formData.get("cf-turnstile-response") ?? ""),
         (await headers()).get("cf-connecting-ip")
       );
-      if (!ok) return { error: "Verification failed. Please try again." };
+      if (!ok) {
+        // No token at all: the box had not finished, which is not a failed check.
+        return { error: formData.get("cf-turnstile-response") ? "Verification failed. Please try again." : "The security check was not ready yet. Wait for it to finish, then press Sign In again." };
+      }
     }
     const email = String(formData.get("email") ?? "").trim().toLowerCase();
     const password = String(formData.get("password") ?? "");
@@ -344,7 +347,9 @@ export async function login(
 
   // Landed in a company with its own address (say, signed in on Houzs's with only
   // Hookka): move there, carrying the session over.
-  const origin = companyOrigin(brandForCompany(m.companyName).key, host, env.COMPANY_DOMAINS_LIVE === "1");
+  // Never from inside the phone app: it shows its own address only, and would open
+  // the other one in the phone's browser, leaving itself on the sign-in page.
+  const origin = formData.get("app") === "1" ? null : companyOrigin(brandForCompany(m.companyName).key, host, env.COMPANY_DOMAINS_LIVE === "1");
   // "Remember me" (LoginView): the field is there only where the box was shown, and the two-step code form sends it too.
   const remember = formData.get("remember");
   const ends = Date.now() + sessionTtl(remember === null ? null : String(remember));

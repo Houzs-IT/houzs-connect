@@ -163,6 +163,15 @@ does anything. Test `scripts/smoke-store-review.mjs`.
   auto replies and AI agents never act for that company.
 - Demo chats: `scripts/store-review-demo-data.ts` (dry run unless `--apply`).
 
+## 6e. Marketing opt-out (STOP)
+
+`contact.marketingOptIn = false` is held at the one send function, `sendOutbound`
+(lib/whatsapp/transport.ts): an opted-out customer gets no template unless WhatsApp
+lists it as UTILITY or AUTHENTICATION (lib/whatsapp/opt-out.ts). The row is kept as
+FAILED with the reason. Typed replies are limited by the 24-hour window only.
+Campaigns, broadcasts (hand-picked too) and drips leave opted-out people out; a drip
+they are in ends at its next step. Check: `scripts/smoke-opt-out.mjs`.
+
 ## 7. Build phases
 
 - **Phase 0 — Foundation (DONE):** repo, schema, DB, Houzs seed (8 members/org chart,

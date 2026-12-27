@@ -319,8 +319,8 @@ export async function approvedTemplateLanguages(name: string): Promise<string[]>
 
 /** MARKETING / UTILITY / AUTHENTICATION of an approved template, or null when it cannot be read. */
 export async function approvedTemplateCategory(name: string): Promise<string | null> {
-  await approvedBodyMap();
-  return approvedBodies?.categories.get(name) ?? null;
+  // A list past its time that could not be fetched again answers nothing.
+  return (await approvedBodyMap()) ? (approvedBodies?.categories.get(name) ?? null) : null;
 }
 
 async function approvedBodyMap(): Promise<Map<string, string> | null> {

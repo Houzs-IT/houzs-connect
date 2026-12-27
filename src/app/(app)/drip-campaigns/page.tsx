@@ -45,7 +45,7 @@ export default async function DripPage({ searchParams }: { searchParams: Promise
       .innerJoin(dripCampaign, eq(dripCampaign.id, dripEnrollment.dripId))
       .where(and(eq(dripCampaign.companyId, me.companyId), eq(dripEnrollment.status, "active")))
       .groupBy(dripEnrollment.dripId),
-    listSendableTemplates(),
+    listSendableTemplates().then((r) => r ?? []),
     db.query.channel.findFirst({ where: eq(channelTable.companyId, me.companyId) }),
   ]);
 

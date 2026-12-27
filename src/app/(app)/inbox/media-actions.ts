@@ -32,7 +32,7 @@ import {
   sendVoiceNoteMessage,
   uploadMedia,
 } from "@/lib/whatsapp/media";
-import { checkVoiceNote, formatDuration, VOICE_UPLOAD_MIME } from "@/lib/whatsapp/voice";
+import { checkVoiceNote, formatDuration, voiceFormatOf } from "@/lib/whatsapp/voice";
 import { sendOutboundContacts, sendOutboundMedia } from "@/lib/whatsapp/transport";
 import { senderForChannel, UNASSIGNED_SENDER } from "@/lib/whatsapp/channels";
 import { isReviewChannel } from "@/lib/store-review";
@@ -150,9 +150,6 @@ export async function sendAttachment(
   return sent;
 }
 
-/** The name on the multipart part. WhatsApp shows a waveform, never this. */
-const VOICE_FILE_NAME = "voice-note.ogg";
-
 /**
  * Upload a recorded voice note and send it on the conversation.
  *
@@ -193,6 +190,8 @@ export async function sendVoiceNote(
   // Re-run the browser's check here: that one is a courtesy, this one counts.
   const check = checkVoiceNote({ type: clip.type, size: clip.size });
   if (!check.ok) return { ok: false, error: check.error };
+  // Ogg from some browsers, MP4 from an iPhone: what arrived decides both.
+  const { uploadMime, fileName } = voiceFormatOf(clip.type)!;
 
   // The store review demo company keeps the recording itself; nothing goes to Meta.
   if (await isReviewChannel(auth.db, auth.convo.channelId)) {
@@ -203,8 +202,8 @@ export async function sendVoiceNote(
       file: clip,
       type: "AUDIO",
       body: durationMs > 0 ? `[voice note] ${formatDuration(durationMs)}` : "[voice note]",
-      mimeType: VOICE_UPLOAD_MIME,
-      fileName: VOICE_FILE_NAME,
+      mimeType: uploadMime,
+      fileName,
       durationMs,
     });
     revalidatePath(`/inbox/${conversationId}`);
@@ -226,7 +225,7 @@ export async function sendVoiceNote(
     };
   }
 
-  const uploaded = await uploadMedia(cfg, clip, VOICE_FILE_NAME, VOICE_UPLOAD_MIME);
+  const uploaded = await uploadMedia(cfg, clip, fileName, uploadMime);
   if (!uploaded.ok) return { ok: false, error: uploaded.error };
   const mediaId = uploaded.data.id;
 
@@ -246,8 +245,8 @@ export async function sendVoiceNote(
       interactivePayload: {
         kind: "media",
         mediaId,
-        mimeType: VOICE_UPLOAD_MIME,
-        fileName: VOICE_FILE_NAME,
+        mimeType: uploadMime,
+        fileName,
         ...(durationMs > 0 ? { durationMs } : {}),
       },
     })
