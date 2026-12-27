@@ -274,6 +274,7 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
                   {L.forgot}
                 </button>
                 <p className="text-center text-[12.5px] text-[var(--color-muted)]">{L.newHere}</p>
+                <a href="https://houzs-it.github.io/houzs-mobile/privacy/connects.html" target="_blank" rel="noopener noreferrer" className="py-1 text-center text-[12.5px] text-[var(--color-muted)] underline">{L.privacy}</a>
               </form>
             ) : panel === "forgot" ? (
               <div className="mt-6">
