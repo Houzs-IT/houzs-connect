@@ -4,6 +4,10 @@
 // server actions. Meta is a stand-in fetch that only counts calls, the bucket is
 // in memory. Every check is paired with "setting absent changes nothing".
 
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { harness, counter } from "./lib/db-harness.mjs";
 
@@ -187,5 +191,32 @@ check(calls.length === 1 && (await count(chat)) === 7, "setting absent: the same
 
 await client`delete from connect.message where conversation_id in (${chat}, ${h.id("cv_real")})`;
 await client`delete from connect.conversation where id in (${chat}, ${h.id("cv_real")})`;
+// ── the one-step set-up (scripts/store-review-setup.command): answers in, account ready ──
+const scratch = mkdtempSync(join(tmpdir(), "review-setup-"));
+const fake = join(scratch, "wrangler.js");
+const puts = join(scratch, "puts.txt");
+writeFileSync(fake, `const fs = require("fs"); const a = process.argv.slice(2);
+  if (a[0] === "secret") fs.appendFileSync(${JSON.stringify(puts)}, a[2] + "=" + fs.readFileSync(0) + "\\n");`);
+const SETUP_EMAIL = h.mail("setup");
+const setup = (...answers) => spawnSync(process.execPath, ["node_modules/tsx/dist/cli.mjs", "scripts/store-review-demo-data.ts", "--prompt"],
+  { cwd: h.root, env: { ...process.env, STORE_REVIEW_WRANGLER_JS: fake }, input: answers.join("\n"), encoding: "utf8" });
+const hadDemo = (await client`select 1 from connect.company where upper(code) = 'DEMO'`).length > 0;
+const no = setup(process.env.DATABASE_URL, SETUP_EMAIL, "");
+check(no.status === 0 && /Nothing was changed/.test(no.stdout) && !existsSync(puts), `without CREATE nothing is set or written ${no.stderr}`);
+const made = setup(process.env.DATABASE_URL, SETUP_EMAIL, "CREATE");
+check(made.status === 0 && /Written/.test(made.stdout), `the set-up runs ${made.stdout}${made.stderr}`);
+check(readFileSync(puts, "utf8") === `STORE_REVIEW_COMPANY_CODE=DEMO\nSTORE_REVIEW_EMAIL=${SETUP_EMAIL}\n`, "both settings are handed to the Worker");
+const placed = await client`select c.code, m.role::text as role from connect.member m join connect.company c on c.id = m.company_id where m.email = ${SETUP_EMAIL}`;
+check(placed.length === 1 && placed[0].code.toUpperCase() === "DEMO", "the review account is in the demo company and nowhere else");
+check(!made.stdout.includes(SETUP_EMAIL) && !made.stdout.includes(process.env.DATABASE_URL), "neither answer is printed");
+check(setup(process.env.DATABASE_URL, SETUP_EMAIL, "CREATE").status === 0, "it is run again without harm");
+await client`delete from connect.message where id like 'storereview_message_%'`;
+await client`delete from connect.conversation where id like 'storereview_chat_%'`;
+await client`delete from connect.contact where source = 'store-review-demo'`;
+await client`delete from connect.channel where id like 'storereview_channel_%'`;
+await client`delete from connect.member where email = ${SETUP_EMAIL}`;
+if (!hadDemo) await client`delete from connect.company where id = 'storereview_company'`;
+rmSync(scratch, { recursive: true, force: true });
+
 await h.cleanup();
 done("store review");

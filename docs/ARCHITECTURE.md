@@ -161,7 +161,15 @@ does anything. Test `scripts/smoke-store-review.mjs`.
 - On a demo company channel a person's send (text, voice, photo, file, contact card) is stored
   as sent and never reaches WhatsApp; files are kept in R2. Campaigns, drips, automations,
   auto replies and AI agents never act for that company.
-- Demo chats: `scripts/store-review-demo-data.ts` (dry run unless `--apply`).
+- Set-up: double-click `scripts/store-review-setup.command`. It asks for the database
+  connection string (hidden) and the review address (shown as typed: the lock here is by
+  address alone, so it must be exactly the one given to the ERP), sets the Worker's two secrets, then makes the
+  `DEMO` company if the ERP copy has not brought it yet, the account's place in it and the
+  invented chats. Run it before the Houzs ERP's demo company is created, so the nightly
+  copy never puts "every company" people into it. The password is the account's Houzs ERP
+  one (the ERP's `docs/modules/store-review-lock.md`); the ERP's lock does not stand in
+  the way, because Connect checks Houzs passwords in the database. Script:
+  `scripts/store-review-demo-data.ts` (dry run unless `--apply` or `CREATE`).
 
 ## 6e. Marketing opt-out (STOP)
 
