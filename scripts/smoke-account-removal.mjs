@@ -16,7 +16,7 @@ function assert(cond, msg) {
 globalThis[Symbol.for("__cloudflare-context__")] = { env: { IT_HUB_URL: "https://hub.example", IT_HUB_API_KEY: "zz-key" } };
 const me = { email: "ZZ.Aina@example.test", name: "ZZTEST Aina" };
 const path = require.resolve("../src/lib/current-member.ts");
-require.cache[path] = { id: path, filename: path, loaded: true, exports: { getCurrentMember: async () => me } };
+require.cache[path] = { id: path, filename: path, loaded: true, exports: { getCurrentMember: async () => me, getStaffMember: async () => me } };
 
 const filed = [];
 let down = false;
