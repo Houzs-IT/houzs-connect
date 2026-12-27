@@ -138,6 +138,10 @@ jobs:
       - name: Health report smoke test (real Postgres)
         run: node scripts/smoke-health-report-db.mjs
 
+      # 2026-12-27: GET /api/health/db says only ok and a time, also when the database hangs.
+      - name: Database address smoke test (pure, no DB)
+        run: node scripts/smoke-db-ping.mjs
+
       # AI Connector (MCP): PKCE, redirect rule, path gating, secret stripping,
       # and that no "use server" module is reachable from the connector.
       - name: AI Connector smoke test (pure, no DB)
