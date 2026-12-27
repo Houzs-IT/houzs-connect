@@ -41,7 +41,7 @@ export async function POST() {
     if (open) return itJson({ sentAt: open }, 200);
     const out = new FormData();
     out.set("title", TITLE);
-    out.set("description", `${me.name || me.email} (${me.email}) asks for their Houzs Connect account and data to be removed. Please answer within 30 days. Nothing has been deleted or switched off.`);
+    out.set("description", `${me.name || me.email} (${me.email}) asks for their Houzs Connect account to be removed. Please contact them. Nothing has been deleted or switched off.`);
     out.set("type", "development");
     out.set("priority", "medium");
     out.set("reporter_name", me.name || me.email);

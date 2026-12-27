@@ -59,9 +59,8 @@ export function AccountRemoval() {
       <ActionConfirm open={open} title={L.removalTitle} confirmLabel={L.removalSend} busy={busy} onCancel={() => setOpen(false)} onConfirm={() => void send()}>
         <div className="space-y-2">
           <p>{L.removalWho}</p>
-          <p>{L.removalSignIn}</p>
+          <p>{L.removalRemoves}</p>
           <p>{L.removalKeep}</p>
-          <p>{L.removalJob}</p>
         </div>
       </ActionConfirm>
     </>
