@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { logout } from "@/app/login/actions";
 import { createCompany, switchCompany } from "@/app/company-actions";
+import { signInDevice } from "@/lib/sign-in-device";
 import type { CompanyChoice } from "@/lib/companies";
 import { ActionDialog } from "../ActionConfirm";
 import { PersonAvatar } from "../PersonAvatar";
@@ -13,6 +14,7 @@ import { useShell, TOUCH_TABLET } from "./ShellProvider";
 
 /** Switch company; when it lives on another address, go there (app/company-actions.ts). */
 async function goToCompany(formData: FormData) {
+  if (signInDevice(window) === "app") formData.set("app", "1");
   const r = await switchCompany(formData);
   if (r?.go) window.location.assign(r.go);
 }

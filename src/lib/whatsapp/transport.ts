@@ -14,6 +14,9 @@ import {
 } from "./media";
 import { senderForChannel, UNASSIGNED_SENDER } from "./channels";
 import { headerForSend } from "./templateMedia";
+import { approvedTemplateCategory } from "./templates";
+import { optOutRefusal } from "./opt-out";
+import { bypassReadCache } from "@/db/fresh";
 
 /**
  * WhatsApp transport. DEMO mode records messages in the DB (no Meta). LIVE mode
@@ -119,7 +122,8 @@ interface OutboundOptions {
  */
 function loadSendTarget(db: DB, conversationId: string) {
   return db.query.conversation.findFirst({
-    where: eq(conversation.id, conversationId),
+    // Not from the read cache: a STOP said seconds ago must already count.
+    where: and(eq(conversation.id, conversationId), bypassReadCache()),
     with: { contact: true },
   });
 }
@@ -186,6 +190,22 @@ export async function sendOutbound(
     .update(conversation)
     .set(opts.clearUnread ? { lastMessageAt: new Date(), unreadCount: 0 } : { lastMessageAt: new Date() })
     .where(eq(conversation.id, conversationId));
+
+  // Every send passes here. A customer who said STOP gets no marketing template,
+  // whoever or whatever is sending. Said on the message itself, so staff see why.
+  const stopped = opts.template && !convo.contact.marketingOptIn
+    ? optOutRefusal(await approvedTemplateCategory(opts.template.name))
+    : null;
+  if (stopped) {
+    receipt.ok = false;
+    receipt.reason = stopped;
+    [row = msg] = await db
+      .update(message)
+      .set({ status: "FAILED", interactivePayload: { kind: "send_error", reason: stopped, optedOut: true, template: opts.template } })
+      .where(eq(message.id, msg.id))
+      .returning();
+    return row;
+  }
 
   // LIVE: actually send via the Meta Cloud API and stamp the returned message id.
   if (isLive() && !demo) {

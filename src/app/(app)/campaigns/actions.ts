@@ -124,7 +124,7 @@ export async function listCampaignTemplates(): Promise<CampaignTemplate[]> {
   const c = await ctx();
   if (!c) return [];
   const [templates, saved] = await Promise.all([
-    listSendableTemplates(),
+    listSendableTemplates().then((r) => r ?? []),
     loadTemplateBindings(c.companyId),
   ]);
   return templates.map((t) => ({
@@ -551,6 +551,8 @@ export interface BroadcastContact {
   name: string | null;
   phone: string;
   blocked: boolean;
+  /** False once they said STOP: shown, but cannot be ticked. */
+  marketingOptIn: boolean;
   tags: string[];
 }
 
@@ -566,7 +568,7 @@ export async function listBroadcastContacts(): Promise<{
   const [rows, tags, links] = await Promise.all([
     c.db.query.contact.findMany({
       where: eq(contactTable.companyId, c.companyId),
-      columns: { id: true, name: true, phone: true, blocked: true },
+      columns: { id: true, name: true, phone: true, blocked: true, marketingOptIn: true },
       orderBy: desc(contactTable.updatedAt),
     }),
     c.db.query.tag.findMany({
@@ -597,6 +599,7 @@ export async function listBroadcastContacts(): Promise<{
       name: r.name,
       phone: r.phone,
       blocked: r.blocked,
+      marketingOptIn: r.marketingOptIn,
       tags: byContact.get(r.id) ?? [],
     })),
     tags: tags.map((t) => t.name).sort((a, b) => a.localeCompare(b)),

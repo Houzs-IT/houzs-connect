@@ -191,6 +191,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
           <>
           {canExport && <a
             href="/payments/export"
+            download
             className="hidden h-[34px] items-center md:flex gap-1.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>

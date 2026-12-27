@@ -17,7 +17,6 @@ import {
 import { Avatar, Badge, Card, CardHead, DeltaChip, EYEBROW, Empty } from "./ui";
 import { humanDuration, type PeriodWindow } from "./util";
 import { VolumeCard } from "./VolumeCard";
-import { SoonButton } from "./SoonButton";
 import { formatPhone } from "@/lib/format";
 import { companyPresence } from "@/lib/presence";
 import { photoSrcs } from "@/lib/member-photo";
@@ -241,50 +240,6 @@ export async function FollowUpCard({ companyId, w, s }: Props) {
   );
 }
 
-// ─────────────────────── AI (coming soon) ───────────────────────
-
-/** Proposal card, shown as the design shows it: disabled, marked Coming soon. */
-export function AiCard({ s }: { s: S }) {
-  return (
-    <section
-      className="relative overflow-hidden rounded-[16px] px-[22px] py-5 text-white shadow-[var(--shadow-modal)]"
-      style={{
-        background:
-          "radial-gradient(120% 90% at 85% 0%, rgba(103,190,214,0.28), transparent 55%), linear-gradient(160deg,#1a2744 0%,#111a30 50%,#0b1020 100%)",
-      }}
-    >
-      <div
-        className="pointer-events-none absolute inset-0 opacity-40"
-        style={{
-          backgroundImage: "radial-gradient(rgba(255,255,255,0.55) 0.7px, transparent 0.7px)",
-          backgroundSize: "22px 22px",
-        }}
-      />
-      <div className="relative">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#c9d3e3]">✦ {s.ai}</span>
-          <span className="rounded-full border border-[rgba(103,190,214,0.5)] bg-[rgba(30,111,128,0.35)] px-2 py-px text-[10px] font-semibold uppercase tracking-[0.06em] text-[#bfe6ef]">
-            {s.soon}
-          </span>
-        </div>
-        <div className="mt-3 text-[24px] font-semibold tracking-[-0.01em]">{s.askTitle}</div>
-        <p className="mt-2 text-[12.5px] text-[#c9d3e3]">{s.askSub}</p>
-        <div className="mt-4 rounded-[10px] border border-white/15 bg-white/5 px-3.5 py-3 text-[12.5px] text-[#8590a6]">
-          {s.askPh}
-        </div>
-        <button
-          type="button"
-          disabled
-          title={s.soon}
-          className="mt-3 flex h-[38px] w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-[8px] bg-[var(--color-accent)] text-[13px] font-semibold text-white opacity-80"
-        >
-          {s.send}
-        </button>
-      </div>
-    </section>
-  );
-}
-
 // ─────────────────────── Conversations donut ───────────────────────
 
 const STATUS_COLOR: Record<string, string> = {
@@ -480,17 +435,6 @@ export async function AgentsCard({ companyId, w, s }: Props) {
           )}
         </div>
       </div>
-    </Card>
-  );
-}
-
-/** Proposal card: a per-agent scored workbook. Not built yet — the button says so. */
-export function ReportCard({ s }: { s: S }) {
-  return (
-    <Card>
-      <div className={EYEBROW}>▤ {s.report}</div>
-      <p className="mt-2 text-[12px] leading-snug text-[var(--color-faint)]">{s.reportSub}</p>
-      <SoonButton label={`↻ ${s.generate}`} note={s.soonNote} />
     </Card>
   );
 }

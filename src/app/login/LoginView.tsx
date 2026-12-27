@@ -95,6 +95,8 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
     error ? "border-[var(--color-danger)] focus:border-[var(--color-danger)]" : "border-[var(--color-border)] focus:border-[var(--color-accent)]"
   }`;
   const label = "mb-1.5 block text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--color-faint)]";
+  // The app may only show its own address, so the server must not move it to another company's.
+  const appField = device === "app" && <input type="hidden" name="app" value="1" />;
   // In both forms: the session is signed after the two-step code when there is one. The value rides in its
   // own field so it survives React resetting the form after each try.
   const rememberBox = device !== "computer" && (
@@ -197,6 +199,7 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
                   <input id="code" name="code" inputMode={state.twoStep.system === "houzs" ? "numeric" : "text"} autoComplete="one-time-code" required autoFocus placeholder="123456" className={input} />
                 </div>
                 {rememberBox}
+                {appField}
                 {error && (
                   <p role="alert" className="flex items-center gap-2 rounded-[8px] bg-[var(--color-danger-soft)] px-3 py-2 text-[12.5px] font-medium text-[var(--color-danger)]">
                     <span className="grid h-4 w-4 place-items-center rounded-full bg-[var(--color-danger)] text-[10px] text-white">!</span>
@@ -253,6 +256,7 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
                   </div>
                 </div>
                 {rememberBox}
+                {appField}
                 {error && (
                   <p role="alert" className="flex items-center gap-2 rounded-[8px] bg-[var(--color-danger-soft)] px-3 py-2 text-[12.5px] font-medium text-[var(--color-danger)]">
                     <span className="grid h-4 w-4 place-items-center rounded-full bg-[var(--color-danger)] text-[10px] text-white">!</span>
@@ -278,7 +282,7 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
                   </button>
                 )}
                 {/* Bot check — gates sign-in; injects cf-turnstile-response into this form. */}
-                <TurnstileWidget resetSignal={state} className="min-h-[65px]" />
+                <TurnstileWidget resetSignal={state} className="min-h-[65px]" labels={{ checking: L.botChecking, failed: L.botFailed, retry: L.botRetry }} />
                 <button
                   type="submit"
                   disabled={pending}

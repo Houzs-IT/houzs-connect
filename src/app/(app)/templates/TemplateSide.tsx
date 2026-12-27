@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { ActionConfirm } from "@/components/ActionConfirm";
 import { useShell } from "@/components/shell/ShellProvider";
+import { viewOfName } from "@/components/FilePreview";
+import { useAppViewer } from "@/components/useAppViewer";
 import { positionalSlots, type VarBinding } from "@/lib/automation/vars";
 import { fmt } from "@/lib/i18n/dict";
 import { HEADER_MEDIA, headerFileProblem, isHeaderMediaFormat } from "@/lib/template-media-limits";
@@ -44,6 +46,7 @@ export function TemplateSide({
 }) {
   const router = useRouter();
   const { t } = useShell();
+  const { openInApp, viewer } = useAppViewer();
   const L = t.tf;
   const [bindings, setBindings] = useState<VarBinding[]>(template.bindings);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
@@ -181,7 +184,13 @@ export function TemplateSide({
             <p className="min-w-0 flex-1 text-[12px] leading-snug text-[var(--color-ink)]">
               {file ? (
                 <>
-                  <a href={file.url} target="_blank" rel="noreferrer" className="block truncate font-semibold hover:underline">
+                  <a
+                    href={file.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={(e) => openInApp(file.url, viewOfName(file.fileName), file.fileName) && e.preventDefault()}
+                    className="block truncate font-semibold hover:underline"
+                  >
                     {file.fileName}
                   </a>
                   <span className="text-[var(--color-faint)]">{L.hfSent}</span>
@@ -306,6 +315,7 @@ export function TemplateSide({
       >
         <p>{L.deleteBody}</p>
       </ActionConfirm>
+      {viewer}
     </div>
   );
 }

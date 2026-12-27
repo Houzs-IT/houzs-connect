@@ -92,7 +92,8 @@ export async function switchCompany(formData: FormData): Promise<{ go: string } 
     () => "/"
   );
   const env = getCloudflareContext().env;
-  const origin = companyOrigin(brandForCompany(choice.name).key, (await headers()).get("host"), env.COMPANY_DOMAINS_LIVE === "1");
+  // The phone app stays where it is (login/actions.ts says why).
+  const origin = formData.get("app") === "1" ? null : companyOrigin(brandForCompany(choice.name).key, (await headers()).get("host"), env.COMPANY_DOMAINS_LIVE === "1");
   // Returned, not redirected: a server action's redirect to another address is
   // followed in the background and the page never moves (seen locally), so the
   // switcher sends the browser there itself (TopbarControls goToCompany).

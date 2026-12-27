@@ -20,6 +20,8 @@ import { fmt } from "@/lib/i18n/dict";
 import { REPLY_EVENT, type ReplyTarget } from "@/components/inbox/ReplyButton";
 import { useAddPendingSend } from "@/components/inbox/PendingSends";
 import { unstable_rethrow } from "next/navigation";
+import { enterSends, touchKeyboard } from "@/lib/enter-key";
+import { signInDevice } from "@/lib/sign-in-device";
 import {
   ATTACHMENT_ACCEPT,
   checkAttachment,
@@ -37,7 +39,7 @@ import {
   MAX_VOICE_SECONDS,
   micErrorMessage,
   VOICE_SUPPORT_UNKNOWN,
-  VOICE_UPLOAD_MIME,
+  voiceFormatOf,
   type VoiceSupport,
 } from "@/lib/whatsapp/voice";
 
@@ -224,6 +226,8 @@ export function Composer({
   const [quickQuery, setQuickQuery] = useState("");
   const [templateQuery, setTemplateQuery] = useState("");
   const [loading, setLoading] = useState(false);
+  /** The open panel's list could not be fetched: not the same as an empty list. */
+  const [loadFailed, setLoadFailed] = useState(false);
   const [chosen, setChosen] = useState<Template | null>(null);
   const [params, setParams] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
@@ -308,7 +312,7 @@ export function Composer({
     window.addEventListener(REPLY_EVENT, onReply);
     return () => window.removeEventListener(REPLY_EVENT, onReply);
   }, [canReply]);
-  const { t } = useShell();
+  const { t, reviewer } = useShell();
   const s = t.service;
 
   // ── Voice notes ────────────────────────────────────────────────────────────
@@ -334,10 +338,17 @@ export function Composer({
   async function openQuick() {
     setPanel("quick");
     setQuickQuery("");
+    setLoadFailed(false);
     if (quickReplies.length === 0) {
       setLoading(true);
-      setQuickReplies(await listQuickReplies());
-      setLoading(false);
+      try {
+        setQuickReplies(await listQuickReplies());
+      } catch (e) {
+        unstable_rethrow(e);
+        setLoadFailed(true);
+      } finally {
+        setLoading(false);
+      }
     }
   }
 
@@ -345,10 +356,19 @@ export function Composer({
     setPanel("template");
     setError(null);
     setTemplateQuery("");
+    setLoadFailed(false);
     if (templates.length === 0) {
       setLoading(true);
-      setTemplates(await listSendableTemplates());
-      setLoading(false);
+      try {
+        const list = await listSendableTemplates();
+        if (list) setTemplates(list);
+        else setLoadFailed(true);
+      } catch (e) {
+        unstable_rethrow(e);
+        setLoadFailed(true);
+      } finally {
+        setLoading(false);
+      }
     }
   }
 
@@ -519,7 +539,7 @@ export function Composer({
       // A denied microphone is remembered by the browser, so this is the only
       // place the operator will ever be told why the button stopped working.
       setVoiceState("idle");
-      setError(micErrorMessage(e));
+      setError(micErrorMessage(e, signInDevice(window) === "app"));
       return;
     }
 
@@ -557,7 +577,7 @@ export function Composer({
         setVoiceState("idle");
         return;
       }
-      const blob = new Blob(parts, { type: VOICE_UPLOAD_MIME });
+      const blob = new Blob(parts, { type: voiceSupport.uploadMime });
       if (blob.size === 0) {
         setVoiceState("idle");
         setError("Nothing was captured from the microphone, so there is nothing to send.");
@@ -590,7 +610,7 @@ export function Composer({
     const fd = new FormData();
     fd.set("conversationId", conversationId);
     fd.set("durationMs", String(clip.ms));
-    fd.set("audio", clip.blob, "voice-note.ogg");
+    fd.set("audio", clip.blob, voiceFormatOf(clip.blob.type)!.fileName);
     const res = await sendVoiceNote(fd);
     setBusy(false);
     if (!res.ok) {
@@ -773,7 +793,8 @@ export function Composer({
             />
           )}
           {loading && <Empty>Loading approved templates…</Empty>}
-          {!loading && !chosen && templates.length === 0 && (
+          {!loading && loadFailed && <LoadProblem onRetry={() => void openTemplates()}>Templates could not be loaded.</LoadProblem>}
+          {!loading && !loadFailed && !chosen && templates.length === 0 && (
             <Empty>
               No approved templates yet. Submit them on the Templates page — Meta review takes
               about 24 hours.
@@ -1319,7 +1340,7 @@ export function Composer({
               setReplyTarget(null);
               return;
             }
-            if (e.key === "Enter" && !e.shiftKey) {
+            if (enterSends(e, touchKeyboard())) {
               e.preventDefault();
               e.currentTarget.form?.requestSubmit();
             }
@@ -1360,9 +1381,11 @@ export function Composer({
           <Tool label={s.tQuick} onClick={() => void openQuick()} showText>
             <IconBolt width={15} height={15} />
           </Tool>
-          <Tool label={s.tTpl} onClick={() => void openTemplates()} disabled={note} showText>
-            <IconForm width={15} height={15} />
-          </Tool>
+          {!reviewer && (
+            <Tool label={s.tTpl} onClick={() => void openTemplates()} disabled={note} showText>
+              <IconForm width={15} height={15} />
+            </Tool>
+          )}
           <Tool label={s.tAttach} onClick={openAttachment} disabled={note}>
             <IconPaperclip width={15} height={15} />
           </Tool>
@@ -1374,7 +1397,9 @@ export function Composer({
             label={s.tVoice}
             title={voiceBlocked ?? undefined}
             onClick={() => (voiceState === "recording" ? stopVoice() : void startVoice())}
-            disabled={!!voiceBlocked || busy}
+            // Not switched off when this device cannot record: a finger cannot
+            // hover for the reason, so a tap says it in the panel.
+            disabled={note || !windowOpen || busy}
             danger={voiceState === "recording"}
           >
             <IconMic width={15} height={15} />
@@ -1524,5 +1549,16 @@ function IconSmile(p: React.SVGProps<SVGSVGElement>) {
       <circle cx="12" cy="12" r="9" />
       <path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01" />
     </svg>
+  );
+}
+
+function LoadProblem({ children, onRetry }: { children: React.ReactNode; onRetry: () => void }) {
+  return (
+    <div className="flex items-center justify-between gap-2 px-2.5 py-2">
+      <Problem>{children}</Problem>
+      <button type="button" onClick={onRetry} className="min-h-9 shrink-0 rounded-lg border border-[var(--color-border)] px-3 text-[12.5px] font-semibold text-[var(--color-ink)]">
+        Try again
+      </button>
+    </div>
   );
 }

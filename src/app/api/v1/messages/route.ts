@@ -46,6 +46,9 @@ export async function POST(req: Request) {
   });
   if (!msg) return Response.json({ error: "This contact is blocked." }, { status: 409 });
   const row = await db.query.message.findFirst({ where: (m, { eq: e }) => e(m.id, msg.id) });
+  // Not a failure to retry: the customer has switched these messages off.
+  const stopped = msg.interactivePayload as { optedOut?: boolean; reason?: string } | null;
+  if (stopped?.optedOut) return Response.json({ error: stopped.reason }, { status: 409 });
   return Response.json(
     { id: msg.id, conversationId: convo.id, status: row?.status ?? msg.status, waMessageId: row?.waMessageId ?? null },
     { status: row?.status === "FAILED" ? 502 : 201 }

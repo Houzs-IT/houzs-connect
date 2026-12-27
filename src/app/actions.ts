@@ -136,9 +136,12 @@ export async function sendTemplateMessage(formData: FormData): Promise<void> {
   revalidatePath("/inbox");
 }
 
-/** The approved templates an agent may send, for the composer's picker. */
+/**
+ * The approved templates an agent may send, for the composer's picker. Null when
+ * WhatsApp did not give the list: that is not the same as having none.
+ */
 export async function listSendableTemplates(): Promise<
-  { name: string; language: string; category: string; body: string; placeholders: number }[]
+  { name: string; language: string; category: string; body: string; placeholders: number }[] | null
 > {
   const me = await getCurrentMember();
   // The review account is never shown the business's real templates (lib/store-review.ts).
@@ -146,7 +149,7 @@ export async function listSendableTemplates(): Promise<
   const cfg = templateConfig();
   if (!cfg) return [];
   const res = await listTemplates(cfg);
-  if (!res.ok) return [];
+  if (!res.ok) return null;
   return res.templates
     .filter((t) => t.status === "APPROVED")
     .map((t) => ({

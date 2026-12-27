@@ -2,7 +2,7 @@
 
 import { failWords } from "@/lib/failure-words";
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { unstable_rethrow, useRouter } from "next/navigation";
 import { listSendableTemplates } from "@/app/actions";
 import { listInboxContacts } from "@/app/(app)/inbox/media-actions";
 import { startConversation } from "@/app/(app)/inbox/conversation-actions";
@@ -40,6 +40,7 @@ export function NewConversation() {
   const [params, setParams] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -52,8 +53,18 @@ export function NewConversation() {
   async function start() {
     setOpen(true);
     setError(null);
-    if (templates == null) setTemplates(await listSendableTemplates());
-    if (contacts.length === 0) setContacts(await listInboxContacts(""));
+    setLoadFailed(false);
+    try {
+      if (templates == null) {
+        const list = await listSendableTemplates();
+        if (list) setTemplates(list);
+        else setLoadFailed(true);
+      }
+      if (contacts.length === 0) setContacts(await listInboxContacts(""));
+    } catch (e) {
+      unstable_rethrow(e);
+      setLoadFailed(true);
+    }
   }
 
   function search(v: string) {
@@ -170,6 +181,14 @@ export function NewConversation() {
               {/* Template */}
               <div className="flex flex-col gap-1.5">
                 <span className="text-[12px] font-semibold text-[var(--color-ink)]">{s.pickTemplate}</span>
+                {loadFailed && (
+                  <div className="flex items-center justify-between gap-2 text-[12.5px] text-[var(--color-danger)]">
+                    <span>{s.loadFailed}</span>
+                    <button type="button" onClick={() => void start()} className="min-h-9 shrink-0 rounded-[8px] border border-[var(--color-border)] px-3 font-semibold text-[var(--color-ink)]">
+                      {s.tryAgain}
+                    </button>
+                  </div>
+                )}
                 {templates != null && templates.length === 0 ? (
                   <p className="text-[12.5px] text-[var(--color-faint)]">{s.noTemplates}</p>
                 ) : (
