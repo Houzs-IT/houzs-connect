@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/db/client";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { MCP_RETURN_COOKIE, originFor } from "@/lib/mcp/core";
 import { consentPage, decideConsent, expiredPage, startAuthorize } from "@/lib/mcp/oauth";
 import { companyName } from "@/lib/mcp/reads";

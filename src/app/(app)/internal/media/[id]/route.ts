@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { fileRefusal } from "@/lib/file-access";
 import { inlineOk } from "@/lib/internal-media";
 import { contentDisposition, sandboxHeaders } from "@/lib/whatsapp/media-limits";

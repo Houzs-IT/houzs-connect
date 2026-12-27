@@ -12,6 +12,7 @@
  */
 
 import { revalidatePath } from "next/cache";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { and, asc, eq, ilike, or } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
@@ -34,6 +35,8 @@ import {
 import { checkVoiceNote, formatDuration, VOICE_UPLOAD_MIME } from "@/lib/whatsapp/voice";
 import { sendOutboundContacts, sendOutboundMedia } from "@/lib/whatsapp/transport";
 import { senderForChannel, UNASSIGNED_SENDER } from "@/lib/whatsapp/channels";
+import { isReviewChannel } from "@/lib/store-review";
+import { storeDemoMedia } from "@/lib/whatsapp/store-review-media";
 
 /**
  * A signed-in member, and the conversation must be in THEIR company.
@@ -93,6 +96,24 @@ export async function sendAttachment(
   const mimeType = resolveMimeType(originalName, file.type);
   const check = checkAttachment({ name: originalName, type: mimeType, size: file.size });
   if (!check.ok) return { ok: false, error: check.error };
+
+  // The store review demo company keeps the file itself; nothing goes to Meta.
+  if (await isReviewChannel(auth.db, auth.convo.channelId)) {
+    const name = safeFileName(originalName);
+    const kept = await storeDemoMedia(auth.db, getCloudflareContext().env.FILES, {
+      companyId: auth.me.companyId,
+      conversationId,
+      memberId: auth.me.id,
+      file,
+      type: check.kind,
+      body: `${caption ? `${caption}\n` : ""}[${check.kind === "IMAGE" ? "image" : "document"}] ${name}`,
+      mimeType: check.mimeType,
+      fileName: name,
+    });
+    revalidatePath(`/inbox/${conversationId}`);
+    revalidatePath("/inbox");
+    return kept;
+  }
 
   // Upload under the number this conversation lives on: a media id belongs to
   // the number it was uploaded under, and the send below uses that same number.
@@ -172,6 +193,24 @@ export async function sendVoiceNote(
   // Re-run the browser's check here: that one is a courtesy, this one counts.
   const check = checkVoiceNote({ type: clip.type, size: clip.size });
   if (!check.ok) return { ok: false, error: check.error };
+
+  // The store review demo company keeps the recording itself; nothing goes to Meta.
+  if (await isReviewChannel(auth.db, auth.convo.channelId)) {
+    const kept = await storeDemoMedia(auth.db, getCloudflareContext().env.FILES, {
+      companyId: auth.me.companyId,
+      conversationId,
+      memberId: auth.me.id,
+      file: clip,
+      type: "AUDIO",
+      body: durationMs > 0 ? `[voice note] ${formatDuration(durationMs)}` : "[voice note]",
+      mimeType: VOICE_UPLOAD_MIME,
+      fileName: VOICE_FILE_NAME,
+      durationMs,
+    });
+    revalidatePath(`/inbox/${conversationId}`);
+    revalidatePath("/inbox");
+    return kept;
+  }
 
   const from = await senderForChannel(auth.db, auth.convo.channelId);
   if (isLive() && !from) return { ok: false, error: UNASSIGNED_SENDER };

@@ -1,5 +1,5 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { getCurrentMember, type CurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember, type CurrentMember } from "@/lib/current-member"; // not the store review account
 import { itRelayStatus } from "./shared";
 
 // The only code that talks to the Houzs IT Hub, server to server:

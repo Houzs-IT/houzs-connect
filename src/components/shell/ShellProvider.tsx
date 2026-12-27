@@ -20,6 +20,8 @@ type Shell = {
   /** Light / dark theme. */
   theme: Theme;
   setTheme: (t: Theme) => void;
+  /** The store review account (lib/store-review.ts): no export choices. */
+  reviewer: boolean;
 };
 
 const Ctx = createContext<Shell | null>(null);
@@ -40,6 +42,7 @@ export function ShellProvider({
   panelCollapsed: initialPanel = false,
   densityCompact: initialCompact = true,
   theme: initialTheme = "light",
+  reviewer = false,
   children,
 }: {
   lang: Lang;
@@ -47,6 +50,7 @@ export function ShellProvider({
   panelCollapsed?: boolean;
   densityCompact?: boolean;
   theme?: Theme;
+  reviewer?: boolean;
   children: React.ReactNode;
 }) {
   const [menuCollapsed, setCollapsed] = useState(initialCollapsed);
@@ -80,7 +84,7 @@ export function ShellProvider({
 
   return (
     <Ctx.Provider
-      value={{ lang, t: DICTS[lang], menuCollapsed, setMenuCollapsed, menuOver, setMenuOver, panelCollapsed, setPanelCollapsed, compact, setCompact, theme, setTheme }}
+      value={{ lang, t: DICTS[lang], menuCollapsed, setMenuCollapsed, menuOver, setMenuOver, panelCollapsed, setPanelCollapsed, compact, setCompact, theme, setTheme, reviewer }}
     >
       {children}
     </Ctx.Provider>

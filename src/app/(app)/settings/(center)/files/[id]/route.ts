@@ -1,5 +1,5 @@
 import { getDb } from "@/db/client";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { fileRefusal, mayOpenChatPage } from "@/lib/file-access";
 import { downloadMedia, mediaIdOf } from "@/lib/whatsapp/download";
 import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";

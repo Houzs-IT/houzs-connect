@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { contact, contactTag, conversationTag, tag } from "@/db/schema";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { can } from "@/lib/permissions";
 import { readOnlyRefusal } from "@/lib/contact-edit-guard";
 import { tagCompanyId } from "@/lib/tag-scope";

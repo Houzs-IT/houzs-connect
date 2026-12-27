@@ -5,6 +5,7 @@
 // read cache (src/db/fresh.ts): a Disconnect counts on the very next call.
 // Tokens and codes are stored as SHA-256 hashes only.
 
+import { isReviewEmail } from "@/lib/store-review";
 import { isAbout } from "@/lib/team-access";
 import { erpAccountState } from "@/lib/session-ends";
 import { errorForLog } from "@/lib/safe-error";
@@ -36,6 +37,7 @@ export async function mcpDb(db: DB): Promise<DB> {
 
 /** Connector admins always may; everyone else needs an approval (by email = the person). */
 export async function hasMcpAccess(db: DB, email: string, role: string): Promise<boolean> {
+  if (isReviewEmail(email)) return false; // lib/store-review.ts
   if (isMcpAdminRole(role)) return true;
   const r = await rows(db, sql`select email from connect.mcp_access where email = ${email.toLowerCase()} and now() is not null`);
   return r.length > 0;

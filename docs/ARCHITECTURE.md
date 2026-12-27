@@ -124,6 +124,43 @@ Settings -> Notifications offers the browser switch only.
   group opens with 5 rows, at least one of every kind.
 - The number on Inbox: unread open chats that are yours by the first two rules.
 
+## 6c. Sign-in length
+
+Owner rule 2026-12-27. Counted from the sign-in; using the app does not extend it.
+
+| sign-in | lasts |
+| --- | --- |
+| phone, tablet or the phone app, "Remember me" ticked (ticked by default in the app) | 30 days |
+| the same, not ticked | 12 hours |
+| computer (no box) | 7 days |
+
+The session is a signed cookie, `<member>.<ends>.<signed>.<signature>` (`src/lib/erp-auth.ts`);
+older `<member>.<ends>.<signature>` cookies work until they expire. A session signed in place of
+another (company switch, another company's address, a unified-inbox thread) ends when that one
+would have. Signing out, "sign out everywhere", a changed or reset ERP password, a disabled
+account and removed access end it at once as before (`src/lib/session-ends.ts`), except that a
+password reset inside Hookka or Conts does not reach a session here unless that ERP tells Connect
+(`api/erp/password-changed`).
+
+## 6d. The store review account
+
+The App Store and Google Play reviewers sign in to a demo company that holds invented data
+only. Two Worker secrets name it (`src/lib/store-review.ts`): `STORE_REVIEW_EMAIL` and
+`STORE_REVIEW_COMPANY_CODE` (`company.code`). Absent means nobody and nothing: no rule below
+does anything. Test `scripts/smoke-store-review.mjs`.
+
+- The ERP copy and the Hookka / Conts directory never copy the account. A user with no
+  company grant ("every company") is not copied into the demo company.
+- Sign-in and every request keep it in the demo company; with no company set it opens nothing.
+- It opens Service and its own settings. IT Support, Internal, AI Connector, exports, company
+  switching and admin actions treat it as nobody (`getStaffMember()`). Staff cannot find or
+  message it in the directory. A new action that the account has no use for must use
+  `getStaffMember()`: nothing enforces that.
+- On a demo company channel a person's send (text, voice, photo, file, contact card) is stored
+  as sent and never reaches WhatsApp; files are kept in R2. Campaigns, drips, automations,
+  auto replies and AI agents never act for that company.
+- Demo chats: `scripts/store-review-demo-data.ts` (dry run unless `--apply`).
+
 ## 7. Build phases
 
 - **Phase 0 — Foundation (DONE):** repo, schema, DB, Houzs seed (8 members/org chart,

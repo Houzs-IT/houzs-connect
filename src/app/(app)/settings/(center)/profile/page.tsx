@@ -9,6 +9,7 @@ import { getDict } from "@/lib/i18n/server";
 import { myErp } from "@/lib/my-erp";
 import { getMyPhotoSrc } from "@/lib/member-photo";
 import { SetCard, SettingsHead } from "../ui";
+import { AccountRemoval } from "./AccountRemoval";
 import { PhotoEditor } from "./PhotoEditor";
 
 /** Who the signed-in person is in Connect. Houzs ERP people are copied from it; others are set in Connect. */
@@ -60,6 +61,9 @@ export default async function ProfilePage() {
           </div>
           <p className="border-t border-[var(--color-border-subtle)] bg-[var(--color-surface-2)] px-4 py-3 text-[12px] text-[var(--color-muted)]">{erp.system === "houzs" ? fmt(L.erpNote, { erp: erp.name }) : L.erpNoteOwn}</p>
         </SetCard>
+        <div className="mt-4">
+          <AccountRemoval />
+        </div>
       </div>
     </PageChrome>
   );

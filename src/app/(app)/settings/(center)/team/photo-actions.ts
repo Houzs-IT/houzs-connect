@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { inReadersCompanies } from "@/lib/companies";
 import { deletePhoto, photoKey, savePhoto } from "@/lib/member-photo";
 import type { PhotoResult } from "@/lib/member-photo-limits";

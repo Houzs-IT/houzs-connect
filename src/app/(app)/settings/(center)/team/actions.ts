@@ -24,7 +24,7 @@ import { ensureAccessTables } from "@/db/ensure-access";
 import { getDb } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
 import { company, department, member } from "@/db/schema";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { readerCompanyIds } from "@/lib/companies";
 import { knownErpRole, roleFromErp } from "@/lib/erp-auth";
 import { photoSrcs } from "@/lib/member-photo";

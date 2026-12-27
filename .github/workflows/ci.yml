@@ -112,6 +112,10 @@ jobs:
       - name: Internal DM smoke test (pure, no DB)
         run: node scripts/smoke-internal-dm.mjs
 
+      # The App Store / Google Play review account reaches no real company and no WhatsApp.
+      - name: Store review account smoke test (real Postgres)
+        run: node scripts/smoke-store-review.mjs
+
       # Who a notice goes to (docs/ARCHITECTURE.md "Notices"): a chat nobody has,
       # late replies, the final approval, and whose chats the Inbox number counts.
       - name: Notice recipients smoke test (real Postgres)
@@ -289,6 +293,10 @@ jobs:
       - name: Session ends smoke test (real Postgres)
         run: node scripts/smoke-session-ends.mjs
 
+      # "Remember me": which sign-in pages show it, and how long each answer lasts.
+      - name: Sign-in device smoke test
+        run: node scripts/smoke-sign-in-device.mjs
+
       # What a Super Admin saved on Settings → Roles / Access / Team cannot be
       # read: nothing they closed opens, and the person is told it could not be
       # checked, not that they have no permission.
@@ -390,6 +398,9 @@ jobs:
 
       - name: IT Support rules smoke test (pure, no DB)
         run: node scripts/smoke-it-support.mjs
+
+      - name: Account removal request smoke
+        run: node scripts/smoke-account-removal.mjs
 
       # Which logo each address and person sees, and the company a sign-in lands in.
       - name: Company brand smoke test (pure, no DB)

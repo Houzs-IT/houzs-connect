@@ -1,6 +1,6 @@
 "use server";
 
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { isAdminRole } from "@/lib/permissions";
 import { probeReceiptAi, type ProbeResult } from "@/lib/receipt-vision";
 

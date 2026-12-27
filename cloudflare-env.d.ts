@@ -18,6 +18,10 @@ interface CloudflareEnv {
   // secret in prod; the login action skips the check when it's unset. The public
   // site key is a build-time NEXT_PUBLIC_TURNSTILE_SITE_KEY env, not a binding.
   TURNSTILE_SECRET_KEY?: string;
+  // App Store / Google Play review account and its demo company (src/lib/store-review.ts).
+  // Secrets; absent means no such account exists and nothing changes.
+  STORE_REVIEW_EMAIL?: string;
+  STORE_REVIEW_COMPANY_CODE?: string;
 
   // The Houzs ERP's TOTP_ENCRYPTION_KEY (same value, `wrangler secret put`), so
   // a Houzs account's two-step code can be checked at sign-in when the ERP has

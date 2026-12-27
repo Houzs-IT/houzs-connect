@@ -5,8 +5,8 @@
 // `public.users` (the ERP's user table) — same PBKDF2 scheme the ERP uses
 // (services/auth.ts). No ERP-side change, no second password to manage.
 //
-// The session is a stateless signed cookie (HMAC-SHA256 over memberId.expiry),
-// so there's no session table to keep. SESSION_SECRET must be set (env/secret).
+// The session is a stateless signed cookie (HMAC-SHA256 over
+// memberId.expiry.signedAt; older ones carry memberId.expiry only), so there's no session table to keep. SESSION_SECRET must be set (env/secret).
 
 // ── PBKDF2 (ported verbatim from the ERP so hashes verify identically) ──
 const PBKDF2_ITERATIONS = 100_000;
@@ -49,7 +49,18 @@ export async function verifyErpPassword(password: string, stored: string): Promi
 }
 
 // ── Stateless signed session (HMAC-SHA256) ──
-export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000; // 7 days
+
+// How long a sign-in lasts, counted from the sign-in itself; using the app does not extend it.
+export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000; // 7 days: a computer (no "Remember me" box), and two-part tokens
+export const PHONE_SESSION_TTL_MS = 12 * 3600 * 1000; // a phone or the app, box not ticked
+export const REMEMBER_TTL_MS = 30 * 24 * 3600 * 1000; // a phone or the app, box ticked
+
+/** `remember` is what the sign-in form sent: null = it showed no box (a computer).
+ *  The page's word only, so it decides nothing but this person's own session length. */
+export function sessionTtl(remember: string | null): number {
+  if (remember === null) return SESSION_TTL_MS;
+  return remember === "true" ? REMEMBER_TTL_MS : PHONE_SESSION_TTL_MS;
+}
 
 async function hmac(secret: string, data: string): Promise<string> {
   const key = await crypto.subtle.importKey(
@@ -63,31 +74,47 @@ async function hmac(secret: string, data: string): Promise<string> {
   return bytesToB64Url(new Uint8Array(sig));
 }
 
-/** token = "<memberId>.<expiryMs>.<hmac>" — memberId is a cuid (no dots). */
-export async function signSession(memberId: string, secret: string): Promise<string> {
-  const payload = `${memberId}.${Date.now() + SESSION_TTL_MS}`;
+/** token = "<memberId>.<expiryMs>.<signedMs>.<hmac>" — memberId is a cuid (no dots).
+ *  Without `expiresAtMs` the session is the shortest one. */
+export async function signSession(memberId: string, secret: string, expiresAtMs = Date.now() + PHONE_SESSION_TTL_MS): Promise<string> {
+  const payload = `${memberId}.${expiresAtMs}.${Date.now()}`;
   return `${payload}.${await hmac(secret, payload)}`;
 }
 
 export async function verifySession(token: string, secret: string): Promise<string | null> {
   const parts = token.split(".");
-  if (parts.length !== 3) return null;
-  const [memberId, expStr, sig] = parts;
-  const payload = `${memberId}.${expStr}`;
-  const expected = await hmac(secret, payload);
+  // Three parts: signed before the sign-in time was carried; good until it expires.
+  // "h" is a handoff pass, never a session.
+  if ((parts.length !== 3 && parts.length !== 4) || parts[0] === "h") return null;
+  const sig = parts[parts.length - 1];
+  const expected = await hmac(secret, parts.slice(0, -1).join("."));
   // constant-time-ish compare
   if (sig.length !== expected.length) return null;
   let diff = 0;
   for (let i = 0; i < sig.length; i++) diff |= sig.charCodeAt(i) ^ expected.charCodeAt(i);
   if (diff !== 0) return null;
-  if (!Number.isFinite(Number(expStr)) || Number(expStr) < Date.now()) return null;
-  return memberId;
+  const exp = Number(parts[1]);
+  if (!Number.isFinite(exp) || exp < Date.now()) return null;
+  return parts[0];
 }
 
-/** When a session token (already verified) was signed: its expiry less the TTL. Null when unreadable. */
-export function sessionIssuedAt(token: string): number | null {
+/** When a session token (already verified) stops working. Null when unreadable. */
+export function sessionExpiresAt(token: string): number | null {
   const exp = Number(token.split(".")[1]);
-  return Number.isFinite(exp) ? exp - SESSION_TTL_MS : null;
+  return Number.isFinite(exp) ? exp : null;
+}
+
+/** When a session token (already verified) was signed. Null when unreadable. */
+export function sessionIssuedAt(token: string): number | null {
+  const parts = token.split(".");
+  const at = parts.length === 4 ? Number(parts[2]) : Number(parts[1]) - SESSION_TTL_MS;
+  return Number.isFinite(at) ? at : null;
+}
+
+/** The end of the session this browser holds. A session signed in its place (another company,
+ *  another address) ends then too, never later. Null when it holds none that works. */
+export async function heldSessionEnd(token: string | undefined, secret: string): Promise<number | null> {
+  return token && (await verifySession(token, secret)) ? sessionExpiresAt(token) : null;
 }
 
 type ConnectRole = "OWNER" | "ADMIN" | "MANAGER" | "AGENT" | "SALES" | "DRIVER" | "VIEWER";
@@ -144,22 +171,24 @@ export const SESSION_COOKIE = "hc_session";
 /** How the session cookie is written. One place, because three paths write it
  *  (sign-in, switching company, opening a unified-inbox thread of another
  *  company) and a drift between them would sign someone out on a switch. */
-export const SESSION_COOKIE_OPTIONS = {
-  httpOnly: true,
-  secure: true,
-  sameSite: "lax" as const,
-  path: "/",
-  maxAge: 7 * 24 * 3600,
-};
+export function sessionCookieOptions(expiresAtMs: number) {
+  return {
+    httpOnly: true,
+    secure: true,
+    sameSite: "lax" as const,
+    path: "/",
+    maxAge: Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1000)),
+  };
+}
 // ── Moving a session to another company's address (CONNECT-0003) ──
 // Each company has its own address (chat.hookka.com …) and a cookie belongs to
 // one address, so switching company carries the session over with a pass that
-// lives one minute: "h.<memberId>.<expiryMs>.<hmac>". Four parts, so it can
+// lives one minute: "h.<memberId>.<expiryMs>.<sessionEndMs>.<hmac>". It can
 // never pass verifySession; it is accepted only by /api/session/handoff.
 const HANDOFF_TTL_MS = 60 * 1000;
 
-export async function signHandoff(memberId: string, secret: string): Promise<string> {
-  const payload = `h.${memberId}.${Date.now() + HANDOFF_TTL_MS}`;
+export async function signHandoff(memberId: string, secret: string, sessionEndsAtMs = Date.now() + PHONE_SESSION_TTL_MS): Promise<string> {
+  const payload = `h.${memberId}.${Date.now() + HANDOFF_TTL_MS}.${sessionEndsAtMs}`;
   return `${payload}.${await hmac(secret, payload)}`;
 }
 
@@ -169,15 +198,24 @@ export function handoffIssuedAt(token: string): number | null {
   return Number.isFinite(exp) ? exp - HANDOFF_TTL_MS : null;
 }
 
+/** When the session a handoff pass (already verified) carries over ends. A four-part
+ *  pass, from before the end was carried, gets what a session got then. */
+export function handoffSessionEnd(token: string): number | null {
+  const parts = token.split(".");
+  if (parts.length === 5) return Number.isFinite(Number(parts[3])) ? Number(parts[3]) : null;
+  const signed = handoffIssuedAt(token);
+  return signed === null ? null : signed + SESSION_TTL_MS;
+}
+
 export async function verifyHandoff(token: string, secret: string): Promise<string | null> {
   const parts = token.split(".");
-  if (parts.length !== 4 || parts[0] !== "h") return null;
-  const [, memberId, expStr, sig] = parts;
-  const expected = await hmac(secret, `h.${memberId}.${expStr}`);
+  if ((parts.length !== 4 && parts.length !== 5) || parts[0] !== "h") return null;
+  const sig = parts[parts.length - 1];
+  const expected = await hmac(secret, parts.slice(0, -1).join("."));
   if (sig.length !== expected.length) return null;
   let diff = 0;
   for (let i = 0; i < sig.length; i++) diff |= sig.charCodeAt(i) ^ expected.charCodeAt(i);
   if (diff !== 0) return null;
-  if (!Number.isFinite(Number(expStr)) || Number(expStr) < Date.now()) return null;
-  return memberId;
+  if (!Number.isFinite(Number(parts[2])) || Number(parts[2]) < Date.now()) return null;
+  return parts[1];
 }

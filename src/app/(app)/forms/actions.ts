@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { form as formTable, formResponse as formResponseTable } from "@/db/schema";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { normaliseFields, parseFieldLines, type FormField } from "./fields";
 import { isFlowsConfigured, publishFlow } from "@/lib/whatsapp/flows";
 import { myModules } from "@/lib/full-access";

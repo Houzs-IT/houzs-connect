@@ -6,10 +6,11 @@ import { sql } from "drizzle-orm";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { ensureInternalTables } from "@/db/ensure-internal";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { conversationLinkAllowed, dmHome, dmKey } from "@/lib/internal-dm";
 import { myModules } from "@/lib/full-access";
 import { isAdminRole } from "@/lib/permissions";
+import { isReviewEmail, storeReview } from "@/lib/store-review";
 import { MAX_ATTACHMENTS, MAX_FILE_BYTES, MAX_TOTAL_BYTES, kindFor } from "@/lib/internal-media";
 import { channelInfo, markRead, slug } from "./data";
 
@@ -536,10 +537,11 @@ export async function openDm(otherId: string): Promise<{ ok: boolean; id?: strin
   const me = await ctx();
   if (!me) return { ok: false, error: "Not signed in." };
   if (otherId === me.id) return { ok: false, error: "Pick a colleague." };
-  const other = await q<{ id: string; name: string; company_id: string }>(sql`
-    select id, name, company_id from connect.member where id = ${otherId} and active = true and status = 'active'
+  const other = await q<{ id: string; name: string; company_id: string; email: string }>(sql`
+    select id, name, company_id, email from connect.member where id = ${otherId} and active = true and status = 'active'
   `);
-  if (!other[0]) return { ok: false, error: "Colleague not found." };
+  // The store review account is not a colleague anyone can message (lib/store-review.ts).
+  if (!other[0] || isReviewEmail(other[0].email)) return { ok: false, error: "Colleague not found." };
   const key = dmKey(me.id, otherId);
   const home = dmHome(me, { id: otherId, companyId: other[0].company_id });
   const found = await q<{ id: string }>(sql`
@@ -586,6 +588,7 @@ export async function searchPeople(text: string): Promise<DirectoryPerson[]> {
   if (!me) return [];
   if (!(await myModules()).includes("internal")) return [];
   const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
+  const review = storeReview().email;
   const match = words.map(
     (w) => sql`and (lower(m.name) like ${"%" + w + "%"} or coalesce(m.phone, '') like ${"%" + w + "%"} or lower(coalesce(m.title, '')) like ${"%" + w + "%"} or lower(coalesce(d.name, '')) like ${"%" + w + "%"} or lower(c.name) like ${"%" + w + "%"})`
   );
@@ -594,7 +597,7 @@ export async function searchPeople(text: string): Promise<DirectoryPerson[]> {
     from connect.member m
     join connect.company c on c.id = m.company_id
     left join connect.department d on d.id = m.department_id
-    where m.active = true and m.status = 'active' and m.id <> ${me.id} ${sql.join(match, sql` `)}
+    where m.active = true and m.status = 'active' and m.id <> ${me.id} and (${review} = '' or lower(trim(m.email)) <> ${review}) ${sql.join(match, sql` `)}
     order by m.name
     limit 40
   `);
