@@ -310,6 +310,16 @@
       width: 44px;
     }
   }
+  /* A receipt being typed into on a touch screen stays on screen when the screen
+     folds below 1024px, where the queue would otherwise show (PaymentReview). */
+  @media (pointer: coarse) and (width < 64rem) {
+    [data-payments]:has([data-held]) [data-pay-queue] {
+      display: none;
+    }
+    [data-payments]:has([data-held]) [data-pay-review] {
+      display: block;
+    }
+  }
   .bg-rail {
     background: var(--color-rail);
     background-image: var(--rail-gradient);

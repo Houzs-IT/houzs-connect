@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { DENSITY_COOKIE, DICTS, MENU_COOKIE, PANEL_COOKIE, THEME_COOKIE, type Dict, type Lang, type Theme } from "@/lib/i18n/dict";
 
 type Shell = {
@@ -58,6 +58,19 @@ export function ShellProvider({
   const [panelCollapsed, setPanel] = useState(initialPanel);
   const [compact, setCompactState] = useState(initialCompact);
   const [theme, setThemeState] = useState<Theme>(initialTheme);
+
+  // Rotated or unfolded past the range while the menu was open over the page: put
+  // that away, or the remembered choice is ignored and the menu and its "show
+  // menu" button both disappear.
+  useEffect(() => {
+    if (!menuOver) return;
+    const range = window.matchMedia(TOUCH_TABLET);
+    const left = () => {
+      if (!range.matches) setMenuOver(false);
+    };
+    range.addEventListener("change", left);
+    return () => range.removeEventListener("change", left);
+  }, [menuOver]);
 
   const setMenuCollapsed = useCallback((v: boolean) => {
     writeCookie(MENU_COOKIE, v ? "0" : "1");

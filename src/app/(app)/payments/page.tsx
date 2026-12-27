@@ -202,7 +202,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
           </>
         }
       >
-        <div className="flex h-full min-h-0 flex-col gap-4 p-4">
+        <div data-payments className="flex h-full min-h-0 flex-col gap-4 p-4">
           <div className="hidden grid-cols-2 gap-3 md:grid xl:grid-cols-4">
             {kpis.map(([label, v, tone, icon]) => (
               <div
@@ -226,7 +226,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
 
           {/* Phone: the two numbers that matter and the status pills. */}
           {!picked && (
-            <div className="flex flex-col gap-3 md:hidden">
+            <div data-pay-queue className="flex flex-col gap-3 md:hidden">
               <div className="grid grid-cols-2 gap-3">
                 {[kpis[1], kpis[0]].map(([label, v, tone]) => (
                   <div
@@ -271,6 +271,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
           <div className="flex min-h-0 flex-1 gap-4">
             {/* Queue — on a phone it is the whole screen until a receipt is opened. */}
             <div
+              data-pay-queue
               className={`min-h-[480px] w-full shrink-0 flex-col overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] lg:flex lg:w-[360px] ${
                 picked ? "hidden" : "flex"
               }`}
@@ -371,7 +372,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
             </div>
 
             {/* Review */}
-            <div className={`min-w-0 flex-1 lg:block ${picked ? "block" : "hidden"}`}>
+            <div data-pay-review className={`min-w-0 flex-1 lg:block ${picked ? "block" : "hidden"}`}>
               {selected ? (
                 <PaymentReview
                   key={selected.id}

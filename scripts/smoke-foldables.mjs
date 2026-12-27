@@ -4,8 +4,9 @@
 //     route only, so a resize never swaps one component tree for another;
 //   - on a touch screen 768-1023px wide the 208px module menu is put away and
 //     opens over the page; a mouse never matches that rule;
-//   - typing into a receipt names it in the address, so folding stays on it;
+//   - typing into a receipt keeps it on screen when folded, without navigating;
 //   - a form dialog taller than the screen scrolls.
+// These read the source only; smoke-foldables-browser.mjs runs the behaviour.
 
 import fs from "node:fs";
 
@@ -44,7 +45,7 @@ assert(top.includes("pointer-coarse:max-xl:hidden"), "the signed-in name does no
 
 // ── A receipt being edited stays on screen when the screen folds ──
 const review = read("src/app/(app)/payments/PaymentReview.tsx");
-assert(review.includes('!here.searchParams.has("p") && window.matchMedia("(pointer: coarse)").matches'), "typing names the receipt in the address, on touch only");
+assert(!/router\.replace|history\.(replace|push)State/.test(review), "typing does not rewrite the address");
 
 // ── Dialogs on a 466px-high screen ──
 for (const p of ["src/app/(app)/automations/NewAutomation.tsx", "src/app/(app)/contacts/HeaderActions.tsx"]) {

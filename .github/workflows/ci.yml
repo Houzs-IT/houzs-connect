@@ -499,6 +499,13 @@ jobs:
       - name: AI Connector scenario matrix (real Postgres)
         run: node scripts/smoke-mcp-matrix.mjs
 
+      # The module menu survives a rotation and typing into a receipt reloads
+      # nothing. playwright-core is not an app dependency; the runner has Chrome.
+      - name: Foldables and tablets behaviour (real browser, real Postgres)
+        run: |
+          npm install --prefix .verify/tools --no-save playwright-core@1.61.1
+          CHANNEL=chrome node scripts/smoke-foldables-browser.mjs
+
   build:
     runs-on: ubuntu-latest
     steps:

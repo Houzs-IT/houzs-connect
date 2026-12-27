@@ -54,6 +54,7 @@ export function HeaderActions({
       <button
         type="button"
         onClick={() => setAdding(true)}
+        aria-label={s.addContact}
         className="flex h-[34px] items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[var(--color-accent)] px-3 text-[12.5px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)]"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">

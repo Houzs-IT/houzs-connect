@@ -19,7 +19,8 @@ what shows, so folding or unfolding never remounts anything and nothing typed or
 lost. Do not choose a tree from the window width in script. Under 768px is the phone
 layout. A touch screen 768-1023px wide (`touch-tablet` in `globals.css`) keeps the rail
 but puts the module menu away behind the top bar's button; a mouse is unaffected.
-Test: `scripts/smoke-foldables.mjs`.
+Tests: `scripts/smoke-foldables-browser.mjs` (behaviour, real browser) and
+`scripts/smoke-foldables.mjs` (source rules).
 
 ## 2. Stack
 
