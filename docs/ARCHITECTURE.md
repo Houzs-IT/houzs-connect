@@ -161,15 +161,25 @@ does anything. Test `scripts/smoke-store-review.mjs`.
 - On a demo company channel a person's send (text, voice, photo, file, contact card) is stored
   as sent and never reaches WhatsApp; files are kept in R2. Campaigns, drips, automations,
   auto replies and AI agents never act for that company.
-- Set-up: double-click `scripts/store-review-setup.command`. It asks for the database
-  connection string (hidden) and the review address (shown as typed: the lock here is by
-  address alone, so it must be exactly the one given to the ERP), sets the Worker's two secrets, then makes the
-  `DEMO` company if the ERP copy has not brought it yet, the account's place in it and the
-  invented chats. Run it before the Houzs ERP's demo company is created, so the nightly
-  copy never puts "every company" people into it. The password is the account's Houzs ERP
-  one (the ERP's `docs/modules/store-review-lock.md`); the ERP's lock does not stand in
-  the way, because Connect checks Houzs passwords in the database. Script:
-  `scripts/store-review-demo-data.ts` (dry run unless `--apply` or `CREATE`).
+- Set-up, the normal way: the **Store review account** workflow
+  (`.github/workflows/store-review.yml`, run by hand on `main`). It uses the stored secrets
+  `DATABASE_URL`, `CLOUDFLARE_API_TOKEN` and `STORE_REVIEW_EMAIL` (the review address: the lock
+  here is by address alone, so it must be exactly the one given to the ERP). Nobody pastes a
+  connection string. Run it once with **mode** `plan` (the default, changes nothing), then with
+  **mode** `apply` and `CREATE` in **confirm**. It sets the Worker's two secrets first, then
+  makes the `DEMO` company if the ERP copy has not brought it yet, the account's place in it
+  and the invented chats, and reads them back on a new connection. Running it again changes
+  nothing that is there. The log prints no address, host or database message.
+  - If it says Cloudflare did not take a secret and to run **Deploy Houzs Connect**: a pull
+    request's preview version is newer than the live one, and Cloudflare then refuses secret
+    changes. Run that workflow on `main`, then this one again. No data was written.
+- Run it before the Houzs ERP's demo company is created, so the nightly copy never puts "every
+  company" people into it. The password is the account's Houzs ERP one (the ERP's
+  `docs/modules/store-review-lock.md`); the ERP's lock does not stand in the way, because
+  Connect checks Houzs passwords in the database.
+- By hand, only if Actions cannot be used: double-click `scripts/store-review-setup.command`,
+  which asks for the connection string (hidden) and the address (shown). Script:
+  `scripts/store-review-demo-data.ts` (dry run unless `--apply`, `CREATE` or `MODE=apply`).
 
 ## 6e. Marketing opt-out (STOP)
 

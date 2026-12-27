@@ -210,6 +210,35 @@ const placed = await client`select c.code, m.role::text as role from connect.mem
 check(placed.length === 1 && placed[0].code.toUpperCase() === "DEMO", "the review account is in the demo company and nowhere else");
 check(!made.stdout.includes(SETUP_EMAIL) && !made.stdout.includes(process.env.DATABASE_URL), "neither answer is printed");
 check(setup(process.env.DATABASE_URL, SETUP_EMAIL, "CREATE").status === 0, "it is run again without harm");
+// ── the same set-up run by the workflow: no questions, nothing secret in the log ──
+rmSync(puts);
+await client`delete from connect.message where id like 'storereview_message_%'`;
+const rowsNow = async () => (await client`select (select count(*) from connect.member where email = ${SETUP_EMAIL})::int as m, (select count(*) from connect.message where id like 'storereview_message_%')::int as n`)[0];
+const run = (env) => spawnSync(process.execPath, ["node_modules/tsx/dist/cli.mjs", "scripts/store-review-demo-data.ts", "--workflow"],
+  { cwd: h.root, env: { ...process.env, STORE_REVIEW_WRANGLER_JS: fake, STORE_REVIEW_EMAIL: ` ${SETUP_EMAIL.toUpperCase()} `, STORE_REVIEW_COMPANY_CODE: "", MODE: "", CONFIRM: "", ...env }, input: "", encoding: "utf8" });
+/** What a reader of the log sees: GitHub takes the ::add-mask:: lines out. */
+const logOf = (r) => `${r.stdout}${r.stderr}`.split("\n").filter((l) => !l.startsWith("::add-mask::")).join("\n").toLowerCase();
+const dbUrl = new URL(process.env.DATABASE_URL);
+const quiet = (r) => [SETUP_EMAIL, process.env.DATABASE_URL, dbUrl.host].every((v) => !logOf(r).includes(v.toLowerCase()));
+const plain0 = run({});
+check(plain0.status === 0 && /Plan: nothing written/.test(plain0.stdout) && !existsSync(puts) && (await rowsNow()).n === 0 && quiet(plain0), `no mode is a plan ${plain0.stderr}`);
+check(plain0.stdout.includes(`::add-mask::${SETUP_EMAIL}\n`) && plain0.stdout.includes(`::add-mask::${dbUrl.host}\n`), "the address and the database host are masked");
+for (const env of [{ MODE: "apply" }, { MODE: "apply", CONFIRM: "yes" }, { MODE: "APPLY", CONFIRM: "CREATE" }, { STORE_REVIEW_EMAIL: "" }]) {
+  const r = run(env);
+  check(r.status === 1 && /Refused/.test(r.stderr) && !existsSync(puts) && (await rowsNow()).n === 0 && quiet(r), `refused with nothing set or written (${JSON.stringify(Object.keys(env))}) ${r.stderr}`);
+}
+const applied = run({ MODE: "apply", CONFIRM: "CREATE" });
+check(applied.status === 0 && /Read back: /.test(applied.stdout) && quiet(applied), `the workflow writes and reads back ${applied.stdout}${applied.stderr}`);
+check(readFileSync(puts, "utf8") === `STORE_REVIEW_COMPANY_CODE=DEMO\nSTORE_REVIEW_EMAIL=${SETUP_EMAIL}\n`, "it hands the Worker the same two settings");
+check((await rowsNow()).m === 1 && (await rowsNow()).n === 8, "the account and the invented messages are there");
+check(run({ MODE: "apply", CONFIRM: "CREATE" }).status === 0 && (await rowsNow()).m === 1 && (await rowsNow()).n === 8, "run again without harm");
+// Cloudflare says no (a preview version is newer than the live one): no data, and its words are not printed.
+await client`delete from connect.message where id like 'storereview_message_%'`;
+writeFileSync(fake, `if (process.argv[2] === "secret") { console.error("latest version of your Worker isn't currently deployed " + require("fs").readFileSync(0)); process.exit(1); }`);
+const no2 = run({ MODE: "apply", CONFIRM: "CREATE" });
+check(no2.status === 1 && /Deploy Houzs Connect/.test(no2.stderr) && (await rowsNow()).n === 0 && quiet(no2), `secrets first: none set, no data ${no2.stderr}`);
+const down = run({ DATABASE_URL: "postgres://zzuser.zzref:zzpass@127.0.0.1:1/postgres?sslmode=disable" });
+check(down.status === 1 && /failed \(code /.test(down.stderr) && !/zzref|zzpass|127\.0\.0\.1/.test(logOf(down)), `a database failure prints its code only ${down.stderr}`);
 await client`delete from connect.message where id like 'storereview_message_%'`;
 await client`delete from connect.conversation where id like 'storereview_chat_%'`;
 await client`delete from connect.contact where source = 'store-review-demo'`;
