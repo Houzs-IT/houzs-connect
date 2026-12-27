@@ -1,7 +1,10 @@
 // One-off: the demo company, the review account's place in it and invented chats,
 // for the App Store / Google Play reviewers.
 //
-//   scripts/store-review-setup.command   (double-click), or
+//   GitHub > Actions > "Store review account" > Run workflow   (the normal way;
+//     runs this with --workflow and the stored secrets, docs/ARCHITECTURE.md 6d)
+//
+//   scripts/store-review-setup.command   (double-click, by hand), or
 //   pnpm exec tsx scripts/store-review-demo-data.ts --prompt
 //     asks for the database connection string (hidden) and the review address (shown), shows what
 //     would happen, then sets the Worker's two STORE_REVIEW_* secrets and writes.
@@ -10,7 +13,11 @@
 //     pnpm exec tsx scripts/store-review-demo-data.ts --company <code>          (dry run)
 //     pnpm exec tsx scripts/store-review-demo-data.ts --company <code> --apply  (writes data only)
 //
-// Dry run unless --apply or CREATE is typed. It writes into the demo company and
+//   ... store-review-demo-data.ts --workflow
+//     no questions, for a log anyone may read: MODE=plan (default) or apply with
+//     CONFIRM=CREATE; prints no address, host or database message.
+//
+// Dry run unless --apply or CREATE is typed (--workflow: MODE and CONFIRM). It writes into the demo company and
 // no other: --company must be STORE_REVIEW_COMPANY_CODE, and the company must
 // hold no WhatsApp number and no contact this script did not make. It creates no
 // password: the reviewer signs in with their Houzs ERP account of the same
@@ -18,7 +25,7 @@
 
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { and, eq, isNotNull, ne, or, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, ne, or, isNull } from "drizzle-orm";
 import { scriptDb } from "./_env";
 import { channel, company, contact, conversation, member, message } from "../src/db/schema";
 import { isReviewCode, isReviewEmail, storeReview } from "../src/lib/store-review";
@@ -34,6 +41,9 @@ const CHATS: { name: string; phone: string; lines: ["IN" | "OUT", string][] }[] 
   { name: "Demo Customer Two (demo)", phone: "600000000002", lines: [["IN", "Can you send me the invoice again?"], ["OUT", "Sure, I will send it today."]] },
   { name: "Demo Customer Three (demo)", phone: "600000000003", lines: [["IN", "The delivery was on time, thank you."], ["OUT", "Glad to hear it."], ["IN", "One cushion is missing."]] },
 ];
+
+// GitHub Actions logs of this repository may be public.
+const workflow = process.argv.includes("--workflow");
 
 function refuse(why: string): never {
   console.error(`Refused: ${why}`);
@@ -52,24 +62,87 @@ function signedIn(): boolean {
   return who.ok && !/not authenticated/i.test(who.out);
 }
 
+/** Hide these from the run's log, whatever prints them later (GitHub's ::add-mask::). */
+function mask(email: string, databaseUrl: string) {
+  const values = [email, email.trim(), email.trim().toLowerCase(), databaseUrl];
+  try {
+    const u = new URL(databaseUrl);
+    const user = decodeURIComponent(u.username);
+    values.push(u.host, u.hostname, u.password, decodeURIComponent(u.password));
+    // The pooler login is <role>.<project ref>.
+    if (user.includes(".")) values.push(user, user.slice(user.indexOf(".") + 1));
+    const direct = /^db\.([a-z0-9]+)\.supabase\./.exec(u.hostname);
+    if (direct) values.push(direct[1]);
+  } catch {
+    // Not a URL: the whole value is still masked.
+  }
+  for (const v of new Set(values)) if (v && !/[\r\n]/.test(v)) console.log(`::add-mask::${v}`);
+}
+
 /** The two settings that lock the account down, set before anything of the demo company exists here. */
 function putSecrets(email: string, code: string) {
-  if (!signedIn()) {
+  // A workflow run has CLOUDFLARE_API_TOKEN and nobody to sign in.
+  if (!workflow && !signedIn()) {
     console.log("Cloudflare needs a sign-in. A browser window opens: sign in to the company account and press Allow.");
     wrangler(["login"], { stdio: "inherit" });
     if (!signedIn()) refuse("Cloudflare is not signed in. Nothing was changed.");
   }
   for (const [name, value] of [["STORE_REVIEW_COMPANY_CODE", code], ["STORE_REVIEW_EMAIL", email]]) {
-    if (!wrangler(["secret", "put", name], { input: value }).ok) refuse(`Cloudflare did not take ${name}. No data was written. Tell Claude.`);
+    const put = wrangler(["secret", "put", name], { input: value });
+    if (put.ok) continue;
+    // Wrangler's words are not printed; this one case has a known way out (a pull request preview is newer than the live version).
+    const undeployed = /latest version of your Worker isn't currently deployed/i.test(put.out);
+    refuse(`Cloudflare did not take ${name}. No data was written. ${undeployed ? 'Run the "Deploy Houzs Connect" workflow on main, then run this again.' : "Tell Claude."}`);
   }
   console.log("Set on the Worker: STORE_REVIEW_EMAIL and STORE_REVIEW_COMPANY_CODE.");
+}
+
+/** Read back on a connection of its own: what is there now, not what was sent. */
+async function readBack(companyId: string) {
+  const { db, sql } = scriptDb();
+  try {
+    const review = storeReview();
+    const companies = (await db.select().from(company)).filter((c) => isReviewCode(c.code, review));
+    const held = (await db.select().from(member)).filter((m) => isReviewEmail(m.email, review));
+    const channels = await db.select().from(channel).where(eq(channel.companyId, companyId));
+    const contacts = await db.select().from(contact).where(eq(contact.companyId, companyId));
+    const chatIds = CHATS.map((_, i) => `storereview_chat_${i}_${companyId}`);
+    const chats = await db.select().from(conversation).where(inArray(conversation.id, chatIds));
+    const messageIds = CHATS.flatMap((c, i) => c.lines.map((_, j) => `storereview_message_${i}_${j}_${companyId}`));
+    const messages = await db.select().from(message).where(inArray(message.id, messageIds));
+    const channelId = `storereview_channel_${companyId}`;
+    const wrong = [
+      !(companies.length === 1 && companies[0].id === companyId) && "the demo company",
+      !(held.length === 1 && held[0].companyId === companyId && held[0].active) && "the review account's place in it",
+      !(channels.some((c) => c.id === channelId) && channels.every((c) => !c.phoneNumberId)) && "the channel with no number",
+      !(contacts.length === CHATS.length && contacts.every((c) => c.source === SOURCE)) && "the invented contacts",
+      !(chats.length === chatIds.length && chats.every((c) => c.channelId === channelId)) && "the chats",
+      messages.length !== messageIds.length && "the messages",
+    ].filter(Boolean);
+    if (wrong.length) refuse(`read back after writing, this is not as expected: ${wrong.join(", ")}. Tell Claude.`);
+    console.log(`Read back: 1 demo company, the review account in it and nowhere else, 1 channel with no number, ${contacts.length} invented contacts, ${chats.length} chats, ${messages.length} messages.`);
+  } finally {
+    await sql.end();
+  }
 }
 
 async function main() {
   const args = process.argv.slice(2);
   const prompt = args.includes("--prompt");
   let apply = args.includes("--apply");
-  const wanted = prompt ? "DEMO" : args[args.indexOf("--company") + 1];
+  const wanted = prompt || workflow ? "DEMO" : args[args.indexOf("--company") + 1];
+  if (workflow) {
+    if (prompt) refuse("--workflow asks nothing: leave out --prompt.");
+    process.env.STORE_REVIEW_COMPANY_CODE = wanted;
+    const email = (process.env.STORE_REVIEW_EMAIL ?? "").trim();
+    mask(process.env.STORE_REVIEW_EMAIL ?? "", process.env.DATABASE_URL ?? "");
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) refuse("the STORE_REVIEW_EMAIL repository secret is missing or is not an email address. Nothing was changed.");
+    if (!process.env.DATABASE_URL) refuse("the DATABASE_URL repository secret is empty. Nothing was changed.");
+    const mode = process.env.MODE || "plan";
+    if (mode !== "plan" && mode !== "apply") refuse("MODE is plan or apply. Nothing was changed.");
+    apply = mode === "apply";
+    if (apply && (process.env.CONFIRM ?? "").trim().toUpperCase() !== "CREATE") refuse("apply needs CREATE in the confirm box. Nothing was changed.");
+  }
   if (prompt) {
     const url = (await ask("Paste the database connection string (nothing will show), then press Enter: ")).replace(/^(["'])(.*)\1$/, "$2");
     process.env.DATABASE_URL = url;
@@ -85,7 +158,7 @@ async function main() {
   try {
     const review = storeReview();
     if (!review.email || !review.companyCode) refuse("STORE_REVIEW_EMAIL and STORE_REVIEW_COMPANY_CODE must both be set.");
-    if (!(prompt || args.includes("--company")) || !isReviewCode(wanted, review)) refuse("--company must name the store review demo company.");
+    if (!(prompt || workflow || args.includes("--company")) || !isReviewCode(wanted, review)) refuse("--company must name the store review demo company.");
     const matches = (await db.select().from(company)).filter((c) => isReviewCode(c.code, review));
     if (matches.length > 1) refuse(`expected one company with that code, found ${matches.length}.`);
     // Not there yet: made here. The ERP copy later matches it by its code.
@@ -103,10 +176,11 @@ async function main() {
     console.log(`${matches.length ? "Company" : "New company"} ${demo.code}, ${held.length ? "review account already in it" : "review account added to it"}: 1 channel with no number, ${CHATS.length} invented contacts, ${CHATS.length} chats, ${lines} messages.`);
     if (prompt) apply = (await ask("Type CREATE and press Enter to do it (anything else changes nothing): ", { shown: true })).toUpperCase() === "CREATE";
     if (!apply) {
-      console.log(prompt ? "Nothing was changed." : "Dry run: nothing written. Add --apply to write.");
+      console.log(prompt ? "Nothing was changed." : workflow ? "Plan: nothing written or set. Run again with mode apply and CREATE to do it." : "Dry run: nothing written. Add --apply to write.");
       return;
     }
-    if (prompt) putSecrets(review.email, review.companyCode);
+    // Secrets first, data second: the Worker must know the account before the account exists.
+    if (prompt || workflow) putSecrets(review.email, review.companyCode);
 
     const channelId = `storereview_channel_${demo.id}`;
     const now = Date.now();
@@ -145,6 +219,7 @@ async function main() {
       }
     });
     console.log("Written.");
+    await readBack(demo.id);
   } finally {
     await sql.end();
   }
@@ -152,6 +227,8 @@ async function main() {
 
 // One plain line, no stack: the person running this is not reading code.
 main().catch((e) => {
-  console.error(`Stopped: ${e?.cause?.message ?? e?.message ?? e}`);
+  // A database message can name the host, the login or a row's values: in a workflow run, its code only.
+  const code = String(e?.cause?.code ?? e?.code ?? "unknown").replace(/[^A-Za-z0-9_]/g, "");
+  console.error(`Stopped: ${workflow ? `the database or Cloudflare step failed (code ${code}).` : (e?.cause?.message ?? e?.message ?? e)}`);
   process.exit(1);
 });
