@@ -9,7 +9,7 @@
 
 import { revalidatePath } from "next/cache";
 import { getDb } from "@/db/client";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { myModules } from "@/lib/full-access";
 import { decideAction, decideDraft, type Decision } from "@/lib/ai-drafts";
 import { runBinding } from "@/lib/mcp/write-registry";

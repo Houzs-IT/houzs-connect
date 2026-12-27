@@ -7,7 +7,7 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { recordAuditEvent } from "@/lib/audit-trail";
 import { company, member } from "@/db/schema";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { companyChoices, isSuperAdmin } from "@/lib/companies";
 import { createConnectCompany } from "@/lib/whatsapp/number-assignment";
 import { heldSessionEnd, SESSION_COOKIE, sessionCookieOptions, signHandoff, signSession } from "@/lib/erp-auth";

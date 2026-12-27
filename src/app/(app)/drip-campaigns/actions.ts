@@ -10,7 +10,7 @@ import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { channel as channelTable, dripCampaign, dripEnrollment, dripStep } from "@/db/schema";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { can } from "@/lib/permissions";
 import { ensureDripTables } from "@/db/ensure-drip";
 import type { DripStepInput } from "./spec";

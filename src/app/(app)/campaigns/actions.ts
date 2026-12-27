@@ -23,7 +23,7 @@ import {
   contactTag as contactTagTable,
   tag as tagTable,
 } from "@/db/schema";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { attrs } from "@/lib/format";
 import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport";
 import { listSendableTemplates } from "@/app/actions";

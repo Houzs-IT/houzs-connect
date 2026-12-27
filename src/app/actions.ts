@@ -1,5 +1,6 @@
 "use server";
 
+import { isReviewEmail } from "@/lib/store-review";
 import { revalidatePath } from "next/cache";
 import { and, asc, eq } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
@@ -140,7 +141,8 @@ export async function listSendableTemplates(): Promise<
   { name: string; language: string; category: string; body: string; placeholders: number }[]
 > {
   const me = await getCurrentMember();
-  if (!me) return [];
+  // The review account is never shown the business's real templates (lib/store-review.ts).
+  if (!me || isReviewEmail(me.email)) return [];
   const cfg = templateConfig();
   if (!cfg) return [];
   const res = await listTemplates(cfg);

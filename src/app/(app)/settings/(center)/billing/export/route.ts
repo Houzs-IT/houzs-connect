@@ -1,4 +1,4 @@
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { isAdminRole } from "@/lib/permissions";
 import { loadBilling, pickMonth } from "@/lib/billing";
 import { recordExport } from "@/lib/export-log";

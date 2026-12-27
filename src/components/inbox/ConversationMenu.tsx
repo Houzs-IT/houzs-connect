@@ -51,7 +51,7 @@ export function ExportChoices({
   onDone: () => void;
   itemCls: string;
 }) {
-  const { t, lang } = useShell();
+  const { t, lang, reviewer } = useShell();
   const s = t.service;
   const toast = useToast();
   const [pngBusy, setPngBusy] = useState(false);
@@ -59,6 +59,7 @@ export function ExportChoices({
   const size = (n: number) => (
     <span className="shrink-0 text-[11.5px] tabular-nums text-[var(--color-faint)]">~{formatBytes(n)}</span>
   );
+  if (reviewer) return null; // the server refuses it too (inbox/[id]/export)
   return (
     <>
       <a href={`/inbox/${conversationId}/export`} download onClick={onDone} className={cls}>

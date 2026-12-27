@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { and, desc, eq, ilike, or } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { contact, conversation, payment } from "@/db/schema";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { parseAmount } from "@/lib/amount";
 import { can } from "@/lib/permissions";
 import { onPaymentVerified, paymentErpLock } from "@/lib/sync/erp-payments";

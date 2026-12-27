@@ -11,7 +11,7 @@
 
 import { revalidatePath } from "next/cache";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { DEFAULT_ERP_BASE, runErpOrg } from "@/lib/sync/erp-org-run";
 import { isAdminRole } from "@/lib/permissions";
 

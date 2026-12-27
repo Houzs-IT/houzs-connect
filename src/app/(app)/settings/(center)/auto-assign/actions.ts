@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { getDb } from "@/db/client";
 import { ensureAutoAssignTable } from "@/db/ensure-auto-assign";
 import { autoAssign } from "@/db/schema";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { isAdminRole } from "@/lib/permissions";
 
 export interface SaveResult {

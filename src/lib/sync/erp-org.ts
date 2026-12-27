@@ -18,6 +18,7 @@
 // duplicating. Members are NEVER hard-deleted (they may own conversation
 // assignments) — a user removed from the ERP is soft-deactivated (active=false).
 
+import { isReviewCode, isReviewEmail, storeReview, type StoreReview } from "@/lib/store-review";
 import { eq, sql } from "drizzle-orm";
 import { company, department, member } from "@/db/schema";
 import { roleFromErp } from "@/lib/erp-auth";
@@ -167,7 +168,7 @@ function memberStatus(erpStatus: string | null): string {
  * exact set of writes needed to make Connect mirror the ERP. No IO, no mutation
  * — deterministic and unit-testable. applyOrgSync executes the result.
  */
-export function planOrgSync(erp: ErpOrg, existing: ExistingOrg): OrgSyncPlan {
+export function planOrgSync(erp: ErpOrg, existing: ExistingOrg, review: StoreReview = storeReview()): OrgSyncPlan {
   const plan: OrgSyncPlan = {
     companies: { insert: [], update: [] },
     members: { insert: [], update: [], deactivate: [] },
@@ -222,6 +223,10 @@ export function planOrgSync(erp: ErpOrg, existing: ExistingOrg): OrgSyncPlan {
   }
 
   const syncedErpCompanyIds = new Set(erp.companies.map((c) => c.id));
+  // The store review demo company (lib/store-review.ts): the review account is
+  // never copied, and "every company" does not include this one.
+  const demoErpIds = new Set(erp.companies.filter((c) => isReviewCode(c.code, review)).map((c) => c.id));
+  const demoConnectIds = new Set(existing.companies.filter((c) => isReviewCode(c.code, review)).map((c) => c.id));
 
   // ── Members ────────────────────────────────────────────────
   // Index existing members for O(1) reconciliation, both ways:
@@ -245,12 +250,13 @@ export function planOrgSync(erp: ErpOrg, existing: ExistingOrg): OrgSyncPlan {
   const consumed = new Set<string>();
 
   for (const u of erp.users) {
+    if (isReviewEmail(u.email, review)) continue;
     const grant = erp.grants[u.id];
     // Fail-open: no explicit grants (undefined or empty) -> all synced companies.
     const targetErpCompanyIds =
       grant && grant.length > 0
         ? grant.filter((id) => syncedErpCompanyIds.has(id))
-        : erp.companies.map((c) => c.id);
+        : erp.companies.filter((c) => !demoErpIds.has(c.id)).map((c) => c.id);
 
     const email = u.email.toLowerCase();
     const role = roleFromErp(u.role_name);
@@ -324,6 +330,7 @@ export function planOrgSync(erp: ErpOrg, existing: ExistingOrg): OrgSyncPlan {
   // NOT reaffirm — the ERP user or grant is gone. Never touches never-synced
   // seeded rows, and never hard-deletes.
   for (const m of existing.members) {
+    if (isReviewEmail(m.email, review) && demoConnectIds.has(m.companyId)) continue; // its own row stays
     if (m.erpUserId != null && !consumed.has(m.id) && m.active) {
       plan.members.deactivate.push({ id: m.id, email: m.email, erpUserId: m.erpUserId });
     }

@@ -5,7 +5,7 @@
 
 import { headers } from "next/headers";
 import { actingMember } from "@/lib/acting-member";
-import { getCurrentMember, type CurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember, type CurrentMember } from "@/lib/current-member"; // not the store review account
 import { ownOriginsOf, switchRefusal, type Refusal } from "./switch-guard";
 
 export async function switchAdmin(method: string, requestUrl: string | null = null): Promise<{ ok: true; me: CurrentMember } | ({ ok: false } & Refusal)> {

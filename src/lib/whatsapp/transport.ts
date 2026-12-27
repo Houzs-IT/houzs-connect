@@ -1,4 +1,5 @@
 import { beginSend } from "./send-receipt";
+import { isReviewChannel } from "@/lib/store-review";
 import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
 import { conversation, message } from "@/db/schema";
@@ -151,6 +152,10 @@ export async function sendOutbound(
   // conversation is loaded once per send, not once to check and again to send.
   const convo = await loadSendTarget(db, conversationId);
   if (!convo || refusalFor(convo)) return null;
+  // The store review demo company (lib/store-review.ts): a person's send is stored
+  // and never reaches WhatsApp; nothing automatic sends there at all.
+  const demo = await isReviewChannel(db, convo.channelId);
+  if (demo && (opts.isBot ?? true)) return null;
   const interactive = !!(opts.buttons && opts.buttons.length > 0);
   const flowSend = !!opts.flow;
   const replyTo = !interactive && !flowSend && !opts.template ? opts.replyTo : undefined;
@@ -183,7 +188,7 @@ export async function sendOutbound(
     .where(eq(conversation.id, conversationId));
 
   // LIVE: actually send via the Meta Cloud API and stamp the returned message id.
-  if (isLive()) {
+  if (isLive() && !demo) {
     // The number this conversation lives on. A reply goes out from the number the
     // customer wrote to — never the default sender of another company.
     const from = await senderForChannel(db, convo.channelId);
@@ -340,6 +345,7 @@ export async function sendOutboundMedia(
     with: { contact: true },
   });
   if (!convo) return ended("The conversation is gone.");
+  if (await isReviewChannel(db, convo.channelId)) return ended(null);
 
   // Same number the attachment was uploaded under (media-actions.ts), which is
   // the number this conversation lives on.
@@ -404,6 +410,7 @@ export async function sendOutboundContacts(
     with: { contact: true },
   });
   if (!convo) return ended("The conversation is gone.");
+  if (await isReviewChannel(db, convo.channelId)) return ended(null);
 
   const from = await senderForChannel(db, convo.channelId);
   if (!from) return ended(UNASSIGNED_SENDER);

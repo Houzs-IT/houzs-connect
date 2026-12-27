@@ -15,6 +15,7 @@ import { actingMember } from "@/lib/acting-member";
 import { resolveModules, type Module } from "@/lib/module-access";
 import { isAdminRole } from "@/lib/permissions";
 import { accessTablesReady, readSavedAccess } from "@/lib/saved-access";
+import { isReviewEmail } from "@/lib/store-review";
 import { isAboutPerson } from "@/lib/team-access";
 
 /** This person's saved ticks in one company. Throws when they cannot be read (lib/saved-access.ts): a module taken away must not open again. */
@@ -32,6 +33,8 @@ export async function moduleChoices(companyId: string, email: string, erpUserId:
 async function modulesOfCurrent(): Promise<Module[]> {
   const me = await getCurrentMember();
   if (!me) return [];
+  // The store review account: Service only, whatever its role or ticks say (lib/store-review.ts).
+  if (isReviewEmail(me.email)) return ["inbox"];
   // A Super Admin has every module whatever was saved: nothing to read, so nothing can lock them out.
   return resolveModules(me.role, me.role === "SUPER_ADMIN" ? [] : await moduleChoices(me.companyId, me.email, me.erpUserId));
 }
