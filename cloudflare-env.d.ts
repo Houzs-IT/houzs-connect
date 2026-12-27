@@ -53,6 +53,7 @@ interface CloudflareEnv {
   // Shared secrets for the inbound automation webhooks (see src/lib/webhook-auth.ts).
   // Callers send them as `x-connect-key` or `Authorization: Bearer`.
   ERP_WEBHOOK_SECRET?: string; // POST /api/webhooks/erp
+  THECONTS_WEBHOOK_SECRET?: string; // POST /api/webhooks/erp from The Conts ERP: company "the-conts" only
   DRIVER_WEBHOOK_SECRET?: string; // POST /api/webhooks/driver
 
   // OUTBOUND to the ERP: the delivery flows' call_rest_api nodes send this as

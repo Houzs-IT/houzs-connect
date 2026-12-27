@@ -20,6 +20,7 @@ WHATSAPP_VERIFY_TOKEN=""     # any secret; must match Meta's webhook config
 # `x-connect-key: <secret>`. Left empty, the endpoints are open only while
 # WHATSAPP_MODE=DEMO and refuse every call otherwise.
 ERP_WEBHOOK_SECRET=""
+THECONTS_WEBHOOK_SECRET=""   # The Conts ERP's own key (its CONNECT_WEBHOOK_KEY); sends for the-conts only
 DRIVER_WEBHOOK_SECRET=""
 
 # Reading payment slips: a customer's image becomes a payment to check only when
