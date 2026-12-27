@@ -9,7 +9,7 @@ import type { CompanyChoice } from "@/lib/companies";
 import { ActionDialog } from "../ActionConfirm";
 import { PersonAvatar } from "../PersonAvatar";
 import { IconChevronDown, IconLogout, IconPanelOpen } from "../icons";
-import { useShell } from "./ShellProvider";
+import { useShell, TOUCH_TABLET } from "./ShellProvider";
 
 /** Switch company; when it lives on another address, go there (app/company-actions.ts). */
 async function goToCompany(formData: FormData) {
@@ -23,11 +23,11 @@ async function goToCompany(formData: FormData) {
  * menu's hidden marker), so it is right on the very first paint.
  */
 export function MenuExpandButton() {
-  const { t, setMenuCollapsed } = useShell();
+  const { t, setMenuCollapsed, setMenuOver } = useShell();
   return (
     <button
       type="button"
-      onClick={() => setMenuCollapsed(false)}
+      onClick={() => (window.matchMedia(TOUCH_TABLET).matches ? setMenuOver(true) : setMenuCollapsed(false))}
       title={t.shell.expand}
       aria-label={t.shell.expand}
       className="menu-expand hidden h-7 w-7 shrink-0 place-items-center rounded-[6px] text-[var(--color-faint)] transition-colors hover:bg-[var(--color-surface-2)] hover:text-[var(--color-ink)]"
@@ -253,11 +253,11 @@ export function UserMenu({
         className="flex items-center gap-2 rounded-[8px] py-1 pl-1 pr-1.5 text-left transition-colors hover:bg-[var(--color-surface-2)]"
       >
         <Avatar name={current.name} photo={current.photo} />
-        <span className="hidden leading-[1.25] sm:block">
+        <span className="hidden leading-[1.25] sm:block pointer-coarse:max-xl:hidden">
           <span className="block text-[13px] font-medium text-[var(--color-ink)]">{current.name}</span>
           <span className="block text-[11px] text-[var(--color-faint)]">{sub}</span>
         </span>
-        <IconChevronDown width={14} height={14} className="hidden text-[var(--color-faint)] sm:block" />
+        <IconChevronDown width={14} height={14} className="hidden text-[var(--color-faint)] sm:block pointer-coarse:max-xl:hidden" />
       </button>
 
       {open && (

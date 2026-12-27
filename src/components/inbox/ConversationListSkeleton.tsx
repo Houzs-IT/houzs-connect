@@ -13,7 +13,7 @@ export function ConversationListSkeleton() {
   const { t } = useShell();
   const s = t.service;
   return (
-    <div className="flex w-full shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)] md:w-[320px]">
+    <div className="flex w-full shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)] md:w-[320px] touch-tablet:w-[280px]">
       <div className="flex gap-1.5 px-3 pt-3">
         <Skel className="skeleton-strong h-[34px] flex-1 rounded-[8px]" />
         <Skel className="hidden h-[34px] w-[34px] rounded-[8px] md:block" />

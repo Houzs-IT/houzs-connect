@@ -14,6 +14,13 @@ Rebuild Seampify as Houzs's **owned** internal comms + automation platform. Not 
 - **Demo-first** — runs and looks real with `WHATSAPP_MODE=DEMO` before a WABA exists.
 - **Solid foundation before surface.** Typed schema + engine first, polished UI on top.
 
+**Screen sizes, foldables and tablets.** One component tree; CSS and the route decide
+what shows, so folding or unfolding never remounts anything and nothing typed or picked is
+lost. Do not choose a tree from the window width in script. Under 768px is the phone
+layout. A touch screen 768-1023px wide (`touch-tablet` in `globals.css`) keeps the rail
+but puts the module menu away behind the top bar's button; a mouse is unaffected.
+Test: `scripts/smoke-foldables.mjs`.
+
 ## 2. Stack
 
 | Layer | Choice | Why |

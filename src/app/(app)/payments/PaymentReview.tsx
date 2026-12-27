@@ -76,6 +76,13 @@ export function PaymentReview({
   const c = tint(p.phone);
 
   const set = (k: keyof typeof f, v: string) => {
+    // Folding a touch screen under 1024px shows the queue unless a receipt is
+    // named in the address: name this one, so the person stays on what they typed.
+    const here = new URL(window.location.href);
+    if (!here.searchParams.has("p") && window.matchMedia("(pointer: coarse)").matches) {
+      here.searchParams.set("p", p.id);
+      router.replace(here.pathname + here.search, { scroll: false });
+    }
     setF((x) => ({ ...x, [k]: v }));
     setDirty(true);
     setMsg(null);

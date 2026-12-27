@@ -12,6 +12,18 @@
   }
 }
 
+/* "touch-tablet" = a touch screen 768-1023px wide: an unfolded Galaxy Z Fold, an
+   iPhone Duo on its side, a small tablet upright. There the rail, the 208px
+   module menu and the list left the page too narrow to use, so the module menu
+   starts put away and opens over the page (SecondaryMenu). A mouse never
+   matches, and the fold rule stays CSS only: nothing is remounted on a resize.
+   Test: scripts/smoke-foldables.mjs. */
+@custom-variant touch-tablet {
+  @media (pointer: coarse) and (width >= 48rem) and (width < 64rem) {
+    @slot;
+  }
+}
+
 /*
   Houzs Connect — 6a "Ink Orbit".
   Deep-space ink rail against a cool grey workspace. Petrol is the only
@@ -289,6 +301,13 @@
   @media (min-width: 48rem) {
     [data-shell]:has([data-secondary-menu][hidden]) .menu-expand {
       display: grid;
+    }
+  }
+  @media (pointer: coarse) and (width >= 48rem) and (width < 64rem) {
+    [data-shell]:has([data-secondary-menu="overlay"]) .menu-expand {
+      display: grid;
+      height: 44px;
+      width: 44px;
     }
   }
   .bg-rail {

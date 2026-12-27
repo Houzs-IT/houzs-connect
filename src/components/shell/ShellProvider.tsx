@@ -8,6 +8,9 @@ type Shell = {
   t: Dict;
   menuCollapsed: boolean;
   setMenuCollapsed: (v: boolean) => void;
+  /** Touch tablets only: the module menu is open over the page. Not remembered. */
+  menuOver: boolean;
+  setMenuOver: (v: boolean) => void;
   /** The customer panel beside a conversation is put away. */
   panelCollapsed: boolean;
   setPanelCollapsed: (v: boolean) => void;
@@ -47,6 +50,7 @@ export function ShellProvider({
   children: React.ReactNode;
 }) {
   const [menuCollapsed, setCollapsed] = useState(initialCollapsed);
+  const [menuOver, setMenuOver] = useState(false);
   const [panelCollapsed, setPanel] = useState(initialPanel);
   const [compact, setCompactState] = useState(initialCompact);
   const [theme, setThemeState] = useState<Theme>(initialTheme);
@@ -76,12 +80,15 @@ export function ShellProvider({
 
   return (
     <Ctx.Provider
-      value={{ lang, t: DICTS[lang], menuCollapsed, setMenuCollapsed, panelCollapsed, setPanelCollapsed, compact, setCompact, theme, setTheme }}
+      value={{ lang, t: DICTS[lang], menuCollapsed, setMenuCollapsed, menuOver, setMenuOver, panelCollapsed, setPanelCollapsed, compact, setCompact, theme, setTheme }}
     >
       {children}
     </Ctx.Provider>
   );
 }
+
+/** The same range as the `touch-tablet` variant in globals.css. */
+export const TOUCH_TABLET = "(pointer: coarse) and (min-width: 48rem) and (max-width: 63.999rem)";
 
 export function useShell() {
   const v = useContext(Ctx);
