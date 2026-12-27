@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { CompanySwitcher, LangToggle } from "@/components/shell/TopbarControls";
+import { CompanySwitcher } from "@/components/shell/TopbarControls";
 import { HouzsConnectMarkThemed } from "@/components/brand/HouzsConnectLogo";
 import { getDb } from "@/db/client";
 import { companyChoices, isSuperAdmin } from "@/lib/companies";
@@ -11,13 +11,11 @@ import { getDict, getLang } from "@/lib/i18n/server";
 import {
   AccountsCard,
   AgentsCard,
-  AiCard,
   CardSkeleton,
   ConversationsCard,
   FollowUpCard,
   ReplyRateCards,
   ReplyRateSkeleton,
-  ReportCard,
   TeamCard,
   VolumeSection,
 } from "./overview";
@@ -143,9 +141,9 @@ export default async function DashboardPage({
               </Suspense>
             </span>
             <CompanySwitcher companies={await companyChoices(getDb(), me)} canCreateCompany={isSuperAdmin(me.role)} className="hidden md:block" />
-            <LangToggle pill />
             {canExport && <a
               href={`/dashboard/export?period=${w.days}`}
+              download
               className="hidden h-[38px] md:flex items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 text-[12.5px] font-semibold text-[var(--color-ink)] hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)]"
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -200,12 +198,11 @@ export default async function DashboardPage({
             </div>
             <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_380px]">
               <div className="grid grid-cols-[minmax(0,1fr)] gap-4 md:grid-cols-2 xl:col-span-2">
-                <div className="md:row-span-2">
+                <div>
                   <Suspense fallback={<CardSkeleton h={470} />}>
                     <FollowUpCard {...props} />
                   </Suspense>
                 </div>
-                <AiCard s={s} />
                 <Suspense fallback={<CardSkeleton h={220} />}>
                   <ConversationsCard {...props} />
                 </Suspense>
@@ -224,7 +221,6 @@ export default async function DashboardPage({
                 <Suspense fallback={<CardSkeleton h={260} />}>
                   <TeamCard {...props} />
                 </Suspense>
-                <ReportCard s={s} />
                 <Suspense fallback={<CardSkeleton h={380} />}>
                   <AccountsCard companyId={companyId} s={s} />
                 </Suspense>

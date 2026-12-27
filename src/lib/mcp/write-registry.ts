@@ -97,6 +97,11 @@ function post(path: string, body?: FormData): Request {
   return new Request(INTERNAL_ORIGIN + path, { method: "POST", ...(body ? { body } : {}) });
 }
 
+/** The inbox buttons get true/false back for their message; here nothing is passed on, so whether it was done is still proved from what was written. */
+async function done(p: Promise<boolean>): Promise<void> {
+  await p;
+}
+
 export const BINDINGS: Record<string, Adapter> = {
   // ── removals (owner 2026-12-23): each has a removal card and the person's own
   // Approve inside Houzs Connect; the action itself is the app's own, unchanged.
@@ -130,25 +135,25 @@ export const BINDINGS: Record<string, Adapter> = {
   send_template_message: async (c) => (await root()).sendTemplateMessage(form({ conversationId: c.conversationId, templateName: c.templateName, language: c.language, preview: c.preview, params: c.params })),
   // assignConversation tells "unassign" (an empty value) from "leave alone" (no key): null / "" is sent as "".
   assign_conversation: async (c) =>
-    (await root()).assignConversation(
+    done((await root()).assignConversation(
       form({
         conversationId: c.conversationId,
         ...("assignedAgentId" in c ? { assignedAgentId: c.assignedAgentId ?? "" } : {}),
         ...("assignedDepartmentId" in c ? { assignedDepartmentId: c.assignedDepartmentId ?? "" } : {}),
       })
-    ),
-  set_conversation_status: async (c) => (await root()).setConversationStatus(form({ conversationId: c.conversationId, status: c.status })),
+    )),
+  set_conversation_status: async (c) => done((await root()).setConversationStatus(form({ conversationId: c.conversationId, status: c.status }))),
   // Add only: "remove" is never sent (owner rule: no delete through the AI connector).
   // remove is sent as "1" ONLY when the proposal asked for a removal; otherwise
   // the key is left out and the action takes its add branch.
   toggle_conversation_tag: async (c) => (await root()).toggleConversationTag(form({ conversationId: c.conversationId, tagId: c.tagId, ...(c.remove === true ? { remove: "1" } : {}) })),
   set_payment_status: async (c) => (await root()).setPaymentStatus(form({ paymentId: c.paymentId, status: c.status })),
-  mark_conversation_unread: async (c) => (await inbox()).markConversationUnread(form({ conversationId: c.conversationId })),
-  push_conversation_to_queue: async (c) => (await inbox()).pushConversationToQueue(form({ conversationId: c.conversationId })),
-  enroll_conversation_in_drip: async (c) => (await inbox()).enrollConversationInDrip(form({ conversationId: c.conversationId, dripId: c.dripId })),
+  mark_conversation_unread: async (c) => done((await inbox()).markConversationUnread(form({ conversationId: c.conversationId }))),
+  push_conversation_to_queue: async (c) => done((await inbox()).pushConversationToQueue(form({ conversationId: c.conversationId }))),
+  enroll_conversation_in_drip: async (c) => done((await inbox()).enrollConversationInDrip(form({ conversationId: c.conversationId, dripId: c.dripId }))),
   set_contact_marketing_opt_in: async (c) => (await inbox()).setContactMarketingOptIn(form({ conversationId: c.conversationId, optIn: b(c.optIn) })),
   add_chat_member: async (c) => (await inbox()).addChatMember(form({ conversationId: c.conversationId, memberId: c.memberId })),
-  unassign_conversation: async (c) => (await inbox()).unassignConversation(form({ conversationId: c.conversationId })),
+  unassign_conversation: async (c) => done((await inbox()).unassignConversation(form({ conversationId: c.conversationId }))),
   set_automation_run_paused: async (c) => (await inbox()).setAutomationRunPaused(form({ conversationId: c.conversationId, runId: c.runId, pause: b(c.pause) })),
   start_conversation: async (c) => (await start()).startConversation(form({ contactId: c.contactId, templateName: c.templateName, language: c.language, preview: c.preview, params: c.params })),
   send_attachment: async (c) => (await media()).sendAttachment(await fileForm("file", c, { conversationId: c.conversationId, caption: c.caption })),

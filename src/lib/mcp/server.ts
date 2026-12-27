@@ -30,6 +30,7 @@
 // worked out once per request; the call log is one insert per request, written
 // after the answer (waitUntil) instead of before it.
 
+import { isReviewEmail } from "@/lib/store-review";
 import { mayUse } from "@/lib/member-login";
 import { errorForLog } from "@/lib/safe-error";
 import { and, eq, sql } from "drizzle-orm";
@@ -829,7 +830,7 @@ export async function mcpIdentity(db: DB, token: string, onUnknown?: () => void)
   if (account !== "ok") return null;
   // Fresh (db/fresh.ts): a person switched off a moment ago must not get one more answer.
   const me = await db.query.member.findFirst({ where: and(eq(member.id, t.memberId), bypassReadCache()), with: { department: true } });
-  if (!me || !mayUse(me)) return null;
+  if (!me || !mayUse(me) || isReviewEmail(me.email)) return null; // no connector for the store review account
   // Connector admins always may; everyone else needs an approval (store.hasMcpAccess's rule).
   if (!isMcpAdminRole(me.role) && !t.approved) return null;
   const modules = resolveModules(me.role, t.moduleChoices);

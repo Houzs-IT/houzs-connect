@@ -1252,7 +1252,7 @@ export function DataTable({
                 }
                 className={`group/row border-b border-[var(--color-border-subtle)] align-middle last:border-0 ${r.href ? "cursor-pointer" : ""} ${
                   r.active
-                    ? "bg-[rgba(224,239,242,0.55)] shadow-[inset_2px_0_0_var(--color-accent)]"
+                    ? "bg-[var(--color-row-active)] shadow-[inset_2px_0_0_var(--color-accent)]"
                     : "hover:bg-[var(--color-surface-2)]"
                 }`}
               >

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 // Public Turnstile site key (safe to ship). Overridable via env for other envs.
 export const TURNSTILE_SITE_KEY =
@@ -26,7 +26,14 @@ declare global {
  *
  * Needs the Turnstile api.js script on the page (loaded once in LoginView).
  */
-export function TurnstileWidget({ className, resetSignal }: { className?: string; resetSignal?: unknown }) {
+export type TurnstileLabels = { checking: string; failed: string; retry: string };
+
+/** How long the script may take before the page says so and offers a reload. */
+const SLOW_MS = 10_000;
+
+export function TurnstileWidget({ className, resetSignal, labels }: { className?: string; resetSignal?: unknown; labels: TurnstileLabels }) {
+  // The script comes from another server: say what is happening until the box is there.
+  const [load, setLoad] = useState<"waiting" | "shown" | "slow">("waiting");
   const ref = useRef<HTMLDivElement>(null);
   const idRef = useRef<string | null>(null);
   const firstSignal = useRef(true);
@@ -39,6 +46,7 @@ export function TurnstileWidget({ className, resetSignal }: { className?: string
         sitekey: TURNSTILE_SITE_KEY,
         theme: "light",
       });
+      setLoad("shown");
       return true;
     };
     const cleanup = () => {
@@ -52,10 +60,12 @@ export function TurnstileWidget({ className, resetSignal }: { className?: string
     };
     if (tryRender()) return cleanup;
     // api.js may not be ready yet — poll briefly until window.turnstile exists.
+    const slow = setTimeout(() => setLoad((now) => (now === "waiting" ? "slow" : now)), SLOW_MS);
     const iv = setInterval(() => {
       if (tryRender()) clearInterval(iv);
     }, 150);
     return () => {
+      clearTimeout(slow);
       clearInterval(iv);
       cleanup();
     };
@@ -74,5 +84,18 @@ export function TurnstileWidget({ className, resetSignal }: { className?: string
     }
   }, [resetSignal]);
 
-  return <div ref={ref} className={className} />;
+  return (
+    <div className={className}>
+      <div ref={ref} />
+      {load === "waiting" && <p role="status" className="text-center text-[12.5px] text-[var(--color-muted)]">{labels.checking}</p>}
+      {load === "slow" && (
+        <div role="alert" className="flex flex-col items-center gap-2 text-center text-[12.5px] text-[var(--color-danger)]">
+          <p>{labels.failed}</p>
+          <button type="button" onClick={() => window.location.reload()} className="min-h-9 rounded-[8px] border border-[var(--color-border)] bg-white px-4 font-semibold text-[var(--color-ink)]">
+            {labels.retry}
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }

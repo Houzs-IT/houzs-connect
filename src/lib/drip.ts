@@ -7,6 +7,7 @@
 // are reached from the automation engine (add_to_drip), the inbox, the inbound
 // handler (remove-on-reply) and the cron tick.
 
+import { isReviewCompany } from "@/lib/store-review";
 import { and, asc, eq, isNotNull, lte } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
 import {
@@ -16,6 +17,7 @@ import {
   dripStep,
 } from "@/db/schema";
 import { ensureDripTables } from "@/db/ensure-drip";
+import { bypassReadCache } from "@/db/fresh";
 import { dueAt } from "@/lib/automation/time";
 import { varContext } from "@/app/(app)/campaigns/review";
 import { resolveSendBindings } from "@/lib/whatsapp/templateBindings";
@@ -25,7 +27,7 @@ import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport"
 /** Enrolments advanced per tick. */
 const DRIP_BATCH = 100;
 
-export type EnrollResult = "enrolled" | "exists" | "not_live" | "no_steps" | "not_found";
+export type EnrollResult = "enrolled" | "exists" | "not_live" | "no_steps" | "not_found" | "opted_out";
 
 async function stepsOf(db: DB, dripId: string) {
   return db.query.dripStep.findMany({
@@ -46,8 +48,11 @@ export async function enrollContactInDrip(
 ): Promise<EnrollResult> {
   await ensureDripTables(db);
   // A series belongs to one company and runs for that company's contacts only.
-  const person = await db.query.contact.findFirst({ columns: { companyId: true }, where: eq(contactTable.id, contactId) });
+  const person = await db.query.contact.findFirst({ columns: { companyId: true, marketingOptIn: true }, where: eq(contactTable.id, contactId) });
   if (!person) return "not_found";
+  // A drip is follow-up marketing: somebody who said STOP does not join one.
+  if (!person.marketingOptIn) return "opted_out";
+  if (await isReviewCompany(db, person.companyId)) return "not_live"; // lib/store-review.ts
   const drip = await db.query.dripCampaign.findFirst({ where: and(eq(dripCampaign.id, dripId), eq(dripCampaign.companyId, person.companyId)) });
   if (!drip) return "not_found";
   if (drip.status !== "live") return "not_live";
@@ -116,10 +121,11 @@ async function sendDripStep(
   drip: typeof dripCampaign.$inferSelect,
   step: typeof dripStep.$inferSelect,
   contactId: string
-): Promise<void> {
+): Promise<"opted_out" | void> {
+  const person = await db.query.contact.findFirst({ where: and(eq(contactTable.id, contactId), bypassReadCache()) });
+  if (person && !person.marketingOptIn) return "opted_out";
   if (!step.templateName) return; // a step with no template just advances
-  const person = await db.query.contact.findFirst({ where: eq(contactTable.id, contactId) });
-  if (!person || person.companyId !== drip.companyId) return;
+  if (!person || person.companyId !== drip.companyId || (await isReviewCompany(db, drip.companyId))) return;
   const ready = await resolveSendBindings(drip.companyId, step.templateName, step.templateLang ?? "en", []);
   const body = step.templateBody ?? "";
   const { params } = resolveSendParams(body, varContext(person), ready.bindings);
@@ -197,7 +203,11 @@ export async function advanceDueDripEnrollments(): Promise<{ sent: number }> {
     }
 
     try {
-      await sendDripStep(db, drip, step, claimed.contactId);
+      if ((await sendDripStep(db, drip, step, claimed.contactId)) === "opted_out") {
+        // They said STOP after joining: the series ends here.
+        await db.update(dripEnrollment).set({ status: "removed" }).where(eq(dripEnrollment.id, claimed.id));
+        continue;
+      }
       sent++;
     } catch {
       // A single bad send must not stop the sweep; transport logs its own errors.

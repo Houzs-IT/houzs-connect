@@ -36,11 +36,11 @@ jobs:
       # Plain CI service container speaks no TLS -> sslmode=disable (getSql honors it).
       DATABASE_URL: "postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 11
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: pnpm
@@ -69,13 +69,29 @@ jobs:
       - name: Paste files smoke test (pure, no DB)
         run: node scripts/smoke-paste-files.mjs
 
+      - name: Notice groups smoke test (pure, no DB)
+        run: node scripts/smoke-notice-groups.mjs
+
       # 2026-12-22: a Pending chat can be taken out of Pending.
       - name: Remove from pending smoke test (pure, no DB)
         run: node scripts/smoke-remove-pending.mjs
 
+      - name: Phone chat actions smoke test (pure)
+        run: node scripts/smoke-mobile-chat-actions.mjs
+
+      # Folding a phone or tablet mid-work loses nothing, and an unfolded screen
+      # has room to work in.
+      - name: Foldables and tablets smoke test (pure, no DB)
+        run: node scripts/smoke-foldables.mjs
+
       # 2026-12-22: a link sent in a conversation is clickable.
       - name: Chat links smoke test (pure, no DB)
         run: node scripts/smoke-chat-links.mjs
+
+      # Store review, December 2026: voice formats, Return on a phone, downloads,
+      # the app staying on its own address, honest empty and offline states.
+      - name: Phone app readiness smoke test (pure, no DB)
+        run: node scripts/smoke-store-readiness.mjs
 
       - name: Screen code runs on older iPhones
         run: node scripts/smoke-old-phones.mjs
@@ -101,6 +117,18 @@ jobs:
       - name: Internal DM smoke test (pure, no DB)
         run: node scripts/smoke-internal-dm.mjs
 
+      # The App Store / Google Play review account reaches no real company and no WhatsApp.
+      - name: Store review account smoke test (real Postgres)
+        run: node scripts/smoke-store-review.mjs
+
+      # A customer who said STOP gets no marketing from any path; replies and
+      # service templates still go.
+      - name: Marketing opt-out smoke test (real Postgres)
+        run: node scripts/smoke-opt-out.mjs
+
+      - name: API opt-out answer smoke test (pure, no DB)
+        run: node scripts/smoke-api-opt-out.mjs
+
       # Who a notice goes to (docs/ARCHITECTURE.md "Notices"): a chat nobody has,
       # late replies, the final approval, and whose chats the Inbox number counts.
       - name: Notice recipients smoke test (real Postgres)
@@ -114,6 +142,18 @@ jobs:
       # cron labels included, and results come back unchanged.
       - name: Egress count smoke test (real Postgres)
         run: node scripts/smoke-egress.mjs
+
+      # 2026-12-26: Connect's self-report to the IT Hub: shape, limits and levels,
+      # then every read on real tables, no-op without the key, and the throttle.
+      - name: Health report smoke test (pure, no DB)
+        run: node scripts/smoke-health-report.mjs
+
+      - name: Health report smoke test (real Postgres)
+        run: node scripts/smoke-health-report-db.mjs
+
+      # 2026-12-27: GET /api/health/db says only ok and a time, also when the database hangs.
+      - name: Database address smoke test (pure, no DB)
+        run: node scripts/smoke-db-ping.mjs
 
       # AI Connector (MCP): PKCE, redirect rule, path gating, secret stripping,
       # and that no "use server" module is reachable from the connector.
@@ -270,6 +310,10 @@ jobs:
       - name: Session ends smoke test (real Postgres)
         run: node scripts/smoke-session-ends.mjs
 
+      # "Remember me": which sign-in pages show it, and how long each answer lasts.
+      - name: Sign-in device smoke test
+        run: node scripts/smoke-sign-in-device.mjs
+
       # What a Super Admin saved on Settings → Roles / Access / Team cannot be
       # read: nothing they closed opens, and the person is told it could not be
       # checked, not that they have no permission.
@@ -372,6 +416,9 @@ jobs:
       - name: IT Support rules smoke test (pure, no DB)
         run: node scripts/smoke-it-support.mjs
 
+      - name: Account removal request smoke
+        run: node scripts/smoke-account-removal.mjs
+
       # Which logo each address and person sees, and the company a sign-in lands in.
       - name: Company brand smoke test (pure, no DB)
         run: node scripts/smoke-company-brand.mjs
@@ -450,11 +497,11 @@ jobs:
       # Plain CI service container speaks no TLS -> sslmode=disable (getSql honors it).
       DATABASE_URL: "postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 11
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: pnpm
@@ -469,14 +516,21 @@ jobs:
       - name: AI Connector scenario matrix (real Postgres)
         run: node scripts/smoke-mcp-matrix.mjs
 
+      # The module menu survives a rotation and typing into a receipt reloads
+      # nothing. playwright-core is not an app dependency; the runner has Chrome.
+      - name: Foldables and tablets behaviour (real browser, real Postgres)
+        run: |
+          npm install --prefix .verify/tools --no-save playwright-core@1.61.1
+          CHANNEL=chrome node scripts/smoke-foldables-browser.mjs
+
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 11
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: pnpm

@@ -1,12 +1,10 @@
 import { cache } from "react";
 import { cookies } from "next/headers";
-import { CONTACTS_COLS_COOKIE, DENSITY_COOKIE, DICTS, LANG_COOKIE, MENU_COOKIE, PANEL_COOKIE, THEME_COOKIE, parseLang, parseTheme } from "./dict";
+import { CONTACTS_COLS_COOKIE, DENSITY_COOKIE, DICTS, MENU_COOKIE, PANEL_COOKIE, THEME_COOKIE, parseTheme, type Lang } from "./dict";
 
-/** The viewer's language, from the `hc_lang` cookie (default English). */
-export const getLang = cache(async () => {
-  const jar = await cookies();
-  return parseLang(jar.get(LANG_COOKIE)?.value);
-});
+/** Connect shows English to everyone (owner's decision, 2026-12-26). A choice of
+ *  Chinese an old `hc_lang` cookie still holds is not read. */
+export const getLang = async (): Promise<Lang> => "en";
 
 /** The viewer's theme, from the `hc_theme` cookie (default light). Read in the
  *  root layout so <html data-theme> is right on the first paint — no flash. */
@@ -15,7 +13,7 @@ export const getTheme = cache(async () => {
   return parseTheme(jar.get(THEME_COOKIE)?.value);
 });
 
-/** The dictionary for the viewer's language. */
+/** The words every page shows. */
 export async function getDict() {
   return DICTS[await getLang()];
 }

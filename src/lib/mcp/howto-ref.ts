@@ -72,7 +72,7 @@ export const MODULES: ModuleOverview[] = [
     keywords: ["settings", "team", "roles", "access", "departments", "设置"],
     purpose: "Personal settings for everyone (profile, notifications, AI Connector) and company settings for admins: team & access, roles & permissions, module access, departments, auto replies, auto-assign, quick replies, templates.",
     keyPages: [
-      { path: "/settings/profile", label: "My profile", what: "Your name, photo, language" },
+      { path: "/settings/profile", label: "My profile", what: "Your name and photo" },
       { path: "/settings/team", label: "Team & access", what: "People, roles, companies, access requests" },
       { path: "/settings/roles", label: "Roles & permissions", what: "What each role can do, per company" },
       { path: "/settings/access", label: "Access", what: "Which modules each person can open" },

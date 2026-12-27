@@ -14,6 +14,14 @@ Rebuild Seampify as Houzs's **owned** internal comms + automation platform. Not 
 - **Demo-first** — runs and looks real with `WHATSAPP_MODE=DEMO` before a WABA exists.
 - **Solid foundation before surface.** Typed schema + engine first, polished UI on top.
 
+**Screen sizes, foldables and tablets.** One component tree; CSS and the route decide
+what shows, so folding or unfolding never remounts anything and nothing typed or picked is
+lost. Do not choose a tree from the window width in script. Under 768px is the phone
+layout. A touch screen 768-1023px wide (`touch-tablet` in `globals.css`) keeps the rail
+but puts the module menu away behind the top bar's button; a mouse is unaffected.
+Tests: `scripts/smoke-foldables-browser.mjs` (behaviour, real browser) and
+`scripts/smoke-foldables.mjs` (source rules).
+
 ## 2. Stack
 
 | Layer | Choice | Why |
@@ -78,6 +86,8 @@ Connector").
 | `src/lib/inbox-writes.ts` | the inbox's write cores (reply, internal note, assign, status, Remarks) shared by the server actions and the connector's confirmed actions — one write path |
 | `src/lib/mcp/core.ts`, `store.ts`, `oauth.ts`, `admin.ts` | pure helpers, tables, OAuth, admin page (incl. the AI actions switches) + leak check |
 | `src/lib/mcp/proactive.ts`, `proactive-store.ts`, `proactive-run.ts` | round 4d: morning brief + urgent alerts — pure logic + the ONE threshold config (`PROACTIVE_CONFIG`), tables (`mcp_brief_subscriptions`, `mcp_proactive_keys`, `mcp_proactive_sends`, migration 0029), the tick (run from `/api/cron`, each person read AS themselves with a short-lived token). Shown in the notification bell; nothing is emailed |
+| `src/app/api/health/db/route.ts`, `src/lib/db-ping.ts` | public `GET /api/health/db` (2026-12-27): asks the database `select now()` the way the screens do and answers only `{ok, db_ms}`, 200 or 503 after 8 s, so the IT Hub sees a stuck connection. No sign-in. Smoke: `scripts/smoke-db-ping.mjs` |
+| `src/lib/health-report.ts`, `health-report-core.ts` | Connect's self-report to the IT Hub, sent from `/api/cron` about every 4 minutes with the same `IT_HUB_URL` + `IT_HUB_API_KEY` as IT Support (nothing happens without them); one marker row in `webhook_event` (source `hub-health`). Load (`traffic`) is messages received plus sent in 24 hours; capacity (`db_size`) is the database shared with the ERP and the `connect` schema inside it (the hub files a check under a signal by these keys). Smokes: `scripts/smoke-health-report.mjs`, `smoke-health-report-db.mjs` |
 | `src/lib/mcp/howto.ts`, `howto-types.ts`, `howto-guides*.ts`, `howto-flows.ts`, `howto-ref.ts` | round 5: process help — `how_to`, `module_overview`, `glossary`, `explain_error`, `onboarding`; page gates mirroring Connect's RBAC (`PAGE_GATES`), the guides / flows / glossary / errors data, the gap log note `no-guide` |
 | `src/lib/mcp/howto-screen.ts`, `howto-shots.ts`, `howto-shots-data.ts`, `scripts/capture-help-shots.mjs`, `scripts/help-shots-demo.ts`, `public/help-shots/` | round 5b: `explain_screen`, `where_is`, `show_me` (the WebP itself + box); screenshots captured from a throwaway local DB with demo data only |
 | `src/components/shell/HighlightFromUrl.tsx`, `src/lib/highlight-match.ts` | round 5: `?highlight=<label>` outlines the button a how-to link points at (English or the same label in Chinese) |
@@ -107,9 +117,84 @@ Settings -> Notifications offers the browser switch only.
   answer when they sign in with their ERP password: waiting, or refused with the reason,
   on the sign-in page; approved (or refused while they already have access) as a line at
   the top of the app on the first sign-in after the decision.
+- The bell has two groups (`src/lib/notice-groups.ts`, test `scripts/smoke-notice-groups.mjs`).
+  "To do": chats waiting for a reply (one row per chat, longest wait first), reminders due,
+  messages not delivered, access requests still waiting, urgent alerts. "Updates": customer
+  messages, colleagues, the morning brief. The number on the bell counts "To do" and stays
+  until it is dealt with; not delivered and urgent alerts have no "done", so they leave
+  after a day. The red dot shows only when nothing is to do and an update is new. Each
+  group opens with 5 rows, at least one of every kind.
 - The number on Inbox: unread open chats that are yours by the first two rules.
 
-## 6c. Page timings
+## 6c. Sign-in length
+
+Owner rule 2026-12-27. Counted from the sign-in; using the app does not extend it.
+
+| sign-in | lasts |
+| --- | --- |
+| phone, tablet or the phone app, "Remember me" ticked (ticked by default in the app) | 30 days |
+| the same, not ticked | 12 hours |
+| computer (no box) | 7 days |
+
+The session is a signed cookie, `<member>.<ends>.<signed>.<signature>` (`src/lib/erp-auth.ts`);
+older `<member>.<ends>.<signature>` cookies work until they expire. A session signed in place of
+another (company switch, another company's address, a unified-inbox thread) ends when that one
+would have. Signing out, "sign out everywhere", a changed or reset ERP password, a disabled
+account and removed access end it at once as before (`src/lib/session-ends.ts`), except that a
+password reset inside Hookka or Conts does not reach a session here unless that ERP tells Connect
+(`api/erp/password-changed`).
+
+## 6d. The store review account
+
+The App Store and Google Play reviewers sign in to a demo company that holds invented data
+only. Two Worker secrets name it (`src/lib/store-review.ts`): `STORE_REVIEW_EMAIL` and
+`STORE_REVIEW_COMPANY_CODE` (`company.code`). Absent means nobody and nothing: no rule below
+does anything. Test `scripts/smoke-store-review.mjs`.
+
+- The ERP copy and the Hookka / Conts directory never copy the account. A user with no
+  company grant ("every company") is not copied into the demo company.
+- Sign-in and every request keep it in the demo company; with no company set it opens nothing.
+- It opens Service and its own settings. IT Support, Internal, AI Connector, exports, company
+  switching and admin actions treat it as nobody (`getStaffMember()`). Staff cannot find or
+  message it in the directory. A new action that the account has no use for must use
+  `getStaffMember()`: nothing enforces that.
+- On a demo company channel a person's send (text, voice, photo, file, contact card) is stored
+  as sent and never reaches WhatsApp; files are kept in R2. Campaigns, drips, automations,
+  auto replies and AI agents never act for that company.
+- Its invented chats keep the reply window open ten years ahead, so the chat header shows no
+  countdown for that company.
+- Set-up, the normal way: the **Store review account** workflow
+  (`.github/workflows/store-review.yml`, run by hand on `main`). It uses the stored secrets
+  `DATABASE_URL`, `CLOUDFLARE_API_TOKEN` and `STORE_REVIEW_EMAIL` (the review address: the lock
+  here is by address alone, so it must be exactly the one given to the ERP). Nobody pastes a
+  connection string. Run it once with **mode** `plan` (the default, changes nothing), then with
+  **mode** `apply` and `CREATE` in **confirm**. It sets the Worker's two secrets first, then
+  makes the `DEMO` company if the ERP copy has not brought it yet, the account's place in it
+  and the invented chats, and reads them back on a new connection. Running it again changes
+  nothing that is there. The log prints no address, host or database message.
+  - If it says Cloudflare did not take a secret and to run **Deploy Houzs Connect**: a pull
+    request's preview version is newer than the live one, and Cloudflare then refuses secret
+    changes. Run that workflow on `main`, then this one again. No data was written.
+- Run it before the Houzs ERP's demo company is created, so the nightly copy never puts "every
+  company" people into it. The password is the account's Houzs ERP one (the ERP's
+  `docs/modules/store-review-lock.md`); the ERP's lock does not stand in the way, because
+  Connect checks Houzs passwords in the database.
+- By hand, only if Actions cannot be used: double-click `scripts/store-review-setup.command`,
+  which asks for the connection string (hidden) and the address (shown). Script:
+  `scripts/store-review-demo-data.ts` (dry run unless `--apply`, `CREATE` or `MODE=apply`).
+
+## 6e. Marketing opt-out (STOP)
+
+`contact.marketingOptIn = false` is held at the one send function, `sendOutbound`
+(lib/whatsapp/transport.ts): an opted-out customer gets no template unless WhatsApp
+lists it as UTILITY or AUTHENTICATION (lib/whatsapp/opt-out.ts). The row is kept as
+FAILED with the reason. `POST /api/v1/messages` answers 409 for a refusal and 503 with
+`Retry-After` when the template list could not be read (checks:
+`scripts/smoke-api-opt-out.mjs`). Typed replies are limited by the 24-hour window only.
+Campaigns, broadcasts (hand-picked too) and drips leave opted-out people out; a drip
+they are in ends at its next step. Check: `scripts/smoke-opt-out.mjs`.
+
+## 6f. Page timings
 
 How long each signed-in page takes to show, sent to the Houzs IT Hub's System health page. No table here.
 

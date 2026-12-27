@@ -172,6 +172,26 @@ export const IconBell = (p: P) => (
   </svg>
 );
 
+export const IconClock = (p: P) => (
+  <svg {...base(p)}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 7v5l3 2" />
+  </svg>
+);
+
+export const IconFlag = (p: P) => (
+  <svg {...base(p)}>
+    <path d="M5 21V4h13l-3 4.5L18 13H5" />
+  </svg>
+);
+
+export const IconAlert = (p: P) => (
+  <svg {...base(p)}>
+    <path d="M10.3 3.9 2.4 17.6a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
+    <path d="M12 9v4.5M12 17v.01" />
+  </svg>
+);
+
 export const IconChevronDown = (p: P) => (
   <svg {...base(p)}>
     <path d="m6 9 6 6 6-6" />

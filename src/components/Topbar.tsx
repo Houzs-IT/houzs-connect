@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { CompanyChoice } from "@/lib/companies";
-import { CompanySwitcher, LangToggle, MenuExpandButton, UserMenu } from "./shell/TopbarControls";
+import { CompanySwitcher, MenuExpandButton, UserMenu } from "./shell/TopbarControls";
 import { OnlinePeople } from "./shell/OnlinePeople";
 import { NotifyBell } from "./shell/NotifyBell";
 
@@ -12,10 +12,6 @@ export type Crumb = string | { label: string; href: string };
  *
  * On a phone only the last crumb shows, as the page title — the language
  * switch and the rest of the navigation live in the tab bar's "More" sheet.
- *
- * No notification bell yet: there is no notification feed to point it at, and
- * a bell that never rings is worse than none (same reason the old fake search
- * box was removed).
  */
 export function Topbar({
   crumbs,
@@ -76,7 +72,6 @@ export function Topbar({
 
       <div className={`${center ? "md:ml-0" : ""} ml-auto flex items-center gap-2`}>
         <CompanySwitcher companies={companies} canCreateCompany={canCreateCompany} className="hidden md:block" />
-        <LangToggle className="hidden md:flex" />
         {actions}
         <OnlinePeople className="hidden md:block" />
         <NotifyBell />

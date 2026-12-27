@@ -511,7 +511,7 @@ export function ContactsView({
                     key={r.id}
                     onClick={() => go({ id: on ? null : r.id, page: params.get("page") })}
                     className={`group/row relative cursor-pointer border-b border-[var(--color-border-subtle)] ${
-                      on ? "bg-[rgba(224,239,242,0.55)]" : sel ? "bg-[var(--color-surface-2)]" : "hover:bg-[var(--color-surface-2)]"
+                      on ? "bg-[var(--color-row-active)]" : sel ? "bg-[var(--color-surface-2)]" : "hover:bg-[var(--color-surface-2)]"
                     }`}
                   >
                     <td className={`relative px-3 ${lead.className}`} style={lead.style} onClick={(e) => e.stopPropagation()}>

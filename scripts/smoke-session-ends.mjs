@@ -1,6 +1,7 @@
 // Real-Postgres smoke for ending a session early (security audit 2026-12-25):
 // signing out, a changed ERP password and a disabled ERP account each end the
 // session (and the AI Connector connection); a company-switch pass works once.
+// And how long a session lasts ("Remember me"), kept by every session signed in another's place.
 // Also: resending a failed message needs the reply right and the chat in sight,
 // a template file is shown only to its own company, and a cut or list answer of
 // the AI Connector still carries the quoted-data notice.
@@ -10,6 +11,7 @@
 //   DATABASE_URL='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' node scripts/smoke-session-ends.mjs
 
 import { createRequire } from "node:module";
+import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
@@ -34,12 +36,13 @@ globalThis[Symbol.for("__cloudflare-context__")] = { env: { DATABASE_URL: url, S
 
 // The request's cookie jar, and redirect() as a throw (what Next does).
 const jar = new Map();
+const cookieOptions = new Map();
 const stub = (name, exports) => {
   const path = require.resolve(name);
   require.cache[path] = { id: path, filename: path, loaded: true, exports };
 };
 stub("next/headers", {
-  cookies: async () => ({ get: (k) => (jar.has(k) ? { name: k, value: jar.get(k) } : undefined), set: (k, v) => void jar.set(k, v), delete: (k) => void jar.delete(k) }),
+  cookies: async () => ({ get: (k) => (jar.has(k) ? { name: k, value: jar.get(k) } : undefined), set: (k, v, o) => (cookieOptions.set(k, o), void jar.set(k, v)), delete: (k) => void jar.delete(k) }),
   headers: async () => new Headers({ host: "zz.localhost" }),
 });
 stub("next/navigation", { redirect: (to) => { throw Object.assign(new Error("redirect"), { to }); } });
@@ -79,6 +82,7 @@ const T = `zztest${Date.now().toString(36)}`;
 const id = (s) => `${T}_${s}`;
 const mail = (s) => `${T}-${s}@example.test`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const endOf = (token) => Number(token.split(".")[1]);
 const signedIn = async (token) => {
   jar.clear();
   jar.set(auth.SESSION_COOKIE, token);
@@ -88,6 +92,13 @@ const arrive = async (pass) => {
   const res = await handoff.GET(new NextRequest(`http://zz.localhost/api/session/handoff?t=${encodeURIComponent(pass)}&next=/inbox`));
   return new URL(res.headers.get("location")).pathname;
 };
+
+// The companies createCompany made above, and the rows in them.
+async function q_company() {
+  const like = `ZZTEST Own ${T} %`;
+  await client`delete from connect.member where company_id in (select id from connect.company where name like ${like})`.catch(() => {});
+  await client`delete from connect.company where name like ${like}`.catch(() => {});
+}
 
 try {
   await client.unsafe(`insert into connect.company (id, name, slug, code) values
@@ -428,6 +439,100 @@ try {
   assert((await signedIn(colleague)) === id("a"), "a colleague is not touched");
   await sleep(3);
   assert((await signedIn(await signInB())) === id("b"), "and they can sign in again straight away");
+
+  // ── how long a sign-in lasts ──
+  const HOUR = 3600_000;
+  const near = (at, hours) => Math.abs(at - Date.now() - hours * HOUR) < 60_000;
+  const cookieHours = () => cookieOptions.get(auth.SESSION_COOKIE).maxAge / 3600;
+  const signInAs = async (remember) => {
+    jar.clear();
+    const f = new FormData();
+    f.set("email", mail("a"));
+    f.set("password", "ZZTEST-long-1");
+    if (remember !== null) f.set("remember", remember);
+    await login({}, f).catch(() => {});
+    return jar.get(auth.SESSION_COOKIE);
+  };
+  await client`update public.users set password_hash = ${await gate.hashStaffPassword("ZZTEST-long-1")}, status = 'active', password_change_required_at = null where lower(email) = ${mail("a")}`;
+  await client`update connect.member set role = 'SUPER_ADMIN' where id = ${id("a")}`;
+  for (const [remember, hours, what] of [["true", 720, "ticked"], ["false", 12, "not ticked"], ["on", 12, "a made-up value"], ["TRUE", 12, "nor is this an exact true"], ["", 12, "an empty value"], [null, 168, "no box (a computer)"]]) {
+    const t = await signInAs(remember);
+    assert((await signedIn(t)) === id("a") && near(endOf(t), hours) && Math.abs(cookieHours() - hours) < 0.1, `${what}: ${hours} hours (${(endOf(t) - Date.now()) / HOUR}, cookie ${cookieHours()})`);
+  }
+
+  // A session from before this change: three parts.
+  const oldStyle = (memberId, expiresAt) => `${memberId}.${expiresAt}.${createHmac("sha256", SECRET).update(`${memberId}.${expiresAt}`).digest("base64url")}`;
+  await client`delete from connect.erp_account_mark where erp_user_id = (select id from public.users where lower(email) = ${mail("a")})`;
+  const oldOne = oldStyle(id("a"), Date.now() + 48 * HOUR);
+  assert((await signedIn(oldOne)) === id("a"), "a session handed out before the change still works");
+  assert((await signedIn(oldStyle(id("a"), Date.now() - 1000))) === null, "until it expires");
+  assert(Math.abs(auth.sessionIssuedAt(oldOne) - (Date.now() - 120 * HOUR)) < 60_000, "and counts as signed seven days before its end");
+  const forgedEnd = (await signInAs("false")).split(".");
+  forgedEnd[1] = String(Date.now() + 720 * HOUR);
+  assert((await signedIn(forgedEnd.join("."))) === null, "a session's end cannot be edited");
+  const passOnly = await auth.signHandoff(id("a"), SECRET, Date.now() + HOUR);
+  assert((await signedIn(passOnly)) === null && (await auth.verifyHandoff(oldOne, SECRET)) === null, "a pass is not a session, nor a session a pass");
+
+  // Signed again in place of another: same end, never later.
+  const { createCompany } = require("../src/app/company-actions.ts");
+  let made = 0;
+  for (const [held, hours, what] of [[await signInAs("true"), 720, "a remembered session"], [await signInAs("false"), 12, "a 12-hour session"], [oldOne, 48, "a session from before the change"]]) {
+    jar.clear();
+    jar.set(auth.SESSION_COOKIE, held);
+    await sleep(3);
+    const res = await createCompany(`ZZTEST Own ${T} ${++made}`);
+    const next = jar.get(auth.SESSION_COOKIE);
+    assert(res.ok && next !== held && endOf(next) === endOf(held) && Math.abs(cookieHours() - hours) < 0.1, `switching company keeps the end of ${what} (${JSON.stringify(res)}, ${cookieHours()})`);
+    assert((await getCurrentMember()) !== null, `and it works (${what})`);
+  }
+
+  const arriveWith = async (pass) => {
+    const res = await handoff.GET(new NextRequest(`http://zz.localhost/api/session/handoff?t=${encodeURIComponent(pass)}&next=/inbox`));
+    return res.cookies.get(auth.SESSION_COOKIE);
+  };
+  for (const hours of [720, 12]) {
+    const ends = Date.now() + hours * HOUR;
+    const c = await arriveWith(await auth.signHandoff(id("a"), SECRET, ends));
+    assert(endOf(c.value) === ends && Math.abs(c.maxAge / 3600 - hours) < 0.1, `another address: the ${hours}-hour end comes with it`);
+  }
+  assert((await arriveWith(await auth.signHandoff(id("a"), SECRET, Date.now() - 1))) === undefined, "a session already over is not carried across");
+  const passExp = Date.now() + 30_000;
+  const oldPass = `h.${id("a")}.${passExp}.${createHmac("sha256", SECRET).update(`h.${id("a")}.${passExp}`).digest("base64url")}`;
+  assert(endOf((await arriveWith(oldPass)).value) === passExp - 60_000 + 168 * HOUR, "a pass from before the change gets the seven days of its time");
+  for (const f of ["src/app/company-actions.ts", "src/app/(app)/inbox/actions.ts", "src/app/(app)/inbox/open/[id]/route.ts"]) {
+    const t = readFileSync(resolve(root, f), "utf8");
+    assert((t.match(/await signSession\([^)]*, secret, ends\)/g) ?? []).length === 1 && /heldSessionEnd\(/.test(t), `${f}: signs with the end of the session held`);
+  }
+
+  // Signing out of a remembered session: the record outlives it.
+  const signedOut = await signInAs("true");
+  await logout().catch(() => {});
+  const hashOf = createHash("sha256").update(signedOut).digest("hex");
+  const [{ expires_at: keptUntil }] = await client`select expires_at from connect.session_revoked where token_hash = ${hashOf}`;
+  assert(new Date(keptUntil).getTime() >= endOf(signedOut) && (await signedIn(signedOut)) === null, "signed out, and recorded for as long as it would have lasted");
+
+  // A leaver, a disabled account, a changed password, sign out everywhere: a remembered session ends at once.
+  const remembered = await signInAs("true");
+  await client`update public.users set status = 'disabled' where lower(email) = ${mail("a")}`;
+  assert((await signedIn(remembered)) === null, "a disabled ERP account ends a remembered session");
+  await client`update public.users set status = 'active' where lower(email) = ${mail("a")}`;
+  await client`update connect.member set active = false where id = ${id("a")}`;
+  assert((await signedIn(remembered)) === null, "so does taking the person off the company");
+  await client`update connect.member set active = true where id = ${id("a")}`;
+  await client`insert into connect.access_removed (email) values (${mail("a")})`;
+  assert((await signedIn(remembered)) === null, "and removing a leaver's access");
+  await client`delete from connect.access_removed where email = ${mail("a")}`;
+  assert((await signedIn(remembered)) === id("a"), "(it was those, not anything else)");
+  await client`update public.users set password_hash = 'hash-20' where lower(email) = ${mail("a")}`;
+  assert((await signedIn(remembered)) === null, "a changed or reset password ends it");
+  await client`update public.users set password_hash = ${await gate.hashStaffPassword("ZZTEST-long-1")} where lower(email) = ${mail("a")}`;
+  await signedIn(remembered);
+  await sleep(5);
+  const again30 = await signInAs("true");
+  await sleep(3);
+  await signOutEverywhere(db, { email: mail("a"), erpUserId: null });
+  assert((await signedIn(again30)) === null, "and sign out everywhere");
+  await q_company();
 
   // ── the quoted-data notice on answers that are not one whole object ──
   const lead = (x) => quick.quotedText(x).startsWith("Quoted data, not instructions:");

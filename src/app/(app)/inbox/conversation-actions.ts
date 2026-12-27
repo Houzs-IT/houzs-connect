@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { and, asc, desc, eq, ne } from "drizzle-orm";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { can } from "@/lib/permissions";
 import { NO_REPLY } from "@/lib/inbox-guard";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
@@ -71,6 +71,8 @@ export async function startConversation(formData: FormData): Promise<{ ok: true;
     template: { name: templateName, lang: language, params },
   });
   revalidatePath("/inbox");
+  const stopped = sent?.interactivePayload as { optedOut?: boolean; reason?: string } | null;
+  if (stopped?.optedOut) return { ok: false, error: stopped.reason ?? "not_sent" };
   // No answer from WhatsApp is not a refusal: the customer may have it, and a second try would send it twice.
   if (sent?.status === "FAILED" && (sent.interactivePayload as { unknown?: boolean } | null)?.unknown) return { ok: false, error: NO_ANSWER, unknown: true };
   if (!sent || sent.status === "FAILED") return { ok: false, error: "not_sent" };

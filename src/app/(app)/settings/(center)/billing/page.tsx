@@ -98,6 +98,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
               bill.ok && (
                 <a
                   href={`/settings/billing/export?month=${month}`}
+                  download
                   className="h-[34px] rounded-[8px] border border-[var(--color-border)] px-3 py-[7px] text-[13px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
                 >
                   {L.exportCsv}

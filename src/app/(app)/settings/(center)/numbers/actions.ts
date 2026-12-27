@@ -6,7 +6,7 @@ import { bypassReadCache } from "@/db/fresh";
 import { getDb } from "@/db/client";
 import { channel, company } from "@/db/schema";
 import { isLive } from "@/lib/whatsapp/cloud-api";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { BAD_PHONE_ID, isPhoneNumberId } from "@/lib/whatsapp/graph";
 import { channelForNumber, loadRoutingTable } from "@/lib/whatsapp/channels";
 import { assignNumber, type AssignTarget } from "@/lib/whatsapp/number-assignment";

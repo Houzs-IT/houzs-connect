@@ -10,10 +10,13 @@
 //
 // With `pulse` (the inbox), a poll first asks that URL whether anything changed
 // and re-renders only when the answer differs from the last one, or when
-// `quietSeconds` have passed without a re-render. If the question cannot be
-// answered (offline, signed out) it re-renders, as it always did; a server error
-// waits for `quietSeconds` first.
+// `quietSeconds` have passed without a re-render. Signed out, it re-renders (and
+// so lands on the sign-in page); a server error waits for `quietSeconds` first.
 // Without `pulse` every poll re-renders.
+//
+// Without a connection it never re-renders: Next.js answers a failed refresh with
+// a full page load, which offline is the browser's own error page, and a
+// half-typed reply is gone. The first poll that gets through catches up.
 //
 // It backs off when the tab is hidden, because a background tab polling the
 // database every few seconds is pure cost for nobody's benefit.
@@ -42,6 +45,11 @@ export function LiveRefresh({
     let stopped = false;
 
     const refresh = () => {
+      // Asked here, not before the poll: the connection can drop while the answer is on its way.
+      if (!navigator.onLine) {
+        seen = null;
+        return;
+      }
       refreshedAt = Date.now();
       router.refresh();
     };
@@ -62,10 +70,7 @@ export function LiveRefresh({
         seen = typeof v === "string" ? v : null;
         if (changed || Date.now() - refreshedAt >= quietSeconds * 1000) refresh();
       } catch {
-        if (!stopped) {
-          seen = null;
-          refresh();
-        }
+        seen = null; // no connection (onLine can say otherwise): the next answer re-renders
       } finally {
         asking = false;
       }
@@ -85,17 +90,22 @@ export function LiveRefresh({
       if (document.hidden) stop();
       else {
         seen = null; // whatever happened while hidden, start from a fresh render
-        refresh(); // catch up immediately on return
+        void tick(); // catch up immediately on return; a phone waking up may not be connected yet
         start();
       }
+    };
+    const onOnline = () => {
+      if (!document.hidden) void tick();
     };
 
     if (!document.hidden) start();
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", onOnline);
     return () => {
       stopped = true;
       stop();
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", onOnline);
     };
   }, [router, seconds, pulse, quietSeconds]);
 

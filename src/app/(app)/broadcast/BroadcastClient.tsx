@@ -39,6 +39,7 @@ const COPY = {
     clear: "Clear",
     noContacts: "No contacts match.",
     blocked: "Blocked",
+    stopped: "Said no to marketing",
     sendingFrom: "Sending from",
     noNumber: "No WhatsApp number is set for this company yet.",
     message: "Message",
@@ -69,6 +70,7 @@ const COPY = {
     clear: "清除",
     noContacts: "没有符合的联系人。",
     blocked: "已拉黑",
+    stopped: "不收推广",
     sendingFrom: "发送号码",
     noNumber: "这个公司还没有设置 WhatsApp 号码。",
     message: "消息",
@@ -121,8 +123,9 @@ export function BroadcastClient({
     [templates, tplKey],
   );
 
-  // Who the list shows: name/phone search plus the tag filter. Blocked contacts
-  // still show — greyed and unselectable — so nobody wonders where they went.
+  // Who the list shows: name/phone search plus the tag filter. Blocked and
+  // opted-out contacts still show — greyed and unselectable — so nobody wonders
+  // where they went.
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return contacts.filter((c) => {
@@ -132,7 +135,7 @@ export function BroadcastClient({
     });
   }, [contacts, query, tagFilter]);
 
-  const selectableIds = useMemo(() => filtered.filter((c) => !c.blocked).map((c) => c.id), [filtered]);
+  const selectableIds = useMemo(() => filtered.filter((c) => !c.blocked && c.marketingOptIn).map((c) => c.id), [filtered]);
   const allPicked = selectableIds.length > 0 && selectableIds.every((id) => selected.has(id));
 
   function toggle(id: string) {
@@ -186,7 +189,7 @@ export function BroadcastClient({
 
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[1fr_380px]">
         {/* ── Left: the address book ── */}
-        <section className={`flex min-h-0 flex-col ${card}`}>
+        <section className={`flex min-h-0 flex-col max-lg:max-h-[55dvh] ${card}`}>
           <div className="flex flex-wrap items-center gap-2 border-b border-[var(--color-border)] p-3">
             <div className="relative min-w-[200px] flex-1">
               <IconSearch className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--color-faint)]" />
@@ -224,17 +227,18 @@ export function BroadcastClient({
               <ul className="divide-y divide-[var(--color-border)]">
                 {filtered.map((c) => {
                   const on = selected.has(c.id);
+                  const off = c.blocked || !c.marketingOptIn;
                   return (
                     <li key={c.id}>
                       <label
                         className={`flex cursor-pointer items-center gap-3 px-4 py-2.5 ${
-                          c.blocked ? "cursor-not-allowed opacity-45" : "hover:bg-[var(--color-surface-2)]"
+                          off ? "cursor-not-allowed opacity-45" : "hover:bg-[var(--color-surface-2)]"
                         }`}
                       >
                         <input
                           type="checkbox"
                           checked={on}
-                          disabled={c.blocked}
+                          disabled={off}
                           onChange={() => toggle(c.id)}
                           className="h-4 w-4 accent-[var(--color-accent)]"
                         />
@@ -253,9 +257,9 @@ export function BroadcastClient({
                             {c.tags.length > 0 && <span className="ml-2">· {c.tags.join(", ")}</span>}
                           </span>
                         </span>
-                        {c.blocked && (
+                        {off && (
                           <span className="shrink-0 rounded-full bg-[var(--color-surface-2)] px-2 py-0.5 text-[11px] text-[var(--color-faint)]">
-                            {T.blocked}
+                            {c.blocked ? T.blocked : T.stopped}
                           </span>
                         )}
                       </label>

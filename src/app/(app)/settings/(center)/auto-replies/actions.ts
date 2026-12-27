@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { getDb } from "@/db/client";
 import { ensureAutoReplyTable } from "@/db/ensure-auto-reply";
 import { autoReply } from "@/db/schema";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { DAYS, parseClock, type AutoReplySettings, type WeekHours } from "@/lib/auto-reply/decide";
 import { MAX_REPLY_CHARS } from "@/lib/auto-reply/defaults";
 import { isAdminRole } from "@/lib/permissions";

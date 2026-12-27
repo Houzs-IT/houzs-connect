@@ -134,6 +134,7 @@ export default async function CampaignDetailPage({
           </form>
           {canExport && <a
             href={`/campaigns/${row.id}/export`}
+            download
             className="flex h-[34px] max-md:h-11 items-center gap-1.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>

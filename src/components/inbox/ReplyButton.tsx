@@ -18,7 +18,7 @@ export function ReplyButton({ target, label, out }: { target: ReplyTarget; label
       aria-label={label}
       title={label}
       onClick={() => window.dispatchEvent(new CustomEvent<ReplyTarget>(REPLY_EVENT, { detail: target }))}
-      className={`grid h-7 w-7 shrink-0 place-items-center self-center rounded-full text-[var(--color-faint)] transition-opacity hover:bg-[var(--color-surface-dim)] hover:text-[var(--color-ink)] focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 ${
+      className={`grid h-7 w-7 shrink-0 place-items-center self-center rounded-full text-[var(--color-faint)] transition-opacity hover:bg-[var(--color-surface-dim)] hover:text-[var(--color-ink)] focus-visible:opacity-100 [@media(hover:hover)]:md:opacity-0 md:group-hover:opacity-100 ${
         out ? "order-first" : ""
       }`}
     >

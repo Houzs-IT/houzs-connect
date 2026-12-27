@@ -1554,10 +1554,12 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
       // Created without a number: the default, by name; the time in words.
       await sql.unsafe(`update connect.contact set marketing_opt_in = false where id = '${id("c5")}'`);
       let c1 = await one("save_campaign", undefined, { ...base, requiresApproval: true, scheduleAt: "2027-01-05T10:00" });
-      assert(/the company's default number/.test(c1.summary) && /Tue, 5 Jan 2027, 10:00 am Malaysia time/.test(c1.summary) && /1 person would get it/.test(c1.summary), `the card names the number, the time and how many (${c1.summary.slice(0, 900)})`);
-      assert(/1 of these 1 have marketing messages switched off/.test(c1.summary), "hand-picked people with marketing off are said");
+      assert(/the company's default number/.test(c1.summary) && /Tue, 5 Jan 2027, 10:00 am Malaysia time/.test(c1.summary) && /0 people would get it \(1 with marketing messages switched off left out\)/.test(c1.summary), `the card names the number, the time and how many (${c1.summary.slice(0, 900)})`);
+      assert(/1 person on this list has marketing messages switched off in Houzs Connect and will not get this/.test(c1.summary), "hand-picked people with marketing off are left out, and said");
       const d1 = (await campaignsNamed("ZZTEST Campaign D"))[0].id;
       assert(new Date((await campaignRow(d1)).schedule_at).toISOString() === "2027-01-05T02:00:00.000Z", "10am with no zone is 10am in Malaysia");
+      // Back in: the rest of this part needs somebody the campaign reaches.
+      await sql.unsafe(`update connect.contact set marketing_opt_in = true where id = '${id("c5")}'`);
       assert(/This is a new record\./.test(c1.summary) && !/not shown\) →/.test(c1.summary), `a new campaign is said to be new (${c1.summary.slice(0, 900)})`);
       assert(/^Saved and scheduled for Tue, 5 Jan 2027, 10:00 am Malaysia time\. It waits for a manager to approve it first/.test(await note("save_campaign")), `the result of a NEW one names the time and the approval it waits for (${await note("save_campaign")})`);
       assert(/Saved and scheduled/.test(await note("save_campaign")), `the result says it is scheduled (${await note("save_campaign")})`);
@@ -1646,8 +1648,9 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
       await no("send_campaign_now", d1, {}, /already\. Duplicate it/);
       await no("save_campaign", d1, { name: "x" }, /cannot be changed/);
       // A broadcast and the bulk actions name the people.
-      c1 = J(await prop("send_broadcast", undefined, { contactIds: [id("c5"), "nobody"], templateName: "zztest_delivery", templateLang: "en", templateBody: "x" }));
-      assert(/Goes to: 1 person picked by hand/.test(c1.summary) && /1 of the 2 ids given are not contacts/.test(c1.summary) && /marketing messages switched off/.test(c1.summary), `the broadcast card (${c1.summary.slice(0, 700)})`);
+      await sql.unsafe(`update connect.contact set marketing_opt_in = false where id = '${id("c5")}'`);
+      c1 = J(await prop("send_broadcast", undefined, { contactIds: [id("c5"), id("half"), "nobody"], templateName: "zztest_delivery", templateLang: "en", templateBody: "x" }));
+      assert(/Goes to: 1 person picked by hand/.test(c1.summary) && /1 of the 3 ids given are not contacts/.test(c1.summary) && /marketing messages switched off/.test(c1.summary), `the broadcast card (${c1.summary.slice(0, 700)})`);
       c1 = J(await prop("bulk_block_contacts", undefined, { ids: [id("c5")], blocked: true }));
       assert(/Block: 1 person/.test(c1.summary) && /ZZTEST Chan/.test(c1.summary), "the bulk card names them");
       // One customer: only a marketing template is warned about.
@@ -1664,6 +1667,8 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
       const wt = J(await prop("send_template_message", undefined, { conversationId: id("v5"), templateName: "zztest_delivery", language: "en", params: "Kept\nZZ9" }));
       const wd = J(await wcall(ownerTry.access_token, "confirm_action", { confirmationId: wt.confirmationId })).draftId;
       assert(/Careful: this is a marketing message/.test((await draftRow(wd)).preview), "the approver sees the warning");
+      // A marketing template to somebody who said no is not sent at all (smoke-opt-out.mjs); back in to see what is kept of one that is.
+      await sql.unsafe(`update connect.contact set marketing_opt_in = true where id = '${id("c5")}'`);
       const wa = await approve(owner, wd);
       const kept9 = (await sql.unsafe(`select sent_text from connect.mcp_ai_approvals where id = '${wd}'`))[0].sent_text;
       assert(wa.ok && /Kept/.test(kept9) && !/Careful/.test(kept9), `sent_text is the message alone (${kept9} ${JSON.stringify(wa).slice(0, 200)})`);

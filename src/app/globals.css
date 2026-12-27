@@ -12,6 +12,18 @@
   }
 }
 
+/* "touch-tablet" = a touch screen 768-1023px wide: an unfolded Galaxy Z Fold, an
+   iPhone Duo on its side, a small tablet upright. There the rail, the 208px
+   module menu and the list left the page too narrow to use, so the module menu
+   starts put away and opens over the page (SecondaryMenu). A mouse never
+   matches, and the fold rule stays CSS only: nothing is remounted on a resize.
+   Test: scripts/smoke-foldables.mjs. */
+@custom-variant touch-tablet {
+  @media (pointer: coarse) and (width >= 48rem) and (width < 64rem) {
+    @slot;
+  }
+}
+
 /*
   Houzs Connect — 6a "Ink Orbit".
   Deep-space ink rail against a cool grey workspace. Petrol is the only
@@ -59,6 +71,9 @@
   --color-rail-faint: #8590a6;
   --color-rail-active: rgba(56, 160, 184, 0.24); /* active icon tile */
   --rail-gradient: linear-gradient(180deg, #1a2744 0%, #111a30 45%, #0b1020 100%);
+
+  --color-row-active: rgba(224, 239, 242, 0.55); /* selected list or table row */
+  --color-row-overdue: rgba(246, 239, 217, 0.55); /* chat past its reply time */
 
   --color-in: #ffffff; /* inbound chat bubble */
   --color-out: #e0eff2; /* outbound bubble — petrol soft tint */
@@ -177,6 +192,9 @@
   --color-brand-soft: #2a2213;
   --color-brand-ink: #e6c583;
 
+  --color-row-active: #15333d;
+  --color-row-overdue: #2a2211;
+
   --color-in: #1c2433;
   --color-out: #16333d;
 
@@ -285,6 +303,23 @@
       display: grid;
     }
   }
+  @media (pointer: coarse) and (width >= 48rem) and (width < 64rem) {
+    [data-shell]:has([data-secondary-menu="overlay"]) .menu-expand {
+      display: grid;
+      height: 44px;
+      width: 44px;
+    }
+  }
+  /* A receipt being typed into on a touch screen stays on screen when the screen
+     folds below 1024px, where the queue would otherwise show (PaymentReview). */
+  @media (pointer: coarse) and (width < 64rem) {
+    [data-payments]:has([data-held]) [data-pay-queue] {
+      display: none;
+    }
+    [data-payments]:has([data-held]) [data-pay-review] {
+      display: block;
+    }
+  }
   .bg-rail {
     background: var(--color-rail);
     background-image: var(--rail-gradient);
@@ -307,6 +342,27 @@
     opacity: 1;
     transform: translateY(0);
   }
+}
+/* The bottom sheet and the short message (components/BottomSheet.tsx, Toast.tsx).
+   No fill after the end: a sheet pulled down sets its own transform. */
+@keyframes sheetUp {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes sheetFade {
+  from {
+    opacity: 0;
+  }
+}
+.sheet-up {
+  animation: sheetUp 0.22s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.sheet-fade {
+  animation: sheetFade 0.2s ease-out;
+}
+.toast-in {
+  animation: rise 0.2s ease-out;
 }
 .animate-rise {
   animation: rise 0.4s cubic-bezier(0.2, 0.7, 0.2, 1) both;
@@ -495,4 +551,15 @@
   font-size: 12px;
   font-weight: 600;
   box-shadow: 0 2px 6px rgb(0 0 0 / 0.25);
+}
+
+/* iPhone Safari zooms the whole page in when a field under 16px is tapped and stays
+   zoomed after it is left, so the sides of every later screen are cut off. Outside
+   the layers so it wins over the text-[13px] utilities; mouse screens keep their size. */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
 }

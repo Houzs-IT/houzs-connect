@@ -16,7 +16,7 @@ const load = async (p) => {
   const m = await import(p);
   return m.default && Object.keys(m).length === 1 ? m.default : m;
 };
-const { createPageSpeed } = await load("../src/lib/page-speed.ts");
+const { afterPaintOrWait, createPageSpeed, FRAME_WAIT_MS } = await load("../src/lib/page-speed.ts");
 const { createMoves, pageOf, PAGES } = await load("../src/lib/page-speed-moves.ts");
 const { pageSpeedRows, sendPageSpeedToHub } = await load("../src/lib/page-speed-hub.ts");
 
@@ -264,4 +264,17 @@ test("the hub gets the person and the rows; a preview, staging or a hub that is 
     await sendPageSpeedToHub(env, person, [row]);
     assert.equal(warned.length, 1);
   } finally { globalThis.fetch = realFetch; console.warn = realWarn; }
+});
+
+test("a window that is not drawn goes on after a short wait, and a drawn one goes on once", () => {
+  const frames = [], timers = [];
+  let ran = 0;
+  afterPaintOrWait((f) => frames.push(f), (f, ms) => timers.push([f, ms]), () => { ran += 1; });
+  assert.equal(ran, 0);
+  assert.equal(timers[0][1], FRAME_WAIT_MS);
+  timers[0][0]();
+  assert.equal(ran, 1);
+  frames[0]();
+  frames[1]();
+  assert.equal(ran, 1);
 });

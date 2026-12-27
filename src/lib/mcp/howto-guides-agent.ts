@@ -35,7 +35,7 @@ export const AGENT_GUIDES: HowtoGuide[] = [
       {
         label: "Type a message · / for quick replies",
         required: true,
-        format: "Free text; Enter sends, Shift+Enter makes a new line. Typing / on an empty box opens quick replies.",
+        format: "Free text. On a computer Enter sends and Shift+Enter makes a new line; on a phone or tablet Return makes a new line and the send button sends. Typing / on an empty box opens quick replies.",
         // components/inbox/Composer.tsx — textarea disabled when !windowOpen && !note; empty body is ignored (app/actions.ts sendMessage).
         validation: "Cannot be empty. Disabled when the reply window is closed.",
         example: "Hi Mr Tan, your sofa is scheduled for delivery on Friday between 10am and 1pm.",
@@ -47,7 +47,7 @@ export const AGENT_GUIDES: HowtoGuide[] = [
       { text: "Click the conversation to open it. The header shows how long the reply window has left (e.g. 5h 12m left) or \"Window closed\".", page: null, highlight: null },
       { text: "Make sure the \"Reply\" tab is selected above the message box (not \"Private note\").", page: null, highlight: "Reply" },
       { text: "Type your message, or type / to pick from \"Quick replies\". To answer one specific message, use reply on that bubble — a \"Replying to\" strip appears above the box.", page: null, highlight: null },
-      { text: "Press Enter or click \"Send\". The message appears in the thread with its delivery ticks.", page: null, highlight: "Send" },
+      { text: "Click \"Send\" (or press Enter on a computer). The message appears in the thread with its delivery ticks.", page: null, highlight: "Send" },
     ],
     checkBefore: [
       "You are on the right customer (name and number in the header).",
@@ -255,7 +255,7 @@ export const AGENT_GUIDES: HowtoGuide[] = [
     fields: [],
     steps: [
       { text: "Open \"Service\" and open the conversation.", page: "/inbox", highlight: "Service" },
-      { text: "When the customer's question is fully answered, click \"Resolve\" in the header. On a resolved chat the same button says \"Reopen\".", page: null, highlight: "Resolve" },
+      { text: "When the customer's question is fully answered, click \"Resolve\" in the header, then \"Resolve\" again to confirm. On a resolved chat the same button says \"Reopen\".", page: null, highlight: "Resolve" },
       { text: "To wait for the customer instead, open the \"Conversation actions\" menu (⋯) and click \"Mark as pending\".", page: null, highlight: "Conversation actions" },
       { text: "To hand it back for anyone to pick up, use \"Conversation actions\" → \"Push to queue\". \"Mark as unread\" keeps it bold in your list as a reminder.", page: null, highlight: null },
     ],

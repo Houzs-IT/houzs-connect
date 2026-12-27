@@ -40,7 +40,12 @@ const names = (rows: { name: string | null; phone: string }[], total: number) =>
   rows.length ? `Including: ${rows.slice(0, NAMES).map((r) => `${flat(r.name) || "no name"} (${r.phone})`).join(", ")}${total > NAMES ? ` and ${total - NAMES} more` : ""}` : "";
 
 /** Marketing switched off is said, never called "asked to stop": the switch is also off for people nobody asked. */
-const offWarning = (n: number, of: number) => `${n} of these ${of} have marketing messages switched off in Houzs Connect, and would still get this. Check they are happy to receive it.`;
+const offWarning = (n: number) => (n ? [`${people(n)} on this list ${n === 1 ? "has" : "have"} marketing messages switched off in Houzs Connect and will not get this.`] : []);
+
+const leftOut = (r: { blocked: number; optedOut: number }) => {
+  const out = [r.blocked ? `${r.blocked} blocked` : "", r.optedOut ? `${r.optedOut} with marketing messages switched off` : ""].filter(Boolean).join(" and ");
+  return out ? ` (${out} left out)` : "";
+};
 
 /** Who a campaign reaches now, in numbers and words. `tried`: who a half-sent one already wrote to; the send skips them (send.ts), so the card does too. */
 export async function audienceNow(db: DB, companyId: string, spec: CampaignSpec, tried: string[] = []) {
@@ -48,11 +53,8 @@ export async function audienceNow(db: DB, companyId: string, spec: CampaignSpec,
   const had = new Set(tried);
   const r = { ...all, recipients: all.recipients.filter((c) => !had.has(c.id)) };
   const past = all.recipients.length - r.recipients.length;
-  const out = [r.blocked ? `${r.blocked} blocked` : "", r.optedOut ? `${r.optedOut} with marketing messages switched off` : ""].filter(Boolean).join(" and ");
-  // A hand-picked list keeps people with marketing off (audience.ts), so they are counted here to be said.
-  const off = spec.audience.kind === "ids" ? r.recipients.filter((c) => !c.marketingOptIn).length : 0;
   const counts: GroupCounts = { matched: r.matched, recipients: r.recipients.length, blocked: r.blocked, optedOut: r.optedOut, who: whoMark(r.recipients.map((c) => c.id)) };
-  return { counts, recipients: r.recipients, off, past, words: `${audienceLabel(packAudience(spec))}: ${people(counts.recipients)} would get it${out ? ` (${out} left out)` : ""}${past ? `. It is half sent: ${people(past)} of this list ${past === 1 ? "was" : "were"} already written to and will not get it again` : ""}` };
+  return { counts, recipients: r.recipients, past, words: `${audienceLabel(packAudience(spec))}: ${people(counts.recipients)} would get it${leftOut(r)}${past ? `. It is half sent: ${people(past)} of this list ${past === 1 ? "was" : "were"} already written to and will not get it again` : ""}` };
 }
 
 /** The message as one real recipient would read it. */
@@ -110,7 +112,7 @@ export async function groupCard(db: DB, me: { id: string; role: string; companyI
           ...msg.lines,
           ...(actionId === "approve_campaign" ? [approveWords(row)] : []),
         ].filter(Boolean),
-        warnings: [...(aud.off ? [offWarning(aud.off, aud.counts.recipients)] : []), ...(actionId === "approve_campaign" && msg.error ? [msg.error] : [])],
+        warnings: [...offWarning(aud.counts.optedOut), ...(actionId === "approve_campaign" && msg.error ? [msg.error] : [])],
         counts: aud.counts,
       };
     }
@@ -149,7 +151,7 @@ export async function groupCard(db: DB, me: { id: string; role: string; companyI
         ].filter(Boolean),
         warnings: [
           ...(aud.counts.recipients ? [] : ["this audience reaches nobody now."]),
-          ...(aud.off ? [offWarning(aud.off, aud.counts.recipients)] : []),
+          ...offWarning(aud.counts.optedOut),
           ...(old?.approvedByMemberId ? ["a manager had approved this campaign; saving a change cancels that approval."] : []),
         ],
         counts: aud.counts,
@@ -161,10 +163,10 @@ export async function groupCard(db: DB, me: { id: string; role: string; companyI
       const [aud, num] = await Promise.all([audienceNow(db, me.companyId, spec), numberLine(db, me.companyId, null)]);
       if ("error" in num) return num;
       const gone = ids.length - aud.counts.matched;
-      if (!aud.counts.recipients) return { error: aud.counts.matched ? "Everyone on this list is blocked." : "None of these contacts is in this company." };
+      if (!aud.counts.recipients) return { error: aud.counts.matched ? "Everyone on this list is blocked or has marketing messages switched off." : "None of these contacts is in this company." };
       return {
-        lines: [`Goes to: ${people(aud.counts.recipients)} picked by hand${aud.counts.blocked ? ` (${aud.counts.blocked} blocked left out)` : ""}`, names(aud.recipients, aud.counts.recipients), num.line],
-        warnings: [...(aud.off ? [offWarning(aud.off, aud.counts.recipients)] : []), ...(gone ? [`${gone} of the ${ids.length} ids given are not contacts of this company and are skipped.`] : [])],
+        lines: [`Goes to: ${people(aud.counts.recipients)} picked by hand${leftOut(aud.counts)}`, names(aud.recipients, aud.counts.recipients), num.line],
+        warnings: [...offWarning(aud.counts.optedOut), ...(gone ? [`${gone} of the ${ids.length} ids given are not contacts of this company and are skipped.`] : [])],
         counts: aud.counts,
       };
     }
@@ -233,9 +235,9 @@ export async function optOutWords(db: DB, companyId: string, actionId: string, c
   if (!who) return null;
   const p = await db.query.contact.findFirst({ where: and(eq(contact.id, who), eq(contact.companyId, companyId)), columns: { marketingOptIn: true } });
   if (!p || p.marketingOptIn) return null;
-  if (drip) return "this customer has marketing messages switched off in Houzs Connect, and a drip sends them messages by itself. Check they are happy to receive it.";
+  if (drip) return "this customer has marketing messages switched off in Houzs Connect, so the drip will not take them and sends them nothing.";
   const kind = await templateSource.category?.(s(c.templateName).trim());
-  return kind === "MARKETING" ? "this is a marketing message, and this customer has marketing messages switched off in Houzs Connect. Check they are happy to receive it." : null;
+  return kind === "MARKETING" ? "this is a marketing message, and this customer has marketing messages switched off in Houzs Connect, so it will not be sent." : null;
 }
 
 /** The same, as a card with no lines of its own (the customer is already named). */

@@ -59,12 +59,32 @@ const SHORT_TO_DAY: Record<string, Day> = {
   Mon: "mon", Tue: "tue", Wed: "wed", Thu: "thu", Fri: "fri", Sat: "sat", Sun: "sun",
 };
 
+/**
+ * One formatter per timezone, kept. Building an Intl.DateTimeFormat costs far
+ * more than using it, and a 30-day dashboard asks for about 160,000 of them:
+ * built each time, that alone held the page for 15-40 s.
+ */
+function perTimezone(options: Intl.DateTimeFormatOptions): (tz: string) => Intl.DateTimeFormat {
+  const made = new Map<string, Intl.DateTimeFormat>();
+  return (tz) => {
+    let f = made.get(tz);
+    if (!f) {
+      f = new Intl.DateTimeFormat("en-US", { ...options, timeZone: tz });
+      made.set(tz, f);
+    }
+    return f;
+  };
+}
+
+const clockIn = perTimezone({
+  year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+const dateIn = perTimezone({ year: "numeric", month: "2-digit", day: "2-digit", weekday: "short" });
+
 /** Offset (ms) by which local wall-clock in `tz` leads UTC at instant `ms`. */
 function tzOffsetMs(ms: number, tz: string): number {
-  const p = new Intl.DateTimeFormat("en-US", {
-    timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-  }).formatToParts(new Date(ms));
+  const p = clockIn(tz).formatToParts(new Date(ms));
   const g = (t: string) => Number(p.find((x) => x.type === t)?.value);
   const asUTC = Date.UTC(g("year"), g("month") - 1, g("day"), g("hour"), g("minute"), g("second"));
   return asUTC - ms;
@@ -78,9 +98,7 @@ function localToMs(y: number, m: number, d: number, minutes: number, tz: string)
 
 /** Local Y-M-D + weekday at instant `ms` in `tz`. */
 function localDate(ms: number, tz: string): { y: number; m: number; d: number; day: Day } {
-  const p = new Intl.DateTimeFormat("en-US", {
-    timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", weekday: "short",
-  }).formatToParts(new Date(ms));
+  const p = dateIn(tz).formatToParts(new Date(ms));
   const g = (t: string) => p.find((x) => x.type === t)?.value ?? "";
   return { y: Number(g("year")), m: Number(g("month")), d: Number(g("day")), day: SHORT_TO_DAY[g("weekday")] ?? "mon" };
 }

@@ -2,7 +2,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { payment } from "@/db/schema";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { fileRefusal, mayOpenChatPage } from "@/lib/file-access";
 import { loadReceipt } from "@/lib/chat-files";
 import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";

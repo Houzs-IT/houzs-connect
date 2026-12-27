@@ -12,6 +12,7 @@
  */
 
 import { revalidatePath } from "next/cache";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { and, asc, eq, ilike, or } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
@@ -31,9 +32,11 @@ import {
   sendVoiceNoteMessage,
   uploadMedia,
 } from "@/lib/whatsapp/media";
-import { checkVoiceNote, formatDuration, VOICE_UPLOAD_MIME } from "@/lib/whatsapp/voice";
+import { checkVoiceNote, formatDuration, voiceFormatOf } from "@/lib/whatsapp/voice";
 import { sendOutboundContacts, sendOutboundMedia } from "@/lib/whatsapp/transport";
 import { senderForChannel, UNASSIGNED_SENDER } from "@/lib/whatsapp/channels";
+import { isReviewChannel } from "@/lib/store-review";
+import { storeDemoMedia } from "@/lib/whatsapp/store-review-media";
 
 /**
  * A signed-in member, and the conversation must be in THEIR company.
@@ -94,6 +97,24 @@ export async function sendAttachment(
   const check = checkAttachment({ name: originalName, type: mimeType, size: file.size });
   if (!check.ok) return { ok: false, error: check.error };
 
+  // The store review demo company keeps the file itself; nothing goes to Meta.
+  if (await isReviewChannel(auth.db, auth.convo.channelId)) {
+    const name = safeFileName(originalName);
+    const kept = await storeDemoMedia(auth.db, getCloudflareContext().env.FILES, {
+      companyId: auth.me.companyId,
+      conversationId,
+      memberId: auth.me.id,
+      file,
+      type: check.kind,
+      body: `${caption ? `${caption}\n` : ""}[${check.kind === "IMAGE" ? "image" : "document"}] ${name}`,
+      mimeType: check.mimeType,
+      fileName: name,
+    });
+    revalidatePath(`/inbox/${conversationId}`);
+    revalidatePath("/inbox");
+    return kept;
+  }
+
   // Upload under the number this conversation lives on: a media id belongs to
   // the number it was uploaded under, and the send below uses that same number.
   const from = await senderForChannel(auth.db, auth.convo.channelId);
@@ -128,9 +149,6 @@ export async function sendAttachment(
   revalidatePath("/inbox");
   return sent;
 }
-
-/** The name on the multipart part. WhatsApp shows a waveform, never this. */
-const VOICE_FILE_NAME = "voice-note.ogg";
 
 /**
  * Upload a recorded voice note and send it on the conversation.
@@ -172,6 +190,26 @@ export async function sendVoiceNote(
   // Re-run the browser's check here: that one is a courtesy, this one counts.
   const check = checkVoiceNote({ type: clip.type, size: clip.size });
   if (!check.ok) return { ok: false, error: check.error };
+  // Ogg from some browsers, MP4 from an iPhone: what arrived decides both.
+  const { uploadMime, fileName } = voiceFormatOf(clip.type)!;
+
+  // The store review demo company keeps the recording itself; nothing goes to Meta.
+  if (await isReviewChannel(auth.db, auth.convo.channelId)) {
+    const kept = await storeDemoMedia(auth.db, getCloudflareContext().env.FILES, {
+      companyId: auth.me.companyId,
+      conversationId,
+      memberId: auth.me.id,
+      file: clip,
+      type: "AUDIO",
+      body: durationMs > 0 ? `[voice note] ${formatDuration(durationMs)}` : "[voice note]",
+      mimeType: uploadMime,
+      fileName,
+      durationMs,
+    });
+    revalidatePath(`/inbox/${conversationId}`);
+    revalidatePath("/inbox");
+    return kept;
+  }
 
   const from = await senderForChannel(auth.db, auth.convo.channelId);
   if (isLive() && !from) return { ok: false, error: UNASSIGNED_SENDER };
@@ -187,7 +225,7 @@ export async function sendVoiceNote(
     };
   }
 
-  const uploaded = await uploadMedia(cfg, clip, VOICE_FILE_NAME, VOICE_UPLOAD_MIME);
+  const uploaded = await uploadMedia(cfg, clip, fileName, uploadMime);
   if (!uploaded.ok) return { ok: false, error: uploaded.error };
   const mediaId = uploaded.data.id;
 
@@ -207,8 +245,8 @@ export async function sendVoiceNote(
       interactivePayload: {
         kind: "media",
         mediaId,
-        mimeType: VOICE_UPLOAD_MIME,
-        fileName: VOICE_FILE_NAME,
+        mimeType: uploadMime,
+        fileName,
         ...(durationMs > 0 ? { durationMs } : {}),
       },
     })

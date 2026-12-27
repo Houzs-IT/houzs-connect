@@ -15,6 +15,7 @@ import { ACCESS_ANSWER_COOKIE } from "@/lib/i18n/dict";
 import { askErp, configuredErps, OTHER_ERPS, type OtherErp } from "@/lib/erp-logins";
 import { loginOrder, noCompanyFor, rowsForSystem, type LoginSystem } from "@/lib/login-erp";
 import { memberLogins } from "@/lib/member-login";
+import { isReviewEmail, reviewRows } from "@/lib/store-review";
 import { erpAccountState, retireSession, spendToken } from "@/lib/session-ends";
 import { MCP_RETURN_COOKIE } from "@/lib/mcp/core";
 import { actAs, recordAuditEvent } from "@/lib/audit-trail";
@@ -43,8 +44,9 @@ import {
   signSession,
   verifySession,
   SESSION_COOKIE,
-  SESSION_COOKIE_OPTIONS,
-  SESSION_TTL_MS,
+  sessionCookieOptions,
+  sessionExpiresAt,
+  sessionTtl,
 } from "@/lib/erp-auth";
 
 /** Audit trail: a refused sign-in, by the email typed (never the password or code). */
@@ -178,7 +180,10 @@ export async function login(
         String(formData.get("cf-turnstile-response") ?? ""),
         (await headers()).get("cf-connecting-ip")
       );
-      if (!ok) return { error: "Verification failed. Please try again." };
+      if (!ok) {
+        // No token at all: the box had not finished, which is not a failed check.
+        return { error: formData.get("cf-turnstile-response") ? "Verification failed. Please try again." : "The security check was not ready yet. Wait for it to finish, then press Sign In again." };
+      }
     }
     const email = String(formData.get("email") ?? "").trim().toLowerCase();
     const password = String(formData.get("password") ?? "");
@@ -278,7 +283,8 @@ export async function login(
   // Each row's marker (lib/member-login.ts): a Hookka / Conts row a Super Admin marked "houzs".
   const marks = await memberLogins(db, found.map((r) => r.id));
   if (marks.failed) return unread;
-  const all = found.map((r) => ({ ...r, loginSystem: marks.get(r.id)?.loginSystem ?? null }));
+  // The store review account lands in the demo company and nowhere else (lib/store-review.ts).
+  const all = reviewRows(email, found.map((r) => ({ ...r, loginSystem: marks.get(r.id)?.loginSystem ?? null })));
   // Only the rows the ERP that checked the password opens (review of #277, M3; owner decision 2026-12-16).
   const opened = rowsForSystem(all, verifiedBy);
   const m = pickLoginRow(opened, host);
@@ -310,7 +316,8 @@ export async function login(
   if (off.length) await db.update(member).set({ status: "active" }).where(inArray(member.id, off));
 
   // A row synced from the Houzs ERP follows it. A manual grant keeps the role set on it.
-  if (who.houzs && m.erpUserId != null) {
+  // Never for the store review account: its ERP account has no role, which would make it read only.
+  if (who.houzs && m.erpUserId != null && !isReviewEmail(email)) {
     // Not read: never write the ERP's role over one an admin picked here.
     const override = await roleOverride(db, email, m.erpUserId).catch(() => undefined);
     if (override === undefined) return unread;
@@ -340,7 +347,12 @@ export async function login(
 
   // Landed in a company with its own address (say, signed in on Houzs's with only
   // Hookka): move there, carrying the session over.
-  const origin = companyOrigin(brandForCompany(m.companyName).key, host, env.COMPANY_DOMAINS_LIVE === "1");
+  // Never from inside the phone app: it shows its own address only, and would open
+  // the other one in the phone's browser, leaving itself on the sign-in page.
+  const origin = formData.get("app") === "1" ? null : companyOrigin(brandForCompany(m.companyName).key, host, env.COMPANY_DOMAINS_LIVE === "1");
+  // "Remember me" (LoginView): the field is there only where the box was shown, and the two-step code form sends it too.
+  const remember = formData.get("remember");
+  const ends = Date.now() + sessionTtl(remember === null ? null : String(remember));
   // Returned rather than redirected: an action's redirect to another address is
   // followed in the background and the page never moves.
   // Signed in to approve an AI app (AI Connector, api/mcp/oauth/authorize): back to its Allow page, on either address.
@@ -348,11 +360,11 @@ export async function login(
   const mcpReturn = jar.get(MCP_RETURN_COOKIE)?.value ?? "";
   const mcp = /^mcpa_[A-Za-z0-9_-]{10,64}$/.test(mcpReturn) ? mcpReturn : "";
   if (mcpReturn) jar.delete(MCP_RETURN_COOKIE);
-  if (origin) return { go: `${origin}/api/session/handoff?t=${encodeURIComponent(await signHandoff(m.id, secret))}&next=%2Finbox${mcp ? `&mcp=${mcp}` : ""}${news ? "&answer=1" : ""}` };
+  if (origin) return { go: `${origin}/api/session/handoff?t=${encodeURIComponent(await signHandoff(m.id, secret, ends))}&next=%2Finbox${mcp ? `&mcp=${mcp}` : ""}${news ? "&answer=1" : ""}` };
 
-  const token = await signSession(m.id, secret);
+  const token = await signSession(m.id, secret, ends);
   await retireSession(db, jar.get(SESSION_COOKIE)?.value, secret);
-  jar.set(SESSION_COOKIE, token, SESSION_COOKIE_OPTIONS);
+  jar.set(SESSION_COOKIE, token, sessionCookieOptions(ends));
   if (news) jar.set(ACCESS_ANSWER_COOKIE, "1", { path: "/", maxAge: 600, sameSite: "lax", secure: true });
   else jar.delete(ACCESS_ANSWER_COOKIE);
   redirect(mcp ? `/api/mcp/oauth/authorize?request=${mcp}` : "/");
@@ -372,7 +384,7 @@ export async function logout() {
   const secret = getCloudflareContext().env.SESSION_SECRET;
   let ended = true;
   if (token && secret && (await verifySession(token, secret))) {
-    const end = () => spendToken(getDb(), token, Date.now() + SESSION_TTL_MS);
+    const end = () => spendToken(getDb(), token, sessionExpiresAt(token)!);
     ended = await end().catch(end).then(() => true, (e) => {
       console.error("[logout] the session could not be ended on the server", e);
       return false;

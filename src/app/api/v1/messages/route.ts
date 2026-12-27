@@ -13,6 +13,11 @@ import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport"
  * Templates only: outside the 24-hour window Meta refuses anything else, and a
  * system sending on its own is by definition business-initiated. The contact
  * must already exist in this company; blocked contacts are refused.
+ *
+ * Nothing was sent on either of these, and a caller treats them differently:
+ *   409  refused; the same request gets the same answer.
+ *   503  the customer has marketing switched off and WhatsApp's template list
+ *        could not be read; send again after `Retry-After` seconds.
  */
 export async function POST(req: Request) {
   const auth = await authenticate(req);
@@ -46,6 +51,10 @@ export async function POST(req: Request) {
   });
   if (!msg) return Response.json({ error: "This contact is blocked." }, { status: 409 });
   const row = await db.query.message.findFirst({ where: (m, { eq: e }) => e(m.id, msg.id) });
+  const stopped = msg.interactivePayload as { optedOut?: boolean; unchecked?: boolean; reason?: string } | null;
+  if (stopped?.unchecked) return Response.json({ error: stopped.reason }, { status: 503, headers: { "Retry-After": "60" } });
+  // Not a failure to retry: the customer has switched these messages off.
+  if (stopped?.optedOut) return Response.json({ error: stopped.reason }, { status: 409 });
   return Response.json(
     { id: msg.id, conversationId: convo.id, status: row?.status ?? msg.status, waMessageId: row?.waMessageId ?? null },
     { status: row?.status === "FAILED" ? 502 : 201 }

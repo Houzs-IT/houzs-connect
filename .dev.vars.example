@@ -40,3 +40,8 @@ CONTS_LOGIN_KEY=""
 # switching company then moves to that company's own address. Leave empty
 # until then; on a computer the .localhost addresses are used regardless.
 COMPANY_DOMAINS_LIVE=""
+
+# App Store / Google Play review account (src/lib/store-review.ts). Leave empty: nothing changes.
+# Set both as Worker secrets only when the demo company exists. Never commit the values.
+STORE_REVIEW_EMAIL=
+STORE_REVIEW_COMPANY_CODE=

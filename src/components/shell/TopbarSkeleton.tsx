@@ -3,7 +3,7 @@
 import type { Dict } from "@/lib/i18n/dict";
 import type { NavKey } from "./nav";
 import { useShell } from "./ShellProvider";
-import { LangToggle, MenuExpandButton } from "./TopbarControls";
+import { MenuExpandButton } from "./TopbarControls";
 
 // Local copy of `Skel` — importing it from ../skeleton would make the two
 // modules import each other.
@@ -49,7 +49,6 @@ export function TopbarSkeleton({
         ))}
       </div>
       <div className="ml-auto flex items-center gap-2">
-        <LangToggle className="hidden md:flex" />
         <Skel className="h-[34px] w-[34px] rounded-[8px]" />
         <div className="flex items-center gap-2 py-1 pl-1 pr-1.5">
           <Skel className="h-8 w-8 rounded-full" />

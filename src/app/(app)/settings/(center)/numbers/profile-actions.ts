@@ -12,7 +12,7 @@
 // with Meta's answer).
 
 import { revalidatePath } from "next/cache";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { BAD_PHONE_ID, isPhoneNumberId } from "@/lib/whatsapp/graph";
 import { recordNumberEvent } from "@/lib/whatsapp/number-events";
 import { getNumber, wabaConfig } from "@/lib/whatsapp/numbers";

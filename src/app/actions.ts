@@ -1,5 +1,6 @@
 "use server";
 
+import { isReviewEmail } from "@/lib/store-review";
 import { revalidatePath } from "next/cache";
 import { and, asc, eq } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
@@ -135,16 +136,20 @@ export async function sendTemplateMessage(formData: FormData): Promise<void> {
   revalidatePath("/inbox");
 }
 
-/** The approved templates an agent may send, for the composer's picker. */
+/**
+ * The approved templates an agent may send, for the composer's picker. Null when
+ * WhatsApp did not give the list: that is not the same as having none.
+ */
 export async function listSendableTemplates(): Promise<
-  { name: string; language: string; category: string; body: string; placeholders: number }[]
+  { name: string; language: string; category: string; body: string; placeholders: number }[] | null
 > {
   const me = await getCurrentMember();
-  if (!me) return [];
+  // The review account is never shown the business's real templates (lib/store-review.ts).
+  if (!me || isReviewEmail(me.email)) return [];
   const cfg = templateConfig();
   if (!cfg) return [];
   const res = await listTemplates(cfg);
-  if (!res.ok) return [];
+  if (!res.ok) return null;
   return res.templates
     .filter((t) => t.status === "APPROVED")
     .map((t) => ({
@@ -169,35 +174,37 @@ export async function listQuickReplies(): Promise<{ shortcut: string; body: stri
 }
 
 /** Assign a conversation to an agent and/or department. */
-export async function assignConversation(formData: FormData) {
+export async function assignConversation(formData: FormData): Promise<boolean> {
   const conversationId = String(formData.get("conversationId") ?? "");
   const agentId = String(formData.get("assignedAgentId") ?? "");
   const departmentId = String(formData.get("assignedDepartmentId") ?? "");
-  if (!conversationId) return;
+  if (!conversationId) return false;
 
   const set: { assignedAgentId?: string | null; assignedDepartmentId?: string | null } = {};
   if (formData.has("assignedAgentId")) set.assignedAgentId = agentId || null;
   if (formData.has("assignedDepartmentId")) set.assignedDepartmentId = departmentId || null;
-  if (!Object.keys(set).length) return;
+  if (!Object.keys(set).length) return false;
 
   const auth = await authorizeConversation(conversationId, "assign");
-  if (!auth) return;
+  if (!auth) return false;
   await assignConversationCore(auth.db, auth.me, auth.convo, set);
   revalidatePath(`/inbox/${conversationId}`);
   revalidatePath("/inbox");
+  return true;
 }
 
 /** Change conversation status (OPEN / CLOSED / QUEUE / PENDING). */
-export async function setConversationStatus(formData: FormData) {
+export async function setConversationStatus(formData: FormData): Promise<boolean> {
   const conversationId = String(formData.get("conversationId") ?? "");
   const status = String(formData.get("status") ?? "OPEN").toUpperCase();
-  if (!conversationId || !["OPEN", "CLOSED", "QUEUE", "PENDING"].includes(status)) return;
+  if (!conversationId || !["OPEN", "CLOSED", "QUEUE", "PENDING"].includes(status)) return false;
 
   const auth = await authorizeConversation(conversationId);
-  if (!auth) return;
+  if (!auth) return false;
   await setConversationStatusCore(auth.db, auth.me, auth.convo, status as ConversationStatus);
   revalidatePath(`/inbox/${conversationId}`);
   revalidatePath("/inbox");
+  return true;
 }
 
 /** Add or remove a tag on a conversation + its contact. */

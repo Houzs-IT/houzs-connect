@@ -58,7 +58,8 @@ export function NotifyPrefs({ initial, kinds }: { initial: Prefs; kinds: readonl
         )}
       </section>
 
-      <section className="overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)]">
+      {/* No alerts here at all (the phone app): switches that do nothing are not shown. */}
+      {state !== "unsupported" && <section className="overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)]">
         <div className="grid grid-cols-[1fr_90px] border-b border-[var(--color-border)] px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--color-faint)]">
           <span />
           <span className="text-center">{L.nBrowser}</span>
@@ -71,7 +72,7 @@ export function NotifyPrefs({ initial, kinds }: { initial: Prefs; kinds: readonl
             </span>
           </div>
         ))}
-      </section>
+      </section>}
     </div>
   );
 }

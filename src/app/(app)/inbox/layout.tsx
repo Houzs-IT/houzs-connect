@@ -2,9 +2,12 @@ import { Suspense } from "react";
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
 import { can } from "@/lib/permissions";
+import { isReviewEmail } from "@/lib/store-review";
+import { viewerReadOnly } from "@/lib/inbox-guard";
 import { requireModule } from "@/lib/full-access";
 import { companyChoices, isSuperAdmin } from "@/lib/companies";
 import { getDict } from "@/lib/i18n/server";
+import { getMyPhotoSrc } from "@/lib/member-photo";
 import { Topbar } from "@/components/Topbar";
 import { ConversationList } from "@/components/inbox/ConversationList";
 import { ConversationListSkeleton } from "@/components/inbox/ConversationListSkeleton";
@@ -34,6 +37,7 @@ async function ConversationRail() {
 
   const [{ items, hasMore }, scopes] = await Promise.all([fetchConversations(0), getInboxScopes()]);
   const channels = await scopeChannels(getDb(), scopes);
+  const [reply, assign] = await Promise.all([can(me, "reply"), can(me, "assign")]);
   return (
     <ConversationList
       items={items}
@@ -43,7 +47,9 @@ async function ConversationRail() {
       // Rows are told "another company" against this at render time.
       homeCompanyId={me.companyId}
       showOrigin={channels.length > 1}
-      canStart={await can(me, "reply")}
+      // The store review account is shown no templates, so it could not finish one.
+      canStart={reply && !isReviewEmail(me.email)}
+      canChange={!viewerReadOnly(me.role, { reply, assign })}
     />
   );
 }
@@ -74,7 +80,7 @@ export default async function InboxLayout({
         <Topbar
           crumbs={[t.nav.inbox, t.page.allConversations]}
           mobileTitle={t.nav.inbox}
-          current={me}
+          current={{ ...me, photo: await getMyPhotoSrc() }}
           companies={await companyChoices(getDb(), me)}
           canCreateCompany={isSuperAdmin(me.role)}
         />

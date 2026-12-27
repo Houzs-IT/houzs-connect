@@ -6,7 +6,7 @@
 
 import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
-import { createPageSpeed, SEND_EVERY_MS, type PageSpeedRow } from "@/lib/page-speed";
+import { afterPaintOrWait, createPageSpeed, SEND_EVERY_MS, type PageSpeedRow } from "@/lib/page-speed";
 import { createMoves } from "@/lib/page-speed-moves";
 
 /** The page load itself is timed once. */
@@ -48,7 +48,7 @@ export function PageTimer() {
       // Tailwind md: below it the phone tab bar shows.
       isPhone: () => window.innerWidth < 768,
       now: () => performance.now(),
-      afterPaint: (run) => requestAnimationFrame(() => requestAnimationFrame(run)),
+      afterPaint: (run) => afterPaintOrWait((f) => requestAnimationFrame(f), (f, ms) => window.setTimeout(f, ms), run),
       setTimer: (run, ms) => window.setTimeout(run, ms),
       clearTimer: (timer) => window.clearTimeout(timer as number),
     });

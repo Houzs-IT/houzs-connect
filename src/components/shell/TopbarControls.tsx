@@ -5,14 +5,16 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { logout } from "@/app/login/actions";
 import { createCompany, switchCompany } from "@/app/company-actions";
+import { signInDevice } from "@/lib/sign-in-device";
 import type { CompanyChoice } from "@/lib/companies";
 import { ActionDialog } from "../ActionConfirm";
 import { PersonAvatar } from "../PersonAvatar";
 import { IconChevronDown, IconLogout, IconPanelOpen } from "../icons";
-import { useShell } from "./ShellProvider";
+import { useShell, TOUCH_TABLET } from "./ShellProvider";
 
 /** Switch company; when it lives on another address, go there (app/company-actions.ts). */
 async function goToCompany(formData: FormData) {
+  if (signInDevice(window) === "app") formData.set("app", "1");
   const r = await switchCompany(formData);
   if (r?.go) window.location.assign(r.go);
 }
@@ -23,51 +25,23 @@ async function goToCompany(formData: FormData) {
  * menu's hidden marker), so it is right on the very first paint.
  */
 export function MenuExpandButton() {
-  const { t, setMenuCollapsed } = useShell();
+  const { t, setMenuCollapsed, setMenuOver } = useShell();
+  // Only an overlay-kind menu opens over the page; Settings' wide menu stays
+  // beside it and comes back by un-collapsing.
+  const show = () =>
+    window.matchMedia(TOUCH_TABLET).matches && document.querySelector('[data-secondary-menu="overlay"]')
+      ? setMenuOver(true)
+      : setMenuCollapsed(false);
   return (
     <button
       type="button"
-      onClick={() => setMenuCollapsed(false)}
+      onClick={show}
       title={t.shell.expand}
       aria-label={t.shell.expand}
       className="menu-expand hidden h-7 w-7 shrink-0 place-items-center rounded-[6px] text-[var(--color-faint)] transition-colors hover:bg-[var(--color-surface-2)] hover:text-[var(--color-ink)]"
     >
       <IconPanelOpen width={16} height={16} />
     </button>
-  );
-}
-
-/**
- * EN / 中文 segmented switch. `pill` is the Dashboard header's version: round,
- * white track, ink-filled active segment.
- */
-export function LangToggle({ className = "", pill = false }: { className?: string; pill?: boolean }) {
-  const { lang, setLang } = useShell();
-  const seg = (on: boolean) =>
-    pill
-      ? `cursor-pointer rounded-full px-[11px] py-[5px] text-[12px] font-semibold transition-colors ${
-          on ? "bg-[var(--color-rail)] text-white" : "text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]"
-        }`
-      : `cursor-pointer rounded-[6px] px-2.5 py-[3px] text-[12px] font-semibold transition-colors ${
-          on
-            ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[0_1px_2px_rgba(17,24,16,0.1)]"
-            : "text-[var(--color-faint)] hover:text-[var(--color-ink)]"
-        }`;
-  return (
-    <div
-      role="group"
-      aria-label="Language"
-      className={`flex border border-[var(--color-border)] p-0.5 ${
-        pill ? "rounded-full bg-[var(--color-surface)]" : "rounded-[8px] bg-[var(--color-surface-2)]"
-      } ${className}`}
-    >
-      <button type="button" aria-pressed={lang === "en"} onClick={() => setLang("en")} className={seg(lang === "en")}>
-        EN
-      </button>
-      <button type="button" aria-pressed={lang === "zh"} onClick={() => setLang("zh")} className={seg(lang === "zh")}>
-        中文
-      </button>
-    </div>
   );
 }
 
@@ -287,11 +261,11 @@ export function UserMenu({
         className="flex items-center gap-2 rounded-[8px] py-1 pl-1 pr-1.5 text-left transition-colors hover:bg-[var(--color-surface-2)]"
       >
         <Avatar name={current.name} photo={current.photo} />
-        <span className="hidden leading-[1.25] sm:block">
+        <span className="hidden leading-[1.25] sm:block pointer-coarse:max-xl:hidden">
           <span className="block text-[13px] font-medium text-[var(--color-ink)]">{current.name}</span>
           <span className="block text-[11px] text-[var(--color-faint)]">{sub}</span>
         </span>
-        <IconChevronDown width={14} height={14} className="hidden text-[var(--color-faint)] sm:block" />
+        <IconChevronDown width={14} height={14} className="hidden text-[var(--color-faint)] sm:block pointer-coarse:max-xl:hidden" />
       </button>
 
       {open && (
