@@ -1,4 +1,4 @@
-// Ending a session before its seven days are up (security audit 2026-12-25).
+// Ending a session before it expires (security audit 2026-12-25).
 //
 // A session is a signed cookie (lib/erp-auth.ts) with no row behind it, so
 // signing out only removed it from that browser, and nothing that happened to the
@@ -21,7 +21,7 @@
 import { sql, type SQL } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { ensureSessionEnds } from "@/db/ensure-session-ends";
-import { SESSION_TTL_MS, verifySession } from "@/lib/erp-auth";
+import { sessionExpiresAt, verifySession } from "@/lib/erp-auth";
 import { asLoginSystem, rowSystem } from "@/lib/login-erp";
 import { pgCode } from "@/lib/member-login";
 
@@ -56,7 +56,8 @@ export async function spendToken(db: DB, token: string, expiresAtMs: number, gra
  */
 export async function retireSession(db: DB, token: string | undefined, secret: string): Promise<void> {
   if (!token || !(await verifySession(token, secret))) return;
-  await spendToken(db, token, Date.now() + SESSION_TTL_MS, 60_000).catch((e) => console.error("[session] the replaced session could not be ended", pgCode(e)));
+  // The record lives as long as the token does (sessions differ in length).
+  await spendToken(db, token, sessionExpiresAt(token)!, 60_000).catch((e) => console.error("[session] the replaced session could not be ended", pgCode(e)));
 }
 
 /** Was this session ended? No table yet = nobody's has been; any other failure = yes (fail closed). */
