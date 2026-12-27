@@ -9,7 +9,7 @@ import { eq } from "drizzle-orm";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
-import { handoffIssuedAt, SESSION_COOKIE, signSession, verifyHandoff } from "@/lib/erp-auth";
+import { handoffIssuedAt, handoffSessionEnd, SESSION_COOKIE, sessionCookieOptions, signSession, verifyHandoff } from "@/lib/erp-auth";
 import { mayUse, sessionStillValidFor } from "@/lib/member-login";
 import { erpAccountAllows, retireSession, spendToken } from "@/lib/session-ends";
 import { isAccessRemoved } from "@/lib/team-access";
@@ -32,6 +32,9 @@ export async function GET(req: NextRequest) {
   const pass = req.nextUrl.searchParams.get("t") ?? "";
   if (!(await sessionStillValidFor(db, m.id, handoffIssuedAt(pass)))) return NextResponse.redirect(login);
   if (!(await erpAccountAllows(db, m.id, handoffIssuedAt(pass)))) return NextResponse.redirect(login);
+  // The session carried over keeps the end it had.
+  const ends = handoffSessionEnd(pass);
+  if (ends === null || ends < Date.now()) return NextResponse.redirect(login);
   // One use: the address (with the pass in it) stays in browser history.
   const first = await spendToken(db, pass, Date.now() + 5 * 60_000).catch((e) => {
     console.error("[handoff] the pass could not be marked used: refused", e);
@@ -53,13 +56,7 @@ export async function GET(req: NextRequest) {
   const to = /^mcpa_[A-Za-z0-9_-]{10,64}$/.test(mcp) ? `/api/mcp/oauth/authorize?request=${mcp}` : /^\/[a-z-]+$/.test(next) ? next : "/";
   const res = NextResponse.redirect(new URL(to, here));
   await retireSession(db, req.cookies.get(SESSION_COOKIE)?.value, secret);
-  res.cookies.set(SESSION_COOKIE, await signSession(m.id, secret), {
-    httpOnly: true,
-    secure: true,
-    sameSite: "lax",
-    path: "/",
-    maxAge: 7 * 24 * 3600,
-  });
+  res.cookies.set(SESSION_COOKIE, await signSession(m.id, secret, ends), sessionCookieOptions(ends));
   if (req.nextUrl.searchParams.get("answer") === "1") res.cookies.set(ACCESS_ANSWER_COOKIE, "1", { path: "/", maxAge: 600, sameSite: "lax", secure: true });
   // The pass rides in the address; keep it out of any page the browser might share.
   res.headers.set("referrer-policy", "no-referrer");

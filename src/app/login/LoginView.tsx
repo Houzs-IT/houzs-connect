@@ -1,11 +1,12 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useEffect, useState, useSyncExternalStore } from "react";
 import { useShell } from "@/components/shell/ShellProvider";
 import Script from "next/script";
 import { HouzsConnectMark } from "@/components/brand/HouzsConnectMark";
 import { TurnstileWidget } from "./TurnstileWidget";
 import { fmt } from "@/lib/i18n/dict";
+import { signInDevice, type SignInDevice } from "@/lib/sign-in-device";
 import { login } from "./actions";
 import { submitAccessRequest } from "./request-actions";
 
@@ -56,6 +57,8 @@ const COMPANIES: { src: string; name: string; w: number; h: number }[] = [
 // handoff's per-logo sizes; the row/tagline widths scale with it (400 → 520).
 const LOGO_SCALE = 1.3;
 
+const noChange = () => () => {};
+
 export type ResetLink = { name: string; href: string };
 
 export function LoginView({ openRequest = false, signOutUnfinished = false, resetLinks }: { openRequest?: boolean; signOutUnfinished?: boolean; resetLinks: ResetLink[] }) {
@@ -67,6 +70,10 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
     if (state.go) window.location.assign(state.go);
   }, [state.go]);
   const [show, setShow] = useState(false);
+  // "Remember me", on phones and in the app (ticked there until they untick it). The server render shows none.
+  const device = useSyncExternalStore<SignInDevice>(noChange, () => signInDevice(window), () => "computer");
+  const [ticked, setTicked] = useState<boolean | null>(null);
+  const remember = ticked ?? device === "app";
   const [panel, setPanel] = useState<"none" | "forgot" | "request" | "sent">(openRequest ? "request" : "none");
   const [req, setReq] = useState({ name: "", email: "", phone: "", department: "", note: "" });
   const [reqErr, setReqErr] = useState<string | null>(null);
@@ -88,6 +95,15 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
     error ? "border-[var(--color-danger)] focus:border-[var(--color-danger)]" : "border-[var(--color-border)] focus:border-[var(--color-accent)]"
   }`;
   const label = "mb-1.5 block text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--color-faint)]";
+  // In both forms: the session is signed after the two-step code when there is one. The value rides in its
+  // own field so it survives React resetting the form after each try.
+  const rememberBox = device !== "computer" && (
+    <label className="flex min-h-9 items-center gap-2 text-[13px] text-[var(--color-ink)]">
+      <input type="hidden" name="remember" value={String(remember)} />
+      <input type="checkbox" defaultChecked={remember} onChange={(e) => setTicked(e.target.checked)} className="h-4 w-4 accent-[var(--color-accent)]" />
+      {L.remember}
+    </label>
+  );
 
   return (
     <div
@@ -180,6 +196,7 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
                   </label>
                   <input id="code" name="code" inputMode={state.twoStep.system === "houzs" ? "numeric" : "text"} autoComplete="one-time-code" required autoFocus placeholder="123456" className={input} />
                 </div>
+                {rememberBox}
                 {error && (
                   <p role="alert" className="flex items-center gap-2 rounded-[8px] bg-[var(--color-danger-soft)] px-3 py-2 text-[12.5px] font-medium text-[var(--color-danger)]">
                     <span className="grid h-4 w-4 place-items-center rounded-full bg-[var(--color-danger)] text-[10px] text-white">!</span>
@@ -235,6 +252,7 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
                     </button>
                   </div>
                 </div>
+                {rememberBox}
                 {error && (
                   <p role="alert" className="flex items-center gap-2 rounded-[8px] bg-[var(--color-danger-soft)] px-3 py-2 text-[12.5px] font-medium text-[var(--color-danger)]">
                     <span className="grid h-4 w-4 place-items-center rounded-full bg-[var(--color-danger)] text-[10px] text-white">!</span>

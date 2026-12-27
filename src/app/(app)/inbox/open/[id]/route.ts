@@ -21,7 +21,7 @@ import { getDb } from "@/db/client";
 import { conversation } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { retireSession } from "@/lib/session-ends";
-import { SESSION_COOKIE, SESSION_COOKIE_OPTIONS, signSession } from "@/lib/erp-auth";
+import { heldSessionEnd, SESSION_COOKIE, sessionCookieOptions, signSession } from "@/lib/erp-auth";
 import { inboxScopes } from "@/lib/inbox-group";
 
 export const dynamic = "force-dynamic";
@@ -51,8 +51,11 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   // thread (which would 404 and then bounce here again).
   if (!scope || !secret) return go("/inbox");
 
+  const held = req.cookies.get(SESSION_COOKIE)?.value;
+  const ends = await heldSessionEnd(held, secret);
+  if (ends === null) return go("/login");
   const res = go(target);
-  await retireSession(db, req.cookies.get(SESSION_COOKIE)?.value, secret);
-  res.cookies.set(SESSION_COOKIE, await signSession(scope.memberId, secret), SESSION_COOKIE_OPTIONS);
+  await retireSession(db, held, secret);
+  res.cookies.set(SESSION_COOKIE, await signSession(scope.memberId, secret, ends), sessionCookieOptions(ends));
   return res;
 }
