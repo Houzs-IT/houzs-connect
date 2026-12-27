@@ -9,6 +9,7 @@ import { can, isAdminRole } from "@/lib/permissions";
 import { fmt } from "@/lib/i18n/dict";
 import { getDict } from "@/lib/i18n/server";
 import { myErp } from "@/lib/my-erp";
+import { PRIVACY_URL } from "@/lib/privacy-url";
 import { tagCompanyId } from "@/lib/tag-scope";
 
 /** Settings in three groups, each item with its icon and a one-line summary. */
@@ -54,6 +55,7 @@ export async function SettingsMenu({ phoneList = false }: { phoneList?: boolean 
             // AI Connector (lib/mcp): everyone's own status; the admin's approvals and log.
             ...(isReviewEmail(me.email) ? [] : [{ href: "/settings/ai-connector", label: "AI Connector", sub: "Claude · ChatGPT", icon: "✦", tone: "purple" as const }]),
             ...(approver ? [{ href: "/settings/requests", label: L.reqPage, sub: L.reqPageSub, icon: "+", tone: "orange" }] : []),
+            { href: PRIVACY_URL, label: t.login.privacy, sub: L.privacySub, icon: "§", tone: "cyan" },
           ],
         },
         // Without the company's settings (Settings → Access), only their own.
