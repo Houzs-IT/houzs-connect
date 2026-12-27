@@ -386,6 +386,9 @@ jobs:
       - name: IT Support rules smoke test (pure, no DB)
         run: node scripts/smoke-it-support.mjs
 
+      - name: Account removal request smoke
+        run: node scripts/smoke-account-removal.mjs
+
       # Which logo each address and person sees, and the company a sign-in lands in.
       - name: Company brand smoke test (pure, no DB)
         run: node scripts/smoke-company-brand.mjs
