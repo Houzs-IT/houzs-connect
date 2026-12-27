@@ -18,7 +18,8 @@ export async function dbPing(ask: () => PromiseLike<unknown>, timeoutMs = DB_PIN
     ]);
   } catch (e) {
     ok = false;
-    console.warn(`[health/db] ${e instanceof Error ? e.message : String(e)}`);
+    // drizzle wraps the driver's error; the reason is in its cause.
+    console.warn("[health/db]", e instanceof Error ? (e.cause ?? e) : e);
   } finally {
     clearTimeout(timer);
   }
