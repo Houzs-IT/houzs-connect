@@ -161,6 +161,8 @@ does anything. Test `scripts/smoke-store-review.mjs`.
 - On a demo company channel a person's send (text, voice, photo, file, contact card) is stored
   as sent and never reaches WhatsApp; files are kept in R2. Campaigns, drips, automations,
   auto replies and AI agents never act for that company.
+- Its invented chats keep the reply window open ten years ahead, so the chat header shows no
+  countdown for that company.
 - Set-up, the normal way: the **Store review account** workflow
   (`.github/workflows/store-review.yml`, run by hand on `main`). It uses the stored secrets
   `DATABASE_URL`, `CLOUDFLARE_API_TOKEN` and `STORE_REVIEW_EMAIL` (the review address: the lock

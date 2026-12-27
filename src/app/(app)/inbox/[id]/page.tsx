@@ -20,6 +20,7 @@ import { ContactNameToggle, FactsButton } from "@/components/inbox/ContactNameTo
 import { DemoReplyBar } from "@/components/inbox/DemoReplyBar";
 import { WindowTimer } from "@/components/inbox/WindowTimer";
 import { getCurrentMember } from "@/lib/current-member";
+import { isReviewCompany } from "@/lib/store-review";
 import { chatIsOfCompany } from "@/lib/file-access";
 import { can } from "@/lib/permissions";
 import { viewerReadOnly } from "@/lib/inbox-guard";
@@ -102,6 +103,9 @@ export default async function ConversationPage({
   // refuse the write anyway (lib/inbox-guard.ts).
   const [canReply, canAssign] = await Promise.all([can(me, "reply"), can(me, "assign")]);
   const readOnly = viewerReadOnly(me.role, { reply: canReply, assign: canAssign });
+  // The store review demo chats are kept open for years, so a countdown there
+  // would read as tens of thousands of hours: none is shown.
+  const showWindow = !(await isReviewCompany(db, convo.channel.companyId));
   const ownScope = scopes.find((sc) => sc.companyId === convo.channel.companyId);
   const lineCount = (await scopeChannels(db, scopes)).length;
   const origin =
@@ -377,7 +381,7 @@ export default async function ConversationPage({
               </div>
               {/* Narrow (a phone, or the customer panel open on a laptop): the window as a line of text, so the name keeps its room. Wide: number · order. */}
               <div className="@2xl/head:hidden">
-                <WindowTimer expiresAt={convo.windowExpiresAt?.toISOString() ?? null} plain />
+                {showWindow && <WindowTimer expiresAt={convo.windowExpiresAt?.toISOString() ?? null} plain />}
               </div>
               <div className="hidden truncate text-[11.5px] tabular-nums text-[var(--color-muted)] @2xl/head:block" title={ident.label}>
                 {ident.text}
@@ -414,7 +418,7 @@ export default async function ConversationPage({
               </div>
             )}
             <div className="hidden @2xl/head:block">
-              <WindowTimer expiresAt={convo.windowExpiresAt?.toISOString() ?? null} />
+              {showWindow && <WindowTimer expiresAt={convo.windowExpiresAt?.toISOString() ?? null} />}
             </div>
             {canAssign && (
             <div className="hidden md:block">
