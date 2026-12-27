@@ -557,7 +557,7 @@ export function ConversationList({
   };
 
   return (
-    <div className="relative flex w-full shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)] md:w-[320px]">
+    <div className="relative flex w-full shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)] md:w-[320px] touch-tablet:w-[280px]">
       {/* Search · density · filters */}
       <div className="flex gap-1.5 px-3 pt-3">
         <label className="flex min-w-0 flex-1 items-center gap-2 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2.5 py-[7px] focus-within:border-[var(--color-accent)] focus-within:shadow-[0_0_0_3px_var(--color-accent-ring)]">

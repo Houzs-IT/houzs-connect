@@ -54,6 +54,7 @@ export function HeaderActions({
       <button
         type="button"
         onClick={() => setAdding(true)}
+        aria-label={s.addContact}
         className="flex h-[34px] items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[var(--color-accent)] px-3 text-[12.5px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)]"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -63,7 +64,7 @@ export function HeaderActions({
       </button>
 
       {adding && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-[rgba(11,16,32,0.45)] p-4" onClick={() => setAdding(false)}>
+        <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-[rgba(11,16,32,0.45)] p-4" onClick={() => setAdding(false)}>
           <form
             ref={formRef}
             action={addAction}

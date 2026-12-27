@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { DENSITY_COOKIE, DICTS, MENU_COOKIE, PANEL_COOKIE, THEME_COOKIE, type Dict, type Lang, type Theme } from "@/lib/i18n/dict";
 
 type Shell = {
@@ -8,6 +8,9 @@ type Shell = {
   t: Dict;
   menuCollapsed: boolean;
   setMenuCollapsed: (v: boolean) => void;
+  /** Touch tablets only: the module menu is open over the page. Not remembered. */
+  menuOver: boolean;
+  setMenuOver: (v: boolean) => void;
   /** The customer panel beside a conversation is put away. */
   panelCollapsed: boolean;
   setPanelCollapsed: (v: boolean) => void;
@@ -51,9 +54,23 @@ export function ShellProvider({
   children: React.ReactNode;
 }) {
   const [menuCollapsed, setCollapsed] = useState(initialCollapsed);
+  const [menuOver, setMenuOver] = useState(false);
   const [panelCollapsed, setPanel] = useState(initialPanel);
   const [compact, setCompactState] = useState(initialCompact);
   const [theme, setThemeState] = useState<Theme>(initialTheme);
+
+  // Rotated or unfolded past the range while the menu was open over the page: put
+  // that away, or the remembered choice is ignored and the menu and its "show
+  // menu" button both disappear.
+  useEffect(() => {
+    if (!menuOver) return;
+    const range = window.matchMedia(TOUCH_TABLET);
+    const left = () => {
+      if (!range.matches) setMenuOver(false);
+    };
+    range.addEventListener("change", left);
+    return () => range.removeEventListener("change", left);
+  }, [menuOver]);
 
   const setMenuCollapsed = useCallback((v: boolean) => {
     writeCookie(MENU_COOKIE, v ? "0" : "1");
@@ -80,12 +97,15 @@ export function ShellProvider({
 
   return (
     <Ctx.Provider
-      value={{ lang, t: DICTS[lang], menuCollapsed, setMenuCollapsed, panelCollapsed, setPanelCollapsed, compact, setCompact, theme, setTheme, reviewer }}
+      value={{ lang, t: DICTS[lang], menuCollapsed, setMenuCollapsed, menuOver, setMenuOver, panelCollapsed, setPanelCollapsed, compact, setCompact, theme, setTheme, reviewer }}
     >
       {children}
     </Ctx.Provider>
   );
 }
+
+/** The same range as the `touch-tablet` variant in globals.css. */
+export const TOUCH_TABLET = "(pointer: coarse) and (min-width: 48rem) and (max-width: 63.999rem)";
 
 export function useShell() {
   const v = useContext(Ctx);

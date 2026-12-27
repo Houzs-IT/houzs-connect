@@ -68,7 +68,7 @@ export function RecordPayment() {
         type="button"
         onClick={() => setOpen(true)}
         aria-label={L.record}
-        className="flex h-[34px] items-center gap-1.5 rounded-[8px] bg-[var(--color-accent)] px-3.5 text-[13px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)]"
+        className="flex h-[34px] items-center gap-1.5 rounded-[8px] bg-[var(--color-accent)] px-3.5 pointer-coarse:whitespace-nowrap text-[13px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)]"
       >
         <span className="text-[16px] leading-none">+</span>
         <span className="hidden md:inline">{L.record}</span>

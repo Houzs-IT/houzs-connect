@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { IconPanelClose } from "../icons";
-import { useShell } from "./ShellProvider";
+import { TOUCH_TABLET, useShell } from "./ShellProvider";
 
 export type MenuItem = {
   /** A path, or a `?query` that filters the current page in place
@@ -185,9 +185,14 @@ export function SecondaryMenu({
   /** Phones only, full width, in the page itself: the list of this module's pages. */
   phoneList?: boolean;
 }) {
-  const { t, menuCollapsed, setMenuCollapsed } = useShell();
+  const { t, menuCollapsed, setMenuCollapsed, menuOver, setMenuOver } = useShell();
   const path = usePathname();
   const search = useSearchParams().toString();
+  // On a touch tablet the 208px menu is put away and opened over the page. The
+  // wide (Settings) menu is that module's navigation and stays where it is.
+  const overlay = !wide && !phoneList;
+  // Choosing an entry or leaving the module puts it away again.
+  useEffect(() => () => setMenuOver(false), [path, search, setMenuOver]);
 
   const lists = groups.map((g, gi) => (
     <div key={g.title ?? gi} className="flex flex-col gap-px">
@@ -212,12 +217,22 @@ export function SecondaryMenu({
     );
   }
 
-  if (menuCollapsed) return <span data-secondary-menu hidden />;
+  const kind = overlay ? "overlay" : "";
+  if (menuCollapsed && !(overlay && menuOver)) return <span data-secondary-menu={kind} hidden />;
 
+  const touch = !overlay
+    ? ""
+    : menuOver
+      ? "touch-tablet:fixed touch-tablet:inset-y-0 touch-tablet:left-16 touch-tablet:z-40 touch-tablet:flex touch-tablet:shadow-[var(--shadow-popover)]"
+      : "touch-tablet:hidden";
   return (
+    <>
+    {overlay && menuOver && (
+      <div className="fixed inset-y-0 left-16 right-0 z-[39] hidden bg-[rgba(11,16,32,0.3)] touch-tablet:block" onClick={() => setMenuOver(false)} />
+    )}
     <div
-      data-secondary-menu
-      className={`hidden ${wide ? "w-[232px]" : "w-[208px]"} shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface-2)] md:flex`}
+      data-secondary-menu={kind}
+      className={`hidden ${wide ? "w-[232px]" : "w-[208px]"} shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface-2)] ${menuCollapsed ? "" : "md:flex"} ${touch}`}
     >
       <div className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--color-border)] pl-4 pr-3">
         <div className="truncate text-[15px] font-semibold tracking-[-0.01em] text-[var(--color-ink)]">
@@ -225,10 +240,10 @@ export function SecondaryMenu({
         </div>
         <button
           type="button"
-          onClick={() => setMenuCollapsed(true)}
+          onClick={() => (overlay && window.matchMedia(TOUCH_TABLET).matches ? setMenuOver(false) : setMenuCollapsed(true))}
           title={t.shell.collapse}
           aria-label={t.shell.collapse}
-          className="grid h-7 w-7 place-items-center rounded-[6px] text-[var(--color-faint)] transition-colors hover:bg-[var(--color-surface-dim)] hover:text-[var(--color-ink)]"
+          className="grid h-7 w-7 place-items-center rounded-[6px] touch-tablet:h-11 touch-tablet:w-11 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-surface-dim)] hover:text-[var(--color-ink)]"
         >
           <IconPanelClose width={16} height={16} />
         </button>
@@ -242,6 +257,7 @@ export function SecondaryMenu({
         <div className="border-t border-[var(--color-border)] px-4 py-3">{footer}</div>
       )}
     </div>
+    </>
   );
 }
 
@@ -252,7 +268,7 @@ export function SecondaryMenuSkeleton({ title }: { title: string }) {
   return (
     <div
       data-secondary-menu
-      className="hidden w-[208px] shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface-2)] md:flex"
+      className="hidden w-[208px] shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface-2)] md:flex touch-tablet:hidden"
     >
       <div className="flex h-14 shrink-0 items-center border-b border-[var(--color-border)] pl-4 text-[15px] font-semibold tracking-[-0.01em] text-[var(--color-ink)]">
         {title}

@@ -33,7 +33,7 @@ export function NewAutomation({
         <span className="hidden sm:inline">{L.newAutomation}</span>
       </button>
       {open && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-[rgba(11,16,32,0.45)] p-4" onClick={() => setOpen(false)}>
+        <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-[rgba(11,16,32,0.45)] p-4" onClick={() => setOpen(false)}>
           <form
             action={createAutomation}
             onClick={(e) => e.stopPropagation()}

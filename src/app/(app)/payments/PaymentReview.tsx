@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useShell } from "@/components/shell/ShellProvider";
 import { displayName, formatPhone, initials, tint } from "@/lib/format";
@@ -61,6 +61,12 @@ export function PaymentReview({
     orderRef: p.orderRef ?? "",
   });
   const [dirty, setDirty] = useState(false);
+  // Folding a touch screen under 1024px shows the queue unless a receipt is named
+  // in the address. One being typed into stays on screen instead (globals.css),
+  // without rewriting the address, which would reload the page mid-typing. Any
+  // change of address lets it go.
+  const search = useSearchParams().toString();
+  const [heldAt, setHeldAt] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   // On a phone the buttons stay at the bottom while the message is further down the
   // page: bring a refusal into view, or the button looks as if it did nothing.
@@ -76,6 +82,7 @@ export function PaymentReview({
   const c = tint(p.phone);
 
   const set = (k: keyof typeof f, v: string) => {
+    setHeldAt(search);
     setF((x) => ({ ...x, [k]: v }));
     setDirty(true);
     setMsg(null);
@@ -98,6 +105,7 @@ export function PaymentReview({
       const res = await reviewPayment(p.id, status);
       // A refusal (e.g. already in the ERP) must be shown, not skipped past.
       if (!res.ok) return setMsg({ ok: false, text: res.error ?? "Could not save." });
+      setHeldAt(null);
       router.push(status === "PENDING" ? backHref : nextHref);
       router.refresh();
     });
@@ -146,9 +154,12 @@ export function PaymentReview({
   );
 
   return (
-    <div className="flex h-full min-h-[560px] flex-col overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)]">
+    <div
+      data-held={heldAt === search ? "" : undefined}
+      className="flex h-full min-h-[560px] flex-col overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)]"
+    >
       <div className="flex items-center gap-3 border-b border-[var(--color-border)] px-4 py-3">
-        <Link href={backHref} aria-label={L.back} className="grid h-8 w-8 place-items-center rounded-[8px] text-[var(--color-muted)] lg:hidden">
+        <Link href={backHref} onClick={() => setHeldAt(null)} aria-label={L.back} className="grid h-8 w-8 place-items-center rounded-[8px] text-[var(--color-muted)] lg:hidden">
           ‹
         </Link>
         <span
