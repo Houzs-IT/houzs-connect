@@ -12,7 +12,7 @@ export const metadata: Metadata = {
     "How Houzs Century Sdn. Bhd. handles personal data in its WhatsApp customer messaging.",
 };
 
-const UPDATED = "14 August 2026";
+const UPDATED = "27 December 2026";
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -92,7 +92,16 @@ export default function PrivacyPolicyPage() {
             Our cloud hosting and database providers, which store the data on our behalf under
             contract.
           </li>
+          <li>
+            Anthropic (United States), an AI service that works for us. It reads the payment
+            receipts you send and, when automatic replies are on, receives your messages and the
+            order details needed to answer you. You can ask for a member of our staff at any time.
+          </li>
         </ul>
+        <p>
+          Some of these providers store or process data outside Malaysia, mainly in Singapore and
+          the United States.
+        </p>
       </Section>
 
       <Section title="How long we keep it">
