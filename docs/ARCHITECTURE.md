@@ -194,6 +194,17 @@ FAILED with the reason. `POST /api/v1/messages` answers 409 for a refusal and 50
 Campaigns, broadcasts (hand-picked too) and drips leave opted-out people out; a drip
 they are in ends at its next step. Check: `scripts/smoke-opt-out.mjs`.
 
+## 6f. Page timings
+
+How long each signed-in page takes to show, sent to the Houzs IT Hub's System health page. No table here.
+
+- Browser: `components/shell/PageTimer.tsx` (production builds only), with `lib/page-speed.ts` (the meter),
+  `lib/page-speed-moves.ts` (a move starts at `instrumentation-client.ts` and ends when the page is shown with no
+  `.skeleton` left) and the list of page patterns. A new page under `app/(app)` goes on that list.
+- Server: `POST /api/page-speed` checks the rows, answers at once and passes them on (`lib/page-speed-hub.ts`).
+  Previews and staging pass nothing on.
+- Check: `node scripts/smoke-page-speed.mjs`.
+
 ## 7. Build phases
 
 - **Phase 0 — Foundation (DONE):** repo, schema, DB, Houzs seed (8 members/org chart,
