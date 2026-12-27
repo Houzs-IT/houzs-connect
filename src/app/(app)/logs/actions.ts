@@ -5,7 +5,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { message } from "@/db/schema";
 import { bypassReadCache } from "@/db/fresh";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { WINDOW_CLOSED, windowOpen } from "@/lib/whatsapp/window";
 import { myModules } from "@/lib/full-access";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";

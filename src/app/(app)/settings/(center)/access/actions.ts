@@ -13,7 +13,7 @@ import { getDb } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
 import { ensureAccessTables } from "@/db/ensure-access";
 import { member } from "@/db/schema";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { DONE, refused, type Said } from "@/lib/said";
 import { myModules } from "@/lib/full-access";
 import { aboutThem, erpIdOfEmail, isAboutPerson, keepForFormerHolder, ticksOf } from "@/lib/team-access";

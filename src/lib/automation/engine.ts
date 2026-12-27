@@ -1,4 +1,5 @@
 import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { isReviewCompany } from "@/lib/store-review";
 import { getDb } from "@/db/client";
 import { recordAuditEvent } from "@/lib/audit-trail";
 import { ensureAutomationRunColumns } from "@/db/ensure-automation-run";
@@ -777,6 +778,8 @@ export async function startRun(
     where: eq(automationTable.id, automationId),
   });
   if (!automation) return null;
+  // Nothing automatic acts for the store review demo company (lib/store-review.ts).
+  if (await isReviewCompany(db, automation.companyId)) return null;
   const graph = asGraph(automation.graph);
   const trigger = pickEntryTrigger(graph, entry);
   if (!trigger) return null;

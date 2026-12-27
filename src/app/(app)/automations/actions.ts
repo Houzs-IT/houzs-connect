@@ -28,7 +28,7 @@ import {
 } from "@/lib/automation/dispatch";
 import { startRun } from "@/lib/automation/engine";
 import { getOrCreateConversation } from "@/lib/whatsapp/transport";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { can } from "@/lib/permissions";
 
 const MAX_VERSIONS = 10;

@@ -10,6 +10,8 @@
 // list is left alone (Houzs staff granted access by hand are not in it);
 // nobody is switched back on by this sync; phone and position only fill blanks.
 
+import { isReviewEmail } from "@/lib/store-review";
+
 export type DirectoryUser = { email: string; name: string; role: string; position: string | null; department: string | null; phone: string | null; active: boolean };
 
 export type MemberRow = { id: string; email: string; status: string; active: boolean; phone: string | null; title: string | null };
@@ -54,7 +56,7 @@ export function planDirectory(users: DirectoryUser[], rows: MemberRow[]): Direct
   const plan: DirectoryPlan = { add: [], disable: [], fill: [], stillOff: [] };
   const seen = new Set<string>();
   for (const u of users) {
-    if (seen.has(u.email)) continue;
+    if (seen.has(u.email) || isReviewEmail(u.email)) continue; // never copied (lib/store-review.ts)
     seen.add(u.email);
     const row = byEmail.get(u.email);
     if (!row) {

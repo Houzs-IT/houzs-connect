@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
+import { isReviewEmail } from "@/lib/store-review";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { PageChrome } from "@/components/PageChrome";
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
@@ -37,6 +38,7 @@ export const dynamic = "force-dynamic";
 export default async function AiConnectorPage() {
   const me = await getCurrentMember();
   if (!me) notFound();
+  if (isReviewEmail(me.email)) redirect("/settings/profile"); // lib/store-review.ts
   const db = getDb();
   const h = await headers();
   const host = h.get("host");

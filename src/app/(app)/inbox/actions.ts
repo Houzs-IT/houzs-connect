@@ -1,5 +1,6 @@
 "use server";
 
+import { isReviewChannel } from "@/lib/store-review";
 import { revalidatePath } from "next/cache";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
@@ -458,6 +459,7 @@ async function markLatestInboundRead(db: DB, conversationId: string, channelId: 
     columns: { waMessageId: true },
   });
   if (!latest?.waMessageId) return;
+  if (await isReviewChannel(db, channelId)) return; // never to Meta (lib/store-review.ts)
   const from = await senderForChannel(db, channelId);
   if (from) await markRead(latest.waMessageId, from);
 }

@@ -12,6 +12,7 @@ import { ensureAutoReplyTable } from "@/db/ensure-auto-reply";
 import { bypassReadCache } from "@/db/fresh";
 import { autoReply, message } from "@/db/schema";
 import { sendOutbound } from "@/lib/whatsapp/transport";
+import { isReviewCompany } from "@/lib/store-review";
 import { decideAutoReply, type WeekHours } from "./decide";
 
 /** Marks a message row as an automatic reply, so the next decision can find it. */
@@ -21,6 +22,7 @@ export async function maybeAutoReply(
   db: DB,
   args: { conversationId: string; companyId: string; inboundMessageId: string; now?: Date }
 ): Promise<"away" | "welcome" | null> {
+  if (await isReviewCompany(db, args.companyId)) return null; // lib/store-review.ts
   await ensureAutoReplyTable(db);
   const settings = await db.query.autoReply.findFirst({
     where: and(eq(autoReply.companyId, args.companyId), bypassReadCache()),

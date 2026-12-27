@@ -1,4 +1,5 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { isReviewEmail } from "@/lib/store-review";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
@@ -73,7 +74,9 @@ export default async function AppLayout({
   const staging = getCloudflareContext().env.CONNECT_STAGING === "1";
   // Env only, no hub call: the unread count is fetched by the browser, so a slow
   // or missing hub never holds up a page.
-  const itSupport = itSupportConnected();
+  // The store review account has no IT Support and no exports (lib/store-review.ts).
+  const reviewer = isReviewEmail(me.email);
+  const itSupport = itSupportConnected() && !reviewer;
 
   // The company being worked in decides the logo and colours (lib/company-brand.ts),
   // so switching company in the top bar switches the theme with it.
@@ -89,7 +92,7 @@ export default async function AppLayout({
   // as the first child of the row; every page renders its own column
   // (PageChrome), so the two simply sit side by side.
   return (
-    <ShellProvider lang={await getLang()} menuCollapsed={await getMenuCollapsed()} panelCollapsed={await getPanelCollapsed()} densityCompact={await getDensityCompact()} theme={await getTheme()}>
+    <ShellProvider lang={await getLang()} menuCollapsed={await getMenuCollapsed()} panelCollapsed={await getPanelCollapsed()} densityCompact={await getDensityCompact()} theme={await getTheme()} reviewer={reviewer}>
       <PresencePing />
       <NotifyPoller />
       <UpdateBanner />

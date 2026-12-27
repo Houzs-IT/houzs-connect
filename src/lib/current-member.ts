@@ -10,6 +10,7 @@ import { erpAccountAllows, erpAccountState, tokenState } from "@/lib/session-end
 import { isAccessRemoved } from "@/lib/team-access";
 import { actAs, memberActor } from "@/lib/audit-trail";
 import { actingMember, type ActingMember } from "@/lib/acting-member";
+import { isReviewCompany, isReviewEmail } from "@/lib/store-review";
 
 /**
  * The signed-in member, resolved from the session cookie (set at ERP login).
@@ -52,6 +53,8 @@ const sessionMember = cache(async () => {
   });
   // Company access taken away on the Team page, or switched off in their ERP, ends a session standing in it.
   if (!m || !mayUse(m)) return null;
+  // The store review account stands in the demo company only (lib/store-review.ts).
+  if (isReviewEmail(m.email) && !(await isReviewCompany(db, m.companyId))) return null;
   // A sign-in rule changed for this row since the session was signed (its
   // login_system marker, lib/member-login.ts): signed out.
   // Fails closed: a cut-off that cannot be read ends the session.
@@ -78,7 +81,8 @@ async function actingAs(a: ActingMember) {
     where: eq(member.id, a.memberId),
     with: { department: true },
   });
-  if (!m || !mayUse(m)) return null;
+  // The store review account has no AI Connector (lib/store-review.ts).
+  if (!m || !mayUse(m) || isReviewEmail(m.email)) return null;
   if (await isAccessRemoved(db, m.email, m.erpUserId)) return null;
   // The ERP account behind them must be active now (the token or session that confirmed was checked when it was used).
   if (!(await erpAccountAllows(db, m.id, "now"))) return null;
@@ -96,6 +100,15 @@ export async function getCurrentMember() {
   const acting = actingMember();
   if (acting) return actingAs(acting);
   return sessionMember();
+}
+
+/**
+ * getCurrentMember() for actions and routes the store review account has no use
+ * for (lib/store-review.ts): to them it is nobody. Everyone else is unchanged.
+ */
+export async function getStaffMember() {
+  const me = await getCurrentMember();
+  return me && isReviewEmail(me.email) ? null : me;
 }
 
 export type CurrentMember = NonNullable<Awaited<ReturnType<typeof getCurrentMember>>>;

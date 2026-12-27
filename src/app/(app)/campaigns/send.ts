@@ -8,6 +8,7 @@
 // session. actions.ts imports these back so there is still ONE definition of the
 // send, the bindings check, and the chunk size.
 
+import { isReviewCompany } from "@/lib/store-review";
 import { revalidatePath } from "next/cache";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
@@ -151,6 +152,7 @@ export async function sendCampaignChunk(
     where: and(eq(campaignTable.id, campaignId), eq(campaignTable.companyId, companyId)),
   });
   if (!row) return { ok: false, error: "Campaign not found." };
+  if (await isReviewCompany(db, companyId)) return { ok: false, error: "The store review demo company sends no campaigns." };
 
   if (row.requiresApproval && !row.approvedByMemberId) {
     return { ok: false, error: "This campaign is waiting for a manager to approve it." };

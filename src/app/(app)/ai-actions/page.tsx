@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { isReviewEmail } from "@/lib/store-review";
+import { notFound, redirect } from "next/navigation";
 import { PageChrome } from "@/components/PageChrome";
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
@@ -21,6 +22,7 @@ export const dynamic = "force-dynamic";
 export default async function AiActionsPage() {
   const me = await getCurrentMember();
   if (!me) notFound();
+  if (isReviewEmail(me.email)) redirect("/settings/profile"); // lib/store-review.ts
   const items = await listMyActions(getDb(), me).catch((e) => {
     console.error("[ai-actions] the list could not be read", errorForLog(e));
     return null;

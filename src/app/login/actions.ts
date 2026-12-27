@@ -15,6 +15,7 @@ import { ACCESS_ANSWER_COOKIE } from "@/lib/i18n/dict";
 import { askErp, configuredErps, OTHER_ERPS, type OtherErp } from "@/lib/erp-logins";
 import { loginOrder, noCompanyFor, rowsForSystem, type LoginSystem } from "@/lib/login-erp";
 import { memberLogins } from "@/lib/member-login";
+import { isReviewEmail, reviewRows } from "@/lib/store-review";
 import { erpAccountState, retireSession, spendToken } from "@/lib/session-ends";
 import { MCP_RETURN_COOKIE } from "@/lib/mcp/core";
 import { actAs, recordAuditEvent } from "@/lib/audit-trail";
@@ -278,7 +279,8 @@ export async function login(
   // Each row's marker (lib/member-login.ts): a Hookka / Conts row a Super Admin marked "houzs".
   const marks = await memberLogins(db, found.map((r) => r.id));
   if (marks.failed) return unread;
-  const all = found.map((r) => ({ ...r, loginSystem: marks.get(r.id)?.loginSystem ?? null }));
+  // The store review account lands in the demo company and nowhere else (lib/store-review.ts).
+  const all = reviewRows(email, found.map((r) => ({ ...r, loginSystem: marks.get(r.id)?.loginSystem ?? null })));
   // Only the rows the ERP that checked the password opens (review of #277, M3; owner decision 2026-12-16).
   const opened = rowsForSystem(all, verifiedBy);
   const m = pickLoginRow(opened, host);
@@ -310,7 +312,8 @@ export async function login(
   if (off.length) await db.update(member).set({ status: "active" }).where(inArray(member.id, off));
 
   // A row synced from the Houzs ERP follows it. A manual grant keeps the role set on it.
-  if (who.houzs && m.erpUserId != null) {
+  // Never for the store review account: its ERP account has no role, which would make it read only.
+  if (who.houzs && m.erpUserId != null && !isReviewEmail(email)) {
     // Not read: never write the ERP's role over one an admin picked here.
     const override = await roleOverride(db, email, m.erpUserId).catch(() => undefined);
     if (override === undefined) return unread;

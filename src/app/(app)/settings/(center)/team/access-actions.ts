@@ -6,7 +6,7 @@ import { createId } from "@paralleldrive/cuid2";
 import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { ensureAccessTables } from "@/db/ensure-access";
-import { getCurrentMember } from "@/lib/current-member";
+import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { can, isAdminRole } from "@/lib/permissions";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { alreadyHere, companiesOf, requestScope } from "@/lib/access-requests";
