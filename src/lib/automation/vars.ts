@@ -58,16 +58,46 @@ function buildLookup(ctx: VarContext): Record<string, string> {
   };
 }
 
+function fill(template: string, lookup: Record<string, string>, encode = (v: string) => v): string {
+  return template.replace(/\{\{?\s*([a-zA-Z0-9_]+)\s*\}?\}/g, (_m, key) => {
+    const v = lookup[key];
+    return v == null || v === "" ? `{${key}}` : encode(String(v));
+  });
+}
+
 /**
  * Interpolate {key} and {{key}} placeholders in a message using the contact's
  * attributes plus a few built-ins (full_name, phone).
  */
 export function interpolate(template: string, ctx: VarContext): string {
+  return fill(template, buildLookup(ctx));
+}
+
+/** A JSON string with its quotes, or a placeholder outside one. */
+const JSON_PART = /("(?:[^"\\]|\\.)*")|\{\{\s*\w+\s*\}\}|\{\s*\w+\s*\}/g;
+
+/** Judged with a number in every bare placeholder: "{full_name} confirmed" only starts like JSON. */
+function isJson(template: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(template.replace(JSON_PART, (_part, quoted) => quoted ?? "0"));
+    return typeof parsed === "object" && parsed !== null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * interpolate() for the body of a call to another system. In a JSON body a value
+ * between quotes is escaped: a line break or a quote mark the customer typed broke
+ * the JSON around it, and the other system refused the whole call. A value outside
+ * quotes ({"qty":{qty}}) and a body that is not JSON are filled as they are.
+ */
+export function interpolateBody(template: string, ctx: VarContext): string {
   const lookup = buildLookup(ctx);
-  return template.replace(/\{\{?\s*([a-zA-Z0-9_]+)\s*\}?\}/g, (_m, key) => {
-    const v = lookup[key];
-    return v == null || v === "" ? `{${key}}` : String(v);
-  });
+  if (!isJson(template)) return fill(template, lookup);
+  return template.replace(JSON_PART, (part, quoted) =>
+    fill(part, lookup, quoted ? (v) => JSON.stringify(v).slice(1, -1) : undefined)
+  );
 }
 
 /** Meta rejects an empty body parameter, so an unresolved variable sends this. */

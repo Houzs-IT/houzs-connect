@@ -1,5 +1,5 @@
 import type { FlowNode } from "./types";
-import { interpolate, type VarContext } from "./vars";
+import { interpolate, interpolateBody, type VarContext } from "./vars";
 import { rawFetch } from "@/lib/raw-fetch";
 
 /**
@@ -334,7 +334,7 @@ export async function callRestApi(
   };
   const carriesSecret = found.used.size > 0;
   const rawBody = typeof d.body === "string" ? d.body : "";
-  const body = rawBody ? interpolate(rawBody, ctx) : "";
+  const body = rawBody ? interpolateBody(rawBody, ctx) : "";
   // GET/HEAD cannot carry a body; sending one makes fetch throw.
   const sendBody = body !== "" && method !== "GET" && method !== "HEAD";
   if (sendBody && !hasHeader(headers, "content-type")) {
