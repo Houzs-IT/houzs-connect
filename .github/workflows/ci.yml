@@ -388,6 +388,11 @@ jobs:
       - name: Service-line copy smoke test (pure, no DB)
         run: node scripts/smoke-service-line.mjs
 
+      # The Conts' nine other buildings are prepared but not cleared to send: the
+      # seed must insert them disabled, each on its own approved template.
+      - name: The Conts automations smoke test (pure, no DB)
+        run: node scripts/smoke-theconts-flows.mjs
+
       # The scheduler's delay timing: a Delay node / Drip step's unit→ms. A zero
       # or garbage amount must be 0 (resume next tick), never a hang.
       - name: Delay timing smoke test (pure, no DB)
