@@ -27,7 +27,7 @@ export type ConversationListItem = {
   /** The newest message is a picture or file (its caption, if any, is lastMessage). */
   lastMedia?: { kind: "IMAGE" | "DOCUMENT"; fileName: string | null } | null;
   lastAt: string | null;
-  /** Set only while the newest message is inbound — see fetchConversations. */
+  /** Set only while the customer waits for an answer (lib/waiting.ts) — see fetchConversations. */
   waitingSince: string | null;
   agent: string | null;
   agentId: string | null;

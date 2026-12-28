@@ -9,6 +9,7 @@ import type { InboxWrite } from "@/lib/inbox-guard";
 import { getDb, type DB } from "@/db/client";
 import { automationRun, contact, conversation, conversationMember, conversationTag, member, message } from "@/db/schema";
 import { SLA_MINUTES } from "@/lib/sla";
+import { notAutoReply, waitingSince } from "@/lib/waiting";
 import { senderForChannel } from "@/lib/whatsapp/channels";
 import { markRead } from "@/lib/whatsapp/cloud-api";
 import { ensureConversationMemberTable } from "@/db/ensure-conversation-member";
@@ -108,6 +109,9 @@ function convoRows(db: DB, ids: string[]) {
       memberLinks: { columns: { memberId: true } },
       messages: { orderBy: (m, { desc }) => desc(m.createdAt), limit: 1 },
     },
+    // Not read off the message above: an automatic welcome is the newest message
+    // of a chat whose customer is still waiting.
+    extras: { waitingSince: waitingSince(conversation.id).as("waiting_since") },
   });
 }
 
@@ -189,10 +193,8 @@ async function toListItems(db: DB, page: ConvoRow[], ctx: RailContext): Promise<
             }
           : null,
       lastAt: (latest?.createdAt ?? c.lastMessageAt)?.toISOString() ?? null,
-      // The customer is waiting on us only while the NEWEST message is theirs;
-      // the moment anyone replies, the row stops counting.
-      waitingSince:
-        latest && latest.direction === "IN" ? latest.createdAt.toISOString() : null,
+      // The moment anyone replies, the row stops counting (lib/waiting.ts).
+      waitingSince: c.waitingSince ? new Date(c.waitingSince).toISOString() : null,
       agent: c.assignedAgent?.name ?? null,
       agentId: c.assignedAgentId,
       agentPhoto: (c.assignedAgentId && agentPhotos.get(c.assignedAgentId)) || null,
@@ -303,7 +305,7 @@ export async function fetchOverdueChats(
   const latest = db
     .select({ direction: message.direction, type: message.type, createdAt: message.createdAt })
     .from(message)
-    .where(eq(message.conversationId, conversation.id))
+    .where(and(eq(message.conversationId, conversation.id), notAutoReply(message.interactivePayload)))
     .orderBy(desc(message.createdAt))
     .limit(1)
     .as("latest");

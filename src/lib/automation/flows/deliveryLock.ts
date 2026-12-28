@@ -18,6 +18,12 @@ import { LOCKED } from "./shared";
  * confirmed customer is a no-op. A stale lock across orders is prevented by the
  * ERP sending a fresh button_status on each new-order trigger (go-live
  * checklist). Seeds DRAFT/disabled; enable it alongside the delivery flows.
+ *
+ * It starts only for a message on the number it is bound to (dispatch.ts
+ * handleInboundMessage), so a tap on another number's message is not answered
+ * from this one. It runs on every such message and almost always ends having
+ * only checked the two routers; that is not "an automation took the message"
+ * (idle-run.ts), so the welcome reply and auto-assignment still happen.
  */
 export const deliveryLockFlow: SeedFlow = {
   key: "delivery_lock",

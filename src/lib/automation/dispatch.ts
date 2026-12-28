@@ -15,8 +15,11 @@ import {
 } from "@/db/schema";
 import { attrs } from "@/lib/format";
 import { ensureAutomationRunColumns } from "@/db/ensure-automation-run";
+import { bypassReadCache } from "@/db/fresh";
 import { removeRepliedEnrollments } from "@/lib/drip";
-import { startRun, resumeRun, supersedeRuns, answerStaleTap } from "./engine";
+import { startRun, resumeRun, supersedeRuns, answerStaleTap, type Said } from "./engine";
+import { isIdleRun } from "./idle-run";
+import { asGraph } from "./types";
 import { PROPOSED_DATE_KEY, pinOrderAttrs } from "./order-pin";
 import { serviceLineCandidate } from "./service-line";
 import {
@@ -513,10 +516,26 @@ export async function handleCustomerReply(
 }
 
 /**
+ * A flow that switches a customer's marketing off or on. The switch is on the customer,
+ * and a campaign can go out from any number of the company, so STOP must be heard on
+ * any of them (the privacy page promises it).
+ */
+const keepsConsent = (graph: unknown) => asGraph(graph).nodes.some((n) => n.type === "opt_out" || n.type === "opt_in");
+
+/**
  * A customer message arrived (from the DEMO simulator or a real Meta webhook). Resume
- * any waiting runs first; if none were waiting, start the channel's NEW_INCOMING_MESSAGE
- * automations (Seampify's "customer messages us -> a flow fires"). Keyword/callback
- * matching lives inside each flow's trigger/router nodes.
+ * any waiting runs first; if none moved, start the NEW_INCOMING_MESSAGE automations of
+ * the number it arrived on (Seampify's "customer messages us -> a flow fires").
+ * Keyword/callback matching lives inside each flow's trigger/router nodes.
+ *
+ * Returns three counts. `resumed`: waiting runs the message moved. `started`: flows
+ * that ran because of it. `taken`: the started flows that then did something for the
+ * customer, or are holding the conversation (idle-run.ts). A caller asking "did an
+ * automation deal with this message?" wants `resumed` and `taken`, never `started`:
+ * the Delivery Lock starts on every message to its number and nearly always ends
+ * having only checked its two conditions. Counting that as dealt with switched the
+ * welcome / away reply and auto-assignment off for every customer of a company that
+ * has the Lock on (found 2026-12-27).
  */
 export async function handleInboundMessage(
   contactId: string,
@@ -528,7 +547,21 @@ export async function handleInboundMessage(
     inboundMessageId?: string;
     text?: string;
     flow?: { fields: Record<string, string> };
-  }
+    /** A reaction to one of our messages: a sign of life, but no flow starts on it or takes it as its answer. */
+    reaction?: boolean;
+  },
+  /**
+   * The number the message arrived on (channel id). A flow is bound to one number
+   * and answers from it, so only that number's flows start: a customer writing to
+   * the service number must not start the delivery number's Lock, which opened an
+   * empty conversation on the delivery number and could answer from it (2026-12-27).
+   * A run that is already waiting still takes the answer whichever number it came on.
+   * One kind of flow listens on all of them: the one that switches marketing off and
+   * on (keepsConsent). It answers in the chat the customer wrote in.
+   * null = not known (a script with no channel in hand): every enabled flow of the
+   * company, as before.
+   */
+  channelId: string | null
 ) {
   const db = getDb();
   await ensureAutomationRunColumns(db);
@@ -545,31 +578,40 @@ export async function handleInboundMessage(
   // place, one late Amend tap made the Delivery Lock re-send the locked message
   // on every later text, photo or form from that customer (HC-0189,
   // HC-SO-013107, 2026-10-30).
+  //
+  // The flows this message starts read it from `said`, not from the contact: a voice
+  // note after STOP was read as STOP once more, and of two messages sent together the
+  // second replaces the STOP of the first before its flow has looked.
+  const said: Said = { last_button: input.buttonId ?? "", last_message: (input.text ?? "").toLowerCase().trim() };
   const c = await db.query.contact.findFirst({ where: eq(contactTable.id, contactId) });
   if (c) {
     const merged = { ...attrs(c.attributes) };
     if (input.buttonId) merged.last_button = input.buttonId;
     else delete merged.last_button;
-    if (input.text) merged.last_message = input.text.toLowerCase().trim();
+    if (input.text) merged.last_message = said.last_message;
     await db.update(contactTable).set({ attributes: merged }).where(eq(contactTable.id, contactId));
     // The customer answered: "No Response" is no longer true. Best-effort.
     await removeTagsByName(c.companyId, contactId, CLEARED_BY_REPLY).catch(() => {});
   }
+  if (input.reaction) return { resumed: 0, started: 0, taken: 0 };
   const resumed = await handleCustomerReply(contactId, input);
-  if (resumed > 0) return { resumed, started: 0 };
+  if (resumed > 0) return { resumed, started: 0, taken: 0 };
 
   const contact = await db.query.contact.findFirst({
     where: eq(contactTable.id, contactId),
   });
-  if (!contact) return { resumed: 0, started: 0 };
-  const autos = await db.query.automation.findMany({
-    where: and(
-      eq(automationTable.companyId, contact.companyId),
-      eq(automationTable.enabled, true),
-      eq(automationTable.triggerType, "NEW_INCOMING_MESSAGE")
-    ),
-  });
+  if (!contact) return { resumed: 0, started: 0, taken: 0 };
+  const autos = (
+    await db.query.automation.findMany({
+      where: and(
+        eq(automationTable.companyId, contact.companyId),
+        eq(automationTable.enabled, true),
+        eq(automationTable.triggerType, "NEW_INCOMING_MESSAGE")
+      ),
+    })
+  ).filter((a) => channelId == null || a.channelId === channelId || keepsConsent(a.graph));
   let started = 0;
+  let taken = 0;
   for (const a of autos) {
     // Don't stack a second concurrent run of the same automation on this contact.
     const active = await db.query.automationRun.findFirst({
@@ -578,14 +620,28 @@ export async function handleInboundMessage(
         eq(automationRunTable.contactId, contactId),
         // A paused run (paused from the Service panel) still counts: pausing
         // must not let the same flow start over on the next message.
-        inArray(automationRunTable.status, ["running", "waiting", "paused"])
+        // The STOP / START flow still at work is on the message before this one: that
+        // does not count, or a STOP sent right behind it is lost.
+        inArray(automationRunTable.status, keepsConsent(a.graph) ? ["waiting", "paused"] : ["running", "waiting", "paused"])
       ),
     });
     if (active) continue;
-    const run = await startRun(a.id, contactId);
-    if (run) started++;
+    const run = await startRun(a.id, contactId, { said, channelId: channelId === a.channelId ? null : channelId });
+    if (!run) continue;
+    started++;
+    // startRun hands back the row as it was inserted; what the run went on to do
+    // is only on the row now. A run that cannot be read back counts as having taken
+    // the message: staying quiet is the mistake that costs the customer nothing, and
+    // the flows still to start must not be lost to it.
+    const after = await db.query.automationRun
+      .findFirst({
+        columns: { status: true, log: true },
+        where: and(eq(automationRunTable.id, run.id), bypassReadCache()),
+      })
+      .catch(() => undefined);
+    if (!after || !isIdleRun(after.status, after.log)) taken++;
   }
-  return { resumed: 0, started };
+  return { resumed: 0, started, taken };
 }
 
 /**

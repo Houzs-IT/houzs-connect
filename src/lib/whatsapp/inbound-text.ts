@@ -16,6 +16,9 @@ export const MEDIA_TYPE: Record<string, "IMAGE" | "DOCUMENT" | "AUDIO" | "VIDEO"
   video: "VIDEO",
 };
 
+/** What the stored words of a reaction begin with, given or taken back. */
+export const REACTION_WORDS = "[reaction";
+
 /**
  * Words for a message that carries no text of its own. A voice note, sticker,
  * location or reaction used to be stored as "" — an empty bubble in the inbox
@@ -45,7 +48,7 @@ export function describeNonText(m: InboundNonText): string {
         ),
       ].join("\n");
     case "reaction":
-      return m.reaction?.emoji ? `[reaction] ${m.reaction.emoji}` : "[reaction removed]";
+      return m.reaction?.emoji ? `${REACTION_WORDS}] ${m.reaction.emoji}` : `${REACTION_WORDS} removed]`;
     default:
       return `[${m.type || "unknown"} message - open WhatsApp on the phone to see it]`;
   }

@@ -137,6 +137,12 @@ jobs:
       - name: Trigger smoke test (real Postgres, real engine)
         run: node scripts/smoke-trigger.mjs
 
+      # 2026-12-27: what a customer's message starts. A flow starts only for a
+      # message on its own number, and the Delivery Lock, which runs on every
+      # message, has taken one only when it answered.
+      - name: Inbound flows smoke test (real Postgres, real engine)
+        run: node scripts/smoke-inbound-flows.mjs
+
       # Shared Pooler egress count (@houzs-it/egress-tracking): every query through getDb()
       # writes one pooler-bytes line with its table and caller, audited writes and
       # cron labels included, and results come back unchanged.
@@ -397,6 +403,16 @@ jobs:
 
       - name: Auto-reply decision smoke test (pure, no DB)
         run: node scripts/smoke-auto-reply.mjs
+
+      # 2026-12-27: a run that only checked its conditions took nothing, so the
+      # welcome / away reply and auto-assignment still happen after it.
+      - name: Idle run smoke test (pure, no DB)
+        run: node scripts/smoke-idle-run.mjs
+
+      # 2026-12-27: auto-assignment never picks an account that is switched off
+      # or that nobody has signed in to.
+      - name: Auto-assign choice smoke test (pure, no DB)
+        run: node scripts/smoke-assign-choice.mjs
 
       - name: AI agent reply smoke test (loopback only, no DB)
         run: node scripts/smoke-ai-reply.mjs

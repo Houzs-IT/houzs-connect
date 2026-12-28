@@ -474,6 +474,8 @@ const rwalk = [
 const lines = r4.walkConversations([...rwalk].reverse());
 assert(lines.get("v1").unanswered === 2 && lines.get("v1").bot === 1 && lines.get("v1").lastHuman === null, "walk: bot replies do not answer");
 assert(lines.get("v3").unanswered === 1 && lines.get("v3").waitStart === TM(20).getTime(), "walk: a new customer message after our reply starts a new wait");
+const greeted = r4.walkConversations([rwalk[0], { ...rwalk[1], automatic: true }]).get("v1");
+assert(greeted.bot === 0 && greeted.unanswered === 1, "walk: our automatic welcome is not a bot's answer");
 const rc = (id, contactId, status, lastFromCustomer, agent = null) => [id, { id, contactId, customer: `Cust ${id}`, status, assignedTo: agent, department: null, lastFromCustomer }];
 const review = r4.buildChatReview(
   prd("week"),
@@ -531,6 +533,20 @@ const chat = r4.summariseCustomerChat(
 assert(chat.customer === "Wong Ah Kow" && chat.orderRef === "SO-1" && chat.assignedTo === "(unassigned)" && !("address" in chat), "chat summary header (order ref only, no address)");
 assert(chat.flags.unansweredInARow === 2 && chat.flags.waiting === "40m" && chat.flags.overSla && chat.flags.keywordHints.includes("broken"), `chat flags (${JSON.stringify(chat.flags)})`);
 assert(chat.messages[2].text.length === 301 && chat.otherMatches[0].conversationId === "v9" && !JSON.stringify(chat).includes("60111111111"), "messages clipped, other matches, no phone number");
+const welcomed = r4.summariseCustomerChat(
+  {
+    id: "v3",
+    status: "OPEN",
+    customer: { name: "Wong Ah Kow", phone: "60111111111", fields: {} },
+    messages: [
+      { at: TM(40).toISOString(), from: "customer", text: "Is my sofa ready?" },
+      { at: TM(39).toISOString(), from: "bot", automatic: true, text: "Thank you for your message" },
+    ],
+  },
+  [],
+  FRI
+);
+assert(welcomed.flags.unansweredInARow === 1 && welcomed.flags.waiting === "40m" && welcomed.flags.overSla && welcomed.fromUs === 1, `a welcome is not our answer (${JSON.stringify(welcomed.flags)})`);
 
 // data_gaps
 const gaps = r4.buildDataGaps({

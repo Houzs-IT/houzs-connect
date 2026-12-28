@@ -16,6 +16,7 @@ import {
 } from "@/db/schema";
 import { attrs } from "@/lib/format";
 import { SLA_MINUTES } from "@/lib/sla";
+import { notAutoReply } from "@/lib/waiting";
 import { companyPresence } from "@/lib/presence";
 import { ensureConversationClosedAt } from "@/db/ensure-conversation-closed-at";
 import { loadBusinessHours, elapsedSeconds, hasBusinessHours } from "@/lib/business-hours";
@@ -41,7 +42,7 @@ const REPLY_SAMPLE = 20_000;
 export type ReplyStats = {
   /** Conversations where the customer wrote in the window. */
   asked: number;
-  /** …of which got ANY reply after it (bot or human) — the reply rate. */
+  /** …of which got ANY answer after it (a flow's or a person's) — the reply rate. */
   answered: number;
   /** …of which got a HUMAN reply — the sample behind the first-reply average. */
   answeredHuman: number;
@@ -61,7 +62,8 @@ export type ReplyStats = {
  * (isBot=false) stops it — bot / automation / flow sends (the category menu, an
  * auto-reply) do NOT, so the figure is time-to-a-person, not time-to-a-machine.
  * Every "customer wrote → next human reply" gap feeds the overall reply average.
- * The reply RATE (asked / answered) still counts ANY reply, bot or human.
+ * The reply RATE (asked / answered) still counts ANY answer, a flow's or a person's,
+ * but not an automatic welcome or away message (lib/waiting.ts).
  * Timing is in business-open seconds when the company has hours configured
  * (reused from the auto-reply settings), else plain wall-clock.
  *
@@ -85,6 +87,7 @@ const measureReplies = cache(async (companyId: string, fromMs: number, toMs: num
       createdAt: message.createdAt,
       senderId: message.sentByMemberId,
       isBot: message.isBot,
+      answers: sql<boolean>`${notAutoReply(message.interactivePayload)}`,
     })
     .from(message)
     .innerJoin(conversation, eq(conversation.id, message.conversationId))
@@ -100,7 +103,7 @@ const measureReplies = cache(async (companyId: string, fromMs: number, toMs: num
     .limit(REPLY_SAMPLE);
 
   const firstIn = new Map<string, number>();
-  const answeredAny = new Set<string>(); // got ANY reply — the reply RATE (bot or human)
+  const answeredAny = new Set<string>(); // got ANY answer — the reply RATE (a flow's or a person's)
   const answeredHuman = new Set<string>(); // got a HUMAN first reply — the FRT timing
   const pendingIn = new Map<string, number>(); // earliest inbound awaiting a HUMAN reply
   const firsts: number[] = [];
@@ -114,9 +117,11 @@ const measureReplies = cache(async (companyId: string, fromMs: number, toMs: num
       if (!pendingIn.has(r.conversationId)) pendingIn.set(r.conversationId, at);
       continue;
     }
-    // Reply RATE counts ANY outbound after the customer wrote (bot or human) — so
-    // a bot-handled chat still counts as answered. Timing below is human-only.
-    if (firstIn.has(r.conversationId)) answeredAny.add(r.conversationId);
+    // Reply RATE counts ANY answer after the customer wrote (bot or human) — so a
+    // bot-handled chat still counts as answered. A welcome handles nothing: counted,
+    // it would show a company that answers nobody as replying to everybody. Timing
+    // below is human-only.
+    if (r.answers && firstIn.has(r.conversationId)) answeredAny.add(r.conversationId);
     // TIMING is human-only: a bot / automation / flow send (the category menu, an
     // auto-reply, a template push) must NOT stop the clock. The menu fires on
     // NEW_INCOMING_MESSAGE and goes out within seconds, so counting it would
@@ -648,14 +653,14 @@ export async function liveNow(companyId: string) {
         .from(conversation)
         .innerJoin(contact, eq(contact.id, conversation.contactId))
         .where(and(mine, ne(conversation.status, "CLOSED"))),
-      // Open conversations whose newest message is the customer's: waiting on us.
+      // Open conversations whose customer is waiting on us (lib/waiting.ts).
       db.execute(sql`
         select c.id, ct.name, ct.phone, ct.attributes, m.created_at as since
         from connect.conversation c
         join connect.contact ct on ct.id = c.contact_id
         join lateral (
           select direction, created_at from connect.message
-          where conversation_id = c.id order by created_at desc limit 1
+          where conversation_id = c.id and ${notAutoReply(sql`interactive_payload`)} order by created_at desc limit 1
         ) m on true
         where ct.company_id = ${companyId} and c.status <> 'CLOSED' and m.direction = 'IN'
         order by m.created_at asc

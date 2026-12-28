@@ -6,6 +6,7 @@ import { autoJoinDepartmentChannels } from "@/lib/internal-auto-join";
 import { photoSrcs } from "@/lib/member-photo";
 import type { InternalAttachment } from "@/lib/internal-media";
 import { SLA_MINUTES } from "@/lib/sla";
+import { notAutoReply } from "@/lib/waiting";
 
 /*
   Reads for Internal (staff chat). Raw SQL: every list joins channels, read
@@ -315,7 +316,7 @@ const MESSAGE_SELECT = sql`
   cv.status as c_status,
   (select i.body from connect.message i where i.conversation_id = cv.id and i.direction = 'IN' order by i.created_at desc limit 1) as c_last,
   (select max(i.created_at) from connect.message i where i.conversation_id = cv.id and i.direction = 'IN') as c_last_in,
-  (select max(o.created_at) from connect.message o where o.conversation_id = cv.id and o.direction = 'OUT') as c_last_out,
+  (select max(o.created_at) from connect.message o where o.conversation_id = cv.id and o.direction = 'OUT' and ${notAutoReply(sql`o.interactive_payload`)}) as c_last_out,
   (select t.name from connect.conversation_tag x join connect.tag t on t.id = x.tag_id where x.conversation_id = cv.id limit 1) as c_tag,
   (select coalesce(
       json_agg(json_build_object(
@@ -336,7 +337,7 @@ const MESSAGE_JOINS = sql`
 function toMessage(r: Row): ChatMessage {
   const lastIn = r.c_last_in ? new Date(r.c_last_in as string) : null;
   const lastOut = r.c_last_out ? new Date(r.c_last_out as string) : null;
-  // Overdue: the customer wrote last, more than the SLA ago.
+  // Overdue: nobody has answered the customer's last message, sent more than the SLA ago.
   const overdue = !!lastIn && (!lastOut || lastOut < lastIn) && Date.now() - lastIn.getTime() > SLA_MINUTES * 60_000 && r.c_status !== "CLOSED";
   return {
     id: r.id as string,

@@ -182,7 +182,7 @@ export const GLOSSARY: GlossaryTerm[] = [
     term: "First reply",
     aliases: ["first reply time", "frt", "avg first reply"],
     keywords: ["首次回复"],
-    definition: "Time from the customer's message to the first reply. The Dashboard shows the average (\"Avg first reply\") overall and per agent.",
+    definition: "Time from the customer's message to the first reply. An automatic welcome or away message does not count. The Dashboard shows the average (\"Avg first reply\") overall and per agent.",
     seeAlso: ["Reply SLA"],
     page: "/dashboard",
   },

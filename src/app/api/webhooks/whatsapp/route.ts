@@ -352,25 +352,38 @@ export async function POST(req: NextRequest) {
           });
         }
 
+        const reaction = m.type === "reaction";
         const flows = await handleInboundMessage(
           contact.id,
           flowFields
             ? { flow: { fields: flowFields } }
             : buttonId
               ? { buttonId, tappedWaId: m.context?.id, inboundMessageId: inbound.id }
-              : { text }
+              : reaction
+                ? { reaction }
+                : { text },
+          // Only the flows of the number this arrived on start (dispatch.ts).
+          channel.id
         );
 
         // The company's welcome / away message — only when no automation took
-        // this message, so a greeting never lands in the middle of a flow that is
-        // waiting on the customer. Never allowed to fail the delivery: the
-        // customer's message is already saved.
-        if (flows.resumed === 0 && flows.started === 0) {
-          await maybeAutoReply(db, {
-            conversationId: convo.id,
-            companyId: channel.companyId,
-            inboundMessageId: inbound.id,
-          }).catch((e) => console.error("AUTO_REPLY_FAIL", e));
+        // this message. `taken`, not `started`: a guard flow that ran, checked its
+        // conditions and ended without a word took nothing (dispatch.ts). Words
+        // typed while a flow waits for a button tap are taken by nobody either:
+        // a person has to read them, so the chat gets an owner below. They can get
+        // the away message, and the welcome only once the flow's question is older
+        // than the quiet hours (auto-reply/decide.ts). A reaction gets neither: it is
+        // nobody writing in. It does get an owner: a thumbs-up on "please confirm
+        // your delivery date" is an answer only a person can read. Never allowed to
+        // fail the delivery: the customer's message is already saved.
+        if (flows.resumed === 0 && flows.taken === 0) {
+          if (!reaction) {
+            await maybeAutoReply(db, {
+              conversationId: convo.id,
+              companyId: channel.companyId,
+              inboundMessageId: inbound.id,
+            }).catch((e) => console.error("AUTO_REPLY_FAIL", e));
+          }
           // This inbound is human-bound — no automation took it — so give the
           // thread an owner if the company has auto-assignment on and nobody owns
           // it yet (the first non-bot inbound). Off by default; never fails the

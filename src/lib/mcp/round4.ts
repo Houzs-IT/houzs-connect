@@ -198,7 +198,7 @@ export type WaitingNowRow = {
   lastMessage: string;
 };
 
-/** waiting_now: every conversation (in the person's inbox visibility) whose newest message is the customer's, longest wait first. */
+/** waiting_now: every conversation (in the person's inbox visibility) whose customer is waiting on us (lib/waiting.ts), longest wait first. */
 export function summariseWaitingNow(rows: WaitingNowRow[], total: number, now: number = Date.now(), slaMinutes = SLA_MINUTES) {
   const waits = rows.map((r) => {
     const since = msOf(r.waitingSince);
@@ -226,7 +226,7 @@ export function summariseWaitingNow(rows: WaitingNowRow[], total: number, now: n
       lastMessage: r.lastMessage || null,
     })),
     ...(rows.length < total ? { note: `Showing the ${rows.length} longest waits of ${total}.` } : {}),
-    timing: "Waiting = not closed and the customer wrote last; measured from the customer's first message after our last reply (clock time).",
+    timing: "Waiting = not closed and nobody has answered the customer; measured from their first message after our last reply (clock time). An automatic welcome or away message is not a reply.",
   };
 }
 
@@ -308,12 +308,13 @@ export function summariseCustomerChat(thread: unknown, matches: Obj[], now: numb
   const fields = obj(c.fields);
   const msgs = arr(t.messages);
   const fromCustomer = msgs.filter((m) => m.from === "customer");
+  const counted = msgs.filter((m) => m.automatic !== true); // a welcome or away message is not our answer
   let lastOurs = -1;
-  msgs.forEach((m, i) => {
+  counted.forEach((m, i) => {
     if (m.from !== "customer") lastOurs = i;
   });
-  const unanswered = msgs.slice(lastOurs + 1).filter((m) => m.from === "customer");
-  const lastMsg = msgs[msgs.length - 1];
+  const unanswered = counted.slice(lastOurs + 1).filter((m) => m.from === "customer");
+  const lastMsg = counted[counted.length - 1];
   const waitingSec = lastMsg && lastMsg.from === "customer" && t.status !== "CLOSED" && unanswered.length ? Math.max(0, (now - (msOf(unanswered[0].at) ?? now)) / 1000) : null;
   return {
     conversationId: str(t.id),
@@ -342,8 +343,8 @@ export function summariseCustomerChat(thread: unknown, matches: Obj[], now: numb
 
 // ── W4 chat_review ──────────────────────────────────────────────────────────
 
-/** One message of the period, no text (the walk). */
-export type WalkMessage = { conversationId: string; direction: string; isBot: boolean; at: Date | string; senderId: string | null };
+/** One message of the period, no text (the walk). `automatic`: our welcome or away message, which answers nothing. */
+export type WalkMessage = { conversationId: string; direction: string; isBot: boolean; automatic?: boolean; at: Date | string; senderId: string | null };
 export type ReviewConversation = {
   id: string;
   contactId: string;
@@ -351,7 +352,7 @@ export type ReviewConversation = {
   status: string;
   assignedTo: string | null;
   department: string | null;
-  /** Newest message overall (any time) is the customer's. */
+  /** Newest message overall (any time) that counts (lib/waiting.ts) is the customer's. */
   lastFromCustomer: boolean;
 };
 export type InboundText = { conversationId: string; at: Date | string; text: string };
@@ -368,6 +369,7 @@ export function walkConversations(msgs: WalkMessage[]): Map<string, ConvoWalk> {
   const sorted = [...msgs].sort((a, b) => (msOf(a.at) ?? 0) - (msOf(b.at) ?? 0));
   const by = new Map<string, ConvoWalk>();
   for (const m of sorted) {
+    if (m.automatic) continue;
     const at = msOf(m.at) ?? 0;
     const w = by.get(m.conversationId) ?? { firstIn: null, lastIn: null, lastHuman: null, firstHumanAfterIn: null, inbound: 0, bot: 0, unanswered: 0, waitStart: null };
     if (m.direction === "IN") {
