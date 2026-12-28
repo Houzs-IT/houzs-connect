@@ -8,7 +8,7 @@ import { listTime } from "@/lib/format";
 import { fmt } from "@/lib/i18n/dict";
 import { FIRST_ROWS, firstRows, groupNotices, waited, type NoticeRow, type RowKind } from "@/lib/notice-groups";
 import type { Notice } from "@/lib/notifications";
-import { IconAlert, IconBell, IconBolt, IconClock, IconContacts, IconFlag, IconInbox, IconInternal, IconLogs } from "../icons";
+import { IconAlert, IconAutomation, IconBell, IconBolt, IconClock, IconContacts, IconFlag, IconInbox, IconInternal, IconLogs } from "../icons";
 import { useShell } from "./ShellProvider";
 
 const SEEN_KEY = "hc.notices.seen";
@@ -28,6 +28,8 @@ const PURPLE = { tone: "bg-[var(--color-pastel-purple)] text-[var(--color-pastel
 const LOOK: Record<RowKind, { tone: string; label: string; Icon: ComponentType<SVGProps<SVGSVGElement>> }> = {
   wait: { ...RED, Icon: IconClock },
   failed: { ...RED, Icon: IconAlert },
+  // A flow's step failed: the customer's answer may not have been saved in the ERP.
+  sync: { ...RED, Icon: IconAutomation },
   alert: { ...RED, Icon: IconBolt },
   reminder: { ...AMBER, Icon: IconFlag },
   request: { ...AMBER, Icon: IconContacts },
@@ -66,7 +68,7 @@ function Row({ r, now, onOpen }: { r: NoticeRow; now: number; onOpen: () => void
   );
 }
 
-/** One group: 5 rows, then "Show all". Closed again each time the bell is opened. */
+/** One group: 6 rows, then "Show all". Closed again each time the bell is opened. */
 function Group({ title, count, rows, empty, now, onOpen }: { title: string; count?: string; rows: NoticeRow[]; empty: React.ReactNode; now: number; onOpen: () => void }) {
   const { t } = useShell();
   const [all, setAll] = useState(false);

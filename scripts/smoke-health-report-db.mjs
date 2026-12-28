@@ -90,6 +90,9 @@ await run("zz-hr-r1", "completed", 5, JSON.stringify([{ type: "call_rest_api", o
 await run("zz-hr-r2", "completed", 5, JSON.stringify([{ type: "call_rest_api", ok: true, at: ago(5) }]));
 await run("zz-hr-r3", "running", 40, "[]");
 await run("zz-hr-r4", "waiting", 3000, "[]", 60);
+// Ended at a "Send template" step without a template: today's counts, one from two days ago does not.
+await run("zz-hr-r5", "failed", 5, JSON.stringify([{ type: "send_template", skipped: "no template chosen", at: ago(5) }]));
+await run("zz-hr-r6", "failed", 3000, "[]");
 await client`insert into connect.drip_enrollment (id, drip_id, contact_id, status, next_run_at) values ('zz-hr-d1', 'zz-hr-d', 'zz-hr-c', 'active', ${ago(60)})`;
 const pay = (id, sync) => client`
   insert into connect.payment (id, contact_id, status, erp_sync) values (${id}, 'zz-hr-c', 'VERIFIED', ${sync}::text::jsonb)`;
@@ -111,7 +114,7 @@ assert(!report.checks.some((c) => c.value === "?"), `every read worked: ${JSON.s
 const added = (k) => report.counts[k] - (before[k] ?? 0);
 for (const [k, want] of Object.entries({
   messages_in_24h: 1, messages_out_24h: 4, messages_failed_24h: 1, messages_waiting_over_15m: 1,
-  automation_failed_calls_24h: 1, automation_stuck: 1, automation_overdue: 1,
+  automation_failed_calls_24h: 1, automation_stuck: 2, automation_overdue: 1,
   drip_overdue: 1, payments_pending_erp: 1, payments_blocked_erp: 1, tick_errors_24h: 1,
 })) assert(added(k) === want, `${k}: ${added(k)} (want ${want})`);
 assert(report.counts.database_size_mb > 0 && report.counts.connect_size_mb >= 0, "sizes measured");

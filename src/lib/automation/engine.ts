@@ -14,6 +14,7 @@ import {
   message,
 } from "@/db/schema";
 import { asGraph, type FlowGraph, type FlowNode } from "./types";
+import { hasTemplate } from "./template-step";
 import { CUSTOMER_DATE_KEYS, DELIVERY_DATE_HISTORY_KEY } from "./delivery-history";
 import { dueAt } from "./time";
 import { callRestApi, restPolicy, secretsForCompany, type RestBindings, type RestSecrets } from "./rest";
@@ -139,12 +140,15 @@ async function setContactAttr(contactId: string, key: string, value: string) {
 interface RunCtx {
   runId: string;
   automationId: string;
+  automationName: string;
   graph: FlowGraph;
   companyId: string;
   contactId: string;
   conversationId: string;
   contactName: string | null;
   contactPhone: string;
+  /** The contact's other built-in fields (vars.ts): {email}, {source}, {source_id}, {source_url}. */
+  contactFields: { email: string | null; source: string | null; sourceId: string | null; sourceUrl: string | null };
   /** how many jump_to_automation handoffs led here; caps a jump cycle. */
   jumpDepth: number;
   /** Staff member who started this run from the ERP ("Send Now"), so a failed
@@ -177,16 +181,17 @@ async function logStep(runId: string, entry: Record<string, unknown>) {
     .where(eq(automationRun.id, runId));
 }
 
-/** Execute one node; returns { next } to continue, or { pause } to stop and wait. */
+/** Execute one node; returns { next } to continue, { pause } to stop and wait, or { failed } to end the run here. */
 async function execNode(
   node: FlowNode,
   ctx: RunCtx
-): Promise<{ next?: string } | { pause: "button" | "text" | "form" | "delay"; resumeAt?: Date; askedMessageId?: string; branch?: never }> {
+): Promise<{ next?: string } | { failed: true } | { pause: "button" | "text" | "form" | "delay"; resumeAt?: Date; askedMessageId?: string; branch?: never }> {
   const db = getDb();
   const d = node.data ?? {};
   const varCtx = {
     full_name: ctx.contactName,
     phone: ctx.contactPhone,
+    ...ctx.contactFields,
     // Live contact attributes, with the order this run was sent for laid over
     // them: the contact's ref_1 / amount may by now describe another order. The
     // message it was started by likewise.
@@ -237,6 +242,22 @@ async function execNode(
       // fill the body's {{1}}, {{2}}, … in order. With buttons (the template's quick
       // replies) the run pauses for the tap and edges branch on the button id, just
       // like ask_buttons; without them it is a one-shot send like send_text.
+      const words = interpolate(d.message ?? "", varCtx);
+      if (!hasTemplate(d) && !words.trim()) {
+        // Nobody chose a template here, so there is nothing to send: WhatsApp refuses an
+        // empty text, and no customer heard anything for weeks before anybody noticed. The
+        // run ends instead of going on: a tag, a callback to the ERP or a wait for a tap
+        // after this step would all stand for a message the customer never got. Publishing
+        // such a flow is refused (automations/actions.ts); this is one that was live before.
+        await sendOutbound(ctx.conversationId, "[No template chosen]", {
+          isBot: true, sentByMemberId: ctx.sentByMemberId ?? undefined,
+          type: "TEMPLATE",
+          refused: `Nothing was sent: a “Send template” step in the automation “${ctx.automationName}” has no template. Choose one in Automations.`,
+          payload: { autoReply: true }, // no answer to the customer (lib/waiting.ts)
+        });
+        await logStep(ctx.runId, { node: node.id, type: node.type, skipped: "no template chosen" });
+        return { failed: true };
+      }
       // cleanParam after interpolate: Meta rejects a body parameter that
       // contains a newline or tab (132000-class, whole send lost), so a
       // multi-line field such as {bank_block} must be flattened to one line.
@@ -249,7 +270,7 @@ async function execNode(
       // (HC-SO-013256 + 013258, 2026-10-29). `message` stays the fallback
       // for DEMO and for a template Meta's list cannot give us.
       const approved = d.templateName ? await approvedTemplateBody(d.templateName, d.templateLang ?? "en") : null;
-      const shown = approved ? applyParams(approved, params) : interpolate(d.message ?? "", varCtx);
+      const shown = approved ? applyParams(approved, params) : words;
       const asked = await sendOutbound(ctx.conversationId, shown, {
         isBot: true, sentByMemberId: ctx.sentByMemberId ?? undefined,
         ...(d.templateName
@@ -432,6 +453,15 @@ async function execNode(
       // [[services]] ERP -> autocount-sync-api); absent in local dev / scripts,
       // where the call simply goes over the network.
       const res = await callRestApi(d, varCtx, { secrets, bindings: erpBindings(), policy: restPolicy(extraRestHosts()) });
+      // The notice opens the chat this step ran in (lib/notifications.ts). A run's
+      // context otherwise names the chat of its last wait, which somebody may have
+      // resolved since, or none. Before the log entry, which is what a notice looks for.
+      if (!res.ok) {
+        await db
+          .update(automationRun)
+          .set({ context: sql`coalesce(${automationRun.context}, '{}'::jsonb) || ${JSON.stringify({ conversationId: ctx.conversationId })}::jsonb` })
+          .where(eq(automationRun.id, ctx.runId));
+      }
       await logStep(ctx.runId, {
         node: node.id,
         type: node.type,
@@ -585,6 +615,13 @@ async function advance(ctx: RunCtx, startNodeId: string | undefined) {
         .where(eq(automationRun.id, ctx.runId));
       return;
     }
+    if ("failed" in res) {
+      await db
+        .update(automationRun)
+        .set({ status: "failed", cursorNodeId: node.id, resumeAt: null })
+        .where(eq(automationRun.id, ctx.runId));
+      return;
+    }
     nodeId = res.next;
   }
   await db
@@ -613,12 +650,14 @@ async function buildCtx(runId: string, jumpDepth = 0): Promise<RunCtx | null> {
   return {
     runId,
     automationId: automation.id,
+    automationName: automation.name,
     graph: asGraph(automation.graph),
     companyId: automation.companyId,
     contactId: contact.id,
     conversationId: convo.id,
     contactName: contact.name,
     contactPhone: contact.phone,
+    contactFields: { email: contact.email, source: contact.source, sourceId: contact.sourceId, sourceUrl: contact.sourceUrl },
     jumpDepth,
     sentByMemberId: context?.sentByMemberId ?? null,
     pinned: readPinned(run.context),

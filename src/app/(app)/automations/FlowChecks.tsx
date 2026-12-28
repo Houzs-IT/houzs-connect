@@ -17,6 +17,7 @@ import { type FlowGap } from "./copy";
  */
 
 const SEVERITY_TONE: Record<FlowGap["severity"], string> = {
+  blocks: "var(--color-danger)",
   stops: "var(--color-danger)",
   silent: "var(--color-warning)",
   partial: "var(--color-muted)",
@@ -40,7 +41,7 @@ export function FlowChecks({
 
   const total = gaps.reduce((n, g) => n + g.count, 0);
   const stopCount = gaps
-    .filter((g) => g.severity === "stops")
+    .filter((g) => g.severity === "stops" || g.severity === "blocks")
     .reduce((n, g) => n + g.count, 0);
 
   const pad = size === "md" ? "px-3 py-1.5 text-[12.5px]" : "px-2 py-1 text-[11.5px]";

@@ -65,6 +65,7 @@ Campaigns. QuickReplies. DriverEvents. WebhookEvents (ERP/driver-app inbound).
   starts only the flows of the number the message arrived on; a run that is already waiting
   takes the answer whichever number it came on. The one exception is a flow with an opt-out
   or opt-in step: STOP is heard on any number and answered in the chat it was said in.
+  Where a company has the words in code (section 6e), STOP and START never reach a flow.
 - **What no flow took**: a flow that started but only checked its conditions has not taken
   the message (`src/lib/automation/idle-run.ts`), so the welcome or away reply
   (`src/lib/auto-reply/`) and auto-assignment (`src/lib/assignment/`: only to people who can
@@ -131,13 +132,20 @@ Settings -> Notifications offers the browser switch only.
   answer when they sign in with their ERP password: waiting, or refused with the reason,
   on the sign-in page; approved (or refused while they already have access) as a line at
   the top of the app on the first sign-in after the decision.
+- A customer's answer that a flow could not pass on to the ERP or another system (a
+  `call_rest_api` step that failed; the flow goes on and nothing is retried): whoever sent
+  the flow and the chat's agent, and when nobody who works here has the chat, the approvers
+  of the customer's company as well. The thread shows a red line at that moment and the
+  Automation card marks the step. All read the run's log through
+  `src/lib/automation/sync-failures.ts`; test `scripts/smoke-sync-failed.mjs`.
 - The bell has two groups (`src/lib/notice-groups.ts`, test `scripts/smoke-notice-groups.mjs`).
   "To do": chats waiting for a reply (one row per chat, longest wait first), reminders due,
-  messages not delivered, access requests still waiting, urgent alerts. "Updates": customer
-  messages, colleagues, the morning brief. The number on the bell counts "To do" and stays
-  until it is dealt with; not delivered and urgent alerts have no "done", so they leave
-  after a day. The red dot shows only when nothing is to do and an update is new. Each
-  group opens with 5 rows, at least one of every kind.
+  messages not delivered, answers that were not saved, access requests still waiting,
+  urgent alerts. "Updates": customer messages, colleagues, the morning brief. The number on
+  the bell counts "To do" and stays until it is dealt with; not delivered and urgent alerts
+  have no "done", so they leave after a day, and an answer that was not saved after three
+  (a weekend). The red dot shows only when nothing is to do and an update is new. Each
+  group opens with 6 rows, at least one of every kind.
 - The number on Inbox: unread open chats that are yours by the first two rules.
 
 ## 6c. Sign-in length
@@ -207,6 +215,15 @@ FAILED with the reason. `POST /api/v1/messages` answers 409 for a refusal and 50
 `scripts/smoke-api-opt-out.mjs`). Typed replies are limited by the 24-hour window only.
 Campaigns, broadcasts (hand-picked too) and drips leave opted-out people out; a drip
 they are in ends at its next step. Check: `scripts/smoke-opt-out.mjs`.
+
+**Saying it.** In the companies listed in `lib/whatsapp/stop-word.ts` (owner decision
+2026-12-28: Hookka only) a customer whose whole message is STOP or UNSUBSCRIBE, or who taps
+a template's "Stop promotions" button, is opted out; START opts them in again. Each is
+confirmed in the chat it was said in, on any number of the company, before any flow and
+with no welcome or away message on top. A sentence with the word in it is an ordinary
+message. Everywhere else staff use the switch in the chat's contact panel. The seeded
+"Opt In Opt Out" flow is a draft and must not simply be switched on: its rule takes any
+sentence with "stop" in it. Check: `scripts/smoke-stop-word.mjs`.
 
 ## 6f. Page timings
 

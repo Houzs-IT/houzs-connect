@@ -5,6 +5,7 @@ import {
   contsFlowParams,
   contsDemoMessage,
 } from "@/lib/theconts/coreTemplates";
+import { THECONTS_BUILDING_TEMPLATES, buildingFlowParams, buildingPreview } from "@/lib/theconts/buildingTemplates";
 
 /**
  * The Conts' guest-messaging send flows — the fire-on-push half of the
@@ -28,10 +29,10 @@ import {
  *   - "The Conts Check-out (Skyline KL)"
  *   - "The Conts Facilities (Skyline KL)"
  *   - "The Conts Quiet Hours"
- * (Core subset — one building. The full build adds the remaining buildings and
- * message types.)
+ * The other nine buildings are BUILDING_FLOWS below, inserted DRAFT / disabled:
+ * the owner turns each one on after its test send.
  */
-export const THECONTS_FLOWS: SeedFlow[] = THECONTS_CORE_TEMPLATES.map((t) => ({
+const CORE_FLOWS: SeedFlow[] = THECONTS_CORE_TEMPLATES.map((t) => ({
   key: t.key,
   name: t.automationName,
   description: t.automationDescription,
@@ -45,3 +46,21 @@ export const THECONTS_FLOWS: SeedFlow[] = THECONTS_CORE_TEMPLATES.map((t) => ({
       message: contsDemoMessage(t),
     }),
 }));
+
+const BUILDING_FLOWS: SeedFlow[] = THECONTS_BUILDING_TEMPLATES.map((t) => ({
+  key: t.templateName,
+  name: t.automationName,
+  description: `Sends ${t.templateName} when the ERP asks for it. For: ${t.use}.`,
+  triggerType: "WEBHOOK",
+  triggerConfig: { source: "erp", event: t.templateName },
+  forms: [],
+  draft: true,
+  build: () =>
+    buildTemplateSendGraph({
+      templateName: t.templateName,
+      params: buildingFlowParams(t),
+      message: buildingPreview(t),
+    }),
+}));
+
+export const THECONTS_FLOWS: SeedFlow[] = [...CORE_FLOWS, ...BUILDING_FLOWS];

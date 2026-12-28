@@ -41,5 +41,10 @@ export interface SeedFlow {
    * swallow the ERP signal it exists to receive.
    */
   silent?: true;
+  /**
+   * Always insert it DRAFT / disabled, even in a company set marked `enabled`
+   * (companies.ts). For a flow that is prepared but not yet cleared to send.
+   */
+  draft?: true;
   build(formIds: Record<string, string>): FlowGraph;
 }

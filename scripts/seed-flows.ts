@@ -12,6 +12,7 @@
 //   - new            -> inserted as DRAFT / disabled (the owner publishes later),
 //                       UNLESS the company's set is marked `enabled` (The Conts),
 //                       which inserts PUBLISHED / enabled so the ERP can fire it.
+//                       A flow marked `draft` stays DRAFT / disabled even there.
 //   - already there  -> graph / copy / trigger refreshed, version bumped, but
 //                       status + enabled are LEFT ALONE so re-seeding to ship new
 //                       flow content never silently unpublishes a live flow (and
@@ -210,9 +211,9 @@ async function main() {
       } else {
         // Most sets insert DRAFT/disabled (owner publishes later); a set marked
         // `enabled` (The Conts) inserts PUBLISHED/enabled so the ERP can fire it
-        // by name straight away. Insert only — re-seeds never touch these two.
+        // by name straight away, except a flow marked `draft`. Insert only — re-seeds never touch these two.
         const onServiceLine = flow.line === "service";
-        const enabled = flow.silent ? true : onServiceLine ? serviceLive : (set.enabled ?? false);
+        const enabled = flow.silent ? true : flow.draft ? false : onServiceLine ? serviceLive : (set.enabled ?? false);
         const sendFrom = onServiceLine ? serviceChannel : ch;
         if (!dryRun) {
           await db.insert(automation).values({

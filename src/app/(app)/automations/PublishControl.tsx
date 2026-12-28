@@ -2,10 +2,11 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import { ActionConfirm } from "@/components/ActionConfirm";
+import { ActionConfirm, ActionDialog } from "@/components/ActionConfirm";
 import { useShell } from "@/components/shell/ShellProvider";
 import { fmt } from "@/lib/i18n/dict";
 import { setAutomationEnabled } from "./actions";
+import { DesktopNotice, OpenBuilderLink } from "./OpenBuilderLink";
 
 /**
  * Draft → Live and back, behind a confirmation that says what will pull the
@@ -19,7 +20,9 @@ import { setAutomationEnabled } from "./actions";
  * customer events and sends real WhatsApp messages, with nobody approving each
  * one. So the confirmation names the trigger in a full sentence, counts the
  * steps that message a customer, counts the steps that call an outside system,
- * and warns when the flow still contains placeholder steps.
+ * and warns when the flow still contains placeholder steps. A flow with a "Send
+ * template" step nobody chose a template on is not published at all: the switch
+ * says what is missing and where to fill it in (the server refuses it too).
  */
 
 export interface PublishFacts {
@@ -34,6 +37,8 @@ export interface PublishFacts {
   gapCount: number;
   /** how many of those stop the flow dead (Delay) */
   stopCount: number;
+  /** "Send template" steps without a template: with any, the flow is not published */
+  blockCount: number;
 }
 
 export function PublishControl({
@@ -53,7 +58,7 @@ export function PublishControl({
   const router = useRouter();
   const { t } = useShell();
   const L = t.flow;
-  const [open, setOpen] = useState<"publish" | "unpublish" | null>(null);
+  const [open, setOpen] = useState<"publish" | "unpublish" | "blocked" | "desktop" | null>(null);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
@@ -62,13 +67,15 @@ export function PublishControl({
     startTransition(async () => {
       const res = await setAutomationEnabled(facts.id, enabled);
       if (!res.ok) {
-        setError(enabled ? L.publishFailed : L.offFailed);
+        setError("steps" in res ? res.error : enabled ? L.publishFailed : L.offFailed);
         return;
       }
       setOpen(null);
       router.refresh();
     });
   };
+
+  const ask = () => setOpen(facts.enabled ? "unpublish" : facts.blockCount > 0 ? "blocked" : "publish");
 
   const pad = size === "md" ? "px-3 py-1.5 text-[12.5px]" : "px-2.5 py-1 text-[11.5px]";
 
@@ -78,7 +85,7 @@ export function PublishControl({
         type="button"
         role="switch"
         aria-checked={facts.enabled}
-        onClick={() => setOpen(facts.enabled ? "unpublish" : "publish")}
+        onClick={ask}
         className="flex items-center gap-2"
       >
         <span
@@ -106,7 +113,7 @@ export function PublishControl({
     <>
       {trigger ?? <button
         type="button"
-        onClick={() => setOpen(facts.enabled ? "unpublish" : "publish")}
+        onClick={ask}
         className={
           facts.enabled
             ? `rounded-lg border border-[var(--color-border)] ${pad} text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]`
@@ -154,6 +161,18 @@ export function PublishControl({
         <p className="mt-2">{L.offKept}</p>
         {error && <p className="mt-2 text-[11.5px] text-[var(--color-danger)]">{error}</p>}
       </ActionConfirm>
+
+      <ActionDialog open={open === "blocked"} title={fmt(L.cannotPublish, { name: facts.name })} onClose={() => setOpen(null)} width="w-[460px]">
+        <p className="text-[12.5px] leading-relaxed text-[var(--color-ink)]">{fmt(L.noTemplate, { n: facts.blockCount })}</p>
+        <OpenBuilderLink
+          id={facts.id}
+          onBlocked={() => setOpen("desktop")}
+          className="mt-4 flex h-9 items-center justify-center rounded-lg bg-[var(--color-accent)] px-3 text-[12.5px] font-medium text-white hover:opacity-90 max-sm:min-h-11"
+        >
+          {t.autos.open}
+        </OpenBuilderLink>
+      </ActionDialog>
+      <DesktopNotice open={open === "desktop"} onClose={() => setOpen(null)} />
     </>
   );
 }

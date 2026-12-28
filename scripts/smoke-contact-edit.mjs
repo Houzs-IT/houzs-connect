@@ -56,6 +56,9 @@ assert(/recordAuditEvent\(c\.db, \{[\s\S]*before: \{ contactId: mergeId, phone: 
 // failed merge (the transaction throws) leaves none.
 const txEnd = mg.indexOf("await tx.delete(contact).where(eq(contact.id, mergeId));\n  });");
 assert(txEnd > 0 && mg.indexOf("recordAuditEvent(") > txEnd && mg.indexOf("recordAuditEvent(") === mg.lastIndexOf("recordAuditEvent("), "mergeContacts writes its audit row after the transaction commits, never before or inside it");
+// The column sets itself to now on every update: moved without this, a flow that finished months
+// ago reads as finished today and pushes the customer's own lines out of the thread.
+assert(/\.update\(automationRun\)\.set\(\{ contactId: keepId, updatedAt: sql`\$\{automationRun\.updatedAt\}` \}\)/.test(mg), "the flows that move to the kept contact keep their own time");
 const up = bodyOf("updateContactProfile");
 assert(up.includes("editRefusal(c, id, false)") && up.indexOf("editRefusal(c, id, false)") < up.indexOf(".update(contact)"), "updateContactProfile checks visibility before writing");
 assert(up.includes("editRefusal(c, id, true)") && up.indexOf("editRefusal(c, id, true)") < up.indexOf("phoneChange = { from"), "a phone change is checked before it is accepted");

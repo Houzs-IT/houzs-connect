@@ -1,6 +1,6 @@
 import { Fragment } from "react";
 import { clockTime, mediaCaption, stamp } from "@/lib/format";
-import { IconCheck } from "@/components/icons";
+import { IconAlert, IconCheck } from "@/components/icons";
 import { isLive } from "@/lib/whatsapp/cloud-api";
 import { getDict, getLang } from "@/lib/i18n/server";
 import { fmt } from "@/lib/i18n/dict";
@@ -117,11 +117,13 @@ type Note = {
 type FlowEvent = {
   kind: "event";
   id: string;
-  event: "started" | "waiting_button" | "waiting_text" | "waiting_delay" | "completed" | "paused" | "date_tap" | "stale_tap";
+  event: "started" | "waiting_button" | "waiting_text" | "waiting_delay" | "completed" | "failed" | "paused" | "date_tap" | "stale_tap" | "sync_failed";
   name: string;
   /** date_tap / stale_tap: the button tapped and the date its message proposed. */
   button?: string;
   date?: string;
+  /** sync_failed: the answer was for the ERP, not another system. */
+  erp?: boolean;
   createdAt: Date | string;
 };
 
@@ -196,12 +198,32 @@ export async function Thread({
             waiting_text: s.evWaitText,
             waiting_delay: s.evWaitDelay,
             completed: fmt(s.evCompleted, { name: m.name }),
+            failed: fmt(s.evFailed, { name: m.name }),
             paused: fmt(s.evPaused, { name: m.name }),
             date_tap: fmt(s.evDateTap, { button: m.button ?? "", date: m.date ?? "" }),
             stale_tap: m.date
               ? fmt(s.evStaleTapDate, { button: m.button ?? "", date: m.date })
               : fmt(s.evStaleTap, { button: m.button ?? "" }),
+            sync_failed: fmt(m.erp ? s.evSyncFailedErp : s.evSyncFailed, { name: m.name }),
           }[m.event];
+          // Not a milestone but a problem somebody must put right: red, and the
+          // whole sentence on as many lines as it needs, never cut short.
+          if (m.event === "sync_failed") {
+            return (
+              <Fragment key={`e-${m.id}`}>
+                {sep}
+                <div className="flex justify-center">
+                  <span className="flex max-w-full items-start gap-1.5 rounded-[12px] bg-[var(--color-danger-soft)] px-3 py-1 text-[11px] text-[var(--color-danger)]">
+                    <IconAlert width={12} height={12} aria-hidden className="mt-[2px] shrink-0" />
+                    <span className="min-w-0">{text}</span>
+                    <span className="shrink-0" title={stamp(m.createdAt)}>
+                      {clockTime(m.createdAt)}
+                    </span>
+                  </span>
+                </div>
+              </Fragment>
+            );
+          }
           return (
             <Fragment key={`e-${m.id}`}>
               {sep}

@@ -36,8 +36,10 @@ export async function resendMessage(messageId: string): Promise<{ ok: boolean; i
   if (!may.ok) return { ok: false, error: may.error };
   if (row.direction !== "OUT" || row.status !== "FAILED") return { ok: false, error: "Only a failed outgoing message can be sent again." };
 
-  const payload = (row.interactivePayload ?? null) as { template?: TemplateSend; replyTo?: string } | null;
+  const payload = (row.interactivePayload ?? null) as { template?: TemplateSend; replyTo?: string; refused?: boolean; reason?: string } | null;
   const template = payload?.template;
+  // Never given to WhatsApp at all (a flow step without a template): its reason says what to do first.
+  if (payload?.refused) return { ok: false, error: payload.reason };
   if (row.type === "TEMPLATE" && !template) {
     return { ok: false, error: "This template message was sent before Connect kept its details, so it cannot be repeated exactly. Send it again from the conversation." };
   }

@@ -5,7 +5,7 @@ import type { Notice } from "@/lib/notifications";
   and "Updates" (good to know). Pure, runs in the browser; test scripts/smoke-notice-groups.mjs.
 */
 
-export type RowKind = "wait" | "reminder" | "failed" | "request" | "alert" | "customer" | "colleague" | "brief";
+export type RowKind = "wait" | "reminder" | "failed" | "sync" | "request" | "alert" | "customer" | "colleague" | "brief";
 export type NoticeRow = {
   key: string;
   kind: RowKind;
@@ -17,10 +17,10 @@ export type NoticeRow = {
   since?: string;
 };
 
-/** Rows a group shows before "Show all". */
-export const FIRST_ROWS = 5;
+/** Rows a group shows before "Show all": room for one of every kind that is to do. */
+export const FIRST_ROWS = 6;
 
-const TODO_ORDER: RowKind[] = ["wait", "reminder", "failed", "request", "alert"];
+const TODO_ORDER: RowKind[] = ["wait", "reminder", "failed", "sync", "request", "alert"];
 
 /** Meta's code in words a salesperson can act on; any other reason stays as Meta wrote it. */
 const FAILED_WORDS: Record<string, string> = {
@@ -38,6 +38,8 @@ function kindOf(n: Notice): RowKind {
       return "reminder";
     case "failedSend":
       return "failed";
+    case "syncFailed":
+      return "sync";
     case "accessRequest":
       return "request";
     case "newMessage":
