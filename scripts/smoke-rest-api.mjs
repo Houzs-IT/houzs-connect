@@ -11,6 +11,8 @@
 //   - a hung endpoint aborts on the timeout instead of wedging the run
 //   - non-http(s) schemes are refused before any request is made
 //   - logged/saved response text is capped
+//   - what a customer typed reaches the other system as typed: a line break, a
+//     quote mark or a backslash never breaks the JSON body around it
 //
 // Runs under tsx (same hooks as the other smokes) so it can import the real .ts.
 //   node scripts/smoke-rest-api.mjs
@@ -262,14 +264,69 @@ async function main() {
   assert(engine.includes("policy: restPolicy(") && !engine.includes("allowPrivate"), "the engine uses restPolicy and never allowPrivate");
   assert(/secrets: RestSecrets = secretsForCompany\(flowCompany\?\.code,/.test(engine) && /eq\(company\.id, ctx\.companyId\)/.test(engine), "the engine resolves secrets by the flow's own company");
 
+  // ── 8. What a customer typed arrives as they typed it (2026-12-28) ──
+  // Their words go between the quotes of a JSON body. A line break or a quote mark in an
+  // address broke the body: the ERP refused it, and the customer was thanked all the same.
+  const firstCall = seen;
+  const sends = async (body, attributes, more) => {
+    await callRestApi({ url: echo.url, body, ...more }, { ...ctx, attributes: { ...ctx.attributes, ...attributes } }, LOOP);
+    return seen.body;
+  };
+  const asJson = (raw, what) => {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      throw new Error(`ASSERT FAILED: ${what}: the body is no longer JSON: ${raw}`);
+    }
+  };
+  for (const [what, words] of [
+    ["a line break", "12 Smoke Street\nTaman Smoke"],
+    ["a double quote", 'the gate marked "B"'],
+    ["a backslash", "Block C\\D"],
+    ["a tab", "Unit 3\tLevel 2"],
+  ]) {
+    const got = asJson(await sends('{"ref":"{ref_1}","address":"{{address}}","note":"source=connect"}', { address: words }), what);
+    assert(got.address === words && got.ref === "HC-1042" && got.note === "source=connect", `${what} arrives as typed, got ${JSON.stringify(got)}`);
+  }
+  const WORDS = '12 "Smoke" Street,\r\nBlock C\\D\t{phone}';
+  assert((await sends('{"address":"{address}","remark":"{remark}"}', { address: "x", remark: "" })) === '{"address":"x","remark":"{remark}"}', "a field nothing fills stays {key}");
+  assert((await sends('{"qty":{qty},"ref":"{ref_1}"}', { qty: "3" })) === '{"qty":3,"ref":"HC-1042"}', "a number without quotes stays a number");
+  assert((await sends('{"lines":[{qty},{{qty}}],"order":{"qty":{qty}}}', { qty: 3 })) === '{"lines":[3,3],"order":{"qty":3}}', "and does not take the closing brace of the body with it");
+  // Only a JSON body is written this way: a text, the web address and the headers are as before.
+  for (const text of ['Order {ref_1}: "{address}"', '{ref_1} wrote "{address}"', '[{ref_1}] wrote "{address}"']) {
+    const want = text.replace("{ref_1}", "HC-1042").replace("{address}", WORDS);
+    assert((await sends(text, { address: WORDS })) === want, `a text body carries the words as they are: ${text}`);
+  }
+  await sends('{"a":"{a}"}', { a: 'C\\D "B"' }, { url: `${echo.url}/?a={a}`, headers: "X-A: {a}" });
+  assert(decodeURIComponent(seen.url) === '/?a=C\\D "B"' && seen.headers["x-a"] === 'C\\D "B"', `the web address and the headers are not escaped, got ${seen.url} ${seen.headers["x-a"]}`);
+
+  // Every callback of every company's flows, with such words in all of its fields.
+  const { COMPANY_FLOW_SETS } = await import("../src/lib/automation/flows/index.ts");
+  let callbacks = 0;
+  for (const { slug, flows } of COMPANY_FLOW_SETS) {
+    for (const flow of flows) {
+      for (const node of flow.build({}).nodes.filter((x) => x.type === "call_rest_api" && x.data?.body)) {
+        const { body } = node.data;
+        const attributes = Object.fromEntries([...body.matchAll(/\{(\w+)\}/g)].map(([, key]) => [key, WORDS]));
+        await callRestApi({ url: echo.url, body }, { full_name: WORDS, phone: WORDS, run_id: WORDS, attributes }, LOOP);
+        const got = asJson(seen.body, `${slug} / ${flow.name} / ${node.id}`);
+        const want = Object.fromEntries(Object.entries(JSON.parse(body)).map(([k, v]) => [k, v.replace(/\{\w+\}/g, WORDS)]));
+        assert(JSON.stringify(got) === JSON.stringify(want), `${slug} / ${flow.name} / ${node.id} sends the words as typed, got ${seen.body}`);
+        callbacks++;
+      }
+    }
+  }
+  assert(callbacks >= 10, `the flows' own callbacks were checked, got ${callbacks}`);
+
   await echo.close();
 
   console.log("REST-API SMOKE PASS:");
-  console.log(`  happy path:   POST ${seen.url} -> ${ok.status} "${ok.text}"`);
+  console.log(`  happy path:   POST ${firstCall.url} -> ${ok.status} "${ok.text}"`);
   console.log(`  interpolated: url + header + body vars from contact attributes`);
   console.log(`  failures:     500, unreachable, timeout(${elapsed}ms) all resolved without throwing`);
   console.log(`  rails:        file:, empty url, unresolved {{VAR}} refused before any request`);
   console.log(`  CN-02:        allowlist, private / metadata refused, secret only to the ERP's chat-callback, redirects checked`);
+  console.log(`  typed words:  line breaks, quote marks and backslashes arrive as typed (${callbacks} callbacks of the real flows)`);
   process.exit(0);
 }
 
