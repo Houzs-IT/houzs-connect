@@ -287,6 +287,11 @@ jobs:
       - name: Failed send smoke test (real Postgres)
         run: node scripts/smoke-failed-send.mjs
 
+      # 2026-12-28: Meta reported "delivered" before "sent" and the message went
+      # back to SENT. A status only moves forward, in whatever order they arrive.
+      - name: Message status order smoke test (real Postgres, real webhook)
+        run: node scripts/smoke-status-order.mjs
+
       # Security audit 2026-12-15 CN-01: a Houzs ERP account with two-step on
       # needs its code in Connect too (wrong / reused / expired refused, a sealed
       # secret without the key refused), and 10 failed tries per email + address

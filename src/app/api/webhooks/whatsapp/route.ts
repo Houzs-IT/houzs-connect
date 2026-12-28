@@ -19,7 +19,8 @@ import { mustRefuse, signatureState, type SignatureState } from "@/lib/whatsapp/
 import { sharedSecretMatches } from "@/lib/webhook-auth";
 import { MEDIA_TYPE, describeNonText } from "@/lib/whatsapp/inbound-text";
 import { storeInboundMedia } from "@/lib/whatsapp/store-inbound-media";
-import { recordFailure, type StatusError } from "@/lib/whatsapp/failed-status";
+import type { StatusError } from "@/lib/whatsapp/failed-status";
+import { applyDeliveryStatus } from "@/lib/whatsapp/delivery-status";
 
 /**
  * Meta WhatsApp Cloud API webhook.
@@ -180,21 +181,8 @@ export async function POST(req: NextRequest) {
       const value = change.value;
       if (!value) continue;
 
-      // Delivery/read statuses -> update our message row.
-      for (const s of value.statuses ?? []) {
-        const map: Record<string, string> = { sent: "SENT", delivered: "DELIVERED", read: "READ", failed: "FAILED" };
-        const status = map[s.status];
-        if (status) {
-          await db
-            .update(messageTable)
-            .set({ status: status as "SENT" | "DELIVERED" | "READ" | "FAILED" })
-            .where(eq(messageTable.waMessageId, s.id));
-          // Never allowed to fail the delivery: the status above is already kept.
-          if (status === "FAILED") {
-            await recordFailure(db, s.id, s.errors?.[0]).catch((e) => console.error("FAILED_REASON_FAIL", e));
-          }
-        }
-      }
+      // Delivery/read statuses -> update our message row, forward only.
+      for (const s of value.statuses ?? []) await applyDeliveryStatus(db, s);
 
       const receivingId = value.metadata?.phone_number_id ?? null;
       const channel = pickInboundChannel(routing, receivingId);
