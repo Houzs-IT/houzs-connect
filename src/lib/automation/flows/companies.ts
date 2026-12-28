@@ -16,6 +16,8 @@ import {
   driverInfoFlow,
   deliveryCompletedFlow,
   overdueOrderFlow,
+  courierParcelPackedFlow,
+  courierTrackingLinkFlow,
 } from "./templateSends";
 import { THECONTS_FLOWS } from "./theconts";
 import { balancePaidFlow } from "./stageSignals";
@@ -65,6 +67,8 @@ export const BRAND_FREE_TEMPLATES = new Set<string>([
   "hc_order_amend_follow_up_3_order",
   "hc_order_amend_follow_up_4_order",
   "delivery_completed_thanks",
+  "courier_parcel_packed", // names the sender by its own variable
+  "courier_tracking_link", // the same
 ]);
 
 export interface CompanyFlowSet {
@@ -102,6 +106,8 @@ const DELIVERY_FLOWS_2990: SeedFlow[] = [
   driverInfoFlow,
   deliveryCompletedFlow,
   overdueOrderFlow,
+  courierParcelPackedFlow,
+  courierTrackingLinkFlow,
   balancePaidFlow,
 ];
 

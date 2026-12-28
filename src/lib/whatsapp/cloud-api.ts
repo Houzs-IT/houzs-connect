@@ -34,6 +34,8 @@ export interface SendOutcome {
   error?: string;
   /** The request may have reached Meta but its answer did not reach us: the customer may have the message. */
   unknown?: boolean;
+  /** WhatsApp itself refused it. Not set for an answer that leaves room for doubt: a 5xx, or a 200 with no message id. */
+  refused?: boolean;
 }
 
 /**
@@ -114,6 +116,7 @@ async function post(
     const raw = await res.text().catch(() => "");
     console.error("WA_SEND_FAIL", res.status, raw);
     if (out) {
+      out.refused = res.status < 500 && res.status !== 408;
       // error_user_msg is the sentence Meta writes for a human; `message` is
       // usually "(#100) Invalid parameter", which explains nothing.
       let text = `Meta returned HTTP ${res.status}.`;

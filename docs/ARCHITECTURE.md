@@ -72,6 +72,24 @@ Campaigns. QuickReplies. DriverEvents. WebhookEvents (ERP/driver-app inbound).
   reply, only an owner. A welcome or away message is not an answer: the customer still counts
   as waiting and as not replied to (`src/lib/waiting.ts`). Test `scripts/smoke-inbound-flows.mjs`.
 
+## 5a. Messages the Houzs TMS asks for
+
+The TMS posts to `/api/webhooks/erp` with its own key, `TMS_WEBHOOK_SECRET`
+(`src/lib/automation/tms-webhook.ts`; test `scripts/smoke-tms-webhook.mjs`). It asks again
+every 15 minutes until it hears that WhatsApp took the message.
+
+- The key starts only the flows in `src/lib/automation/tms-flows.ts`, and nobody else starts
+  those: an ERP event with no name leaves them out.
+- The company is `attributes.company_code`, by the ERP's rule (`resolveErpCompany`): its own
+  flow when that is switched on, otherwise Houzs Century's.
+- `sends` has one entry per message. `ok` is true only with WhatsApp's own message id, false
+  when it surely did not go (also in DEMO), null when it is not known: no answer, a 5xx, a
+  200 with no id, or cut off half-way.
+- `connect.tms_request` keeps every `requestId` for good. Only one that surely did not go is
+  sent again, to the number and with the values of the newest request.
+- A message is filled from its own request (`own` on the run), and nothing of the parcel is
+  saved on the contact.
+
 ## 6. RBAC (org chart)
 
 `src/lib/access.ts` — a member can see a conversation if: assigned to them, in their

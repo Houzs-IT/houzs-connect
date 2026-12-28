@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { actAs } from "@/lib/audit-trail";
 import {
@@ -30,6 +30,7 @@ import {
 } from "./delivery-history";
 import { applyStageSignal, removeTagsByName } from "./stage-apply";
 import { CLEARED_BY_REPLY, isStageSignal } from "./stages";
+import { TMS_FLOW_NAMES } from "./tms-flows";
 import { getOrCreateConversation } from "@/lib/whatsapp/transport";
 import { runOcr } from "@/lib/ocr";
 
@@ -183,6 +184,8 @@ export async function handleErpWebhook(payload: ErpWebhookPayload) {
         eq(automationTable.companyId, company.id),
         eq(automationTable.enabled, true),
         eq(automationTable.triggerType, "WEBHOOK"),
+        // The TMS's flows are its own: an event with no name starts every other one.
+        notInArray(automationTable.name, TMS_FLOW_NAMES),
         ...(name ? [eq(automationTable.name, name)] : [])
       ),
     });

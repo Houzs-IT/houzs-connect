@@ -14,7 +14,7 @@ function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERT FAILED: ${msg}`);
 }
 
-const { webhookAuth, presentedKey, erpWebhookCaller, companyKeyRefusal } = await import("../src/lib/webhook-auth.ts");
+const { webhookAuth, presentedKey, erpWebhookCaller, companyKeyRefusal, isTmsKey } = await import("../src/lib/webhook-auth.ts");
 
 const secret = "test-webhook-secret";
 const h = (init) => new Headers(init);
@@ -66,5 +66,15 @@ assert(companyKeyRefusal("the-conts", { ...send, companySlug: "houzs-century" })
 assert(companyKeyRefusal("the-conts", { automation: send.automation }) !== null, "no company would fall back to Houzs, so it is refused");
 assert(companyKeyRefusal("the-conts", { companySlug: "the-conts" }) === "automation required", "no automation would fire all of them, so it is refused");
 assert(companyKeyRefusal("the-conts", { ...send, automation: " " }) === "automation required", "a blank automation is refused");
+
+// The Houzs TMS's own key.
+const tms = "test-tms-secret";
+assert(await isTmsKey(h({ "x-connect-key": tms }), tms, secret), "the TMS key is the TMS");
+assert(!(await isTmsKey(h({ "x-connect-key": secret }), tms, secret)), "the ERP key is not");
+assert(!(await isTmsKey(h({ "x-connect-key": conts }), tms, secret)), "nor The Conts key");
+assert(!(await isTmsKey(h({}), tms, secret)), "nor no key");
+assert(!(await isTmsKey(h({ "x-connect-key": "" }), "", secret)), "an unset TMS secret matches nothing");
+assert(!(await isTmsKey(h({ "x-connect-key": secret }), secret, secret)), "set to the ERP's secret by mistake, the ERP stays the ERP");
+await is(who(tms), "unauthorized", undefined, "the TMS key does not open the ERP's side");
 
 console.log("smoke-webhook-auth: all assertions passed");

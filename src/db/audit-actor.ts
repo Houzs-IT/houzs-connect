@@ -20,7 +20,7 @@ export type AuditActor = {
   name?: string | null;
   email?: string | null;
   companyId?: string | null;
-  /** web | ai_connector | api | erp_webhook | driver_webhook | cron */
+  /** web | ai_connector | api | erp_webhook | tms_webhook | driver_webhook | cron */
   via: string;
   /** The real person behind a shared credential (an API key, the ERP's one webhook secret). */
   onBehalfOf?: AuditPerson | null;

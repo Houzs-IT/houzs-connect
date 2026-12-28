@@ -89,6 +89,12 @@ export async function erpWebhookCaller(
   return { auth };
 }
 
+/** Whether this is the Houzs TMS's own key. The ERP's key stays the ERP's, should both ever be set the same. */
+export async function isTmsKey(headers: Headers, tmsSecret: string | undefined, shared: string | undefined): Promise<boolean> {
+  const key = presentedKey(headers);
+  return (await sharedSecretMatches(key, tmsSecret)) && !(await sharedSecretMatches(key, shared));
+}
+
 /**
  * Why a company key may not make this call, or null when it may. The company must be named:
  * without one the send would run under Houzs Century. So must the automation: without one every
