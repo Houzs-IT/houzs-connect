@@ -23,10 +23,24 @@
  * an entry with none is not a step.)
  */
 export function isIdleRun(status: string, log: unknown): boolean {
-  if (status !== "completed") return false;
+  return status === "completed" && !didSomething(log);
+}
+
+/**
+ * Whether the message that started this run is still nobody's: the run was idle, or it
+ * ended at a "Send template" step without a template (engine.ts) before it had done
+ * anything else. The customer got nothing, so the welcome and an owner are still due.
+ * Unlike an idle run, the second kind is shown to staff: something has to be put right.
+ */
+export function leftUnanswered(status: string, log: unknown): boolean {
+  return isIdleRun(status, log) || (status === "failed" && !didSomething(log, "send_template"));
+}
+
+/** Is there a step in the log that is not a router match, or a skipped step of type `skipped`? */
+function didSomething(log: unknown, skipped?: string): boolean {
   const entries = Array.isArray(log) ? log : log == null ? [] : [log];
-  return !entries.some((e) => {
-    const type = e && typeof e === "object" ? (e as { type?: unknown }).type : undefined;
-    return typeof type === "string" && type !== "criteria_router";
+  return entries.some((e) => {
+    const step = e && typeof e === "object" ? (e as { type?: unknown; skipped?: unknown }) : {};
+    return typeof step.type === "string" && step.type !== "criteria_router" && !(step.type === skipped && step.skipped);
   });
 }

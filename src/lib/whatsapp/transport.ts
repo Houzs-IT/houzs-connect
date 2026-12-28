@@ -89,6 +89,12 @@ interface OutboundOptions {
    */
   payload?: Record<string, unknown>;
   /**
+   * Why this message is NOT sent (a flow step with nothing to send). Nothing goes to
+   * WhatsApp; the row reads as not delivered, with this reason, so staff hear about it
+   * the way they do about any failed send.
+   */
+  refused?: string;
+  /**
    * Meta's id of the message this text answers (HC-0183). Kept on the row as
    * `interactivePayload.replyTo` so the inbox can draw the quote too. Plain
    * text only — templates, buttons and flows go out unquoted.
@@ -173,16 +179,18 @@ export async function sendOutbound(
       body,
       isBot: opts.isBot ?? true,
       sentByMemberId: opts.sentByMemberId ?? null,
-      status: "SENT",
+      status: opts.refused ? "FAILED" : "SENT",
       // A template send keeps its name, language and parameters, so System
       // Logs can send exactly the same message again after a failure.
-      interactivePayload: flowSend
-        ? { kind: "flow", cta: opts.flow!.cta, flowToken: opts.flow!.flowToken }
-        : interactive
-          ? { kind: "buttons", buttons: opts.buttons }
-          : replyTo
-            ? { ...opts.payload, replyTo }
-            : (opts.payload ?? (opts.template ? { kind: "template", template: opts.template } : null)),
+      interactivePayload: opts.refused
+        ? { ...opts.payload, kind: "send_error", reason: opts.refused }
+        : flowSend
+          ? { kind: "flow", cta: opts.flow!.cta, flowToken: opts.flow!.flowToken }
+          : interactive
+            ? { kind: "buttons", buttons: opts.buttons }
+            : replyTo
+              ? { ...opts.payload, replyTo }
+              : (opts.payload ?? (opts.template ? { kind: "template", template: opts.template } : null)),
     })
     .returning();
   const receipt = beginSend(msg.id);
@@ -191,6 +199,11 @@ export async function sendOutbound(
     .update(conversation)
     .set(opts.clearUnread ? { lastMessageAt: new Date(), unreadCount: 0 } : { lastMessageAt: new Date() })
     .where(eq(conversation.id, conversationId));
+  if (opts.refused) {
+    receipt.ok = false;
+    receipt.reason = opts.refused;
+    return row;
+  }
 
   // Every send passes here. A customer who said STOP gets no marketing template,
   // whoever or whatever is sending. Said on the message itself, so staff see why.

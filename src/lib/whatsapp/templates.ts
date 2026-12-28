@@ -13,6 +13,7 @@
 //
 // Docs: https://developers.facebook.com/docs/whatsapp/business-management-api/message-templates
 
+import { isHeaderMediaFormat } from "@/lib/template-media-limits";
 import { graph, type GraphResult } from "./graph";
 import { metaToken } from "./token";
 
@@ -118,6 +119,10 @@ export interface RemoteTemplate {
   uneditable?: boolean;
   /** The sample value Meta holds for each {{n}} of the body; an edit has to send them again. */
   examples?: string[];
+  /** The quick replies among `buttons`: a tap on one comes back as an answer, a link or call button's never does. */
+  quickReplies?: string[];
+  /** WhatsApp wants something with every send that Connect does not give (needsMore), so it refuses the message. */
+  unsendable?: boolean;
   /** Meta's reason when status is REJECTED — the whole point of showing status. */
   rejectedReason?: string | null;
 }
@@ -217,7 +222,7 @@ interface RawComponent {
   type: string;
   format?: string;
   text?: string;
-  buttons?: { type: string; text: string }[];
+  buttons?: { type: string; text: string; url?: string }[];
   example?: { body_text?: string[][] };
 }
 interface RawTemplate {
@@ -230,6 +235,24 @@ interface RawTemplate {
   rejected_reason?: string | null;
 }
 
+const CODE_OR_FORM_BUTTONS = new Set(["OTP", "COPY_CODE", "FLOW", "MPM", "SPM"]);
+
+/**
+ * A send carries the values of {{1}}, {{2}}… in the body and the stored header file, no
+ * more (transport.ts). Meta refuses one whose template also has a blank in its header or
+ * link, a named blank, a code, form or product button, cards, a place or a countdown.
+ */
+function needsMore(parts: RawComponent[]): boolean {
+  return parts.some((c) => {
+    const type = c.type.toUpperCase();
+    const format = (c.format ?? "TEXT").toUpperCase();
+    if (type === "CAROUSEL" || type === "LIMITED_TIME_OFFER") return true;
+    if (type === "BODY") return /\{\{\s*[a-zA-Z_]\w*\s*\}\}/.test(c.text ?? "");
+    if (type === "HEADER") return format === "TEXT" ? /\{\{/.test(c.text ?? "") : !isHeaderMediaFormat(format);
+    return !!c.buttons?.some((b) => CODE_OR_FORM_BUTTONS.has(b.type) || /\{\{/.test(b.url ?? ""));
+  });
+}
+
 function flatten(t: RawTemplate): RemoteTemplate {
   const body = t.components?.find((c) => c.type === "BODY")?.text ?? "";
   const footer = t.components?.find((c) => c.type === "FOOTER")?.text ?? "";
@@ -238,10 +261,8 @@ function flatten(t: RawTemplate): RemoteTemplate {
   // string that an edit would then silently delete.
   const rawHeader = t.components?.find((c) => c.type === "HEADER");
   const header = rawHeader && (rawHeader.format ?? "TEXT") === "TEXT" ? (rawHeader.text ?? "") : "";
-  const buttons =
-    t.components
-      ?.find((c) => c.type === "BUTTONS")
-      ?.buttons?.map((b) => b.text) ?? [];
+  const allButtons = t.components?.find((c) => c.type === "BUTTONS")?.buttons ?? [];
+  const buttons = allButtons.map((b) => b.text);
   return {
     id: t.id,
     name: t.name,
@@ -262,6 +283,8 @@ function flatten(t: RawTemplate): RemoteTemplate {
         (c.type === "HEADER" && (c.format ?? "TEXT") !== "TEXT") ||
         !!c.buttons?.some((x) => (x.type ?? "QUICK_REPLY") !== "QUICK_REPLY")
     ),
+    quickReplies: allButtons.filter((b) => (b.type ?? "QUICK_REPLY") === "QUICK_REPLY").map((b) => b.text),
+    unsendable: needsMore(t.components ?? []),
     rejectedReason: t.rejected_reason ?? null,
   };
 }

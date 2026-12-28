@@ -35,6 +35,8 @@ export type AutomationEvent = {
     | "waiting_text"
     | "waiting_delay"
     | "completed"
+    // Ended at a "Send template" step without a template (engine.ts).
+    | "failed"
     | "paused"
     // The customer tapped a button on a date opener: `button` for `date`.
     | "date_tap"
@@ -241,6 +243,7 @@ export async function getAutomationEvents(contactId: string, since: Date): Promi
     });
     if (r.status === "completed") out.push({ id: `${r.id}:done`, kind: "completed", name, at: r.updatedAt });
     if (r.status === "paused") out.push({ id: `${r.id}:paused`, kind: "paused", name, at: r.updatedAt });
+    if (r.status === "failed") out.push({ id: `${r.id}:done`, kind: "failed", name, at: r.updatedAt });
   }
   return out;
 }

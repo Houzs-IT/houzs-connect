@@ -18,7 +18,7 @@ import { ensureAutomationRunColumns } from "@/db/ensure-automation-run";
 import { bypassReadCache } from "@/db/fresh";
 import { removeRepliedEnrollments } from "@/lib/drip";
 import { startRun, resumeRun, supersedeRuns, answerStaleTap, type Said } from "./engine";
-import { isIdleRun } from "./idle-run";
+import { leftUnanswered } from "./idle-run";
 import { asGraph } from "./types";
 import { PROPOSED_DATE_KEY, pinOrderAttrs } from "./order-pin";
 import { serviceLineCandidate } from "./service-line";
@@ -639,7 +639,7 @@ export async function handleInboundMessage(
         where: and(eq(automationRunTable.id, run.id), bypassReadCache()),
       })
       .catch(() => undefined);
-    if (!after || !isIdleRun(after.status, after.log)) taken++;
+    if (!after || !leftUnanswered(after.status, after.log)) taken++;
   }
   return { resumed: 0, started, taken };
 }
