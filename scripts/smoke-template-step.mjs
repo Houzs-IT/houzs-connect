@@ -87,9 +87,10 @@ same(filled.templateParams, ["", "{ref_1}", "{delivery_date}"], "filling one bla
 assert(filled.message === "Hi -, order {ref_1} comes on {delivery_date}." && filled.templateName === "zztest_date", "the words follow; the template stays");
 same(S.setTemplateParam({ templateName: "x" }, "{{1}} {{2}}", 2, "a").templateParams, ["", "a"], "a step saved without any blanks gets them all");
 
-const malay = S.chooseTemplate(filled, template({ language: "ms", body: "Hai {{1}}, pesanan {{2}} tiba {{3}}." }));
+const choose = (data, t, lines = []) => S.replaceTemplate({ data, lines }, t, undefined);
+const malay = choose(filled, template({ language: "ms", body: "Hai {{1}}, pesanan {{2}} tiba {{3}}." })).data;
 same([malay.templateLang, malay.templateParams], ["ms", ["{full_name}", "{ref_1}", "{delivery_date}"]], "the same template in another language keeps what was chosen here");
-same(S.chooseTemplate(filled, template({ name: "zztest_other", body: "Hi {{1}}" })).templateParams, ["{full_name}"], "another template starts from its own mapping");
+same(choose(filled, template({ name: "zztest_other", body: "Hi {{1}}" })).data.templateParams, ["{full_name}"], "another template starts from its own mapping");
 
 // ── 2. A stored value as a choice, and back ──
 for (const [param, want] of [
@@ -113,24 +114,84 @@ const now = template({ body: "Hi {{1}}, order {{2}}.", quickReplies: ["OK"] });
 same(S.outOfStep(plain, template()), null, "nothing changed: no notice");
 same(S.outOfStep(plain, now), { buttons: true, blanks: true }, "other buttons and another number of blanks are both said");
 same(S.outOfStep(asked, template({ quickReplies: ["Change Date", "Confirm Date"] })), null, "the order of the buttons does not matter");
-const matched = S.matchTemplate(plain, now);
+const matched = choose(plain, now).data;
 same([matched.templateParams, matched.buttons, S.outOfStep(matched, now)], [["{full_name}", "{ref_1}"], [{ id: "OK", label: "OK" }], null], "bringing it up to date keeps what fills each blank");
 
 // ── 4. The lines behind the step ──
-const line = (sourceHandle, target, source = "s") => ({ id: `${source}-${sourceHandle}-${target}`, source, sourceHandle, target });
-const other = line("out", "z", "elsewhere");
-const before = [line("out", "next"), other];
-let r = S.moveLines(before, "s", [], ["Yes", "No"]);
-same([r.lines.map((l) => l.sourceHandle), r.change], [["Yes", "out"], { kind: "moved", to: "Yes" }], "buttons appear: the one way on moves to the first of them");
+const line = (sourceHandle, target) => ({ id: `${sourceHandle}-${target}`, source: "s", sourceHandle, target });
+const before = [line("out", "next")];
+let r = S.moveLines(before, [], ["Yes", "No"]);
+same([r.lines.map((l) => [l.sourceHandle, l.target]), r.change], [[["Yes", "next"]], { kind: "moved", to: "Yes" }], "buttons appear: the one way on moves to the first of them");
 assert(before[0].sourceHandle === "out", "the lines handed in are left as they were (undo puts them back)");
-r = S.moveLines([line("Yes", "a"), line("out", "b")], "s", [], ["Yes", "No"]);
+r = S.moveLines([line("Yes", "a"), line("out", "b")], [], ["Yes", "No"]);
 same([r.lines.map((l) => l.sourceHandle), r.change], [["Yes", "No"], { kind: "moved", to: "No" }], "to the first button that has none");
-r = S.moveLines([line("Yes", "a"), line("No", "b"), line("Yes", "c"), other], "s", ["Yes", "No"], []);
-same([r.lines, r.change], [[other], { kind: "removed", from: ["Yes", "No"] }], "no buttons any more: their lines go, the rest of the flow stays");
+r = S.moveLines([line("Yes", "a"), line("No", "b"), line("Yes", "c"), line("out", "d")], ["Yes", "No"], []);
+same([r.lines, r.change], [[line("out", "d")], { kind: "removed", from: ["Yes", "No"] }], "no buttons any more: their lines go, a line of no button stays");
 const four = ["Confirm Date", "Confirm All Dates", "Amend Date", "Amend Date(s)"].map((b) => line(b, "x"));
-r = S.moveLines(four, "s", ["Confirm Date", "Amend Date"], ["Confirm Date"]);
+r = S.moveLines(four, ["Confirm Date", "Amend Date"], ["Confirm Date"]);
 assert(r.lines === four && r.change === null, "other buttons: every line stays, customers still tap older messages");
-assert(S.moveLines([other], "s", [], ["Yes"]).change === null && S.moveLines([], "s", ["Yes"], []).change === null, "no lines: nothing to say");
+assert(S.moveLines([], [], ["Yes"]).change === null && S.moveLines([], ["Yes"], []).change === null, "no lines: nothing to say");
+
+// Templates tried one after another, as TemplateStepPanel.tsx useTemplateStep does it.
+const canvas = ({ data, lines }) => {
+  let s = { data, lines, tried: undefined };
+  return {
+    now: () => ({ data: s.data, lines: s.lines }),
+    said: () => S.wayBack(s, s.tried)?.change ?? null,
+    pick: (t) => (s = S.replaceTemplate(s, t, s.tried)),
+    fill: (t, i, param) => (s = { ...s, data: S.setTemplateParam(s.data, t.body, i, param) }),
+    draw: (l) => (s = { ...s, lines: [...s.lines, l] }),
+    undo: () => (s = { ...S.wayBack(s, s.tried), tried: { ...s.tried, before: null } }),
+  };
+};
+const buttons = (name, ...quickReplies) => template({ name, quickReplies, buttons: quickReplies });
+const [quiet, silent, confirm, yesNo] = [template(), template({ name: "zztest_quiet" }), buttons("zztest_confirm", "Confirm Date", "Amend Date"), buttons("zztest_yes_no", "Yes", "No")];
+// Saved with a blank of its own, which the mapping of the Templates page does not know.
+const starts = {
+  "one way on": { data: S.setTemplateParam(S.chooseTemplate({ nodeType: "send_template" }, quiet), quiet.body, 3, "in two weeks"), lines: [line("out", "next")] },
+  "a line per button": { data: S.setTemplateParam(S.chooseTemplate({ nodeType: "send_template" }, confirm), confirm.body, 3, "in two weeks"), lines: [line("Confirm Date", "yes"), line("Amend Date", "no")] },
+  "nothing chosen yet": { data: { nodeType: "send_template" }, lines: [line("out", "next")] },
+};
+const all = [quiet, silent, confirm, yesNo, template({ language: "ms" })];
+const picks = (n) => (n ? picks(n - 1).flatMap((p) => all.map((t) => [...p, t])) : [[]]);
+for (const [what, was] of Object.entries(starts)) {
+  const isFirst = (t) => t.name === was.data.templateName && t.language === was.data.templateLang;
+  for (const tried of [1, 2, 3, 4].flatMap(picks)) {
+    const how = `${what}, then ${tried.map((t) => `${t.name}/${t.language}`).join(", ")}`;
+    const many = canvas(was);
+    tried.forEach(many.pick);
+    const once = canvas(was);
+    if (!isFirst(tried.at(-1))) once.pick(tried.at(-1));
+    same([many.now().lines, many.said()], [once.now().lines, once.said()], `${how}: the lines are those of the last choice alone`);
+    if (isFirst(tried.at(-1))) same(many.now(), was, `${how}: back at the first template, nothing has changed`);
+    if (many.said()) same((many.undo(), many.now()), was, `${how}: undo leads back to the very start`);
+    else same(many.now().lines, was.lines, `${how}: no word about the lines means none changed`);
+  }
+}
+const blanks = (c) => c.now().data.templateParams;
+let c = canvas(starts["one way on"]);
+c.pick(yesNo);
+c.fill(yesNo, 1, "{ref_1}");
+same(c.said(), { kind: "moved", to: "Yes" }, "a filled blank does not take undo away");
+c.draw(line("No", "elsewhere"));
+assert(c.said() === null, "a line drawn by hand does: going back would take it away again");
+c.pick(quiet);
+same([c.now().lines, c.said()], [[], { kind: "removed", from: ["Yes", "No"] }], "and the next choice starts from there");
+same(blanks(c), ["{full_name}", "{ref_1}", "in two weeks"], "what was in the first template's blanks is still known");
+c.undo();
+same(c.now().lines.map((l) => [l.sourceHandle, l.target]), [["Yes", "next"], ["No", "elsewhere"]], "with an undo of its own");
+c.pick(confirm);
+c.pick(yesNo);
+same(blanks(c), ["{ref_1}", "{ref_1}", "in 2 weeks"], "a template looked at again keeps what was put in its blanks");
+
+c = canvas(starts["one way on"]);
+c.pick(template({ language: "ms" }));
+c.fill(quiet, 2, "{phone}");
+c.pick(quiet);
+same(blanks(c), ["{full_name}", "{phone}", "in two weeks"], "another language and back: what was filled in meanwhile stays");
+c.pick(confirm);
+c.pick(quiet);
+same(blanks(c), ["{full_name}", "{phone}", "in two weeks"], "also after a look at yet another template");
 
 assert(S.stepExits(plain, ["out"]) === null && S.stepExits(plain, []) === null, "one plain way out is drawn like any other step");
 same(S.stepExits(asked, ["Confirm Date", "Confirm All Dates"]).map((e) => [e.id, e.kind]), [["Confirm Date", "button"], ["Change Date", "button"], ["Confirm All Dates", "old"]], "a button each, then any other a line still uses");

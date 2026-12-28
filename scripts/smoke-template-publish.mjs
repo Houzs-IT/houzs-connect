@@ -162,13 +162,16 @@ try {
     check(out[0].body.trim() && out[0].payload.kind === "send_error" && out[0].payload.reason.includes(`ZZTEST live-${key}`), `${key}: with the reason and the flow's name: ${out[0].payload.reason}`);
   }
   const failed = (await outOf("empty"))[0];
+  await client`insert into connect.module_access (company_id, email, module, allowed) values (${id("a")}, ${h.mail("boss")}, 'logs', true)`;
   await h.as("boss");
   r = await resendMessage(failed.id);
-  check(!r.ok && (await outOf("empty")).length === 1, "Send again has nothing to send either");
+  check(!r.ok && r.error === failed.payload.reason && (await outOf("empty")).length === 1, `Send again has nothing to send, and says what to do first: ${r.error}`);
   const boss = { id: id("boss"), companyId: id("a"), role: "ADMIN", departmentId: null, inbox: true, seeAll: true };
   const told = (await noticesSince(boss, from, { approver: true, all: true })).filter((x) => x.kind === "failedSend" && x.href === `/inbox/${id("cv-empty")}`);
   check(told.length === 1 && told[0].body === failed.payload.reason, "staff are alerted, with that reason");
-  same([(await getAutomationProgress(id("empty"))).status, (await getAutomationEvents(id("empty"), from)).map((e) => e.kind)], ["failed", ["started", "failed"]], "and the chat shows where it stopped");
+  const card = await getAutomationProgress(id("empty"));
+  same([card.status, card.steps.map((s) => [s.id, s.state])], ["failed", [["start", "done"], ["send", "current"]]], "the chat shows where it stopped, and nothing as still to come");
+  same((await getAutomationEvents(id("empty"), from)).map((e) => e.kind), ["started", "failed"], "in the conversation as well");
 
   // ── 6. A customer who writes in ──
   await make("inbound", missing, true, "NEW_INCOMING_MESSAGE");

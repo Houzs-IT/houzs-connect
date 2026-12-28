@@ -183,7 +183,8 @@ export async function getAutomationProgress(contactId: string): Promise<Automati
       (run.status === "waiting" || run.status === "paused") && (wf === "button" || wf === "text" || wf === "delay")
         ? wf
         : null,
-    steps: buildSteps(graph, log, run.cursorNodeId, run.status === "completed"),
+    // Nothing comes after the step a run stopped at.
+    steps: buildSteps(graph, log, run.cursorNodeId, run.status === "completed").filter((s) => run.status !== "failed" || s.state !== "todo"),
   };
 }
 

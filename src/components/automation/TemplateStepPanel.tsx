@@ -19,17 +19,16 @@ import type { HcData } from "@/lib/automation/flow-canvas";
 import {
   bindingFromParam,
   buttonIds,
-  chooseTemplate,
   emptyBlanks,
   hasTemplate,
-  matchTemplate,
-  moveLines,
   outOfStep,
   paramFromBinding,
+  replaceTemplate,
   setTemplateParam,
   stepExits,
-  type LineChange,
+  wayBack,
   type TemplateChoice,
+  type Tried,
 } from "@/lib/automation/template-step";
 import { positionalSlots, type VarBinding } from "@/lib/automation/vars";
 import { fmt } from "@/lib/i18n/dict";
@@ -53,13 +52,11 @@ export function useStepTemplates(needed: boolean) {
   return { list, retry: () => setList(null) };
 }
 
-const fingerprint = (d: HcData, lines: Edge[]) =>
-  JSON.stringify([d.templateName, d.templateLang, lines.map((l) => [l.sourceHandle, l.target])]);
-
 /**
  * Put another template on the selected step, and keep the lines behind it in step with
- * its buttons. `moved` says what that did to them for as long as nobody changed them
- * again, so `undo` always puts back exactly what was there.
+ * its buttons (lib/automation/template-step.ts). `moved` says what the last choice did to
+ * them, for as long as nobody changed them again; `undo` puts back what was there before
+ * the first one.
  */
 export function useTemplateStep(canvas: {
   step: string | null;
@@ -71,30 +68,31 @@ export function useTemplateStep(canvas: {
   touched: () => void;
 }) {
   const { step, nodes, edges, setNodes, setEdges, touched } = canvas;
-  const [last, setLast] = useState<{ step: string; change: LineChange; data: HcData; lines: Edge[]; after: string } | null>(null);
+  const [memory, setMemory] = useState<Record<string, Tried<HcData, Edge> | undefined>>({});
 
   const data = nodes.find((n) => n.id === step)?.data as HcData | undefined;
   const lines = edges.filter((e) => e.source === step);
-  const put = (next: HcData) => setNodes((all) => all.map((n) => (n.id === step ? { ...n, data: next } : n)));
+  const tried = step ? memory[step] : undefined;
+  const before = data ? wayBack({ data, lines }, tried) : null;
+
+  const show = (to: { data: HcData; lines: Edge[] }, remember: Tried<HcData, Edge>) => {
+    if (!step) return;
+    const there = new Set(nodes.map((n) => n.id)); // a step deleted meanwhile gets no line back
+    setNodes((all) => all.map((n) => (n.id === step ? { ...n, data: to.data } : n)));
+    setEdges((all) => [...all.filter((e) => e.source !== step), ...to.lines.filter((l) => there.has(l.target))]);
+    setMemory((all) => ({ ...all, [step]: remember }));
+    touched();
+  };
 
   return {
-    moved: last && data && last.step === step && last.after === fingerprint(data, lines) ? last.change : null,
-    change(next: HcData) {
-      if (!step || !data) return;
-      const to = moveLines(edges, step, buttonIds(data), buttonIds(next));
-      const after = fingerprint(next, to.lines.filter((l) => l.source === step));
-      put(next);
-      setEdges(() => to.lines);
-      setLast(to.change && { step, change: to.change, data, lines, after });
-      touched();
+    moved: before?.change ?? null,
+    choose(t: TemplateChoice) {
+      if (!data) return;
+      const to = replaceTemplate({ data, lines }, t, tried);
+      show(to, to.tried);
     },
     undo() {
-      if (!last) return;
-      const there = new Set(nodes.map((n) => n.id));
-      put(last.data);
-      setEdges((all) => [...all.filter((e) => e.source !== step), ...last.lines.filter((l) => there.has(l.target))]);
-      setLast(null);
-      touched();
+      if (before && tried) show(before, { ...tried, before: null });
     },
   };
 }
@@ -122,7 +120,7 @@ export function TemplateStepPanel({
   d,
   patch,
   templates: { list, retry },
-  step: { change, moved, undo },
+  step: { choose, moved, undo },
   lines,
   onRemoveLines,
 }: {
@@ -157,11 +155,9 @@ export function TemplateStepPanel({
   }));
   if (chosen && !current) options.unshift({ value: key, label: name, sub: language, disabled: false });
 
-  const pick = (value: string) => {
-    const next = all.find((x) => choice(x.name, x.language) === value);
-    if (!next || value === key) return;
+  const put = (next: TemplateChoice) => {
     setTyped([]);
-    change(chooseTemplate(d, next));
+    choose(next);
   };
 
   return (
@@ -169,7 +165,10 @@ export function TemplateStepPanel({
       <Field label={L.template}>
         <SearchableSelect
           value={key}
-          onChange={pick}
+          onChange={(value) => {
+            const next = all.find((x) => choice(x.name, x.language) === value);
+            if (next && next !== current) put(next);
+          }}
           options={options}
           disabled={!all.length}
           placeholder={L.choose}
@@ -213,7 +212,7 @@ export function TemplateStepPanel({
             </button>
           </Notice>
         )}
-        {current && <TemplateWarnings x={current} d={d} whose={whose(current)} onMatch={() => change(matchTemplate(d, current))} />}
+        {current && <TemplateWarnings x={current} d={d} whose={whose(current)} onMatch={() => put(current)} />}
       </Field>
 
       {current ? (

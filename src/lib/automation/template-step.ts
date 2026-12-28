@@ -91,14 +91,17 @@ export function emptyBlanks(data: TemplateStep, body: string): number[] {
   return Array.from({ length: paramCount(body) }, (_, i) => i + 1).filter((n) => isBlank(data.templateParams?.[n - 1]));
 }
 
-const paramsFor = (body: string, value: (i: number) => string | undefined) =>
-  Array.from({ length: paramCount(body) }, (_, i) => value(i) ?? "");
-
 const wording = (body: string, params: string[]) => applyParams(body, params.map((p) => (isBlank(p) ? DASH : p)));
 
 // ───────────────────────────── changing the step ─────────────────────────────
 
-function withTemplate<D extends TemplateStep>(data: D, t: TemplateChoice, params: string[]): D {
+/**
+ * Put this template on the step. Its blanks take what was already put in them here
+ * (`filled`), and the mapping saved on the Templates page for the rest.
+ */
+export function chooseTemplate<D extends TemplateStep>(data: D, t: TemplateChoice, filled: string[] = []): D {
+  const saved = new Map(t.bindings.map((b) => [b.index, b]));
+  const params = Array.from({ length: paramCount(t.body) }, (_, i) => filled[i] || paramFromBinding(saved.get(i + 1)));
   const next: D = {
     ...data,
     templateName: t.name,
@@ -112,23 +115,9 @@ function withTemplate<D extends TemplateStep>(data: D, t: TemplateChoice, params
   return next;
 }
 
-/**
- * Put this template on the step. Its blanks start from the mapping saved on the
- * Templates page; the same template in another language keeps what was chosen here.
- */
-export function chooseTemplate<D extends TemplateStep>(data: D, t: TemplateChoice): D {
-  const saved = new Map(t.bindings.map((b) => [b.index, b]));
-  const kept = data.templateName === t.name ? (data.templateParams ?? []) : [];
-  return withTemplate(
-    data,
-    t,
-    paramsFor(t.body, (i) => kept[i] || paramFromBinding(saved.get(i + 1)))
-  );
-}
-
 /** Fill one blank; the others stay as they are. */
 export function setTemplateParam<D extends TemplateStep>(data: D, body: string, index: number, param: string): D {
-  const params = paramsFor(body, (i) => (i === index - 1 ? param : data.templateParams?.[i]));
+  const params = Array.from({ length: paramCount(body) }, (_, i) => (i === index - 1 ? param : (data.templateParams?.[i] ?? "")));
   return { ...data, templateParams: params, message: wording(body, params) };
 }
 
@@ -143,15 +132,10 @@ export function outOfStep(data: TemplateStep, t: TemplateChoice): { buttons: boo
   return buttons || blanks ? { buttons, blanks } : null;
 }
 
-/** Bring the step in line with the template as it is today, keeping what fills each blank. */
-export function matchTemplate<D extends TemplateStep>(data: D, t: TemplateChoice): D {
-  return withTemplate(data, t, paramsFor(t.body, (i) => data.templateParams?.[i]));
-}
-
 // ───────────────────────────── the lines behind the step ─────────────────────────────
 
-/** A line on the canvas, as far as this file cares. */
-type Line = { source: string; sourceHandle?: string | null };
+/** A line that leaves the step, as far as this file cares. */
+type Line = { sourceHandle?: string | null; target: string };
 
 /** The way out that belongs to no button. */
 const isPlain = (handle: string | null | undefined) => !handle || handle === "out" || handle === "default";
@@ -159,7 +143,7 @@ const isPlain = (handle: string | null | undefined) => !handle || handle === "ou
 export type LineChange = { kind: "moved"; to: string } | { kind: "removed"; from: string[] };
 
 /**
- * The lines after the step's buttons changed from `before` to `after`.
+ * The step's lines after its buttons changed from `before` to `after`.
  *
  * - It had none: the step now waits for a tap, and a line that belongs to no button is
  *   never followed (engine.ts resumeRun). It moves to the first button without one.
@@ -168,21 +152,15 @@ export type LineChange = { kind: "moved"; to: string } | { kind: "removed"; from
  * - Other buttons: every line stays. A customer may still tap a button on a message they
  *   got before the change, and that line is how their answer is dealt with.
  */
-export function moveLines<L extends Line>(
-  lines: L[],
-  step: string,
-  before: string[],
-  after: string[]
-): { lines: L[]; change: LineChange | null } {
-  const mine = lines.filter((l) => l.source === step);
+export function moveLines<L extends Line>(lines: L[], before: string[], after: string[]): { lines: L[]; change: LineChange | null } {
   if (!before.length && after.length) {
-    const plain = mine.find((l) => isPlain(l.sourceHandle));
-    const free = after.find((b) => !mine.some((l) => l.sourceHandle === b));
+    const plain = lines.find((l) => isPlain(l.sourceHandle));
+    const free = after.find((b) => !lines.some((l) => l.sourceHandle === b));
     if (!plain || !free) return { lines, change: null };
     return { lines: lines.map((l) => (l === plain ? { ...l, sourceHandle: free } : l)), change: { kind: "moved", to: free } };
   }
   if (before.length && !after.length) {
-    const gone = mine.filter((l) => !isPlain(l.sourceHandle));
+    const gone = lines.filter((l) => !isPlain(l.sourceHandle));
     if (!gone.length) return { lines, change: null };
     return {
       lines: lines.filter((l) => !gone.includes(l)),
@@ -190,6 +168,54 @@ export function moveLines<L extends Line>(
     };
   }
   return { lines, change: null };
+}
+
+// ───────────────────────────── one template after another ─────────────────────────────
+
+/** The step and the lines that leave it. */
+type StepNow<D, L> = { data: D; lines: L[] };
+
+/** What is remembered of a step while templates are tried on it. */
+export type Tried<D, L> = {
+  /** By template name: what was in its blanks when it was last on the step. */
+  filled: Record<string, string[]>;
+  /** The step before the first choice, what the last one did to its lines, and how it left them. */
+  before: (StepNow<D, L> & { change: LineChange | null; after: string }) | null;
+};
+
+const mark = ({ data, lines }: StepNow<TemplateStep, Line>) =>
+  JSON.stringify([data.templateName, data.templateLang, lines.map((l) => [l.sourceHandle, l.target])]);
+
+/** What was there before the first choice; null once somebody changed a line by hand, which going back would undo too. */
+export function wayBack<D extends TemplateStep, L extends Line>(now: StepNow<D, L>, tried: Tried<D, L> | undefined) {
+  return tried?.before?.after === mark(now) ? tried.before : null;
+}
+
+/**
+ * Put this template on the step, and its lines in step with the buttons.
+ *
+ * People try one template after another. Every choice starts from what was there before
+ * the first: the second one would otherwise take away for good a line the first had only
+ * moved, and undo would no longer lead back to the start. Choosing the first template
+ * again is the same as undo.
+ */
+export function replaceTemplate<D extends TemplateStep, L extends Line>(
+  now: StepNow<D, L>,
+  t: TemplateChoice,
+  tried: Tried<D, L> | undefined
+): StepNow<D, L> & { tried: Tried<D, L> } {
+  const before = wayBack(now, tried);
+  const from = before ?? now;
+  const filled = { ...tried?.filled, ...(now.data.templateName ? { [now.data.templateName]: now.data.templateParams ?? [] } : {}) };
+  const first = from.data.templateName === t.name && (from.data.templateLang ?? "en") === t.language;
+  const untouched = JSON.stringify(filled[t.name]) === JSON.stringify(from.data.templateParams ?? []);
+  const data = before && first && untouched ? before.data : chooseTemplate(now.data, t, filled[t.name]);
+  const { lines, change } = moveLines(from.lines, buttonIds(from.data), buttonIds(data));
+  return {
+    data,
+    lines,
+    tried: { filled, before: first && !change ? null : { data: from.data, lines: from.lines, change, after: mark({ data, lines }) } },
+  };
 }
 
 /** One way out of the step. `kind`: a button on the template, a button it no longer has, or neither. */

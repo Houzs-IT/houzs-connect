@@ -183,7 +183,7 @@ export async function sendOutbound(
       // A template send keeps its name, language and parameters, so System
       // Logs can send exactly the same message again after a failure.
       interactivePayload: opts.refused
-        ? { ...opts.payload, kind: "send_error", reason: opts.refused }
+        ? { ...opts.payload, kind: "send_error", reason: opts.refused, refused: true }
         : flowSend
           ? { kind: "flow", cta: opts.flow!.cta, flowToken: opts.flow!.flowToken }
           : interactive
