@@ -2,7 +2,7 @@
 //
 // Pins src/lib/auto-reply/decide.ts: opening hours in Malaysia time (including a
 // slot past midnight), the away message outside hours and not repeated, the
-// welcome inside hours only for a customer writing in fresh, and never both.
+// welcome inside hours only when neither side has written for a while, and never both.
 
 import { register as registerCjs } from "tsx/cjs/api";
 import { register as registerEsm } from "tsx/esm/api";
@@ -48,6 +48,7 @@ const at = (iso, extra = {}) => ({
   settings: base,
   now: myt(iso),
   previousInboundAt: null,
+  lastOutboundAt: null,
   lastWelcomeAt: null,
   lastAwayAt: null,
   ...extra,
@@ -67,9 +68,33 @@ assert(
   decideAutoReply(at("2026-09-14T10:05:00", { previousInboundAt: myt("2026-09-14T10:00:00"), lastWelcomeAt: myt("2026-09-14T10:00:00") })) === null,
   "a customer mid-conversation is not greeted again"
 );
+const hoursBefore = (h) => new Date(myt("2026-09-14T10:00:00").getTime() - h * H);
 assert(
-  decideAutoReply(at("2026-09-14T10:00:00", { previousInboundAt: new Date(myt("2026-09-14T10:00:00").getTime() - 30 * H) })) === "welcome",
-  "a customer back after more than a day of silence is greeted again"
+  decideAutoReply(at("2026-09-14T10:00:00", { previousInboundAt: hoursBefore(30), lastOutboundAt: hoursBefore(26) })) === "welcome",
+  "a customer back after more than a day of silence on both sides is greeted again"
+);
+// Whatever we sent last (a colleague's reply, a flow's question, a template) keeps the chat from being quiet.
+assert(
+  decideAutoReply(at("2026-09-14T10:00:00", { previousInboundAt: hoursBefore(30), lastOutboundAt: hoursBefore(2) })) === null,
+  "a customer answering what we wrote two hours ago is not greeted, though their own last message is a day old"
+);
+assert(
+  decideAutoReply(at("2026-09-14T10:00:00", { lastOutboundAt: hoursBefore(1) })) === null,
+  "nor is a first message ever, when it answers something we just sent"
+);
+assert(
+  decideAutoReply(at("2026-09-14T10:00:00", { lastOutboundAt: hoursBefore(48) })) === "welcome",
+  "a first message two days after the last thing we sent is greeted"
+);
+assert(
+  decideAutoReply(at("2026-09-14T10:00:00", { previousInboundAt: hoursBefore(24), lastOutboundAt: hoursBefore(24) })) === "welcome" &&
+    decideAutoReply(at("2026-09-14T10:00:00", { previousInboundAt: hoursBefore(48), lastOutboundAt: hoursBefore(23.9) })) === null &&
+    decideAutoReply(at("2026-09-14T10:00:00", { previousInboundAt: hoursBefore(23.9), lastOutboundAt: hoursBefore(48) })) === null,
+  "the hours set in Settings are the line, for our side as for theirs"
+);
+assert(
+  decideAutoReply(at("2026-09-14T22:00:00", { previousInboundAt: hoursBefore(1), lastOutboundAt: hoursBefore(1) })) === "away",
+  "the away message does not wait for a quiet chat: it says nobody is there now"
 );
 assert(
   decideAutoReply({ ...at("2026-09-14T22:00:00"), settings: { ...base, awayEnabled: false } }) === "welcome",

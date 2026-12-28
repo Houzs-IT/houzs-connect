@@ -17,6 +17,7 @@ import { headerForSend } from "./templateMedia";
 import { lookupTemplateCategory } from "./templates";
 import { optOutRefusal } from "./opt-out";
 import { bypassReadCache } from "@/db/fresh";
+import { isAutoReply } from "@/lib/waiting";
 
 /**
  * WhatsApp transport. DEMO mode records messages in the DB (no Meta). LIVE mode
@@ -208,6 +209,9 @@ export async function sendOutbound(
     return row;
   }
 
+  // Refused, a welcome or away message is still not an answer to the customer (lib/waiting.ts).
+  const auto = isAutoReply(opts.payload) ? { autoReply: true } : {};
+
   // LIVE: actually send via the Meta Cloud API and stamp the returned message id.
   if (isLive() && !demo) {
     // The number this conversation lives on. A reply goes out from the number the
@@ -218,7 +222,7 @@ export async function sendOutbound(
       receipt.reason = UNASSIGNED_SENDER;
       [row = msg] = await db
         .update(message)
-        .set({ status: "FAILED", interactivePayload: { kind: "send_error", reason: UNASSIGNED_SENDER } })
+        .set({ status: "FAILED", interactivePayload: { kind: "send_error", reason: UNASSIGNED_SENDER, ...auto } })
         .where(eq(message.id, msg.id))
         .returning();
     }
@@ -278,6 +282,7 @@ export async function sendOutbound(
                   ...(outcome.unknown ? { unknown: true } : {}),
                   ...(opts.template ? { template: opts.template } : {}),
                   ...(replyTo ? { replyTo } : {}),
+                  ...auto,
                 },
               }
         )

@@ -2,15 +2,17 @@
 //
 // Strategy (B+D, Nico 2026-11-15): least-open-load over ONLINE agents, honoring
 // each member's concurrency limit; if nobody eligible is online, fall back to any
-// active member under their limit. Fires from the WhatsApp webhook on the first
-// inbound that no automation took — NOT on bot/automation-handled threads (see
+// active member under their limit who has signed in to Connect before (the choice
+// itself is choose.ts). Only people who can open the chat and answer it are looked
+// at (whoCanAnswer). Fires from the WhatsApp webhook on the first inbound that
+// no automation took — NOT on bot/automation-handled threads (see
 // api/webhooks/whatsapp/route.ts) — and only while the company has switched it on.
 //
 // Inert by default: no auto_assign row, or enabled=false, means this does nothing
 // and the conversation stays unassigned exactly as before. Never throws — a
 // failure here must not cost the customer's message, which is already saved.
 
-import { and, count, eq, isNull, isNotNull } from "drizzle-orm";
+import { and, count, eq, isNull, isNotNull, sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { conversation, contact, member } from "@/db/schema";
 import { autoAssign } from "@/db/schema";
@@ -18,6 +20,12 @@ import { ensureAutoAssignTable } from "@/db/ensure-auto-assign";
 import { bypassReadCache } from "@/db/fresh";
 import { companyPresence } from "@/lib/presence";
 import { logActivity } from "@/lib/activity";
+import { mayOpenOthers } from "@/lib/chat-recipients";
+import { resolveModules } from "@/lib/module-access";
+import { allowedBy, companyMatrix } from "@/lib/permissions";
+import { accessTablesReady, readSavedAccess } from "@/lib/saved-access";
+import { aboutThem, ticksOf } from "@/lib/team-access";
+import { chooseAssignee, type Candidate } from "./choose";
 
 /** The company's auto-assignment config, or null when off / missing / unreadable.
  *  Fresh read (a just-flipped toggle or just-changed scope must count). */
@@ -43,7 +51,30 @@ export async function isAutoAssignEnabled(db: DB, companyId: string): Promise<bo
   return !!(await getAutoAssign(db, companyId))?.enabled;
 }
 
-type Candidate = { id: string; concurrencyLimit: number };
+type Person = Candidate & { name: string; role: string; email: string; erpUserId: number | null };
+
+/**
+ * The people a chat nobody has may be given to: they have the Inbox (Settings → Access),
+ * are not a driver whose chats are their own delivery jobs, and their role may reply to
+ * customers (Settings → Roles). A chat given to anybody else waits for someone who
+ * cannot help. Throws when the saved choices cannot be read
+ * (lib/saved-access.ts), and then nobody is chosen.
+ */
+async function whoCanAnswer(db: DB, companyId: string, people: Person[]): Promise<Person[]> {
+  await accessTablesReady(db);
+  const [matrix, saved] = await Promise.all([
+    companyMatrix(companyId),
+    readSavedAccess<{ email: string; erp_user_id: number | null; module: string; allowed: boolean }>(db, sql`
+      select email, erp_user_id, module, allowed from connect.module_access
+      where company_id = ${companyId} and module = 'inbox' and ${bypassReadCache()}
+      order by set_at desc
+    `),
+  ]);
+  return people.filter((p) => {
+    const inbox = resolveModules(p.role, ticksOf(aboutThem(saved, p.email, p.erpUserId))).includes("inbox");
+    return mayOpenOthers({ inbox, role: p.role, seeAll: allowedBy(matrix, p.role, "seeAll") }) && allowedBy(matrix, p.role, "reply");
+  });
+}
 
 /**
  * Choose and assign an owner for a newly human-bound conversation, or do nothing.
@@ -59,20 +90,20 @@ export async function autoAssignConversation(
     const cfg = await getAutoAssign(db, companyId);
     if (!cfg?.enabled) return null;
 
-    // Eligible = active members of the company. When the company scoped
+    // Candidates = active members of the company. When the company scoped
     // auto-assign to one department (cfg.departmentId), only that department's
-    // members are eligible — so a chat never lands on a department that doesn't
-    // work the inbox. Unscoped (null) keeps every active member eligible, which
-    // matches the manual assignee picker.
-    const agents = (await db.query.member.findMany({
+    // members — so a chat never lands on a department that doesn't work the
+    // inbox. Which of those who can answer it is chosen (signed in before, under
+    // their limit, online first) is choose.ts.
+    const people: Person[] = await db.query.member.findMany({
       where: and(
         eq(member.companyId, companyId),
         eq(member.active, true),
         cfg.departmentId ? eq(member.departmentId, cfg.departmentId) : undefined
       ),
-      columns: { id: true, concurrencyLimit: true },
-    })) as Candidate[];
-    if (!agents.length) return null;
+      columns: { id: true, name: true, role: true, email: true, erpUserId: true, concurrencyLimit: true },
+    });
+    const agents = await whoCanAnswer(db, companyId, people);
 
     // Current OPEN load per agent, company-scoped (contact.companyId), fresh so a
     // conversation assigned seconds ago still counts against its owner.
@@ -93,33 +124,14 @@ export async function autoAssignConversation(
       loadRows.filter((r) => r.agentId).map((r) => [r.agentId as string, Number(r.open)])
     );
 
-    const presence = await companyPresence(companyId);
-    const online = new Set(presence.filter((p) => p.online).map((p) => p.id));
-
-    // concurrencyLimit 0 = no cap (its default; unused until now). >0 is a ceiling.
-    const underCap = (a: Candidate) => {
-      const load = openBy.get(a.id) ?? 0;
-      return a.concurrencyLimit > 0 ? load < a.concurrencyLimit : true;
-    };
-    // Fewest open conversations wins; tie broken by id so the choice is stable.
-    const leastLoaded = (pool: Candidate[]): Candidate | null => {
-      let best: Candidate | null = null;
-      let bestLoad = Infinity;
-      for (const a of pool) {
-        const load = openBy.get(a.id) ?? 0;
-        if (load < bestLoad || (load === bestLoad && best !== null && a.id < best.id)) {
-          best = a;
-          bestLoad = load;
-        }
-      }
-      return best;
-    };
-
-    const eligible = agents.filter(underCap);
-    const chosen =
-      leastLoaded(eligible.filter((a) => online.has(a.id))) ?? // online first (D)
-      leastLoaded(eligible); // fall back to any active under cap
-    if (!chosen) return null;
+    const chosen = chooseAssignee(agents, openBy, await companyPresence(companyId));
+    if (!chosen) {
+      // The chat stays unassigned. Said in the log: nobody who may answer, everybody
+      // at their limit, and presence that could not be read (nobody then has a last
+      // sign-in) all look the same from the inbox.
+      console.warn("AUTO_ASSIGN_NOBODY", companyId, `none of ${agents.length} who can answer (${people.length} looked at) can be chosen`);
+      return null;
+    }
 
     // Claim atomically: only if still unassigned, so a racing inbound (or a human
     // who just grabbed it) can't be overwritten. No row updated = we lost the race.
@@ -136,7 +148,7 @@ export async function autoAssignConversation(
       entityType: "conversation",
       entityId: conversationId,
       action: "assigned",
-      detail: { by: "auto", strategy: online.has(chosen.id) ? "least-load-online" : "least-load-fallback" },
+      detail: { to: agents.find((a) => a.id === chosen.id)?.name ?? null, by: "auto", strategy: chosen.strategy },
     });
     return chosen.id;
   } catch (e) {

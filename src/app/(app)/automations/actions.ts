@@ -555,7 +555,7 @@ export async function testRunAutomation(automationId: string) {
       break;
     }
     case "NEW_INCOMING_MESSAGE": {
-      const res = await handleInboundMessage(contact.id, { text: "test" });
+      const res = await handleInboundMessage(contact.id, { text: "test" }, auto.channelId);
       fired = res.started + res.resumed;
       break;
     }

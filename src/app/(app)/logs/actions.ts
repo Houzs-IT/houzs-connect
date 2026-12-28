@@ -11,6 +11,7 @@ import { myModules } from "@/lib/full-access";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
 import { approvedTemplateCategory } from "@/lib/whatsapp/templates";
 import { sendOutbound, type TemplateSend } from "@/lib/whatsapp/transport";
+import { isAutoReply } from "@/lib/waiting";
 
 /**
  * Send a failed outbound message again, as a new message on the same
@@ -53,9 +54,12 @@ export async function resendMessage(messageId: string): Promise<{ ok: boolean; i
 
   if (!template && !windowOpen(row.conversation.windowExpiresAt, Date.now())) return { ok: false, error: `${WINDOW_CLOSED} Nothing was sent.` };
 
+  // A welcome or away message stays one: sent again, it is still no answer (lib/waiting.ts).
+  const auto = isAutoReply(row.interactivePayload);
   const sent = await sendOutbound(row.conversationId, row.body ?? "", {
-    isBot: false,
+    isBot: auto,
     sentByMemberId: me.id,
+    ...(auto ? { payload: { autoReply: true } } : {}),
     ...(template ? { type: "TEMPLATE" as const, template } : {}),
     replyTo: payload?.replyTo,
   });

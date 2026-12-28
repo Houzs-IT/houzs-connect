@@ -52,6 +52,7 @@ import { agentsReport, conversationStatus, messagesByAgent, messageVolume, reply
 import { klDayKey, parsePeriod, periodWindow } from "@/app/(app)/dashboard/util";
 import { failureReasons, logRows, todayStats } from "@/app/(app)/logs/data";
 import { SLA_MINUTES } from "@/lib/sla";
+import { isAutoReply, notAutoReply, waitingSince } from "@/lib/waiting";
 import { ensureConversationMemberTable } from "@/db/ensure-conversation-member";
 import { ensureDripTables } from "@/db/ensure-drip";
 import { intParam, matchPattern, strParam } from "./core";
@@ -293,7 +294,7 @@ export const ENDPOINTS: Endpoint[] = [
     path: "/inbox/overview",
     module: "inbox",
     description:
-      "QUICK ANSWER — the Service inbox right now, as this person sees it: not-closed conversations by status, how many wait for our reply (last message from the customer), by channel and by person, the longest waits, and messages / new conversations / contacts added today and in the last 7 days.",
+      "QUICK ANSWER — the Service inbox right now, as this person sees it: not-closed conversations by status, how many wait for our reply (nobody has answered their last message), by channel and by person, the longest waits, and messages / new conversations / contacts added today and in the last 7 days.",
     run: inboxOverview,
   },
   {
@@ -419,7 +420,7 @@ export const ENDPOINTS: Endpoint[] = [
     path: "/inbox/waiting",
     module: "inbox",
     description:
-      "QUICK ANSWER — customers waiting for our reply right now (not closed, the customer wrote last), longest wait first, as this person sees the inbox: how long, how many unanswered messages, assigned to, department, channel, the last message (short).",
+      "QUICK ANSWER — customers waiting for our reply right now (not closed, nobody has answered their last message), longest wait first, as this person sees the inbox: how long, how many unanswered messages, assigned to, department, channel, their last message (short).",
     params: { limit: "1-100 (default 50)", assigned: "me = only conversations assigned to this person" },
     run: waitingNow,
   },
@@ -495,6 +496,7 @@ export const ENDPOINTS: Endpoint[] = [
           tagLinks: { with: { tag: { columns: { name: true } } } },
           messages: { orderBy: (m, { desc }) => desc(m.createdAt), limit: 1, columns: { createdAt: true, direction: true, body: true, type: true } },
         },
+        extras: { waitingSince: waitingSince(conversation.id).as("waiting_since") },
       });
       const more = rows.length > limit;
       return {
@@ -513,7 +515,7 @@ export const ENDPOINTS: Endpoint[] = [
             orderRef: a.ref_1 || null,
             deliveryDate: a.delivery_date_1 || null,
             lastMessage: last ? { at: last.createdAt, from: last.direction === "IN" ? "customer" : "us", text: clip(mediaCaption(last.body) || `[${last.type.toLowerCase()}]`, 160) } : null,
-            waitingOnUs: last?.direction === "IN",
+            waitingOnUs: c.waitingSince != null,
           };
         }),
         hasMore: more,
@@ -568,6 +570,7 @@ export const ENDPOINTS: Endpoint[] = [
           .map((m) => ({
             at: m.createdAt,
             from: m.direction === "IN" ? "customer" : m.isBot ? "bot" : (names.get(m.sentByMemberId ?? "") ?? "us"),
+            automatic: m.direction === "OUT" && isAutoReply(m.interactivePayload) ? true : undefined, // a welcome or away message: no answer
             type: m.type,
             text: clip(mediaCaption(m.body) || (m.type === "TEXT" ? "" : `[${m.type.toLowerCase()}]`), 1000),
             status: m.direction === "OUT" ? m.status : undefined,
@@ -1173,8 +1176,8 @@ export const ENDPOINTS: Endpoint[] = [
 
 // ── quick answer: inbox overview ──────────────────────────────────────────
 
-/** The direction of a conversation's newest message ('IN' = the customer wrote last). */
-const lastDirection = sql`(select m.direction from connect.message m where m.conversation_id = ${conversation.id} order by m.created_at desc limit 1)`;
+/** The direction of a conversation's newest message that counts ('IN' = the customer is waiting, lib/waiting.ts). */
+const lastDirection = sql`(select m.direction from connect.message m where m.conversation_id = ${conversation.id} and ${notAutoReply(sql`m.interactive_payload`)} order by m.created_at desc limit 1)`;
 
 /**
  * Five aggregate queries, sent together on the request's one socket, all through
@@ -1302,7 +1305,7 @@ async function moodScan(ctx: ReadCtx, _p: Record<string, string>, q: Query): Pro
           agent: member.name,
           dept: department.name,
           channel: channel.displayName,
-          lastReplyAt: sql<Date | string | null>`(select max(m.created_at) from connect.message m where m.conversation_id = ${conversation.id} and m.direction = 'OUT')`,
+          lastReplyAt: sql<Date | string | null>`(select max(m.created_at) from connect.message m where m.conversation_id = ${conversation.id} and m.direction = 'OUT' and ${notAutoReply(sql`m.interactive_payload`)})`,
           lastAt: sql<Date | string | null>`(select max(m.created_at) from connect.message m where m.conversation_id = ${conversation.id})`,
           lastDir: lastDirection,
         })
@@ -1340,7 +1343,7 @@ async function moodScan(ctx: ReadCtx, _p: Record<string, string>, q: Query): Pro
   );
 }
 
-/** Not closed, the customer wrote last, longer ago than SLA_MINUTES — company-wide, like the Dashboard's live panel. */
+/** Not closed, the customer's last message not answered (lib/waiting.ts) for longer than SLA_MINUTES — company-wide, like the Dashboard's live panel. */
 async function waitingOverSla(db: DB, companyId: string): Promise<{ total: number; rows: WaitingRow[] }> {
   const rows = (await db.execute(sql`
     select c.id, ct.name, ct.phone, mb.name as agent, d.name as dept, ch.display_name as channel, m.created_at as since,
@@ -1349,7 +1352,7 @@ async function waitingOverSla(db: DB, companyId: string): Promise<{ total: numbe
     join connect.contact ct on ct.id = c.contact_id
     join lateral (
       select direction, created_at from connect.message
-      where conversation_id = c.id order by created_at desc limit 1
+      where conversation_id = c.id and ${notAutoReply(sql`interactive_payload`)} order by created_at desc limit 1
     ) m on true
     left join connect.member mb on mb.id = c.assigned_agent_id
     left join connect.department d on d.id = c.assigned_department_id
@@ -1369,8 +1372,8 @@ async function waitingOverSla(db: DB, companyId: string): Promise<{ total: numbe
 
 /**
  * waiting_now: not-closed conversations in the person's inbox visibility whose
- * newest message is the customer's, ordered by when the wait began (the first
- * customer message after our last outbound message).
+ * customer is waiting on us (lib/waiting.ts), ordered by when the wait began (the
+ * first customer message after our last answer).
  */
 async function waitingNow(ctx: ReadCtx, _p: Record<string, string>, q: Query): Promise<unknown> {
   const { db } = ctx;
@@ -1378,7 +1381,7 @@ async function waitingNow(ctx: ReadCtx, _p: Record<string, string>, q: Query): P
   const limit = intParam(q.limit, 50, 1, 100);
   // assigned=me (round 4d: an agent's own waiting chats) only narrows the person's own scope.
   const mine = q.assigned === "me" ? sql`${conversation.assignedAgentId} = ${ctx.me.id}` : undefined;
-  const lastOut = sql`(select max(m.created_at) from connect.message m where m.conversation_id = ${conversation.id} and m.direction = 'OUT')`;
+  const lastOut = sql`(select max(m.created_at) from connect.message m where m.conversation_id = ${conversation.id} and m.direction = 'OUT' and ${notAutoReply(sql`m.interactive_payload`)})`;
   const waitStart = sql<Date | string | null>`(select min(m.created_at) from connect.message m where m.conversation_id = ${conversation.id} and m.direction = 'IN' and m.created_at > coalesce(${lastOut}, '-infinity'::timestamptz))`;
   const rows = await db
     .select({
@@ -1391,7 +1394,8 @@ async function waitingNow(ctx: ReadCtx, _p: Record<string, string>, q: Query): P
       channel: channel.displayName,
       since: waitStart,
       unanswered: sql<number>`(select count(*) from connect.message m where m.conversation_id = ${conversation.id} and m.direction = 'IN' and m.created_at > coalesce(${lastOut}, '-infinity'::timestamptz))`.mapWith(Number),
-      lastBody: sql<string | null>`(select m.body from connect.message m where m.conversation_id = ${conversation.id} order by m.created_at desc limit 1)`,
+      // What the customer asked, not the welcome that went out under it.
+      lastBody: sql<string | null>`(select m.body from connect.message m where m.conversation_id = ${conversation.id} and m.direction = 'IN' order by m.created_at desc limit 1)`,
       total: sql<number>`count(*) over ()`.mapWith(Number),
     })
     .from(conversation)
@@ -1447,7 +1451,14 @@ async function chatReview(ctx: ReadCtx, _p: Record<string, string>, q: Query): P
   const inWindow = (s: Date, e: Date) => and(scope, sql`${message.createdAt} >= ${s.toISOString()}::timestamptz`, sql`${message.createdAt} < ${e.toISOString()}::timestamptz`);
   const walkOf = (s: Date, e: Date) =>
     db
-      .select({ conversationId: message.conversationId, direction: message.direction, isBot: message.isBot, at: message.createdAt, senderId: message.sentByMemberId })
+      .select({
+        conversationId: message.conversationId,
+        direction: message.direction,
+        isBot: message.isBot,
+        automatic: sql<boolean>`not ${notAutoReply(message.interactivePayload)}`,
+        at: message.createdAt,
+        senderId: message.sentByMemberId,
+      })
       .from(message)
       .innerJoin(conversation, eq(conversation.id, message.conversationId))
       .where(inWindow(s, e))

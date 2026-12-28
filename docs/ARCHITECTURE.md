@@ -61,6 +61,16 @@ Campaigns. QuickReplies. DriverEvents. WebhookEvents (ERP/driver-app inbound).
   ai-agent-reply.
 - **Runtime**: interprets the `graph` JSON; a run has a cursor node + context so it can
   pause on delays / awaiting-reply and resume on the next event. Persisted in AutomationRun.
+- **Numbers**: a flow is bound to one number and answers from it. "New incoming message"
+  starts only the flows of the number the message arrived on; a run that is already waiting
+  takes the answer whichever number it came on. The one exception is a flow with an opt-out
+  or opt-in step: STOP is heard on any number and answered in the chat it was said in.
+- **What no flow took**: a flow that started but only checked its conditions has not taken
+  the message (`src/lib/automation/idle-run.ts`), so the welcome or away reply
+  (`src/lib/auto-reply/`) and auto-assignment (`src/lib/assignment/`: only to people who can
+  open the chat and reply) still happen. A reaction starts and answers no flow and gets no
+  reply, only an owner. A welcome or away message is not an answer: the customer still counts
+  as waiting and as not replied to (`src/lib/waiting.ts`). Test `scripts/smoke-inbound-flows.mjs`.
 
 ## 6. RBAC (org chart)
 

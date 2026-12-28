@@ -343,7 +343,7 @@ export async function demoCustomerText(formData: FormData) {
   if (!auth) return;
   const { convo } = auth;
   await recordInbound(conversationId, text, { type: "TEXT" });
-  await handleInboundMessage(convo.contactId, { text });
+  await handleInboundMessage(convo.contactId, { text }, convo.channelId);
   revalidatePath(`/inbox/${conversationId}`);
   revalidatePath("/inbox");
 }

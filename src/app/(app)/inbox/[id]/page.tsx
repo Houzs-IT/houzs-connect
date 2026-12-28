@@ -38,6 +38,7 @@ import { getAutomationEvents, getAutomationProgress } from "@/lib/automation/pro
 import { DELIVERY_DATE_HISTORY_KEY, parseDeliveryDateHistory } from "@/lib/automation/delivery-history";
 import { BUILT_IN_FIELDS, interpolate } from "@/lib/automation/vars";
 import { tagCompanyId } from "@/lib/tag-scope";
+import { isAutoReply } from "@/lib/waiting";
 
 /**
  * How much of the thread is rendered. WhatsApp threads with a customer run for
@@ -307,11 +308,12 @@ export default async function ConversationPage({
     })),
   ].sort((x, y) => new Date(x.createdAt).getTime() - new Date(y.createdAt).getTime());
 
-  // First reply: from the customer's first message in the loaded thread to the
-  // first outbound message after it, bot or human.
+  // First reply: from the customer's first message in the loaded thread to the first
+  // answer after it, a flow's or a person's. An automatic welcome is not one
+  // (lib/waiting.ts): it would say "3s, On time" beside a chat that is Overdue.
   const firstIn = messages.find((m) => m.direction === "IN");
   const firstOut = firstIn
-    ? messages.find((m) => m.direction === "OUT" && m.createdAt > firstIn.createdAt)
+    ? messages.find((m) => m.direction === "OUT" && m.createdAt > firstIn.createdAt && !isAutoReply(m.interactivePayload))
     : undefined;
   const firstReply: FirstReply =
     firstIn && firstOut

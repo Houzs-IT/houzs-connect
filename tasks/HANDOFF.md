@@ -511,10 +511,10 @@ Business profile shipped as PR #15 (deploy run 34814794974, head `e38aae02f`).
 
 **Auto replies (branch `feat/auto-replies`):** Settings → Auto Replies, per company
 (`connect.auto_reply`, migration `0007`, self-applied by `src/db/ensure-auto-reply.ts`).
-A welcome during opening hours for a customer writing in fresh (first message, or first
-after N hours of silence), and an away message outside hours, not repeated within N hours;
+A welcome during opening hours for a customer writing in fresh (neither side has written
+for N hours), and an away message outside hours, not repeated within N hours;
 outside hours the away message wins and no welcome follows. Sent only when no automation
-resumed or started on that message, and at most one per customer message; tagged on the
+resumed or took that message, and at most one per customer message; tagged on the
 row as `interactivePayload.kind = 'auto_reply'` so the next decision can see it. Hours are
 Malaysia time; a slot past midnight belongs to the day it started. Drafts (English +
 Chinese) are pre-filled and start switched OFF — the wording and hours are the owner's.

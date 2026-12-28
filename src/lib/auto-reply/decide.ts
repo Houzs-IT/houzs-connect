@@ -2,12 +2,14 @@
 // it without a database or a clock.
 //
 // Two replies, and at most one per customer message:
-//   - AWAY, outside business hours. Sent once, then not repeated in the same
-//     conversation for `awayRepeatHours`: a customer who writes five messages at
-//     midnight hears it once.
-//   - WELCOME, inside business hours, to a customer writing in fresh — their
-//     first message in the conversation, or the first after `welcomeAfterHours`
-//     of silence. Not repeated inside that same window.
+//   - AWAY, outside business hours. Sent once, then not repeated to the same
+//     customer for `awayRepeatHours`: one who writes five messages at midnight
+//     hears it once.
+//   - WELCOME, inside business hours, to a customer writing in fresh: nobody has
+//     written for `welcomeAfterHours` in any of their chats on this number, neither
+//     the customer nor us (a person, a flow, a template). So it never lands between two
+//     messages of a conversation with a person, on an answer to something we just
+//     sent, or under a question a flow has just asked.
 // Outside hours the away message wins and no welcome follows it: two automatic
 // messages in a row read like a machine talking over itself.
 
@@ -85,8 +87,10 @@ export function isOpen(now: Date, hours: WeekHours, timeZone: string): boolean {
 export interface DecideInput {
   settings: AutoReplySettings;
   now: Date;
-  /** The customer's previous message in this conversation, before the one that just arrived. */
+  /** The customer's previous message on this number, before the one that just arrived. */
   previousInboundAt: Date | null;
+  /** Our last message to them on this number, by a person or automatic. One that failed does not count. */
+  lastOutboundAt: Date | null;
   lastWelcomeAt: Date | null;
   lastAwayAt: Date | null;
 }
@@ -102,7 +106,8 @@ export function decideAutoReply(i: DecideInput): "away" | "welcome" | null {
 
   if (s.welcomeEnabled && s.welcomeText.trim() !== "") {
     const window = s.welcomeAfterHours * HOUR;
-    if (since(i.previousInboundAt) >= window && since(i.lastWelcomeAt) >= window) return "welcome";
+    const quiet = since(i.previousInboundAt) >= window && since(i.lastOutboundAt) >= window;
+    if (quiet && since(i.lastWelcomeAt) >= window) return "welcome";
   }
   return null;
 }

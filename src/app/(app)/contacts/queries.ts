@@ -2,6 +2,7 @@ import { and, asc, count, desc, eq, ilike, inArray, or, sql, type SQL } from "dr
 import { getDb } from "@/db/client";
 import { contact, contactField, contactTag, conversation, message, tag } from "@/db/schema";
 import { tagCompanyId } from "@/lib/tag-scope";
+import { waitingSince } from "@/lib/waiting";
 
 /*
   Contacts reads, all scoped to one company. Segments are defined here once and
@@ -32,8 +33,8 @@ const attr = (key: string) => sql<string>`${contact.attributes} ->> ${key}`;
  *    event) and the driver app has not marked it delivered.
  *  - Balance due: tagged with a tag whose name says "balance" — the team's own
  *    marker (e.g. "balance collection"). Connect holds no ERP balance.
- *  - Waiting on reply: has a conversation that is not closed whose newest
- *    message is the customer's.
+ *  - Waiting on reply: has a conversation that is not closed in which the
+ *    customer is waiting on us (lib/waiting.ts).
  */
 function segmentWhere(seg: Segment | undefined): SQL | undefined {
   switch (seg) {
@@ -44,9 +45,7 @@ function segmentWhere(seg: Segment | undefined): SQL | undefined {
         where ct.contact_id = ${contact.id} and t.name ilike '%balance%')`;
     case "waiting":
       return sql`exists (select 1 from connect.conversation c
-        join lateral (select direction from connect.message m where m.conversation_id = c.id
-          order by m.created_at desc limit 1) lm on true
-        where c.contact_id = ${contact.id} and c.status <> 'CLOSED' and lm.direction = 'IN')`;
+        where c.contact_id = ${contact.id} and c.status <> 'CLOSED' and ${waitingSince(sql`c.id`)} is not null)`;
     case "blocked":
       return eq(contact.blocked, true);
     default:

@@ -153,7 +153,17 @@ interface RunCtx {
   /** The order fields of the ERP send that started this run (order-pin.ts),
    *  read in place of the contact's live ones. Empty for every other trigger. */
   pinned: PinnedAttrs;
+  /** The number this run answers on when that is not the automation's own: a STOP
+   *  is answered where the customer said it (dispatch.ts keepsConsent). */
+  channelId: string | null;
+  /** The customer's message that started this run, read in place of what the contact
+   *  holds by now: their next one may already have replaced it. Null for every other
+   *  trigger, and once the run has waited. */
+  said: Said | null;
 }
+
+/** A customer's message as a flow's conditions read it; '' for what it did not have. */
+export type Said = { last_button: string; last_message: string };
 
 /** Append ONE entry to the run's log in Postgres — one statement, not a read
  *  of the whole log and a write of it back (two region hops per node, and a
@@ -178,11 +188,15 @@ async function execNode(
     full_name: ctx.contactName,
     phone: ctx.contactPhone,
     // Live contact attributes, with the order this run was sent for laid over
-    // them: the contact's ref_1 / amount may by now describe another order.
-    attributes: withPinned(
-      (await db.query.contact.findFirst({ where: eq(contactTable.id, ctx.contactId) }))?.attributes,
-      ctx.pinned
-    ),
+    // them: the contact's ref_1 / amount may by now describe another order. The
+    // message it was started by likewise.
+    attributes: {
+      ...withPinned(
+        (await db.query.contact.findFirst({ where: eq(contactTable.id, ctx.contactId) }))?.attributes,
+        ctx.pinned
+      ),
+      ...ctx.said,
+    },
     run_id: ctx.runId,
   };
 
@@ -500,8 +514,9 @@ async function execNode(
       const canJump = target !== "" && target !== ctx.automationId && ctx.jumpDepth < MAX_JUMP_DEPTH;
       await logStep(ctx.runId, { node: node.id, type: node.type, target, jumped: canJump });
       if (canJump) {
-        // The target carries on the same send, so it answers for the same order.
-        await startRun(target, ctx.contactId, { pinned: ctx.pinned }, ctx.jumpDepth + 1);
+        // The target carries on the same send, so it answers for the same order and the
+        // same message, and in the same chat when this run is in one of another number.
+        await startRun(target, ctx.contactId, { pinned: ctx.pinned, channelId: ctx.channelId, said: ctx.said }, ctx.jumpDepth + 1);
         return { next: undefined };
       }
       return { next: nextNodeId(ctx.graph, node.id) };
@@ -560,6 +575,7 @@ async function advance(ctx: RunCtx, startNodeId: string | undefined) {
             saveTo: node.data?.saveTo ?? null,
             sentByMemberId: ctx.sentByMemberId,
             pinned: ctx.pinned,
+            channelId: ctx.channelId,
             // The question's own message row: a tap names the message it was on
             // (WhatsApp context.id), which is how it finds THIS run (handleCustomerReply).
             askedMessageId: res.askedMessageId ?? null,
@@ -590,7 +606,9 @@ async function buildCtx(runId: string, jumpDepth = 0): Promise<RunCtx | null> {
     where: eq(contactTable.id, run.contactId),
   });
   if (!contact) return null;
-  const convo = await getOrCreateConversation(automation.channelId, contact.id);
+  const context = run.context as { sentByMemberId?: string | null; channelId?: string | null } | null;
+  const channelId = context?.channelId ?? null;
+  const convo = await getOrCreateConversation(channelId ?? automation.channelId, contact.id);
   return {
     runId,
     automationId: automation.id,
@@ -601,8 +619,10 @@ async function buildCtx(runId: string, jumpDepth = 0): Promise<RunCtx | null> {
     contactName: contact.name,
     contactPhone: contact.phone,
     jumpDepth,
-    sentByMemberId: (run.context as { sentByMemberId?: string | null } | null)?.sentByMemberId ?? null,
+    sentByMemberId: context?.sentByMemberId ?? null,
     pinned: readPinned(run.context),
+    channelId,
+    said: null,
   };
 }
 
@@ -703,7 +723,8 @@ async function stampTapDate(messageId: string | undefined, mark: { proposedDate?
  *
  * No reply when there is nothing safe to say: the latest run has no pinned date
  * (sent before dates were pinned), is mid-conversation (amending), or the tap
- * was "Amend" after a confirmation (the Delivery Lock flow answers that one).
+ * was "Amend" after a confirmation (the Delivery Lock flow answers that one, on
+ * the number it is bound to).
  *
  * Returns whether the tap has been answered here, so the caller does not also
  * run the welcome / away auto-reply on it.
@@ -769,7 +790,7 @@ export async function answerStaleTap(runId: string, buttonId: string, inboundMes
 export async function startRun(
   automationId: string,
   contactId: string,
-  entry?: { callbackId?: string; tag?: string; sentByMemberId?: string | null; pinned?: PinnedAttrs },
+  entry?: { callbackId?: string; tag?: string; sentByMemberId?: string | null; pinned?: PinnedAttrs; channelId?: string | null; said?: Said | null },
   jumpDepth = 0
 ) {
   const db = getDb();
@@ -791,12 +812,12 @@ export async function startRun(
       contactId,
       status: "running",
       log: [],
-      context: { sentByMemberId: entry?.sentByMemberId ?? null, pinned: entry?.pinned ?? {} },
+      context: { sentByMemberId: entry?.sentByMemberId ?? null, pinned: entry?.pinned ?? {}, channelId: entry?.channelId ?? null },
     })
     .returning();
   const ctx = await buildCtx(run.id, jumpDepth);
   if (!ctx) return run;
-  await advance(ctx, trigger.id);
+  await advance({ ...ctx, said: entry?.said ?? null }, trigger.id);
   return run;
 }
 

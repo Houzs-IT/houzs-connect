@@ -137,7 +137,8 @@ async function main() {
       console.log(`- "${set.slug}": no such company in connect.company, skipping`);
       continue;
     }
-    // An automation needs a channel to send from. Prefer the default channel.
+    // An automation needs a channel to send from. Prefer the default channel. A flow
+    // that starts on a customer's message starts only for messages to that number.
     const channels = await db.query.channel.findMany({ where: eq(channel.companyId, co.id) });
     const ch = channels.find((c) => c.isDefault) ?? channels[0];
     if (!ch) {

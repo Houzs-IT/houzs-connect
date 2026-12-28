@@ -22,7 +22,7 @@ function problem(s: AutoReplySettings): string | null {
   if (s.welcomeEnabled && !s.welcomeText.trim()) return "The welcome message is switched on but empty.";
   if (s.awayEnabled && !s.awayText.trim()) return "The away message is switched on but empty.";
   if (!Number.isInteger(s.welcomeAfterHours) || s.welcomeAfterHours < 1 || s.welcomeAfterHours > 720) {
-    return "Greet again after: pick between 1 and 720 hours.";
+    return "Quiet hours before the welcome: pick between 1 and 720.";
   }
   if (!Number.isInteger(s.awayRepeatHours) || s.awayRepeatHours < 1 || s.awayRepeatHours > 168) {
     return "Repeat the away message after: pick between 1 and 168 hours.";

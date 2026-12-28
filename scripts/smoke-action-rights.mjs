@@ -104,6 +104,13 @@ try {
   check(!again.ok && /marketing messages switched off/.test(again.error), "a marketing template is not sent again to someone who opted out");
   again = await resendMessage(id("zz_delivery"));
   check(again.ok, `a service template still is (${again.error ?? ""})`);
+  // The automatic welcome WhatsApp refused: sent again it is still nobody's answer (lib/waiting.ts).
+  await client`update connect.conversation set window_expires_at = now() + interval '1 hour' where id = ${id("cv-free")}`;
+  await client`insert into connect.message (id, conversation_id, direction, type, status, body, is_bot, interactive_payload)
+    values (${id("zz_welcome")}, ${id("cv-free")}, 'OUT', 'TEXT', 'FAILED', 'We have your message', true, ${JSON.stringify({ kind: "send_error", autoReply: true })}::jsonb)`;
+  again = await resendMessage(id("zz_welcome"));
+  const [copy] = await client`select is_bot, interactive_payload->>'autoReply' as auto from connect.message where id = ${again.id ?? ""}`;
+  check(copy?.is_bot === true && copy.auto === "true", `a welcome sent again stays an automatic one (${again.error ?? JSON.stringify(copy)})`);
 } finally {
   await h.cleanup();
 }

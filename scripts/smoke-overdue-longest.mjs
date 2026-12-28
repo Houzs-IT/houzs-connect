@@ -62,6 +62,16 @@ check(all.items.every((c, i) => !i || all.items[i - 1].waitingSince <= c.waiting
 for (const key of ["answered", "fresh", "closed", "elsewhere"]) check(!ids(all).includes(id(key)), `${key} is not overdue here`);
 check((await ask({}, 400)).items.length === 207, "a larger page reaches the rest");
 
+// An automatic welcome is the newest message of a chat whose customer still waits.
+await chat("welcomed", 3 * 24 * 60);
+await client`insert into connect.message (id, conversation_id, direction, body, is_bot, interactive_payload, created_at)
+  values (${id("m-welcomed-auto")}, ${id("welcomed")}, 'OUT', 'We have your message', true, ${JSON.stringify({ kind: "auto_reply", which: "welcome" })}::text::jsonb, ${ago(3 * 24 * 60 - 1)})`;
+const withWelcomed = await ask();
+check(withWelcomed.total === 208 && ids(withWelcomed)[2] === id("welcomed"), `a welcomed customer is still overdue, in their place (got ${withWelcomed.total})`);
+check(withWelcomed.items[2]?.waitingSince === ago(3 * 24 * 60) && withWelcomed.items[2]?.lastMessage === "We have your message", "waiting since they wrote, under the welcome they were sent");
+await client`delete from connect.message where conversation_id = ${id("welcomed")}`;
+await client`delete from connect.conversation where id = ${id("welcomed")}`;
+
 check((await ask({ status: "CLOSED" })).total === 1, "the Closed list's overdue");
 check((await ask({ status: "NONSENSE" })).total === 0, "an unknown status matches nothing");
 check((await ask({ view: "unassigned" })).total === 206, "unassigned view");
