@@ -314,7 +314,7 @@ for (const [id, kind] of [["send_message", "network"], ["toggle_conversation_tag
 const SENDER_FILES = [
   "src/lib/automation/sweeper.ts", "src/lib/automation/dispatch.ts", "src/lib/automation/engine.ts", "src/lib/drip.ts",
   "src/app/(app)/campaigns/send.ts", "src/app/(app)/campaigns/audience.ts", "src/lib/auto-reply/run.ts", "src/lib/inbox-writes.ts",
-  "src/app/api/v1/messages/route.ts",
+  "src/app/api/v1/messages/route.ts", "src/lib/automation/tms-webhook.ts",
 ].map((f) => resolve(root, f));
 const PERSON_SEND_FILES = [
   "src/app/actions.ts", "src/app/(app)/inbox/conversation-actions.ts", "src/app/(app)/inbox/media-actions.ts", "src/app/(app)/logs/actions.ts",
@@ -350,6 +350,7 @@ const NOT_AUDIENCE = {
   role_override: "staff role rights",
   role_permission: "staff role rights",
   schema_applied: "which ensure* DDL this deploy has already run (db/ensure-once.ts); decides only whether IF NOT EXISTS statements run again",
+  tms_request: "which of the TMS's requests were already sent (automation/tms-webhook.ts); it stops a repeat, and only that file writes it",
   webhook_event: "the inbound webhook log",
 };
 assert(AUDIENCE_TABLES.length >= 10, "the audience / content table list is not empty");
