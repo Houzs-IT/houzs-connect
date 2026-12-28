@@ -19,6 +19,7 @@ import {
   Handle,
   Position,
   addEdge,
+  useNodeConnections,
   useNodesState,
   useEdgesState,
   useUpdateNodeInternals,
@@ -37,12 +38,13 @@ import {
 import "@xyflow/react/dist/style.css";
 import { createPortal } from "react-dom";
 import {
-  isTriggerEvent,
   type CriteriaRule,
   type FlowGraph,
   type NodeType,
   type TriggerEvent,
 } from "@/lib/automation/types";
+import { fromFlow, toFlow, type HcData } from "@/lib/automation/flow-canvas";
+import { hasEmptyBlank, hasTemplate, stepExits } from "@/lib/automation/template-step";
 import {
   CATEGORY_ORDER,
   NODE_CATALOG,
@@ -65,6 +67,8 @@ import { SearchableSelect } from "@/components/SearchableSelect";
 import { useShell } from "@/components/shell/ShellProvider";
 import { fmt, type Dict } from "@/lib/i18n/dict";
 import type { RunStats } from "@/lib/automation/run-stats";
+import { Field, Note, inputCls } from "./inspector-fields";
+import { TemplateStepPanel, useStepTemplates, useTemplateStep } from "./TemplateStepPanel";
 
 /** The "Run data" layer: on/off and the last-7-days counts per node. */
 const RunCtx = createContext<{ on: boolean; stats: RunStats | null }>({ on: false, stats: null });
@@ -78,40 +82,6 @@ interface Opt {
   id: string;
   name: string;
 }
-
-type HcData = {
-  nodeType: string;
-  message?: string;
-  buttons?: { id: string; label: string }[];
-  key?: string;
-  value?: string;
-  tag?: string;
-  status?: string;
-  url?: string;
-  method?: string;
-  body?: string;
-  headers?: string;
-  saveResponseTo?: string;
-  saveTo?: string;
-  rules?: CriteriaRule[];
-  event?: TriggerEvent;
-  callbackId?: string;
-  keywords?: string[];
-  targetAutomationId?: string;
-  targetAutomationName?: string;
-  campaignId?: string;
-  campaignName?: string;
-  agentId?: string;
-  sheetId?: string;
-  sheetTab?: string;
-  columns?: string;
-  expression?: string;
-  unit?: string;
-  amount?: number;
-  memberId?: string;
-  departmentId?: string;
-  [k: string]: unknown;
-};
 
 const TRIGGER_EVENTS: TriggerEvent[] = ["NEW_INCOMING_MESSAGE", "WEBHOOK", "TAG_ADDED", "ACTION_CALLBACK"];
 const OPERATORS: CriteriaRule["op"][] = ["eq", "neq", "contains", "set", "unset"];
@@ -147,6 +117,12 @@ function branchesOf(L: Words, d: HcData): { id: string; label: string }[] | null
   return null;
 }
 
+/** The ways out of a step that has more than one, given the lines that leave it. */
+function exitsOf(L: Words, d: HcData, used: (string | null | undefined)[]): { id: string; label: string; quiet: boolean }[] | null {
+  if (d.nodeType === "send_template") return stepExits(d, used)?.map((e) => ({ ...e, quiet: e.kind !== "button" })) ?? null;
+  return branchesOf(L, d)?.map((b) => ({ ...b, quiet: b.id === "default" })) ?? null;
+}
+
 function summarize(L: Words, d: HcData): string {
   switch (d.nodeType) {
     case "trigger": {
@@ -159,6 +135,8 @@ function summarize(L: Words, d: HcData): string {
     case "send_text":
     case "ai_agent_reply":
       return d.message ?? "";
+    case "send_template":
+      return d.templateName ?? "";
     case "collect_input":
       return d.message ?? "";
     case "ask_buttons":
@@ -195,15 +173,27 @@ function summarize(L: Words, d: HcData): string {
 
 // ────────────────────────────── node view ──────────────────────────────
 
-function HcNode({ id, data, selected }: NodeProps) {
+function HcNode({ id, data, selected, height }: NodeProps) {
   const d = data as HcData;
   const L = useWords();
   const meta = nodeMeta(d.nodeType);
   const words = stepWords(L, d.nodeType);
   const isTrigger = d.nodeType === "trigger";
   const isEnd = d.nodeType === "end";
-  const branches = branchesOf(L, d);
+  const used = useNodeConnections({ handleType: "source" });
+  const exits = exitsOf(L, d, used.map((c) => c.sourceHandle));
   const sum = summarize(L, d);
+  // A template's buttons come and go, and so do the points its lines start from. Measured
+  // again only when they change, and never before the canvas has measured every step (no
+  // height yet): it zooms to the whole flow on the first measurement, even of one step.
+  const exitIds = d.nodeType === "send_template" ? (exits ?? []).map((e) => e.id).join("\n") : null;
+  const measuredExits = useRef(exitIds);
+  const updateNodeInternals = useUpdateNodeInternals();
+  useEffect(() => {
+    if (!height || measuredExits.current === exitIds) return;
+    measuredExits.current = exitIds;
+    updateNodeInternals(id);
+  }, [id, height, exitIds, updateNodeInternals]);
   const run = useContext(RunCtx);
   const stat = run.on ? run.stats?.perNode[id] : undefined;
   // A step customers are parked on is the one to look at first.
@@ -252,6 +242,8 @@ function HcNode({ id, data, selected }: NodeProps) {
       <div className="px-2.5 pb-2.5 pt-1 text-[13px] font-medium leading-snug text-[var(--color-ink)]">
         {sum || isEnd ? (
           <span className="block truncate">{sum || words.label}</span>
+        ) : d.nodeType === "send_template" ? (
+          <span className="text-[12px] text-[var(--color-danger)]">{L.tpl.none}</span>
         ) : (
           <span className="text-[12px] font-normal text-[var(--color-faint)]">{L.notConfigured}</span>
         )}
@@ -259,15 +251,19 @@ function HcNode({ id, data, selected }: NodeProps) {
 
       {/* Outputs along the bottom edge: one per branch (the line carries the
           branch name), else a single out. */}
-      {isEnd ? null : branches ? (
-        branches.map((b, i) => (
+      {isEnd ? null : exits ? (
+        exits.map((b, i) => (
           <Handle
             key={b.id}
             type="source"
             position={Position.Bottom}
             id={b.id}
             title={b.label}
-            style={{ ...handle, left: `${((i + 1) / (branches.length + 1)) * 100}%`, background: "var(--color-accent)" }}
+            style={{
+              ...handle,
+              left: `${((i + 1) / (exits.length + 1)) * 100}%`,
+              background: b.quiet && exitIds != null ? "var(--color-border-strong)" : "var(--color-accent)",
+            }}
           />
         ))
       ) : (
@@ -306,9 +302,9 @@ function ButtonEdge({
   const L = useWords();
   // A branch's name rides on its line, the way the flow reads top-down.
   const src = useNodesData(source);
-  const branch = src ? branchesOf(L, src.data as HcData)?.find((b) => b.id === sourceHandleId) : undefined;
+  const branch = src ? exitsOf(L, src.data as HcData, [sourceHandleId])?.find((b) => b.id === sourceHandleId) : undefined;
   const label = branch?.label;
-  const fallback = sourceHandleId === "default";
+  const fallback = branch?.quiet ?? sourceHandleId === "default";
   return (
     <>
       <BaseEdge
@@ -358,124 +354,6 @@ function ButtonEdge({
       </EdgeLabelRenderer>
     </>
   );
-}
-
-// ────────────────────────────── graph <-> flow ──────────────────────────────
-
-function toFlow(
-  graph: FlowGraph,
-  seedTrigger?: { event?: TriggerEvent; callbackId?: string; keywords?: string[] }
-): { nodes: Node[]; edges: Edge[] } {
-  const typeById = new Map(graph.nodes.map((n) => [n.id, n.type]));
-  const nodes: Node[] = graph.nodes.map((n, i) => {
-    const data: HcData = { nodeType: n.type, ...(n.data ?? {}) };
-    if (n.type === "trigger" && seedTrigger) {
-      // A published ERP flow saved its seed label ("service_arrangement") here.
-      if (!isTriggerEvent(data.event)) data.event = seedTrigger.event ?? "NEW_INCOMING_MESSAGE";
-      if (data.callbackId == null) data.callbackId = seedTrigger.callbackId ?? "";
-      if (data.keywords == null) data.keywords = seedTrigger.keywords ?? [];
-    }
-    return {
-      id: n.id,
-      type: "hc",
-      position: { x: n.x ?? 80 + i * 40, y: n.y ?? 60 + i * 90 },
-      data: data as Record<string, unknown>,
-    };
-  });
-  const edges: Edge[] = graph.edges.map((e, i) => {
-    const srcType = typeById.get(e.from);
-    const branching = srcType === "criteria_router" || srcType === "ask_buttons";
-    const sourceHandle = e.branch ?? (branching ? "default" : "out");
-    return {
-      id: `e${i}_${e.from}_${e.to}`,
-      source: e.from,
-      target: e.to,
-      sourceHandle,
-      targetHandle: "in",
-      type: "button",
-    };
-  });
-  // Flows saved before the top-down builder were laid out left to right; set
-  // them out again once, top to bottom. Saving keeps the new positions.
-  if (graph.layout !== "tb") layoutTopDown(nodes, graph.edges);
-  return { nodes, edges };
-}
-
-const COL_W = 228;
-const ROW_H = 110;
-
-/**
- * Top-down positions: each step one row below its deepest parent, and each
- * branch's steps in their own column under the step that opened it.
- */
-function layoutTopDown(nodes: Node[], edges: FlowGraph["edges"]) {
-  if (nodes.length === 0) return;
-  const out = new Map<string, string[]>();
-  for (const e of edges) out.set(e.from, [...(out.get(e.from) ?? []), e.to]);
-  const root = nodes.find((n) => (n.data as HcData).nodeType === "trigger")?.id ?? nodes[0].id;
-
-  // Rows: longest path from the trigger, ignoring loops back up.
-  const depth = new Map<string, number>();
-  const onPath = new Set<string>();
-  const walk = (id: string, dpt: number) => {
-    if (onPath.has(id) || (depth.get(id) ?? -1) >= dpt) return;
-    depth.set(id, dpt);
-    onPath.add(id);
-    for (const c of out.get(id) ?? []) walk(c, dpt + 1);
-    onPath.delete(id);
-  };
-  walk(root, 0);
-
-  // Columns: the first parent to reach a step owns it; a leaf takes the next
-  // free column and a parent sits over the middle of its children.
-  const col = new Map<string, number>();
-  let next = 0;
-  const place = (id: string): number => {
-    const known = col.get(id);
-    if (known != null) return known;
-    col.set(id, -1);
-    const kids = (out.get(id) ?? []).filter((c) => !col.has(c) && (depth.get(c) ?? 0) > (depth.get(id) ?? 0));
-    const xs = kids.map(place).filter((x) => x >= 0);
-    const x = xs.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : next++;
-    col.set(id, x);
-    return x;
-  };
-  place(root);
-
-  // Steps the trigger never reaches go in rows of four underneath.
-  const bottom = Math.max(0, ...depth.values()) + 2;
-  let stray = 0;
-  for (const n of nodes) {
-    const x = col.get(n.id);
-    const y = depth.get(n.id);
-    if (x == null || x < 0 || y == null) {
-      n.position = { x: (stray % 4) * COL_W, y: (bottom + Math.floor(stray / 4)) * ROW_H };
-      stray++;
-    } else {
-      n.position = { x: x * COL_W, y: y * ROW_H };
-    }
-  }
-}
-
-function fromFlow(nodes: Node[], edges: Edge[]): FlowGraph {
-  return {
-    layout: "tb",
-    nodes: nodes.map((n) => {
-      const { nodeType, ...rest } = n.data as HcData;
-      return {
-        id: n.id,
-        type: nodeType as NodeType,
-        data: rest,
-        x: Math.round(n.position.x),
-        y: Math.round(n.position.y),
-      };
-    }),
-    edges: edges.map((e) => {
-      const sh = e.sourceHandle;
-      const branch = sh && sh !== "out" ? sh : undefined;
-      return { from: e.source, to: e.target, branch };
-    }),
-  };
 }
 
 // ────────────────────────────── palette ──────────────────────────────
@@ -751,7 +629,7 @@ function FlowCanvasInner(props: CanvasProps) {
   const [runOn, setRunOn] = useState(!!props.runStats);
   const edgeTypes = useMemo(() => ({ button: ButtonEdge }), []);
   const updateNodeInternals = useUpdateNodeInternals();
-  const { screenToFlowPosition } = useReactFlow();
+  const { screenToFlowPosition, fitView } = useReactFlow();
 
   const seed = useMemo(
     () => ({
@@ -769,6 +647,8 @@ function FlowCanvasInner(props: CanvasProps) {
   const [pending, startTransition] = useTransition();
   const L = useWords();
   const [saved, setSaved] = useState<"live" | "draft" | null>(null);
+  /** Why the last save, publish or restore did not happen. */
+  const [refused, setRefused] = useState<string | null>(null);
   const [live, setLive] = useState(props.initialEnabled);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
@@ -794,6 +674,7 @@ function FlowCanvasInner(props: CanvasProps) {
           t: hc.nodeType,
           m: typeof hc.memberId === "string" ? hc.memberId : null,
           d: typeof hc.departmentId === "string" ? hc.departmentId : null,
+          n: hc.templateName ?? null,
         };
       }),
     [nodes]
@@ -804,6 +685,14 @@ function FlowCanvasInner(props: CanvasProps) {
   const stopCount = gaps
     .filter((g) => g.severity === "stops")
     .reduce((n, g) => n + g.count, 0);
+  // A flow with one of these is not published: the server refuses it too (automations/actions.ts).
+  const noTemplate = nodes
+    .filter((n) => (n.data as HcData).nodeType === "send_template" && !hasTemplate(n.data as HcData))
+    .map((n) => n.id);
+  // Published all the same: the customer sees a dash there.
+  const withBlank = nodes
+    .filter((n) => (n.data as HcData).nodeType === "send_template" && hasEmptyBlank(n.data as HcData))
+    .map((n) => n.id);
 
   const { lang } = useShell();
   const triggerData = nodes.find(
@@ -855,6 +744,28 @@ function FlowCanvasInner(props: CanvasProps) {
 
   const selectedNode = nodes.find((n) => n.id === selected) ?? null;
   const d = (selectedNode?.data as HcData) ?? null;
+  const templates = useStepTemplates(d?.nodeType === "send_template");
+  const templateStep = useTemplateStep({
+    step: selected,
+    nodes,
+    edges,
+    setNodes,
+    setEdges,
+    touched: () => {
+      setSaved(null);
+      setRefused(null);
+    },
+  });
+
+  /** Open a step's panel and bring it into view. */
+  const showStep = useCallback(
+    (id: string) => {
+      setSelected(id);
+      setNodes((nds) => nds.map((n) => (n.selected === (n.id === id) ? n : { ...n, selected: n.id === id })));
+      fitView({ nodes: [{ id }], maxZoom: 1, duration: 300 });
+    },
+    [setNodes, fitView]
+  );
 
   const patchSelected = useCallback(
     (patch: Partial<HcData>) => {
@@ -925,8 +836,9 @@ function FlowCanvasInner(props: CanvasProps) {
       const trig = nodes.find((n) => (n.data as HcData).nodeType === "trigger")?.data as
         | HcData
         | undefined;
+      setRefused(null);
       startTransition(async () => {
-        await saveAutomationGraph(automationId, g, {
+        const res = await saveAutomationGraph(automationId, g, {
           publish,
           trigger: trig?.event
             ? {
@@ -935,13 +847,32 @@ function FlowCanvasInner(props: CanvasProps) {
                 keywords: trig.keywords ?? [],
               }
             : undefined,
-        });
+        }).catch(() => null);
+        // What is on screen is not saved: say so, and keep it there.
+        if (!res?.ok) {
+          const refusal = res && "steps" in res ? res : null;
+          setSaved(null);
+          setRefused(refusal?.error ?? L.notSaved);
+          if (refusal?.steps[0]) showStep(refusal.steps[0]);
+          return;
+        }
         setLive(publish);
         setSaved(publish ? "live" : "draft");
       });
     },
-    [nodes, edges, automationId]
+    [nodes, edges, automationId, L, showStep]
   );
+
+  // Draft → Live is the moment real customers start receiving these messages, so it
+  // asks first. Re-saving an already-live flow does not change that.
+  const publish = () => {
+    if (noTemplate.length) {
+      setSaved(null);
+      setRefused(fmt(L.noTemplate, { n: noTemplate.length }));
+      showStep(noTemplate[0]);
+    } else if (live) doSave(true);
+    else setConfirm("publish");
+  };
 
   const enterPreview = useCallback(
     (g: FlowGraph, version: number) => {
@@ -970,18 +901,20 @@ function FlowCanvasInner(props: CanvasProps) {
   const doRestore = useCallback(
     (versionId: string) => {
       startTransition(async () => {
-        const res = await restoreAutomationVersion(automationId, versionId);
-        if (res.ok) {
-          preSnapshot.current = null;
-          setPreview(null);
-          setHistoryOpen(false);
-          setSaved(null);
-          // Reload so the restored graph becomes the fresh server truth.
-          window.location.reload();
+        const res = await restoreAutomationVersion(automationId, versionId).catch(() => null);
+        setHistoryOpen(false);
+        setSaved(null);
+        if (!res?.ok) {
+          setRefused(res && "steps" in res ? res.error : L.notRestored);
+          return;
         }
+        preSnapshot.current = null;
+        setPreview(null);
+        // Reload so the restored graph becomes the fresh server truth.
+        window.location.reload();
       });
     },
-    [automationId]
+    [automationId, L]
   );
 
   return (
@@ -1036,10 +969,7 @@ function FlowCanvasInner(props: CanvasProps) {
               )}
               <button
                 type="button"
-                // Draft → Live is the moment real customers start receiving these
-                // messages. Re-saving an already-live flow does not change that,
-                // so only the transition is gated.
-                onClick={() => (live ? doSave(true) : setConfirm("publish"))}
+                onClick={publish}
                 disabled={pending || readOnly}
                 title={
                   readOnly
@@ -1106,6 +1036,17 @@ function FlowCanvasInner(props: CanvasProps) {
               {saved === "live" ? L.savedLive : L.savedDraft}
             </div>
           )}
+          {refused && (
+            <div
+              role="alert"
+              className="absolute left-1/2 top-4 z-20 flex w-max max-w-[min(440px,calc(100%-2rem))] -translate-x-1/2 items-start gap-3 rounded-[10px] bg-[var(--color-danger)] px-3.5 py-2 text-[12.5px] font-medium leading-snug text-white shadow-[var(--shadow-popover)]"
+            >
+              {refused}
+              <button type="button" aria-label={L.close} onClick={() => setRefused(null)} className="shrink-0 text-[15px] leading-none opacity-80 hover:opacity-100">
+                ×
+              </button>
+            </div>
+          )}
           {runOn && props.runStats && (
             <div className="absolute right-4 top-4 z-10 w-[240px] rounded-[12px] border border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-4 py-3 shadow-[var(--shadow-popover)]">
               <div className="flex items-center justify-between">
@@ -1152,10 +1093,25 @@ function FlowCanvasInner(props: CanvasProps) {
             <Background variant={BackgroundVariant.Dots} color="#c3c9d3" gap={18} size={1.2} />
           </ReactFlow>
           <ZoomBar />
-          <span className="absolute bottom-4 right-4 z-10 flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-[11.5px] text-[var(--color-muted)] shadow-[0_1px_2px_rgba(17,24,16,0.06)]">
-            <span className={`h-1.5 w-1.5 rounded-full ${gapCount ? "bg-[var(--color-warning)]" : "bg-[var(--color-success)]"}`} />
-            {gapCount ? fmt(L.needChecking, { n: gapCount }) : L.allSet}
-          </span>
+          {noTemplate.length || withBlank.length ? (
+            <button
+              type="button"
+              onClick={() => showStep(noTemplate[0] ?? withBlank[0])}
+              className={`absolute bottom-4 right-4 z-10 flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11.5px] font-semibold hover:brightness-95 ${
+                noTemplate.length
+                  ? "border-[var(--color-danger)] bg-[var(--color-danger-soft)] text-[var(--color-danger)]"
+                  : "border-[var(--color-warning)] bg-[var(--color-warning-soft)] text-[var(--color-warning)]"
+              }`}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-current" />
+              {noTemplate.length ? fmt(L.templatesMissing, { n: noTemplate.length }) : fmt(L.blanksMissing, { n: withBlank.length })}
+            </button>
+          ) : (
+            <span className="absolute bottom-4 right-4 z-10 flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-[11.5px] text-[var(--color-muted)] shadow-[0_1px_2px_rgba(17,24,16,0.06)]">
+              <span className={`h-1.5 w-1.5 rounded-full ${gapCount ? "bg-[var(--color-warning)]" : "bg-[var(--color-success)]"}`} />
+              {gapCount ? fmt(L.needChecking, { n: gapCount }) : L.allSet}
+            </span>
+          )}
 
           {historyOpen && (
             <HistoryDialog
@@ -1190,12 +1146,32 @@ function FlowCanvasInner(props: CanvasProps) {
             </span>
           </div>
 
-          <Inspector
-            d={d}
-            patch={patchSelected}
-            automations={automations}
-            campaigns={campaigns}
-          />
+          {d.nodeType === "send_template" ? (
+            <TemplateStepPanel
+              key={selectedNode.id}
+              d={d}
+              patch={patchSelected}
+              templates={templates}
+              step={templateStep}
+              lines={edges
+                .filter((e) => e.source === selectedNode.id)
+                .map((e) => {
+                  const to = nodes.find((n) => n.id === e.target)?.data as HcData | undefined;
+                  return { handle: e.sourceHandle || "out", to: to ? stepWords(L, to.nodeType).label : "?" };
+                })}
+              onRemoveLines={(handle) => {
+                setEdges((eds) => eds.filter((e) => e.source !== selectedNode.id || (e.sourceHandle || "out") !== handle));
+                setSaved(null);
+              }}
+            />
+          ) : (
+            <Inspector
+              d={d}
+              patch={patchSelected}
+              automations={automations}
+              campaigns={campaigns}
+            />
+          )}
 
           </div>
           {d.nodeType !== "trigger" && (
@@ -1605,26 +1581,6 @@ function Inspector({
 }
 
 // ────────────────────────────── small helpers ──────────────────────────────
-
-const inputCls =
-  "w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2.5 py-1.5 text-[12.5px] outline-none focus:border-[var(--color-accent)]";
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="mb-3.5">
-      <label className="mb-1.5 block text-[12px] font-semibold text-[var(--color-ink)]">{label}</label>
-      {children}
-    </div>
-  );
-}
-
-function Note({ children }: { children: React.ReactNode }) {
-  return (
-    <p className="mt-2 rounded-lg bg-[var(--color-surface-2)] px-2.5 py-2 text-[11px] leading-snug text-[var(--color-faint)]">
-      {children}
-    </p>
-  );
-}
 
 /** Textarea with a quick {{ variable }} insert helper. */
 function VarTextarea({

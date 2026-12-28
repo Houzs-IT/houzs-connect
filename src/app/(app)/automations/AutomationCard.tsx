@@ -61,10 +61,9 @@ export interface AutomationCardData {
 }
 
 function gapTotals(gaps: FlowGap[]) {
-  return {
-    gapCount: gaps.reduce((n, g) => n + g.count, 0),
-    stopCount: gaps.filter((g) => g.severity === "stops").reduce((n, g) => n + g.count, 0),
-  };
+  const total = (severity?: FlowGap["severity"]) => gaps.reduce((n, g) => (!severity || g.severity === severity ? n + g.count : n), 0);
+  const blockCount = total("blocks");
+  return { blockCount, gapCount: total() - blockCount, stopCount: total("stops") };
 }
 
 /**
@@ -92,7 +91,7 @@ export function AutomationName({ a }: { a: AutomationCardData }) {
   // The "what needs checking" explainer opens from the yellow badge.
   const [showChecks, setShowChecks] = useState(false);
   const [showNotice, setShowNotice] = useState(false);
-  const { gapCount } = gapTotals(a.gaps);
+  const { gapCount, blockCount } = gapTotals(a.gaps);
 
   return (
     <Cell className="flex min-w-0 items-center gap-3">
@@ -110,6 +109,11 @@ export function AutomationName({ a }: { a: AutomationCardData }) {
         <DesktopNotice open={showNotice} onClose={() => setShowNotice(false)} />
         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--color-faint)]">
           {fmt(L.steps, { n: a.nodeCount })}
+          {blockCount > 0 && (
+            <button type="button" onClick={() => setShowChecks((v) => !v)} className="rounded-full bg-[var(--color-danger-soft)] px-1.5 text-[10.5px] font-semibold text-[var(--color-danger)] hover:underline">
+              {fmt(L.needTemplate, { n: blockCount })}
+            </button>
+          )}
           {gapCount > 0 && (
             <button type="button" onClick={() => setShowChecks((v) => !v)} className="rounded-full bg-[var(--color-warning-soft)] px-1.5 text-[10.5px] font-semibold text-[var(--color-warning)] hover:underline">
               {fmt(L.needAgent, { n: gapCount })}
@@ -135,7 +139,7 @@ export function AutomationName({ a }: { a: AutomationCardData }) {
 export function AutomationStatus({ a }: { a: AutomationCardData }) {
   const { t } = useShell();
   const L = t.autos;
-  const { gapCount, stopCount } = gapTotals(a.gaps);
+  const { gapCount, stopCount, blockCount } = gapTotals(a.gaps);
   return (
     <Cell className="inline-flex">
       <PublishControl
@@ -151,6 +155,7 @@ export function AutomationStatus({ a }: { a: AutomationCardData }) {
           apiSteps: a.apiSteps,
           gapCount,
           stopCount,
+          blockCount,
         }}
       />
     </Cell>

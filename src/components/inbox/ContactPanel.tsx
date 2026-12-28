@@ -547,7 +547,9 @@ function AutomationCard({
         ? "neutral"
         : a.status === "waiting"
           ? "warning"
-          : "primary";
+          : a.status === "failed"
+            ? "danger"
+            : "primary";
   const canToggle = !readOnly && (a.status === "waiting" || a.status === "paused");
   return (
     <section className="overflow-hidden rounded-[10px] border border-[var(--color-border)]">

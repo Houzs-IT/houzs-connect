@@ -63,6 +63,11 @@ const columnOf = (role: string): MatrixRole => (role === "OWNER" ? "ADMIN" : (ro
 
 export type Matrix = Record<MatrixRole, Record<Capability, boolean>>;
 
+/** What a matrix says about one role. SUPER_ADMIN always may. */
+export function allowedBy(m: Matrix, role: string, cap: Capability): boolean {
+  return role === "SUPER_ADMIN" || (m[columnOf(role)]?.[cap] ?? false);
+}
+
 /** The company's whole matrix: defaults with its saved choices laid over. Throws when those cannot be read (lib/saved-access.ts). */
 export const companyMatrix = cache(async (companyId: string): Promise<Matrix> => {
   const m = {} as Matrix;
@@ -87,13 +92,12 @@ export const companyMatrix = cache(async (companyId: string): Promise<Matrix> =>
 export async function capabilities(me: { companyId: string; role: string }): Promise<(cap: Capability) => boolean> {
   if (me.role === "SUPER_ADMIN") return () => true;
   const m = await companyMatrix(me.companyId);
-  return (cap) => m[columnOf(me.role)]?.[cap] ?? false;
+  return (cap) => allowedBy(m, me.role, cap);
 }
 
 /** May this member do that, in their company? */
 export async function can(me: { companyId: string; role: string } | null, cap: Capability): Promise<boolean> {
   if (!me) return false;
   if (me.role === "SUPER_ADMIN") return true;
-  const m = await companyMatrix(me.companyId);
-  return m[columnOf(me.role)]?.[cap] ?? false;
+  return allowedBy(await companyMatrix(me.companyId), me.role, cap);
 }

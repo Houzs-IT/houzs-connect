@@ -64,19 +64,26 @@ export const loadFormCounts = cache(async (companyId: string) => {
   return { total, published: by.get("published") ?? 0, draft: total - (by.get("published") ?? 0) };
 });
 
+/** Everything a {{n}} can point at: what every contact has, then the company's own contact fields. */
+export const loadFields = cache(async (companyId: string): Promise<FieldOption[]> => {
+  const custom = await getDb().query.contactField.findMany({
+    where: eq(contactField.companyId, companyId),
+    orderBy: asc(contactField.name),
+  });
+  return [...BUILT_IN_FIELDS.map((f) => ({ ...f, builtin: true })), ...custom.map((f) => ({ key: f.key, name: f.name }))];
+});
+
 /**
- * Everything a {{n}} can point at, and a real contact to preview with — the one
+ * The fields above, and a real contact to preview with — the one
  * with the most attributes filled in, so the preview exercises as many bindings
  * as possible. Real, not invented: a preview from made-up values proves nothing
  * about whether the mapping points at fields this company's contacts carry.
  */
 export const loadFieldsAndSample = cache(
   async (companyId: string): Promise<{ fields: FieldOption[]; sample: SampleContact | null; samples: SampleContact[] }> => {
-    const builtins: FieldOption[] = BUILT_IN_FIELDS.map((f) => ({ ...f, builtin: true }));
-    const db = getDb();
-    const [custom, contacts] = await Promise.all([
-      db.query.contactField.findMany({ where: eq(contactField.companyId, companyId), orderBy: asc(contactField.name) }),
-      db.query.contact.findMany({
+    const [fields, contacts] = await Promise.all([
+      loadFields(companyId),
+      getDb().query.contact.findMany({
         where: eq(contactTable.companyId, companyId),
         orderBy: desc(contactTable.updatedAt),
         limit: 25,
@@ -99,7 +106,7 @@ export const loadFieldsAndSample = cache(
     ranked.sort((x, y) => y.filled - x.filled);
     const clean = ranked.map((r) => r.s);
     return {
-      fields: [...builtins, ...custom.map((f) => ({ key: f.key, name: f.name }))],
+      fields,
       sample: clean[0] ?? null,
       samples: clean.slice(0, 8),
     };

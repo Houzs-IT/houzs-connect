@@ -26,14 +26,17 @@ const run = (script, env) => {
 };
 
 {
-  for (const script of ["smoke-trigger.mjs", "smoke-houzs-login.mjs", "smoke-member-login.mjs"]) {
+  for (const script of ["smoke-trigger.mjs", "smoke-inbound-flows.mjs", "smoke-houzs-login.mjs", "smoke-member-login.mjs"]) {
     const remote = run(script, { DATABASE_URL: "postgres://zztest:zztest@db.invalid:5432/postgres?sslmode=disable" });
     assert(remote.code !== 0 && /Refusing a non-localhost database \(db\.invalid\)/.test(remote.out), `${script} refuses a non-localhost DATABASE_URL (${remote.out.slice(0, 200)})`);
   }
-  const live = run("smoke-trigger.mjs", { DATABASE_URL: "postgres://zztest:zztest@127.0.0.1:1/postgres?sslmode=disable", WHATSAPP_MODE: "LIVE" });
-  assert(live.code !== 0 && /Refusing WHATSAPP_MODE=LIVE/.test(live.out), `smoke-trigger.mjs refuses WHATSAPP_MODE=LIVE (${live.out.slice(0, 200)})`);
-  const liveLower = run("smoke-trigger.mjs", { DATABASE_URL: "postgres://zztest:zztest@127.0.0.1:1/postgres?sslmode=disable", WHATSAPP_MODE: " live " });
-  assert(liveLower.code !== 0 && /Refusing WHATSAPP_MODE=LIVE/.test(liveLower.out), "in any case or spacing");
+  // The two that run the engine, and so would send.
+  for (const script of ["smoke-trigger.mjs", "smoke-inbound-flows.mjs"]) {
+    const live = run(script, { DATABASE_URL: "postgres://zztest:zztest@127.0.0.1:1/postgres?sslmode=disable", WHATSAPP_MODE: "LIVE" });
+    assert(live.code !== 0 && /Refusing WHATSAPP_MODE=LIVE/.test(live.out), `${script} refuses WHATSAPP_MODE=LIVE (${live.out.slice(0, 200)})`);
+    const liveLower = run(script, { DATABASE_URL: "postgres://zztest:zztest@127.0.0.1:1/postgres?sslmode=disable", WHATSAPP_MODE: " live " });
+    assert(liveLower.code !== 0 && /Refusing WHATSAPP_MODE=LIVE/.test(liveLower.out), `${script}: in any case or spacing`);
+  }
 }
 
 console.log(`smoke-script-guards: ok (${n} assertions)`);

@@ -3,8 +3,10 @@ import type { SeedFlow } from "./types";
 /**
  * Opt In / Opt Out — marketing-consent keyword handler (decision B).
  *
- * Fires on every inbound (NEW_INCOMING_MESSAGE) when nothing resumed; the router
- * reads `last_message` (the inbound text, lowercased by handleInboundMessage) and
+ * Fires on every inbound to any number of the company (NEW_INCOMING_MESSAGE) when
+ * nothing resumed, and answers in the chat it was said in (dispatch.ts keepsConsent):
+ * one enabled copy is enough. The router reads `last_message` (the inbound text,
+ * lowercased by handleInboundMessage; absent when this message had none) and
  * routes on a keyword: "stop" → opt out, "start" → opt in, anything else → no-op.
  * The opt_in / opt_out nodes flip the contact's marketingOptIn; the ack is a
  * free-text reply (the customer's own message opened the 24h window).

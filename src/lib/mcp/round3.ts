@@ -154,7 +154,7 @@ export function summariseReplySpeed(
         };
       }),
     },
-    note: `Same measurement as the Dashboard: first reply = first message from a PERSON (bots do not count); reply rate counts any reply. Waiting = not closed and the customer wrote last, for longer than ${slaMinutes} minutes.`,
+    note: `Same measurement as the Dashboard: first reply = first message from a PERSON (bots do not count); reply rate counts any reply, a flow's too, but not an automatic welcome or away message. Waiting = not closed and the customer's last message not answered for longer than ${slaMinutes} minutes.`,
   };
 }
 

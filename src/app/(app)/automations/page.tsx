@@ -62,14 +62,15 @@ export default async function AutomationsPage({
           sql<number>`coalesce(case when jsonb_typeof(${automation.graph} -> 'edges') = 'array' then jsonb_array_length(${automation.graph} -> 'edges') end, 0)`.mapWith(
             Number
           ),
-        // Three scalars per node instead of the whole node — enough to work out
+        // Four scalars per node instead of the whole node — enough to work out
         // which steps are placeholders, without shipping a 184-node graph per
         // card to the Worker just to render a list.
         probes: sql<NodeProbe[]>`coalesce(case when jsonb_typeof(${automation.graph} -> 'nodes') = 'array' then (
           select jsonb_agg(jsonb_build_object(
             't', n ->> 'type',
             'm', n -> 'data' ->> 'memberId',
-            'd', n -> 'data' ->> 'departmentId'
+            'd', n -> 'data' ->> 'departmentId',
+            'n', n -> 'data' ->> 'templateName'
           ))
           from jsonb_array_elements(${automation.graph} -> 'nodes') n
         ) end, '[]'::jsonb)`,

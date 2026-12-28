@@ -29,8 +29,8 @@ export function stillActive(memberId: string): SQL {
   return sql`exists (select 1 from connect.member self where self.id = ${memberId} and self.active and self.status <> 'disabled')`;
 }
 
-/** May be told about chats that are not given to them. */
-export function mayOpenOthers(me: ChatViewer): boolean {
+/** May open chats that are not given to them, so may be told about one, or be given one nobody has. */
+export function mayOpenOthers(me: Pick<ChatViewer, "inbox" | "seeAll" | "role">): boolean {
   return me.inbox && (me.seeAll || me.role !== "DRIVER");
 }
 

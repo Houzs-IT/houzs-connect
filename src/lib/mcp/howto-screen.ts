@@ -276,7 +276,7 @@ export const SCREENS: Screen[] = [
     purpose: "What a customer receives automatically when they message the company: a welcome, and an away message outside working hours.",
     tabs: [],
     actions: [
-      { label: "Welcome message", what: "Sent when a customer writes for the first time, or after a long gap.", keywords: ["greeting"] },
+      { label: "Welcome message", what: "Sent when a customer writes for the first time or after a quiet time: no message from them or from us on that number for the hours set there, resolved chats included.", keywords: ["greeting"] },
       { label: "Away message", what: "The reply outside working hours.", keywords: ["out of office", "working hours"] },
     ],
   },

@@ -5,6 +5,7 @@ import { ensureSettingsExtras } from "@/db/ensure-settings-extras";
 import { mayOpenOthers, nobodysChatForMe, stillActive, type ChatViewer } from "@/lib/chat-recipients";
 import { failedCalls } from "@/lib/automation/sync-failures";
 import { REMIND_AFTER_DAYS, SLA_MINUTES } from "@/lib/sla";
+import { notAutoReply } from "@/lib/waiting";
 
 /*
   What can reach a person, and their choice per kind (connect.notification_pref,
@@ -212,7 +213,7 @@ export async function noticesSince(
       left join connect.member a on a.id = cv.assigned_agent_id
       cross join lateral (select max(i.created_at) as last_in from connect.message i where i.conversation_id = cv.id and i.direction = 'IN') w
       where ${activeSince(lowest)} and cv.status <> 'CLOSED'
-        and coalesce((select max(o.created_at) from connect.message o where o.conversation_id = cv.id and o.direction = 'OUT'), 'epoch') < w.last_in
+        and coalesce((select max(o.created_at) from connect.message o where o.conversation_id = cv.id and o.direction = 'OUT' and ${notAutoReply(sql`o.interactive_payload`)}), 'epoch') < w.last_in
         and (((cv.assigned_agent_id = ${me.id} or ${nobodysChatForMe(me, approver)}) and ${crossed(1)})
           or ((${myStaffs} or ${unclaimedElsewhere}) and ${crossed(2)}))
       order by (cv.assigned_agent_id = ${me.id}) desc nulls last, w.last_in desc

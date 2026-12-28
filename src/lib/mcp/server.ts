@@ -198,7 +198,7 @@ export const TOOLS: ToolDef[] = [
     module: "inbox",
     title: "Waiting for a reply now (quick answer)",
     description:
-      "Customers waiting for our reply RIGHT NOW in ONE call (not closed, the customer wrote last), longest wait first: how long, unanswered messages, assigned agent, department, channel, the last message (short), a link. Only conversations this person can see.",
+      "Customers waiting for our reply RIGHT NOW in ONE call (not closed, nobody has answered their last message), longest wait first: how long, unanswered messages, assigned agent, department, channel, their last message (short), a link. Only conversations this person can see.",
     inputSchema: { type: "object", properties: { limit: { type: "number", description: "1-100, default 50" } }, additionalProperties: false },
     annotations: RO,
   },

@@ -14,6 +14,7 @@ import {
   message,
 } from "@/db/schema";
 import { asGraph, type FlowGraph, type FlowNode } from "./types";
+import { hasTemplate } from "./template-step";
 import { CUSTOMER_DATE_KEYS, DELIVERY_DATE_HISTORY_KEY } from "./delivery-history";
 import { dueAt } from "./time";
 import { callRestApi, restPolicy, secretsForCompany, type RestBindings, type RestSecrets } from "./rest";
@@ -22,7 +23,7 @@ import { applyParams, cleanParam, interpolate } from "./vars";
 import { DELIVERY_STATUS_KEY, DELIVERY_STATUS_REF_KEY, statusOrderRef } from "./delivery-status";
 import { PROPOSED_DATE_KEY, readPinned, withPinned, type PinnedAttrs } from "./order-pin";
 import { applyTag, removeTagsByName } from "./stage-apply";
-import { attrs } from "@/lib/format";
+import { attrs, mediaCaption } from "@/lib/format";
 import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport";
 import { approvedTemplateBody } from "@/lib/whatsapp/templates";
 import { generateAgentReply } from "@/lib/ai";
@@ -139,12 +140,15 @@ async function setContactAttr(contactId: string, key: string, value: string) {
 interface RunCtx {
   runId: string;
   automationId: string;
+  automationName: string;
   graph: FlowGraph;
   companyId: string;
   contactId: string;
   conversationId: string;
   contactName: string | null;
   contactPhone: string;
+  /** The contact's other built-in fields (vars.ts): {email}, {source}, {source_id}, {source_url}. */
+  contactFields: { email: string | null; source: string | null; sourceId: string | null; sourceUrl: string | null };
   /** how many jump_to_automation handoffs led here; caps a jump cycle. */
   jumpDepth: number;
   /** Staff member who started this run from the ERP ("Send Now"), so a failed
@@ -153,7 +157,17 @@ interface RunCtx {
   /** The order fields of the ERP send that started this run (order-pin.ts),
    *  read in place of the contact's live ones. Empty for every other trigger. */
   pinned: PinnedAttrs;
+  /** The number this run answers on when that is not the automation's own: a STOP
+   *  is answered where the customer said it (dispatch.ts keepsConsent). */
+  channelId: string | null;
+  /** The customer's message that started this run, read in place of what the contact
+   *  holds by now: their next one may already have replaced it. Null for every other
+   *  trigger, and once the run has waited. */
+  said: Said | null;
 }
+
+/** A customer's message as a flow's conditions read it; '' for what it did not have. */
+export type Said = { last_button: string; last_message: string };
 
 /** Append ONE entry to the run's log in Postgres — one statement, not a read
  *  of the whole log and a write of it back (two region hops per node, and a
@@ -167,22 +181,27 @@ async function logStep(runId: string, entry: Record<string, unknown>) {
     .where(eq(automationRun.id, runId));
 }
 
-/** Execute one node; returns { next } to continue, or { pause } to stop and wait. */
+/** Execute one node; returns { next } to continue, { pause } to stop and wait, or { failed } to end the run here. */
 async function execNode(
   node: FlowNode,
   ctx: RunCtx
-): Promise<{ next?: string } | { pause: "button" | "text" | "form" | "delay"; resumeAt?: Date; askedMessageId?: string; branch?: never }> {
+): Promise<{ next?: string } | { failed: true } | { pause: "button" | "text" | "form" | "delay"; resumeAt?: Date; askedMessageId?: string; branch?: never }> {
   const db = getDb();
   const d = node.data ?? {};
   const varCtx = {
     full_name: ctx.contactName,
     phone: ctx.contactPhone,
+    ...ctx.contactFields,
     // Live contact attributes, with the order this run was sent for laid over
-    // them: the contact's ref_1 / amount may by now describe another order.
-    attributes: withPinned(
-      (await db.query.contact.findFirst({ where: eq(contactTable.id, ctx.contactId) }))?.attributes,
-      ctx.pinned
-    ),
+    // them: the contact's ref_1 / amount may by now describe another order. The
+    // message it was started by likewise.
+    attributes: {
+      ...withPinned(
+        (await db.query.contact.findFirst({ where: eq(contactTable.id, ctx.contactId) }))?.attributes,
+        ctx.pinned
+      ),
+      ...ctx.said,
+    },
     run_id: ctx.runId,
   };
 
@@ -223,6 +242,22 @@ async function execNode(
       // fill the body's {{1}}, {{2}}, … in order. With buttons (the template's quick
       // replies) the run pauses for the tap and edges branch on the button id, just
       // like ask_buttons; without them it is a one-shot send like send_text.
+      const words = interpolate(d.message ?? "", varCtx);
+      if (!hasTemplate(d) && !words.trim()) {
+        // Nobody chose a template here, so there is nothing to send: WhatsApp refuses an
+        // empty text, and no customer heard anything for weeks before anybody noticed. The
+        // run ends instead of going on: a tag, a callback to the ERP or a wait for a tap
+        // after this step would all stand for a message the customer never got. Publishing
+        // such a flow is refused (automations/actions.ts); this is one that was live before.
+        await sendOutbound(ctx.conversationId, "[No template chosen]", {
+          isBot: true, sentByMemberId: ctx.sentByMemberId ?? undefined,
+          type: "TEMPLATE",
+          refused: `Nothing was sent: a “Send template” step in the automation “${ctx.automationName}” has no template. Choose one in Automations.`,
+          payload: { autoReply: true }, // no answer to the customer (lib/waiting.ts)
+        });
+        await logStep(ctx.runId, { node: node.id, type: node.type, skipped: "no template chosen" });
+        return { failed: true };
+      }
       // cleanParam after interpolate: Meta rejects a body parameter that
       // contains a newline or tab (132000-class, whole send lost), so a
       // multi-line field such as {bank_block} must be flattened to one line.
@@ -235,7 +270,7 @@ async function execNode(
       // (HC-SO-013256 + 013258, 2026-10-29). `message` stays the fallback
       // for DEMO and for a template Meta's list cannot give us.
       const approved = d.templateName ? await approvedTemplateBody(d.templateName, d.templateLang ?? "en") : null;
-      const shown = approved ? applyParams(approved, params) : interpolate(d.message ?? "", varCtx);
+      const shown = approved ? applyParams(approved, params) : words;
       const asked = await sendOutbound(ctx.conversationId, shown, {
         isBot: true, sentByMemberId: ctx.sentByMemberId ?? undefined,
         ...(d.templateName
@@ -509,8 +544,9 @@ async function execNode(
       const canJump = target !== "" && target !== ctx.automationId && ctx.jumpDepth < MAX_JUMP_DEPTH;
       await logStep(ctx.runId, { node: node.id, type: node.type, target, jumped: canJump });
       if (canJump) {
-        // The target carries on the same send, so it answers for the same order.
-        await startRun(target, ctx.contactId, { pinned: ctx.pinned }, ctx.jumpDepth + 1);
+        // The target carries on the same send, so it answers for the same order and the
+        // same message, and in the same chat when this run is in one of another number.
+        await startRun(target, ctx.contactId, { pinned: ctx.pinned, channelId: ctx.channelId, said: ctx.said }, ctx.jumpDepth + 1);
         return { next: undefined };
       }
       return { next: nextNodeId(ctx.graph, node.id) };
@@ -569,11 +605,19 @@ async function advance(ctx: RunCtx, startNodeId: string | undefined) {
             saveTo: node.data?.saveTo ?? null,
             sentByMemberId: ctx.sentByMemberId,
             pinned: ctx.pinned,
+            channelId: ctx.channelId,
             // The question's own message row: a tap names the message it was on
             // (WhatsApp context.id), which is how it finds THIS run (handleCustomerReply).
             askedMessageId: res.askedMessageId ?? null,
           },
         })
+        .where(eq(automationRun.id, ctx.runId));
+      return;
+    }
+    if ("failed" in res) {
+      await db
+        .update(automationRun)
+        .set({ status: "failed", cursorNodeId: node.id, resumeAt: null })
         .where(eq(automationRun.id, ctx.runId));
       return;
     }
@@ -599,19 +643,25 @@ async function buildCtx(runId: string, jumpDepth = 0): Promise<RunCtx | null> {
     where: eq(contactTable.id, run.contactId),
   });
   if (!contact) return null;
-  const convo = await getOrCreateConversation(automation.channelId, contact.id);
+  const context = run.context as { sentByMemberId?: string | null; channelId?: string | null } | null;
+  const channelId = context?.channelId ?? null;
+  const convo = await getOrCreateConversation(channelId ?? automation.channelId, contact.id);
   return {
     runId,
     automationId: automation.id,
+    automationName: automation.name,
     graph: asGraph(automation.graph),
     companyId: automation.companyId,
     contactId: contact.id,
     conversationId: convo.id,
     contactName: contact.name,
     contactPhone: contact.phone,
+    contactFields: { email: contact.email, source: contact.source, sourceId: contact.sourceId, sourceUrl: contact.sourceUrl },
     jumpDepth,
-    sentByMemberId: (run.context as { sentByMemberId?: string | null } | null)?.sentByMemberId ?? null,
+    sentByMemberId: context?.sentByMemberId ?? null,
     pinned: readPinned(run.context),
+    channelId,
+    said: null,
   };
 }
 
@@ -712,7 +762,8 @@ async function stampTapDate(messageId: string | undefined, mark: { proposedDate?
  *
  * No reply when there is nothing safe to say: the latest run has no pinned date
  * (sent before dates were pinned), is mid-conversation (amending), or the tap
- * was "Amend" after a confirmation (the Delivery Lock flow answers that one).
+ * was "Amend" after a confirmation (the Delivery Lock flow answers that one, on
+ * the number it is bound to).
  *
  * Returns whether the tap has been answered here, so the caller does not also
  * run the welcome / away auto-reply on it.
@@ -778,7 +829,7 @@ export async function answerStaleTap(runId: string, buttonId: string, inboundMes
 export async function startRun(
   automationId: string,
   contactId: string,
-  entry?: { callbackId?: string; tag?: string; sentByMemberId?: string | null; pinned?: PinnedAttrs },
+  entry?: { callbackId?: string; tag?: string; sentByMemberId?: string | null; pinned?: PinnedAttrs; channelId?: string | null; said?: Said | null },
   jumpDepth = 0
 ) {
   const db = getDb();
@@ -800,12 +851,12 @@ export async function startRun(
       contactId,
       status: "running",
       log: [],
-      context: { sentByMemberId: entry?.sentByMemberId ?? null, pinned: entry?.pinned ?? {} },
+      context: { sentByMemberId: entry?.sentByMemberId ?? null, pinned: entry?.pinned ?? {}, channelId: entry?.channelId ?? null },
     })
     .returning();
   const ctx = await buildCtx(run.id, jumpDepth);
   if (!ctx) return run;
-  await advance(ctx, trigger.id);
+  await advance({ ...ctx, said: entry?.said ?? null }, trigger.id);
   return run;
 }
 
@@ -859,8 +910,12 @@ export async function resumeRun(
     await advance(ctx, nextNodeId(ctx.graph, cursor, input.buttonId));
     return true;
   }
-  if (context.waitingFor === "text" && input.text != null) {
-    if (context.saveTo) await setContactAttr(ctx.contactId, context.saveTo, input.text);
+  // Only words answer a typed question, a photo's caption included. A voice note, a
+  // sticker, a location pin or a photo without one ("[attachment]") leaves it open, for a
+  // person to read: taken as the answer, it saved an empty address, never asked for again.
+  const words = mediaCaption(input.text);
+  if (context.waitingFor === "text" && words) {
+    if (context.saveTo) await setContactAttr(ctx.contactId, context.saveTo, words);
     await advance(ctx, nextNodeId(ctx.graph, cursor));
     return true;
   }

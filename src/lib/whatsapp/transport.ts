@@ -17,6 +17,7 @@ import { headerForSend } from "./templateMedia";
 import { lookupTemplateCategory } from "./templates";
 import { optOutRefusal } from "./opt-out";
 import { bypassReadCache } from "@/db/fresh";
+import { isAutoReply } from "@/lib/waiting";
 
 /**
  * WhatsApp transport. DEMO mode records messages in the DB (no Meta). LIVE mode
@@ -87,6 +88,12 @@ interface OutboundOptions {
    * buttons, which keep their own payload.
    */
   payload?: Record<string, unknown>;
+  /**
+   * Why this message is NOT sent (a flow step with nothing to send). Nothing goes to
+   * WhatsApp; the row reads as not delivered, with this reason, so staff hear about it
+   * the way they do about any failed send.
+   */
+  refused?: string;
   /**
    * Meta's id of the message this text answers (HC-0183). Kept on the row as
    * `interactivePayload.replyTo` so the inbox can draw the quote too. Plain
@@ -172,16 +179,18 @@ export async function sendOutbound(
       body,
       isBot: opts.isBot ?? true,
       sentByMemberId: opts.sentByMemberId ?? null,
-      status: "SENT",
+      status: opts.refused ? "FAILED" : "SENT",
       // A template send keeps its name, language and parameters, so System
       // Logs can send exactly the same message again after a failure.
-      interactivePayload: flowSend
-        ? { kind: "flow", cta: opts.flow!.cta, flowToken: opts.flow!.flowToken }
-        : interactive
-          ? { kind: "buttons", buttons: opts.buttons }
-          : replyTo
-            ? { ...opts.payload, replyTo }
-            : (opts.payload ?? (opts.template ? { kind: "template", template: opts.template } : null)),
+      interactivePayload: opts.refused
+        ? { ...opts.payload, kind: "send_error", reason: opts.refused, refused: true }
+        : flowSend
+          ? { kind: "flow", cta: opts.flow!.cta, flowToken: opts.flow!.flowToken }
+          : interactive
+            ? { kind: "buttons", buttons: opts.buttons }
+            : replyTo
+              ? { ...opts.payload, replyTo }
+              : (opts.payload ?? (opts.template ? { kind: "template", template: opts.template } : null)),
     })
     .returning();
   const receipt = beginSend(msg.id);
@@ -190,6 +199,11 @@ export async function sendOutbound(
     .update(conversation)
     .set(opts.clearUnread ? { lastMessageAt: new Date(), unreadCount: 0 } : { lastMessageAt: new Date() })
     .where(eq(conversation.id, conversationId));
+  if (opts.refused) {
+    receipt.ok = false;
+    receipt.reason = opts.refused;
+    return row;
+  }
 
   // Every send passes here. A customer who said STOP gets no marketing template,
   // whoever or whatever is sending. Said on the message itself, so staff see why.
@@ -208,6 +222,9 @@ export async function sendOutbound(
     return row;
   }
 
+  // Refused, a welcome or away message is still not an answer to the customer (lib/waiting.ts).
+  const auto = isAutoReply(opts.payload) ? { autoReply: true } : {};
+
   // LIVE: actually send via the Meta Cloud API and stamp the returned message id.
   if (isLive() && !demo) {
     // The number this conversation lives on. A reply goes out from the number the
@@ -218,7 +235,7 @@ export async function sendOutbound(
       receipt.reason = UNASSIGNED_SENDER;
       [row = msg] = await db
         .update(message)
-        .set({ status: "FAILED", interactivePayload: { kind: "send_error", reason: UNASSIGNED_SENDER } })
+        .set({ status: "FAILED", interactivePayload: { kind: "send_error", reason: UNASSIGNED_SENDER, ...auto } })
         .where(eq(message.id, msg.id))
         .returning();
     }
@@ -278,6 +295,7 @@ export async function sendOutbound(
                   ...(outcome.unknown ? { unknown: true } : {}),
                   ...(opts.template ? { template: opts.template } : {}),
                   ...(replyTo ? { replyTo } : {}),
+                  ...auto,
                 },
               }
         )

@@ -30,6 +30,9 @@
 //      names) off and records its day; a watch tag sits beside it; the clock
 //      moves a confirmed job to Out Today on its day and to Not Completed after;
 //      Completed unassigns; a customer's reply clears No Response.
+//   9. A typed question takes words only: a voice note, a sticker, a location pin,
+//      a reaction or a photo without a caption leaves it open, for a person to
+//      read; the words that follow (or a photo's caption) are the answer.
 //
 // Usage (needs a Postgres it can create the `connect` schema in — CI uses a plain
 // service container, so pass sslmode=disable there):
@@ -902,6 +905,74 @@ async function main() {
   assert(JSON.stringify(await heldBy()) === JSON.stringify([STAGE_D.confirmed]), "remove_tag finds the owner's tag by name");
   // The company that owns its tags is unaffected: the stage section above ran on it.
   assert((await tagsOf(companyRow.id)).includes("vip"), "a company with no owner set keeps its own tags");
+
+  // (11) A typed question takes words and nothing else (2026-12-28). Through the
+  //      real webhook, as WhatsApp delivers it: a voice note, a sticker, a location pin,
+  //      a reaction or a photo without a caption was saved as the address (empty, or
+  //      "[attachment]"), and the address was never asked for again. Now the question
+  //      stays open, the message is in the chat, unread, and somebody is given the chat.
+  const { POST } = await import("../src/app/api/webhooks/whatsapp/route.ts");
+  const { ensureAutoAssignTable } = await import("../src/db/ensure-auto-assign.ts");
+  // A delivery Meta did not sign is taken only in DEMO with no app secret (lib/whatsapp/signature.ts).
+  process.env.WHATSAPP_MODE = "DEMO";
+  process.env.WHATSAPP_APP_SECRET = "";
+  const META_NUMBER = "smoke-trigger-number";
+  const TYPING_PHONE = "60111111666";
+  await db.update(channel).set({ phoneNumberId: META_NUMBER }).where(eq(channel.id, channelRow.id));
+  await ensureAutoAssignTable(db);
+  await db.insert(schema.autoAssign).values({ companyId: companyRow.id, enabled: true });
+  const [desk] = await db.insert(schema.member).values({ companyId: companyRow.id, name: "Smoke Desk", email: "smoke-trigger-desk@smoke.test" }).returning();
+  await sql`update connect.member set last_seen_at = now() where id = ${desk.id}`;
+  await db.insert(automation).values({
+    companyId: companyRow.id, channelId: channelRow.id, name: "Smoke Address", triggerType: "WEBHOOK",
+    triggerConfig: { source: "erp", event: "smoke_address" }, status: "PUBLISHED", enabled: true,
+    graph: {
+      nodes: [
+        { id: "trigger", type: "trigger", data: {}, x: 0, y: 0 },
+        { id: "address", type: "collect_input", data: { message: "What is the full delivery address?", saveTo: "smoke_address" }, x: 200, y: 0 },
+        { id: "remark", type: "collect_input", data: { message: "Any remark for the driver?", saveTo: "smoke_remark" }, x: 400, y: 0 },
+        { id: "end", type: "end", data: {}, x: 600, y: 0 },
+      ],
+      edges: [{ from: "trigger", to: "address" }, { from: "address", to: "remark" }, { from: "remark", to: "end" }],
+    },
+  });
+  const typing = await handleErpWebhook({ companySlug: SLUG, phone: TYPING_PHONE, name: "Smoke Typing", automation: "Smoke Address", attributes: {} });
+  let deliveries = 0;
+  // One delivery, and what it left behind. It names no media id, so nothing is fetched.
+  const arrives = async (what) => {
+    const id = `wamid.SMOKE-TYPING-${++deliveries}`;
+    const value = { metadata: { phone_number_id: META_NUMBER }, messages: [{ from: TYPING_PHONE, id, ...what }] };
+    await POST(new Request("http://localhost/api/webhooks/whatsapp", { method: "POST", body: JSON.stringify({ entry: [{ changes: [{ value }] }] }) }));
+    const [row] = await db.select().from(message).where(eq(message.waMessageId, id));
+    const [{ attributes }] = await db.select().from(contact).where(eq(contact.id, typing.contactId));
+    const { status, cursorNodeId } = await runById(typing.runs[0]);
+    return { shown: row?.body, at: status === "waiting" ? cursorNodeId : status, address: attributes?.smoke_address, remark: attributes?.smoke_remark };
+  };
+  for (const [what, shown] of [
+    [{ type: "audio", audio: { voice: true } }, "[voice message]"],
+    [{ type: "sticker", sticker: {} }, "[sticker]"],
+    [{ type: "location", location: { latitude: 1, longitude: 2 } }, "[location]\nhttps://maps.google.com/?q=1,2"],
+    [{ type: "reaction", reaction: { emoji: "👍" } }, "[reaction] 👍"],
+    [{ type: "image", image: {} }, "[attachment]"],
+  ]) {
+    const left = await arrives(what);
+    assert(left.at === "address" && left.address === undefined, `${shown} is not an address: the question stays open, got ${JSON.stringify(left)}`);
+    assert(left.shown === shown, `and it is in the chat as ${shown}, got ${left.shown}`);
+  }
+  const [typingChat] = await db.select().from(conversation).where(eq(conversation.id, typing.conversationId));
+  assert(typingChat.unreadCount === deliveries && typingChat.assignedAgentId === desk.id, `the chat is unread and somebody has it, got ${typingChat.unreadCount} unread, owner ${typingChat.assignedAgentId}`);
+
+  const ADDRESS = '12 Smoke Street,\nTaman "Smoke"';
+  let left = await arrives({ type: "text", text: { body: ADDRESS } });
+  assert(left.address === ADDRESS && left.at === "remark", `the words that follow are the address, got ${JSON.stringify(left)}`);
+  left = await arrives({ type: "image", image: { caption: "leave it at the gate" } });
+  assert(left.remark === "leave it at the gate" && left.at === "completed", `a photo's caption is an answer, got ${JSON.stringify(left)}`);
+
+  // Other smokes use this database after this one: no number, colleague or payment is left for them.
+  await db.update(channel).set({ phoneNumberId: null }).where(eq(channel.id, channelRow.id));
+  await db.delete(schema.payment).where(eq(schema.payment.contactId, typing.contactId));
+  await sql`delete from connect.webhook_event where payload::text like ${`%${META_NUMBER}%`}`;
+  for (const table of ["auto_assign", "activity_log", "member"]) await sql`delete from ${sql(`connect.${table}`)} where company_id = ${companyRow.id}`;
 
   console.log("SMOKE PASS:");
   console.log(`  automation:     ${autoRow.id} (${autoRow.name})`);

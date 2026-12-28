@@ -339,6 +339,13 @@ assert(
   `waiting_now: own inbox visibility, longest first, linked (${t.content[0].text.slice(0, 300)})`
 );
 assert(!t.content[0].text.includes(id("v2")), "waiting_now never shows another department's chat");
+// The automatic welcome under their message is not an answer, nor what the customer said.
+await sql.unsafe(`insert into connect.message (id, conversation_id, direction, is_bot, body, interactive_payload, created_at) values ('${id("mw")}', '${id("v1")}', 'OUT', true, 'We have your message', '{"kind":"auto_reply","which":"welcome"}', now() - interval '44 minutes')`);
+t = await call(tok.access_token, "waiting_now");
+assert(J(t).waitingNow === 1 && J(t).longestFirst[0].unansweredMessages === 2 && J(t).longestFirst[0].lastMessage === wnow.longestFirst[0].lastMessage, `waiting_now: welcomed and still waiting, in the customer's own words (${t.content[0].text.slice(0, 300)})`);
+t = await call(tok.access_token, "connect_get", { path: `/conversations/${id("v1")}` });
+assert(J(t).messages.at(-1).automatic === true && J(t).messages.at(-1).from === "bot" && !("automatic" in J(t).messages[0]), "the thread says which message was the automatic one");
+await sql.unsafe(`delete from connect.message where id = '${id("mw")}'`);
 // A custom 7-day window, not "week": just after midnight on a Monday (Malaysia time) "week" is
 // only minutes long and the messages seeded hours ago fall before it.
 const klDay = (msAgo) => new Date(Date.now() + 8 * 3600_000 - msAgo).toISOString().slice(0, 10);
@@ -2464,12 +2471,15 @@ await sql.unsafe(`insert into connect.message (id, conversation_id, direction, b
   ('${id("k1")}', '${id("v1")}', 'IN', 'Still waiting, this is so late', now() - interval '3 minutes'),
   ('${id("k2")}', '${id("v1")}', 'IN', 'I want a refund', now() - interval '2 minutes'),
   ('${id("k3")}', '${id("v1")}', 'IN', 'Very disappointed', now() - interval '1 minute')`);
+await sql.unsafe(`insert into connect.message (id, conversation_id, direction, is_bot, body, interactive_payload) values ('${id("kw")}', '${id("v1")}', 'OUT', true, 'We have your message', '{"kind":"auto_reply","which":"welcome"}')`);
 const rng = { period: "custom", from: r3.shiftDay(r3.myToday(), -1), to: r3.myToday() };
 t = await call(ownerTok.access_token, "chat_review", rng);
 const rv = J(t);
 assert(!t.isError && rv.quality.customersWhoWrote === 2 && rv.quality.replied === 1 && rv.quality.notReplied === 1, `chat_review partition (${t.content[0].text.slice(0, 400)})`);
 const nr = rv.notReplied.longestFirst[0];
 assert(nr.conversationId === id("v1") && nr.assignedTo === "Agent A" && nr.customerMessagesUnanswered === 5 && nr.waitingNow && nr.url === `${ORIGIN}/inbox/open/${id("v1")}`, `not replied: who, how many, linked (${JSON.stringify(nr)})`);
+assert(!nr.onlyABotAnswered && rv.quality.onlyABotAnswered === 0, `an automatic welcome is not a bot's answer (${JSON.stringify(nr)})`);
+await sql.unsafe(`delete from connect.message where id = '${id("kw")}'`);
 const rpl = rv.replied.latestFirst[0];
 assert(rpl.conversationId === id("v2") && rpl.repliedBy === "Owner" && rpl.ourLastReply.startsWith("Your sofa arrives"), `replied, with what we replied (${JSON.stringify(rpl)})`);
 assert(rv.repeatComplainers[0]?.customer === "Wong Ah Kow" && rv.repeatComplainers[0].complaintMessages >= 3 && rv.quality.negativeMood === 1, `repeat complainer (${JSON.stringify(rv.repeatComplainers)})`);

@@ -117,7 +117,7 @@ type Note = {
 type FlowEvent = {
   kind: "event";
   id: string;
-  event: "started" | "waiting_button" | "waiting_text" | "waiting_delay" | "completed" | "paused" | "date_tap" | "stale_tap" | "sync_failed";
+  event: "started" | "waiting_button" | "waiting_text" | "waiting_delay" | "completed" | "failed" | "paused" | "date_tap" | "stale_tap" | "sync_failed";
   name: string;
   /** date_tap / stale_tap: the button tapped and the date its message proposed. */
   button?: string;
@@ -198,6 +198,7 @@ export async function Thread({
             waiting_text: s.evWaitText,
             waiting_delay: s.evWaitDelay,
             completed: fmt(s.evCompleted, { name: m.name }),
+            failed: fmt(s.evFailed, { name: m.name }),
             paused: fmt(s.evPaused, { name: m.name }),
             date_tap: fmt(s.evDateTap, { button: m.button ?? "", date: m.date ?? "" }),
             stale_tap: m.date

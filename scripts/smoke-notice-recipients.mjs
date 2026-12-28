@@ -79,9 +79,9 @@ async function chat(key, { dept = null, agent = null, status = "OPEN", unread = 
     values (${`zz-nr-${key}`}, 'zz-nr-ch', ${`zz-nr-ct-${key}`}, ${status}, ${agent ? `zz-nr-${agent}` : null}, ${dept}, ${unread})`;
 }
 let serial = 0;
-async function say(key, minutesAgo, direction = "IN", { bot = false, body = "hello" } = {}) {
-  await client`insert into connect.message (id, conversation_id, direction, status, body, is_bot, created_at)
-    values (${`zz-nr-m${++serial}`}, ${`zz-nr-${key}`}, ${direction}, 'SENT', ${body}, ${bot}, ${ago(minutesAgo)})`;
+async function say(key, minutesAgo, direction = "IN", { bot = false, body = "hello", payload = null } = {}) {
+  await client`insert into connect.message (id, conversation_id, direction, status, body, is_bot, interactive_payload, created_at)
+    values (${`zz-nr-m${++serial}`}, ${`zz-nr-${key}`}, ${direction}, 'SENT', ${body}, ${bot}, ${payload && JSON.stringify(payload)}::text::jsonb, ${ago(minutesAgo)})`;
   await client`update connect.conversation set last_message_at = greatest(coalesce(last_message_at, 'epoch'), ${ago(minutesAgo)}::timestamptz) where id = ${`zz-nr-${key}`}`;
 }
 const wipe = async () => {
@@ -139,8 +139,13 @@ try {
   assert((await late("u", { dept: DEPT }, 31)) === "agent,mate", "nobody's chat, at the limit: its department");
   assert((await late("u", { dept: DEPT }, 61)) === "agent,boss,mate", "at twice the limit: also the approvers of that company who may open it");
   assert((await late("p", {}, 31)) === "boss" && (await told("sla", "p")) === "boss", "no department: the approvers, once");
+  await say("p", 30, "OUT", { bot: true, payload: { kind: "auto_reply", which: "welcome" } });
+  assert((await told("sla", "p")) === "boss", "an automatic welcome is not an answer: the chat is still late");
   await say("p", 0, "OUT");
   assert((await told("sla", "p")) === "", "an answered chat is not late");
+  await late("p", {}, 31);
+  await say("p", 30, "OUT", { bot: true });
+  assert((await told("sla", "p")) === "", "what a flow sends is an answer");
   // The browser alert fires as the chat crosses, not before and not again.
   await wipe();
   await chat("w", { agent: "agent" });

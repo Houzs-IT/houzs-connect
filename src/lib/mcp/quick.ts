@@ -31,7 +31,7 @@ export type InboxGroupRow = {
   agent: string | null;
   n: number;
   unread: number;
-  /** Last message is from the customer — the ball is in our court. */
+  /** The customer's last message is not answered (lib/waiting.ts) — the ball is in our court. */
   waiting: number;
   /** lastMessageAt of the longest-waiting conversation in the group. */
   oldestWaitingAt: Date | string | null;

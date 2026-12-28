@@ -126,15 +126,15 @@ export async function gatherHealth(now = new Date()): Promise<HealthReport> {
   });
 
   input.automations = await read("automations", async () => {
-    // The engine has no "failed" status: a failed outside call is logged on the
-    // step, and a run that broke off is left "running".
+    // A failed outside call is logged on the step, and a run that broke off is left
+    // "running". "failed": it came to a "Send template" step without a template.
     const [r] = await rows<NonNullable<HealthInput["automations"]>>(sql`
       select
         count(*) filter (where updated_at >= now() - interval '24 hours' and exists (
           select 1 from jsonb_array_elements(case when jsonb_typeof(log) = 'array' then log else '[]'::jsonb end) e
           where e->>'ok' = 'false' and (e->>'at')::timestamptz >= now() - interval '24 hours'))::int as "failedCalls24h",
-        count(*) filter (where status = 'running' and updated_at >= now() - interval '24 hours'
-          and updated_at < now() - interval '15 minutes')::int as "stuck",
+        count(*) filter (where updated_at >= now() - interval '24 hours' and (status = 'failed'
+          or (status = 'running' and updated_at < now() - interval '15 minutes')))::int as "stuck",
         count(*) filter (where status = 'waiting' and resume_at < now() - interval '15 minutes')::int as "overdue"
       from connect.automation_run
       where updated_at >= now() - interval '24 hours' or status = 'waiting'

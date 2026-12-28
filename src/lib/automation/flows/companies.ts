@@ -119,6 +119,7 @@ export const FLOW_SET_2990: CompanyFlowSet = {
  * the property name baked in). Seeded ENABLED so the ERP can trigger it the
  * moment its own push goes live; a real send is still gated on Meta approval of
  * the templates + the shared webhook secret.
+ * The nine buildings added 2026-12-28 are marked `draft`, so they go in disabled.
  */
 export const FLOW_SET_THECONTS: CompanyFlowSet = {
   slug: "the-conts",
