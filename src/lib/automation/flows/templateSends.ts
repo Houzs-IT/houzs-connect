@@ -2,6 +2,7 @@ import type { SeedFlow } from "./types";
 import { buildTemplateSendGraph } from "./shared";
 import { serviceLineName } from "../service-line";
 import { DELIVERY, SERVICE, WATCH } from "../stages";
+import { COURIER_PARCEL_PACKED } from "../tms-flows";
 
 /**
  * The "send one approved template" WS-A flows (decision B): reminders, driver
@@ -213,6 +214,22 @@ We sincerely apologize for the delay with your order *{ref_1}*.
 Due to *{amend_date_reason}*, your order requires additional time to ensure everything meets our standards. Our team is actively working on your items, and we expect to deliver your order within the next delivery timeframe *in next 2 weeks*. Our logistics team will contact you shortly to confirm the exact date and time. Thank you for your patience and for giving us the opportunity to make this right.
 
 Thank you for your patience and understanding! 🙏`,
+});
+
+// A parcel is packed: tells the courier's delivery man, not a customer. Asked for by the
+// Houzs TMS when the warehouse scans the label (tms-webhook.ts), and filled from that
+// request only. The template's name and wording are provisional: once Meta approves the
+// real one, its name and the order of its variables must match this flow before it is
+// switched on.
+export const courierParcelPackedFlow = templateFlow({
+  key: "courier_parcel_packed",
+  name: COURIER_PARCEL_PACKED,
+  description:
+    "Tells the courier's delivery man that a parcel is ready to collect (courier_parcel_packed). Sent by the Houzs TMS when the label is scanned; no buttons.",
+  event: "courier_parcel_packed",
+  templateName: "courier_parcel_packed",
+  params: ["{sender_name}", "{courier}", "{pickup_time}", "{tracking_no}", "{order_no}", "{pickup_address}"],
+  message: `Hi, this is {sender_name}. 1 {courier} parcel is packed and ready to collect, {pickup_time}. Tracking {tracking_no} (order {order_no}). Pickup address: {pickup_address}. Thank you.`,
 });
 
 // After-sales (ASSR) acknowledgement — the FIRST message a customer gets when a

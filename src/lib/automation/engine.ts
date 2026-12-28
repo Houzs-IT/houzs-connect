@@ -160,7 +160,13 @@ interface RunCtx {
    *  holds by now: their next one may already have replaced it. Null for every other
    *  trigger, and once the run has waited. */
   said: Said | null;
+  /** Set for a run that fills its messages from its own request only (tms-webhook.ts):
+   *  nothing saved on the contact is read, so runs for one number cannot mix. */
+  own: OwnValues | null;
 }
+
+/** The name and values one request carried. */
+export type OwnValues = { name: string | null; attributes: Record<string, string> };
 
 /** A customer's message as a flow's conditions read it; '' for what it did not have. */
 export type Said = { last_button: string; last_message: string };
@@ -185,12 +191,12 @@ async function execNode(
   const db = getDb();
   const d = node.data ?? {};
   const varCtx = {
-    full_name: ctx.contactName,
+    full_name: ctx.own ? ctx.own.name : ctx.contactName,
     phone: ctx.contactPhone,
     // Live contact attributes, with the order this run was sent for laid over
     // them: the contact's ref_1 / amount may by now describe another order. The
     // message it was started by likewise.
-    attributes: {
+    attributes: ctx.own?.attributes ?? {
       ...withPinned(
         (await db.query.contact.findFirst({ where: eq(contactTable.id, ctx.contactId) }))?.attributes,
         ctx.pinned
@@ -516,7 +522,7 @@ async function execNode(
       if (canJump) {
         // The target carries on the same send, so it answers for the same order and the
         // same message, and in the same chat when this run is in one of another number.
-        await startRun(target, ctx.contactId, { pinned: ctx.pinned, channelId: ctx.channelId, said: ctx.said }, ctx.jumpDepth + 1);
+        await startRun(target, ctx.contactId, { pinned: ctx.pinned, channelId: ctx.channelId, said: ctx.said, own: ctx.own }, ctx.jumpDepth + 1);
         return { next: undefined };
       }
       return { next: nextNodeId(ctx.graph, node.id) };
@@ -576,6 +582,7 @@ async function advance(ctx: RunCtx, startNodeId: string | undefined) {
             sentByMemberId: ctx.sentByMemberId,
             pinned: ctx.pinned,
             channelId: ctx.channelId,
+            ...(ctx.own ? { own: ctx.own } : {}),
             // The question's own message row: a tap names the message it was on
             // (WhatsApp context.id), which is how it finds THIS run (handleCustomerReply).
             askedMessageId: res.askedMessageId ?? null,
@@ -592,7 +599,7 @@ async function advance(ctx: RunCtx, startNodeId: string | undefined) {
     .where(eq(automationRun.id, ctx.runId));
 }
 
-async function buildCtx(runId: string, jumpDepth = 0): Promise<RunCtx | null> {
+async function buildCtx(runId: string, jumpDepth = 0, conversationId?: string): Promise<RunCtx | null> {
   const db = getDb();
   const run = await db.query.automationRun.findFirst({
     where: eq(automationRun.id, runId),
@@ -606,16 +613,16 @@ async function buildCtx(runId: string, jumpDepth = 0): Promise<RunCtx | null> {
     where: eq(contactTable.id, run.contactId),
   });
   if (!contact) return null;
-  const context = run.context as { sentByMemberId?: string | null; channelId?: string | null } | null;
+  const context = run.context as { sentByMemberId?: string | null; channelId?: string | null; own?: OwnValues } | null;
   const channelId = context?.channelId ?? null;
-  const convo = await getOrCreateConversation(channelId ?? automation.channelId, contact.id);
+  const chatId = conversationId ?? (await getOrCreateConversation(channelId ?? automation.channelId, contact.id)).id;
   return {
     runId,
     automationId: automation.id,
     graph: asGraph(automation.graph),
     companyId: automation.companyId,
     contactId: contact.id,
-    conversationId: convo.id,
+    conversationId: chatId,
     contactName: contact.name,
     contactPhone: contact.phone,
     jumpDepth,
@@ -623,6 +630,7 @@ async function buildCtx(runId: string, jumpDepth = 0): Promise<RunCtx | null> {
     pinned: readPinned(run.context),
     channelId,
     said: null,
+    own: context?.own ?? null,
   };
 }
 
@@ -790,7 +798,7 @@ export async function answerStaleTap(runId: string, buttonId: string, inboundMes
 export async function startRun(
   automationId: string,
   contactId: string,
-  entry?: { callbackId?: string; tag?: string; sentByMemberId?: string | null; pinned?: PinnedAttrs; channelId?: string | null; said?: Said | null },
+  entry?: { callbackId?: string; tag?: string; sentByMemberId?: string | null; pinned?: PinnedAttrs; channelId?: string | null; said?: Said | null; own?: OwnValues | null; conversationId?: string },
   jumpDepth = 0
 ) {
   const db = getDb();
@@ -812,10 +820,10 @@ export async function startRun(
       contactId,
       status: "running",
       log: [],
-      context: { sentByMemberId: entry?.sentByMemberId ?? null, pinned: entry?.pinned ?? {}, channelId: entry?.channelId ?? null },
+      context: { sentByMemberId: entry?.sentByMemberId ?? null, pinned: entry?.pinned ?? {}, channelId: entry?.channelId ?? null, ...(entry?.own ? { own: entry.own } : {}) },
     })
     .returning();
-  const ctx = await buildCtx(run.id, jumpDepth);
+  const ctx = await buildCtx(run.id, jumpDepth, entry?.conversationId);
   if (!ctx) return run;
   await advance({ ...ctx, said: entry?.said ?? null }, trigger.id);
   return run;

@@ -143,6 +143,12 @@ jobs:
       - name: Inbound flows smoke test (real Postgres, real engine)
         run: node scripts/smoke-inbound-flows.mjs
 
+      # 2026-12-28: the Houzs TMS asks for a WhatsApp with its own key: its flows only,
+      # what WhatsApp really answered, never the same request twice, and each message
+      # filled from its own request. Meta is a stand-in; nothing is sent.
+      - name: TMS webhook smoke test (real Postgres)
+        run: node scripts/smoke-tms-webhook.mjs
+
       # Shared Pooler egress count (@houzs-it/egress-tracking): every query through getDb()
       # writes one pooler-bytes line with its table and caller, audited writes and
       # cron labels included, and results come back unchanged.

@@ -71,7 +71,7 @@ export function dayBound(raw: unknown, end: boolean): Date | null | "bad" {
   return end ? new Date(d.getTime() + 86_400_000) : d;
 }
 
-const VIA: Record<string, string> = { web: "Connect", ai_connector: "AI Connector", api: "API", erp_webhook: "ERP", system: "system" };
+const VIA: Record<string, string> = { web: "Connect", ai_connector: "AI Connector", api: "API", erp_webhook: "ERP", tms_webhook: "TMS", system: "system" };
 
 function entry(r: TrailRow) {
   const who = r.actorName || r.actorEmail || (r.actorKind === "system" ? "System (automation, webhook or schedule)" : r.actorKind);

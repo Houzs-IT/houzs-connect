@@ -26,9 +26,9 @@ import { isAutoReply } from "@/lib/waiting";
 
 export async function getOrCreateConversation(
   channelId: string,
-  contactId: string
+  contactId: string,
+  db: Pick<DB, "query" | "insert"> = getDb()
 ) {
-  const db = getDb();
   const existing = await db.query.conversation.findFirst({
     where: and(
       eq(conversation.channelId, channelId),
@@ -185,7 +185,7 @@ export async function sendOutbound(
             : (opts.payload ?? (opts.template ? { kind: "template", template: opts.template } : null)),
     })
     .returning();
-  const receipt = beginSend(msg.id);
+  const receipt = beginSend(msg.id, body);
   let row = msg;
   await db
     .update(conversation)
@@ -200,6 +200,7 @@ export async function sendOutbound(
   const stopped = checked ? optOutRefusal(checked.category, checked.listRead) : null;
   if (stopped) {
     receipt.ok = false;
+    receipt.surelyNotSent = true;
     receipt.reason = stopped;
     [row = msg] = await db
       .update(message)
@@ -219,6 +220,7 @@ export async function sendOutbound(
     const from = await senderForChannel(db, convo.channelId);
     if (!from) {
       receipt.ok = false;
+      receipt.surelyNotSent = true;
       receipt.reason = UNASSIGNED_SENDER;
       [row = msg] = await db
         .update(message)
@@ -266,6 +268,8 @@ export async function sendOutbound(
       const reason = outcome.error ?? "Meta refused the message and gave no reason.";
       receipt.ok = waId ? true : outcome.unknown ? null : false;
       receipt.reason = waId ? null : reason;
+      receipt.waMessageId = waId;
+      receipt.surelyNotSent = !waId && (outcome.refused === true || header?.ok === false);
       [row = msg] = await db
         .update(message)
         .set(
