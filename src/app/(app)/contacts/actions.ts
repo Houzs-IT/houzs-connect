@@ -323,7 +323,8 @@ export async function mergeContacts(formData: FormData) {
     await tx.update(conversation).set({ contactId: keepId }).where(eq(conversation.contactId, mergeId));
     await tx.update(payment).set({ contactId: keepId }).where(eq(payment.contactId, mergeId));
     await tx.update(driverEvent).set({ contactId: keepId }).where(eq(driverEvent.contactId, mergeId));
-    await tx.update(automationRun).set({ contactId: keepId }).where(eq(automationRun.contactId, mergeId));
+    // Keeps each run's own time: the thread picks and dates runs by it (lib/automation/progress.ts).
+    await tx.update(automationRun).set({ contactId: keepId, updatedAt: sql`${automationRun.updatedAt}` }).where(eq(automationRun.contactId, mergeId));
     await tx.update(formResponse).set({ contactId: keepId }).where(eq(formResponse.contactId, mergeId));
 
     // contact_tag is keyed (contact_id, tag_id), so a tag both already carry

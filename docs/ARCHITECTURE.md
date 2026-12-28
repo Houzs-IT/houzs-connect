@@ -117,13 +117,20 @@ Settings -> Notifications offers the browser switch only.
   answer when they sign in with their ERP password: waiting, or refused with the reason,
   on the sign-in page; approved (or refused while they already have access) as a line at
   the top of the app on the first sign-in after the decision.
+- A customer's answer that a flow could not pass on to the ERP or another system (a
+  `call_rest_api` step that failed; the flow goes on and nothing is retried): whoever sent
+  the flow and the chat's agent, and when nobody who works here has the chat, the approvers
+  of the customer's company as well. The thread shows a red line at that moment and the
+  Automation card marks the step. All read the run's log through
+  `src/lib/automation/sync-failures.ts`; test `scripts/smoke-sync-failed.mjs`.
 - The bell has two groups (`src/lib/notice-groups.ts`, test `scripts/smoke-notice-groups.mjs`).
   "To do": chats waiting for a reply (one row per chat, longest wait first), reminders due,
-  messages not delivered, access requests still waiting, urgent alerts. "Updates": customer
-  messages, colleagues, the morning brief. The number on the bell counts "To do" and stays
-  until it is dealt with; not delivered and urgent alerts have no "done", so they leave
-  after a day. The red dot shows only when nothing is to do and an update is new. Each
-  group opens with 5 rows, at least one of every kind.
+  messages not delivered, answers that were not saved, access requests still waiting,
+  urgent alerts. "Updates": customer messages, colleagues, the morning brief. The number on
+  the bell counts "To do" and stays until it is dealt with; not delivered and urgent alerts
+  have no "done", so they leave after a day, and an answer that was not saved after three
+  (a weekend). The red dot shows only when nothing is to do and an update is new. Each
+  group opens with 6 rows, at least one of every kind.
 - The number on Inbox: unread open chats that are yours by the first two rules.
 
 ## 6c. Sign-in length

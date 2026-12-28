@@ -303,6 +303,7 @@ export default async function ConversationPage({
       name: e.name,
       button: e.button,
       date: e.date,
+      erp: e.erp,
       createdAt: e.at,
     })),
   ].sort((x, y) => new Date(x.createdAt).getTime() - new Date(y.createdAt).getTime());

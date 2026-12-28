@@ -563,7 +563,7 @@ function AutomationCard({
               <span
                 key={st.id}
                 className={`h-1 flex-1 rounded-[2px] ${
-                  st.state === "todo" ? "bg-[var(--color-border)]" : "bg-[var(--color-accent)]"
+                  st.state === "todo" ? "bg-[var(--color-border)]" : st.state === "failed" ? "bg-[var(--color-danger)]" : "bg-[var(--color-accent)]"
                 }`}
               />
             ))}
@@ -581,12 +581,14 @@ function AutomationCard({
                 className={`grid h-3.5 w-3.5 shrink-0 place-items-center rounded-full border-[1.5px] text-[8px] text-white ${
                   st.state === "done"
                     ? "border-[var(--color-accent)] bg-[var(--color-accent)]"
-                    : st.state === "current"
-                      ? "border-[var(--color-accent)] bg-[var(--color-surface)]"
-                      : "border-[var(--color-border-strong)] bg-[var(--color-surface)]"
+                    : st.state === "failed"
+                      ? "border-[var(--color-danger)] bg-[var(--color-danger)] font-bold"
+                      : st.state === "current"
+                        ? "border-[var(--color-accent)] bg-[var(--color-surface)]"
+                        : "border-[var(--color-border-strong)] bg-[var(--color-surface)]"
                 }`}
               >
-                {st.state === "done" ? "✓" : ""}
+                {st.state === "done" ? "✓" : st.state === "failed" ? "!" : ""}
               </span>
               <span className={`min-w-0 truncate ${st.state === "current" ? "font-semibold" : ""}`} title={st.label}>
                 {st.label}
