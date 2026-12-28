@@ -14,7 +14,7 @@ function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERT FAILED: ${msg}`);
 }
 
-const { webhookAuth, presentedKey } = await import("../src/lib/webhook-auth.ts");
+const { webhookAuth, presentedKey, erpWebhookCaller, companyKeyRefusal } = await import("../src/lib/webhook-auth.ts");
 
 const secret = "test-webhook-secret";
 const h = (init) => new Headers(init);
@@ -41,5 +41,30 @@ assert((await webhookAuth(h({}), undefined, "DEMO")) === "ok", "DEMO with no sec
 
 assert(presentedKey(h({ "x-connect-key": "a", authorization: "Bearer b" })) === "a", "x-connect-key wins over Authorization");
 assert(presentedKey(h({})) === null, "no header means no key");
+
+// The Conts ERP's own key next to the Houzs ERP's.
+const conts = "test-conts-secret";
+const keys = [{ companySlug: "the-conts", secret: conts }];
+const who = (key, shared = secret, k = keys, mode = "LIVE") => erpWebhookCaller(h(key ? { "x-connect-key": key } : {}), shared, k, mode);
+const is = async (p, auth, only, msg) => {
+  const c = await p;
+  assert(c.auth === auth && c.onlyCompany === only, msg);
+};
+await is(who(secret), "ok", null, "the Houzs ERP key works as before, for any company");
+await is(who(conts), "ok", "the-conts", "The Conts key is accepted for The Conts only");
+await is(who("wrong"), "unauthorized", undefined, "a key that is neither is refused");
+await is(who(null), "unauthorized", undefined, "no key is refused");
+await is(who("", secret, [{ companySlug: "the-conts", secret: "" }]), "unauthorized", undefined, "an unset Conts key matches nothing");
+await is(who(conts, secret, [{ companySlug: "the-conts", secret: undefined }]), "unauthorized", undefined, "without the Conts secret its key is refused");
+await is(who("anything", ""), "unconfigured", undefined, "LIVE with no Houzs secret still refuses an unknown key");
+await is(who(conts, ""), "ok", "the-conts", "The Conts key does not depend on the Houzs one");
+
+const send = { companySlug: "the-conts", automation: "The Conts Quiet Hours" };
+assert(companyKeyRefusal(null, {}) === null, "the Houzs ERP key is not limited");
+assert(companyKeyRefusal("the-conts", send) === null, "The Conts key sends a Conts automation");
+assert(companyKeyRefusal("the-conts", { ...send, companySlug: "houzs-century" }) !== null, "The Conts key cannot send for Houzs");
+assert(companyKeyRefusal("the-conts", { automation: send.automation }) !== null, "no company would fall back to Houzs, so it is refused");
+assert(companyKeyRefusal("the-conts", { companySlug: "the-conts" }) === "automation required", "no automation would fire all of them, so it is refused");
+assert(companyKeyRefusal("the-conts", { ...send, automation: " " }) === "automation required", "a blank automation is refused");
 
 console.log("smoke-webhook-auth: all assertions passed");

@@ -58,3 +58,48 @@ export async function webhookAuth(
   if (!key) return "unauthorized";
   return (await sameSecret(key, secret)) ? "ok" : "unauthorized";
 }
+
+/** A caller whose key works for one company only. */
+export interface CompanyKey {
+  companySlug: string;
+  secret: string | undefined;
+}
+
+export type ErpCaller =
+  | { auth: "ok"; /** Set when the key belongs to one company: the only company it may send for. */ onlyCompany: string | null }
+  | { auth: "unauthorized" | "unconfigured" };
+
+/**
+ * Who is calling /api/webhooks/erp. The Houzs ERP's shared secret works as it always has;
+ * a company key (The Conts ERP) is accepted next to it, for that company alone, so one ERP's
+ * key can be changed or leaked without touching the other's customers.
+ */
+export async function erpWebhookCaller(
+  headers: Headers,
+  shared: string | undefined,
+  companyKeys: readonly CompanyKey[],
+  whatsappMode: string | undefined
+): Promise<ErpCaller> {
+  const auth = await webhookAuth(headers, shared, whatsappMode);
+  if (auth === "ok") return { auth, onlyCompany: null };
+  const key = presentedKey(headers);
+  for (const k of companyKeys) {
+    if (await sharedSecretMatches(key, k.secret)) return { auth: "ok", onlyCompany: k.companySlug };
+  }
+  return { auth };
+}
+
+/**
+ * Why a company key may not make this call, or null when it may. The company must be named:
+ * without one the send would run under Houzs Century. So must the automation: without one every
+ * enabled ERP automation of the company would message the guest.
+ */
+export function companyKeyRefusal(
+  onlyCompany: string | null,
+  body: { companySlug?: unknown; automation?: unknown }
+): string | null {
+  if (!onlyCompany) return null;
+  if (body.companySlug !== onlyCompany) return `this key may only send for ${onlyCompany}`;
+  if (typeof body.automation !== "string" || !body.automation.trim()) return "automation required";
+  return null;
+}

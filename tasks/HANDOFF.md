@@ -823,6 +823,7 @@ set, that endpoint refuses every call with 503 (and logs why) unless
 
 ```bash
 wrangler secret put ERP_WEBHOOK_SECRET
+wrangler secret put THECONTS_WEBHOOK_SECRET   # = The Conts ERP's CONNECT_WEBHOOK_KEY; works for the-conts only
 wrangler secret put DRIVER_WEBHOOK_SECRET
 wrangler secret put ERP_CALLBACK_KEY   # = the ERP Worker's CHAT_CALLBACK_KEY
 curl -X POST https://chat.houzscentury.com/api/webhooks/erp \
