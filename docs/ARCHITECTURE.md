@@ -65,6 +65,7 @@ Campaigns. QuickReplies. DriverEvents. WebhookEvents (ERP/driver-app inbound).
   starts only the flows of the number the message arrived on; a run that is already waiting
   takes the answer whichever number it came on. The one exception is a flow with an opt-out
   or opt-in step: STOP is heard on any number and answered in the chat it was said in.
+  Where a company has the words in code (section 6e), STOP and START never reach a flow.
 - **What no flow took**: a flow that started but only checked its conditions has not taken
   the message (`src/lib/automation/idle-run.ts`), so the welcome or away reply
   (`src/lib/auto-reply/`) and auto-assignment (`src/lib/assignment/`: only to people who can
@@ -210,6 +211,15 @@ FAILED with the reason. `POST /api/v1/messages` answers 409 for a refusal and 50
 `scripts/smoke-api-opt-out.mjs`). Typed replies are limited by the 24-hour window only.
 Campaigns, broadcasts (hand-picked too) and drips leave opted-out people out; a drip
 they are in ends at its next step. Check: `scripts/smoke-opt-out.mjs`.
+
+**Saying it.** In the companies listed in `lib/whatsapp/stop-word.ts` (owner decision
+2026-12-28: Hookka only) a customer whose whole message is STOP or UNSUBSCRIBE, or who taps
+a template's "Stop promotions" button, is opted out; START opts them in again. Each is
+confirmed in the chat it was said in, on any number of the company, before any flow and
+with no welcome or away message on top. A sentence with the word in it is an ordinary
+message. Everywhere else staff use the switch in the chat's contact panel. The seeded
+"Opt In Opt Out" flow is a draft and must not simply be switched on: its rule takes any
+sentence with "stop" in it. Check: `scripts/smoke-stop-word.mjs`.
 
 ## 6f. Page timings
 

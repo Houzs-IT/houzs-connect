@@ -31,6 +31,7 @@ import {
 import { applyStageSignal, removeTagsByName } from "./stage-apply";
 import { CLEARED_BY_REPLY, isStageSignal } from "./stages";
 import { getOrCreateConversation } from "@/lib/whatsapp/transport";
+import { takeStopWord } from "@/lib/whatsapp/stop-word";
 import { runOcr } from "@/lib/ocr";
 
 export interface ErpWebhookPayload {
@@ -535,7 +536,8 @@ const keepsConsent = (graph: unknown) => asGraph(graph).nodes.some((n) => n.type
  * the Delivery Lock starts on every message to its number and nearly always ends
  * having only checked its two conditions. Counting that as dealt with switched the
  * welcome / away reply and auto-assignment off for every customer of a company that
- * has the Lock on (found 2026-12-27).
+ * has the Lock on (found 2026-12-27). A STOP or START that was acted on without a flow
+ * (whatsapp/stop-word.ts) is `taken` too.
  */
 export async function handleInboundMessage(
   contactId: string,
@@ -594,6 +596,11 @@ export async function handleInboundMessage(
     await removeTagsByName(c.companyId, contactId, CLEARED_BY_REPLY).catch(() => {});
   }
   if (input.reaction) return { resumed: 0, started: 0, taken: 0 };
+  // Ahead of the flows: STOP is no answer to a question one of them is waiting on, and
+  // one with an opt-out step would answer it a second time.
+  if (c && channelId && (await takeStopWord(db, { contactId, companyId: c.companyId, channelId }, input))) {
+    return { resumed: 0, started: 0, taken: 1 };
+  }
   const resumed = await handleCustomerReply(contactId, input);
   if (resumed > 0) return { resumed, started: 0, taken: 0 };
 

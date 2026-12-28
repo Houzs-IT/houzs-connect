@@ -134,6 +134,11 @@ jobs:
       - name: API opt-out answer smoke test (pure, no DB)
         run: node scripts/smoke-api-opt-out.mjs
 
+      # Replying STOP or START: only when it is the whole message, and only in the
+      # companies on the list.
+      - name: Reply STOP smoke test (real Postgres)
+        run: node scripts/smoke-stop-word.mjs
+
       # Who a notice goes to (docs/ARCHITECTURE.md "Notices"): a chat nobody has,
       # late replies, the final approval, and whose chats the Inbox number counts.
       - name: Notice recipients smoke test (real Postgres)
@@ -297,6 +302,11 @@ jobs:
       # alert agree, and the thread shows its line.
       - name: Sync failed smoke test (real Postgres)
         run: node scripts/smoke-sync-failed.mjs
+
+      # 2026-12-28: Meta reported "delivered" before "sent" and the message went
+      # back to SENT. A status only moves forward, in whatever order they arrive.
+      - name: Message status order smoke test (real Postgres, real webhook)
+        run: node scripts/smoke-status-order.mjs
 
       # Security audit 2026-12-15 CN-01: a Houzs ERP account with two-step on
       # needs its code in Connect too (wrong / reused / expired refused, a sealed
