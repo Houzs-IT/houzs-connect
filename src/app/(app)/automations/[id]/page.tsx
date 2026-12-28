@@ -77,6 +77,7 @@ export default async function AutomationDetail({
     t: n.type,
     m: typeof n.data?.memberId === "string" ? n.data.memberId : null,
     d: typeof n.data?.departmentId === "string" ? n.data.departmentId : null,
+    n: typeof n.data?.templateName === "string" ? n.data.templateName : null,
   }));
   const gaps = findFlowGaps(probes);
   const importNote = parseImportNote(automation.description);

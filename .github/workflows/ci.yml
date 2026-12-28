@@ -137,6 +137,11 @@ jobs:
       - name: Trigger smoke test (real Postgres, real engine)
         run: node scripts/smoke-trigger.mjs
 
+      # 2026-12-28: a flow with a "Send template" step nobody chose a template on is
+      # not published, and one that was live already never sends an empty message.
+      - name: Flow without a template smoke test (real Postgres, real engine)
+        run: node scripts/smoke-template-publish.mjs
+
       # 2026-12-27: what a customer's message starts. A flow starts only for a
       # message on its own number, and the Delivery Lock, which runs on every
       # message, has taken one only when it answered.
@@ -413,6 +418,11 @@ jobs:
       # welcome / away reply and auto-assignment still happen after it.
       - name: Idle run smoke test (pure, no DB)
         run: node scripts/smoke-idle-run.mjs
+
+      # 2026-12-28: what the builder's "Send template" panel saves, how the lines
+      # follow the template's buttons, and every flow in code opened and saved unchanged.
+      - name: Send template step smoke test (pure, no DB)
+        run: node scripts/smoke-template-step.mjs
 
       # 2026-12-27: auto-assignment never picks an account that is switched off
       # or that nobody has signed in to.

@@ -1,3 +1,5 @@
+import { hasTemplate } from "@/lib/automation/template-step";
+
 /**
  * Plain-language copy + flow analysis for the Automations pages.
  *
@@ -164,9 +166,12 @@ export interface NodeProbe {
   m?: string | null;
   /** assign node: department target */
   d?: string | null;
+  /** send_template node: the template it sends */
+  n?: string | null;
 }
 
-export type GapSeverity = "stops" | "silent" | "partial";
+/** "blocks": the flow is not published with it (automations/actions.ts). */
+export type GapSeverity = "blocks" | "stops" | "silent" | "partial";
 
 export interface FlowGap {
   /** node type it came from — also the React key, and the words' key */
@@ -179,9 +184,11 @@ export interface FlowGap {
  * What each unfinished node type actually does at runtime, checked against
  * `lib/automation/engine.ts`: `google_sheets`, `eval` and `jump_to_automation`
  * only log the step; the drip nodes only write a note on the contact; `delay`
- * pauses and nothing ever resumes it. The words are `checks` in the dictionary.
+ * pauses and nothing ever resumes it; `send_template` without a template has
+ * nothing to send. The words are `checks` in the dictionary.
  */
 const GAP_BY_TYPE: Record<string, GapSeverity> = {
+  send_template: "blocks",
   delay: "stops",
   google_sheets: "silent",
   eval: "silent",
@@ -208,6 +215,8 @@ export function findFlowGaps(probes: NodeProbe[]): FlowGap[] {
       if (!hasTarget) counts.set("assign", (counts.get("assign") ?? 0) + 1);
       continue;
     }
+    // So does this one, once somebody has chosen what it sends.
+    if (t === "send_template" && hasTemplate({ templateName: p.n })) continue;
     if (GAP_BY_TYPE[t]) counts.set(t, (counts.get(t) ?? 0) + 1);
   }
 
@@ -216,8 +225,8 @@ export function findFlowGaps(probes: NodeProbe[]): FlowGap[] {
     gaps.push({ key: type, count, severity: type === "assign" ? "partial" : GAP_BY_TYPE[type] });
   }
 
-  // Hard stops first, then silent no-ops, then partial ones.
-  const order: Record<GapSeverity, number> = { stops: 0, silent: 1, partial: 2 };
+  // What keeps the flow from being published first, then hard stops, silent no-ops, partial ones.
+  const order: Record<GapSeverity, number> = { blocks: 0, stops: 1, silent: 2, partial: 3 };
   return gaps.sort(
     (a, b) => order[a.severity] - order[b.severity] || b.count - a.count
   );
@@ -237,6 +246,7 @@ const MESSAGE_TYPES = new Set([
   "ask_buttons",
   "collect_input",
   "ai_agent_reply",
+  "send_template",
 ]);
 
 /** How much this flow will do to a customer, for the publish confirmation. */

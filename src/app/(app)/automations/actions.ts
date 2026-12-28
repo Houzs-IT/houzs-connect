@@ -20,7 +20,10 @@ import {
   type FlowGraph,
   type TriggerEvent,
 } from "@/lib/automation/types";
+import { stepsWithoutTemplate } from "@/lib/automation/template-step";
 import { attrs } from "@/lib/format";
+import { fmt } from "@/lib/i18n/dict";
+import { getDict } from "@/lib/i18n/server";
 import {
   handleDriverEvent,
   handleErpWebhook,
@@ -30,6 +33,7 @@ import { startRun } from "@/lib/automation/engine";
 import { getOrCreateConversation } from "@/lib/whatsapp/transport";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { can } from "@/lib/permissions";
+import { loadTemplateStepOptions, type TemplateStepOptions } from "./template-options";
 
 const MAX_VERSIONS = 10;
 
@@ -51,6 +55,18 @@ async function authorizeAutomation(automationId: string) {
   });
   if (!row || row.companyId !== me.companyId) return null;
   return { me, db, automation: row };
+}
+
+/**
+ * Why this flow may not go live, or null. A "Send template" step nobody chose a template
+ * on has nothing to send: the run stops there and the customer hears nothing. Asked
+ * wherever a flow goes live or a live one changes (publish, the list's switch, an old
+ * version brought back). A draft is saved as it is.
+ */
+async function templateRefusal(graph: FlowGraph, words: "noTemplate" | "noTemplateRestore" = "noTemplate") {
+  const steps = stepsWithoutTemplate(graph);
+  if (!steps.length) return null;
+  return { ok: false as const, error: fmt((await getDict()).flow[words], { n: steps.length }), steps };
 }
 
 /**
@@ -137,6 +153,8 @@ export async function saveAutomationGraph(
   const auth = await authorizeAutomation(automationId);
   if (!auth) return { ok: false, version: null };
   const { db } = auth;
+  const refusal = (opts.publish ?? auth.automation.enabled) ? await templateRefusal(asGraph(graph)) : null;
+  if (refusal) return { ...refusal, version: null };
 
   const set: Record<string, unknown> = {
     graph,
@@ -368,6 +386,8 @@ export async function setAutomationEnabled(automationId: string, enabled: boolea
   const auth = await authorizeAutomation(automationId);
   if (!auth) return { ok: false as const, error: "not found" };
   const { db } = auth;
+  const refusal = enabled ? await templateRefusal(asGraph(auth.automation.graph)) : null;
+  if (refusal) return refusal;
   await db
     .update(automation)
     .set({ enabled, status: enabled ? "PUBLISHED" : "DRAFT" })
@@ -375,6 +395,16 @@ export async function setAutomationEnabled(automationId: string, enabled: boolea
   revalidatePath(`/automations/${automationId}`);
   revalidatePath("/automations");
   return { ok: true as const, enabled };
+}
+
+/**
+ * What the "Send template" step's panel offers: the approved templates this company works
+ * with, and the contact fields their blanks can be filled from. Changes nothing.
+ */
+export async function listStepTemplates(): Promise<TemplateStepOptions> {
+  const me = await getCurrentMember();
+  if (!me || !(await can(me, "automations"))) return { ok: false };
+  return loadTemplateStepOptions(me.companyId);
 }
 
 /** The last 10 saved snapshots for the history dialog (newest first). */
@@ -413,9 +443,8 @@ export async function restoreAutomationVersion(
   automationId: string,
   versionId: string
 ) {
-  if (!(await authorizeAutomation(automationId))) {
-    return { ok: false as const, error: "not found" };
-  }
+  const auth = await authorizeAutomation(automationId);
+  if (!auth) return { ok: false as const, error: "not found" };
   await ensureAutomationVersionTable();
   const db = getDb();
   const snap = await db.query.automationVersion.findFirst({
@@ -427,6 +456,9 @@ export async function restoreAutomationVersion(
   if (!snap) return { ok: false as const, error: "That saved version is no longer there. Reload the page." };
 
   const graph = asGraph(snap.graph);
+  // It goes onto the automation as it stands: a live one runs the old version at once.
+  const refusal = auth.automation.enabled ? await templateRefusal(graph, "noTemplateRestore") : null;
+  if (refusal) return refusal;
   const set: Record<string, unknown> = {
     graph,
     version: sql`${automation.version} + 1`,
