@@ -2,7 +2,7 @@
 
 import { isReviewChannel } from "@/lib/store-review";
 import { revalidatePath } from "next/cache";
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
 import type { InboxWrite } from "@/lib/inbox-guard";
@@ -91,23 +91,47 @@ const PAGE_SIZE = 200;
 const SEARCH_LIMIT = 50;
 
 /**
+ * The contact attributes the rail shows, out of the dozens a contact can carry.
+ * Attributes saved as JSON text come back whole, for attrs() to parse.
+ */
+const railAttributes = (a: SQLWrapper) =>
+  sql<unknown>`case when jsonb_typeof(${a}) = 'object' then jsonb_strip_nulls(jsonb_build_object('ref_1', ${a} -> 'ref_1', 'delivery_date_1', ${a} -> 'delivery_date_1', 'starred', ${a} -> 'starred')) else ${a} end`;
+
+/**
  * The one relational shape the rail renders, so the paged list, "Load more" and
  * search all return identical rows. Loaded by id: which conversations, and in
  * what order, is convoPage's job.
+ *
+ * Only what toListItems uses: 200 rows are read on every rail refresh, and whole
+ * contacts and messages made this the largest Supabase read in Connect.
  */
 function convoRows(db: DB, ids: string[]) {
   return db.query.conversation.findMany({
     where: and(inArray(conversation.id, ids), bypassReadCache()),
+    columns: {
+      id: true,
+      status: true,
+      contactId: true,
+      assignedAgentId: true,
+      assignedDepartmentId: true,
+      lastMessageAt: true,
+      unreadCount: true,
+    },
     with: {
-      contact: true,
+      contact: { columns: { name: true, phone: true }, extras: (c) => ({ attributes: railAttributes(c.attributes).as("rail_attributes") }) },
       // Which number (and so which company) the customer wrote to — the rail's
       // origin chip, and how a row of another company is told apart.
       channel: { columns: { companyId: true, phone: true } },
-      assignedAgent: true,
-      assignedDepartment: true,
-      tagLinks: { with: { tag: true } },
+      assignedAgent: { columns: { name: true } },
+      assignedDepartment: { columns: { name: true } },
+      tagLinks: { columns: {}, with: { tag: { columns: { id: true, name: true, color: true } } } },
       memberLinks: { columns: { memberId: true } },
-      messages: { orderBy: (m, { desc }) => desc(m.createdAt), limit: 1 },
+      messages: {
+        columns: { type: true, body: true, createdAt: true },
+        extras: (m) => ({ fileName: sql<string | null>`${m.interactivePayload} ->> 'fileName'`.as("file_name") }),
+        orderBy: (m, { desc }) => desc(m.createdAt),
+        limit: 1,
+      },
     },
     // Not read off the message above: an automatic welcome is the newest message
     // of a chat whose customer is still waiting.
@@ -189,7 +213,7 @@ async function toListItems(db: DB, page: ConvoRow[], ctx: RailContext): Promise<
         latest && (latest.type === "IMAGE" || latest.type === "DOCUMENT")
           ? {
               kind: latest.type as "IMAGE" | "DOCUMENT",
-              fileName: ((latest.interactivePayload as { fileName?: unknown } | null)?.fileName as string | undefined) ?? null,
+              fileName: latest.fileName,
             }
           : null,
       lastAt: (latest?.createdAt ?? c.lastMessageAt)?.toISOString() ?? null,
