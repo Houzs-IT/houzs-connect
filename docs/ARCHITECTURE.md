@@ -69,8 +69,12 @@ Campaigns. QuickReplies. DriverEvents. WebhookEvents (ERP/driver-app inbound).
   the message (`src/lib/automation/idle-run.ts`), so the welcome or away reply
   (`src/lib/auto-reply/`) and auto-assignment (`src/lib/assignment/`: only to people who can
   open the chat and reply) still happen. A reaction starts and answers no flow and gets no
-  reply, only an owner. A welcome or away message is not an answer: the customer still counts
-  as waiting and as not replied to (`src/lib/waiting.ts`). Test `scripts/smoke-inbound-flows.mjs`.
+  reply, only an owner. A voice note, sticker, location, video or contact card is no answer
+  to a typed question (collect-input): the question stays open and the customer is asked,
+  once for each question, to type it (`src/lib/automation/ask-to-type.ts`), in place of a
+  welcome or away message. None of these automatic messages is an answer: the customer still
+  counts as waiting and as not replied to (`src/lib/waiting.ts`). Tests
+  `scripts/smoke-inbound-flows.mjs` and, for the typed question, `scripts/smoke-trigger.mjs`.
 
 ## 6. RBAC (org chart)
 

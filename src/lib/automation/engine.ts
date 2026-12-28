@@ -222,11 +222,11 @@ async function execNode(
     }
 
     case "collect_input": {
-      await sendOutbound(ctx.conversationId, interpolate(d.message ?? "", varCtx), {
+      const asked = await sendOutbound(ctx.conversationId, interpolate(d.message ?? "", varCtx), {
         isBot: true, sentByMemberId: ctx.sentByMemberId ?? undefined,
       });
       await logStep(ctx.runId, { node: node.id, type: node.type, awaiting: "text" });
-      return { pause: "text" };
+      return { pause: "text", askedMessageId: asked?.id };
     }
 
     case "send_template": {
@@ -578,6 +578,7 @@ async function advance(ctx: RunCtx, startNodeId: string | undefined) {
             channelId: ctx.channelId,
             // The question's own message row: a tap names the message it was on
             // (WhatsApp context.id), which is how it finds THIS run (handleCustomerReply).
+            // For a typed question it tells whether anybody wrote since (ask-to-type.ts).
             askedMessageId: res.askedMessageId ?? null,
           },
         })

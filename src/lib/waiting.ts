@@ -3,17 +3,18 @@
 // Contacts filter, the chat card in Internal and the AI connector: the last message
 // that counts is the customer's.
 //
-// Our own automatic welcome and away messages do not count. "We have your message"
-// is not an answer, and counting it would take a customer who has just written in
-// off every one of those lists. What a flow sends does count: it answered something.
+// Our own automatic messages do not count: the welcome, the away message and "please
+// type your answer" (automation/ask-to-type.ts). "We have your message" is not an answer,
+// and counting it would take a customer who has just written in off every one of those
+// lists. What a flow sends does count: it answered something.
 
 import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
-/** `interactive_payload.kind` of an automatic welcome or away message (auto-reply/run.ts). */
+/** `interactive_payload.kind` of an automatic message (auto-reply/run.ts, automation/ask-to-type.ts). */
 export const AUTO_REPLY_KIND = "auto_reply";
 
 /**
- * Is this `interactive_payload` that of an automatic welcome or away message? One that
+ * Is this `interactive_payload` that of one of those automatic messages? One that
  * WhatsApp refused has the reason in `kind`'s place and says `autoReply` beside it
  * (whatsapp/transport.ts): the customer got nothing, so it is an answer even less.
  */

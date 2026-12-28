@@ -47,6 +47,11 @@ export const STALE_TAP_PENDING_SERVICE = `Thank you for your reply! Please note 
 Kindly tap *"Confirm Date"* or *"Amend Date"* on our latest message above to proceed 👆`;
 export const STALE_TAP_CONFIRMED_SERVICE = `Thank you! Your appointment has already been confirmed for *{proposed_date}*, so no further action is needed. If you need any changes, please reply here and our team will assist you.`;
 
+// To a voice note, a sticker or the like sent where a typed question waits for words
+// (../ask-to-type.ts). Owner-approved copy, 2026-12-28. "In a single message": the first
+// message with words in it is the whole answer.
+export const ASK_TO_TYPE = `Sorry, we can only read typed answers here. Please type your answer in a single message.`;
+
 export const BALANCE = `As an update, our system detected that there is a balance payment for your order(s).
 
 Kindly complete the payment so we can proceed with your delivery as planned.

@@ -32,7 +32,10 @@
 //      Completed unassigns; a customer's reply clears No Response.
 //   9. A typed question takes words only: a voice note, a sticker, a location pin,
 //      a reaction or a photo without a caption leaves it open, for a person to
-//      read; the words that follow (or a photo's caption) are the answer.
+//      read; the words that follow (or a photo's caption) are the answer. The
+//      customer is asked to type it, once for each question: not for a reaction, a
+//      photo or a document, not while the flow is paused or after anybody wrote,
+//      and never on top of the away message.
 //
 // Usage (needs a Postgres it can create the `connect` schema in — CI uses a plain
 // service container, so pass sslmode=disable there):
@@ -911,8 +914,12 @@ async function main() {
   //      a reaction or a photo without a caption was saved as the address (empty, or
   //      "[attachment]"), and the address was never asked for again. Now the question
   //      stays open, the message is in the chat, unread, and somebody is given the chat.
+  //      The customer is told, once for each question (src/lib/automation/ask-to-type.ts).
   const { POST } = await import("../src/app/api/webhooks/whatsapp/route.ts");
   const { ensureAutoAssignTable } = await import("../src/db/ensure-auto-assign.ts");
+  const { ensureAutoReplyTable } = await import("../src/db/ensure-auto-reply.ts");
+  const { sendOutbound } = await import("../src/lib/whatsapp/transport.ts");
+  const { waitingSince } = await import("../src/lib/waiting.ts");
   // A delivery Meta did not sign is taken only in DEMO with no app secret (lib/whatsapp/signature.ts).
   process.env.WHATSAPP_MODE = "DEMO";
   process.env.WHATSAPP_APP_SECRET = "";
@@ -936,43 +943,150 @@ async function main() {
       edges: [{ from: "trigger", to: "address" }, { from: "address", to: "remark" }, { from: "remark", to: "end" }],
     },
   });
-  const typing = await handleErpWebhook({ companySlug: SLUG, phone: TYPING_PHONE, name: "Smoke Typing", automation: "Smoke Address", attributes: {} });
+  let typing;
+  const ask = async () => {
+    typing = await handleErpWebhook({ companySlug: SLUG, phone: TYPING_PHONE, name: "Smoke Typing", automation: "Smoke Address", attributes: {} });
+  };
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const weSent = () => sql`
+    select m.body, m.conversation_id as chat from connect.message m join connect.conversation c on c.id = m.conversation_id
+    where c.contact_id = ${typing.contactId} and m.direction = 'OUT' order by m.created_at`;
   let deliveries = 0;
-  // One delivery, and what it left behind. It names no media id, so nothing is fetched.
-  const arrives = async (what) => {
+  // One delivery. It names no media id, so nothing is fetched.
+  const deliver = async (what) => {
     const id = `wamid.SMOKE-TYPING-${++deliveries}`;
     const value = { metadata: { phone_number_id: META_NUMBER }, messages: [{ from: TYPING_PHONE, id, ...what }] };
     await POST(new Request("http://localhost/api/webhooks/whatsapp", { method: "POST", body: JSON.stringify({ entry: [{ changes: [{ value }] }] }) }));
+    return id;
+  };
+  // The same, what it left behind and what we said to it.
+  const arrives = async (what) => {
+    const before = (await weSent()).length;
+    const id = await deliver(what);
+    const said = (await weSent()).slice(before);
     const [row] = await db.select().from(message).where(eq(message.waMessageId, id));
+    assert(said.every((m) => m.chat === row?.conversationId), `what we say to ${what.type} is said in the chat it is in`);
     const [{ attributes }] = await db.select().from(contact).where(eq(contact.id, typing.contactId));
     const { status, cursorNodeId } = await runById(typing.runs[0]);
-    return { shown: row?.body, at: status === "waiting" ? cursorNodeId : status, address: attributes?.smoke_address, remark: attributes?.smoke_remark };
+    return { shown: row?.body, at: status === "waiting" ? cursorNodeId : status, address: attributes?.smoke_address, remark: attributes?.smoke_remark, said: said.map((m) => m.body) };
   };
-  for (const [what, shown] of [
-    [{ type: "audio", audio: { voice: true } }, "[voice message]"],
-    [{ type: "sticker", sticker: {} }, "[sticker]"],
-    [{ type: "location", location: { latitude: 1, longitude: 2 } }, "[location]\nhttps://maps.google.com/?q=1,2"],
-    [{ type: "reaction", reaction: { emoji: "👍" } }, "[reaction] 👍"],
-    [{ type: "image", image: {} }, "[attachment]"],
+  const theChat = async () => (await db
+    .select({ unread: conversation.unreadCount, owner: conversation.assignedAgentId, waiting: waitingSince(conversation.id) })
+    .from(conversation).where(eq(conversation.id, typing.conversationId)))[0];
+
+  // The wording the owner approved.
+  const TYPE_IT = "Sorry, we can only read typed answers here. Please type your answer in a single message.";
+  const VOICE = { type: "audio", audio: { voice: true } };
+  const STICKER = { type: "sticker", sticker: {} };
+  const PIN = { type: "location", location: { latitude: 1, longitude: 2 } };
+  const VIDEO = { type: "video", video: {} };
+  const CARD = { type: "contacts", contacts: [{ name: { formatted_name: "Smoke Friend" } }] };
+  const PHOTO = { type: "image", image: {} };
+  await ask();
+  for (const [what, shown, said] of [
+    // Nobody writing in, and what may be a payment slip: nothing is said, and the one message is not used up.
+    [{ type: "reaction", reaction: { emoji: "👍" } }, "[reaction] 👍", []],
+    [PHOTO, "[attachment]", []],
+    [{ type: "document", document: {} }, "[attachment]", []],
+    [VOICE, "[voice message]", [TYPE_IT]],
+    // Once for each question, not for each message.
+    [STICKER, "[sticker]", []],
+    [PIN, "[location]\nhttps://maps.google.com/?q=1,2", []],
   ]) {
     const left = await arrives(what);
     assert(left.at === "address" && left.address === undefined, `${shown} is not an address: the question stays open, got ${JSON.stringify(left)}`);
     assert(left.shown === shown, `and it is in the chat as ${shown}, got ${left.shown}`);
+    assert(same(left.said, said), `to ${shown} we say ${JSON.stringify(said)}, got ${JSON.stringify(left.said)}`);
   }
-  const [typingChat] = await db.select().from(conversation).where(eq(conversation.id, typing.conversationId));
-  assert(typingChat.unreadCount === deliveries && typingChat.assignedAgentId === desk.id, `the chat is unread and somebody has it, got ${typingChat.unreadCount} unread, owner ${typingChat.assignedAgentId}`);
+  let chat = await theChat();
+  assert(chat.unread === deliveries && chat.owner === desk.id, `the chat is unread and somebody has it, got ${JSON.stringify(chat)}`);
 
   const ADDRESS = '12 Smoke Street,\nTaman "Smoke"';
   let left = await arrives({ type: "text", text: { body: ADDRESS } });
   assert(left.address === ADDRESS && left.at === "remark", `the words that follow are the address, got ${JSON.stringify(left)}`);
+  left = await arrives(STICKER);
+  assert(left.at === "remark" && same(left.said, [TYPE_IT]), `the next question has its own, got ${JSON.stringify(left)}`);
   left = await arrives({ type: "image", image: { caption: "leave it at the gate" } });
   assert(left.remark === "leave it at the gate" && left.at === "completed", `a photo's caption is an answer, got ${JSON.stringify(left)}`);
+  left = await arrives(VOICE);
+  assert(same(left.said, []), `nothing is asked any more, got ${JSON.stringify(left.said)}`);
+
+  // It is not our answer: the chat is unread, somebody is given it, and the customer still waits for us.
+  for (const what of [VOICE, STICKER, PIN, VIDEO, CARD]) {
+    await ask();
+    await db.update(conversation).set({ unreadCount: 0, assignedAgentId: null }).where(eq(conversation.id, typing.conversationId));
+    const { updatedAt: askedAt } = await runById(typing.runs[0]);
+    left = await arrives(what);
+    assert(left.at === "address" && same(left.said, [TYPE_IT]), `${what.type}: asked to type, and the question stays open, got ${JSON.stringify(left)}`);
+    chat = await theChat();
+    assert(chat.unread === 1 && chat.owner === desk.id && chat.waiting, `${what.type}: unread, with an owner, waiting for us, got ${JSON.stringify(chat)}`);
+    assert(+(await runById(typing.runs[0])).updatedAt === +askedAt, `${what.type}: the run keeps the time its question was asked`);
+  }
+
+  // Not while the flow is paused, which does not use it up.
+  await ask();
+  const setRun = (status) => db.update(automationRun).set({ status }).where(eq(automationRun.id, typing.runs[0]));
+  await setRun("paused");
+  assert(same((await arrives(VOICE)).said, []), "nothing is said while the flow is paused");
+  await setRun("waiting");
+  assert(same((await arrives(VOICE)).said, [TYPE_IT]), "and it still can be once the flow goes on");
+
+  // Not when the question is no longer the last thing we said: a colleague's words, or another flow's.
+  for (const from of [{ isBot: false, sentByMemberId: desk.id }, { isBot: true }]) {
+    await ask();
+    await sendOutbound(typing.conversationId, "Smoke: let me look into it.", from);
+    left = await arrives(VOICE);
+    assert(left.at === "address" && same(left.said, []), `nothing is said after ${from.isBot ? "another flow" : "a colleague"} wrote, got ${JSON.stringify(left)}`);
+  }
+
+  // What is said from another number is another chat, and a question with buttons wants no typing.
+  await ask();
+  const [elsewhere] = await db.insert(conversation).values({ channelId: serviceChannelRow.id, contactId: typing.contactId }).returning();
+  await sendOutbound(elsewhere.id, "Smoke: from the other number.", { isBot: false, sentByMemberId: desk.id });
+  assert(same((await arrives(VOICE)).said, [TYPE_IT]), "a colleague's words from another number change nothing here");
+  const buttons = await handleErpWebhook({ companySlug: SLUG, phone: TYPING_PHONE, name: "Smoke Typing", automation: CALLBACK_ID, attributes: {} });
+  assert((await runById(buttons.runs[0])).context.waitingFor === "button", "the last question has buttons");
+  assert(same((await arrives(VOICE)).said, []), "and nobody is asked to type an answer to it");
+
+  // Nor to a voice note from before the question (the file is fetched first, and the
+  // words behind it can be answered meanwhile), nor when the question never arrived.
+  await ask();
+  const question = (await runById(typing.runs[0])).context.askedMessageId;
+  assert(question, "the run knows which message its question is");
+  await sql`update connect.message set created_at = created_at + interval '1 hour' where id = ${question}`;
+  assert(same((await arrives(VOICE)).said, []), "a voice note from before the question is no answer to it");
+  await sql`update connect.message set created_at = created_at - interval '1 hour', status = 'FAILED' where id = ${question}`;
+  assert(same((await arrives(VOICE)).said, []), "a question WhatsApp refused is not on the customer's screen");
+
+  // Somebody pressed Resolve: the voice note opens a new chat, and we say it there.
+  await ask();
+  await db.update(conversation).set({ status: "CLOSED" }).where(eq(conversation.id, typing.conversationId));
+  assert(same((await arrives(VOICE)).said, [TYPE_IT]), "the question is still open after Resolve");
+
+  // One message gets one of ours. The away message is due on every message here: the shop is always closed.
+  const AWAY = "Smoke: we are closed.";
+  await ensureAutoReplyTable(db);
+  await db.insert(schema.autoReply).values({ companyId: companyRow.id, awayEnabled: true, awayText: AWAY, hours: {}, awayRepeatHours: 0 });
+  await ask();
+  for (const [what, said] of [
+    [PHOTO, [AWAY]],
+    [VOICE, [TYPE_IT]], // the away message is nobody's answer, so the question is still the last thing we said
+    [VOICE, [AWAY]],
+  ]) {
+    left = await arrives(what);
+    assert(left.at === "address" && same(left.said, said), `with the away message on, to ${what.type} we say ${said}, got ${JSON.stringify(left)}`);
+  }
+  await ask();
+  const before = (await weSent()).length;
+  await Promise.all([deliver(VOICE), deliver(STICKER)]);
+  const toBoth = (await weSent()).slice(before).map((m) => m.body).sort();
+  assert(same(toBoth, [TYPE_IT, AWAY].sort()), `of two at the same moment one is asked to type, got ${JSON.stringify(toBoth)}`);
 
   // Other smokes use this database after this one: no number, colleague or payment is left for them.
   await db.update(channel).set({ phoneNumberId: null }).where(eq(channel.id, channelRow.id));
   await db.delete(schema.payment).where(eq(schema.payment.contactId, typing.contactId));
   await sql`delete from connect.webhook_event where payload::text like ${`%${META_NUMBER}%`}`;
-  for (const table of ["auto_assign", "activity_log", "member"]) await sql`delete from ${sql(`connect.${table}`)} where company_id = ${companyRow.id}`;
+  for (const table of ["auto_assign", "auto_reply", "activity_log", "member"]) await sql`delete from ${sql(`connect.${table}`)} where company_id = ${companyRow.id}`;
 
   console.log("SMOKE PASS:");
   console.log(`  automation:     ${autoRow.id} (${autoRow.name})`);
