@@ -3,6 +3,7 @@ import { getDb } from "@/db/client";
 import { requestScope } from "@/lib/access-requests";
 import { ensureSettingsExtras } from "@/db/ensure-settings-extras";
 import { mayOpenOthers, nobodysChatForMe, stillActive, type ChatViewer } from "@/lib/chat-recipients";
+import { failedCalls } from "@/lib/automation/sync-failures";
 import { REMIND_AFTER_DAYS, SLA_MINUTES } from "@/lib/sla";
 import { notAutoReply } from "@/lib/waiting";
 
@@ -12,7 +13,7 @@ import { notAutoReply } from "@/lib/waiting";
   emailed; the table's email column is kept but no screen offers it.
 */
 
-export const NOTIFY_KINDS = ["newMessage", "sla", "mention", "accessRequest", "failedSend", "noReply", "followUp"] as const;
+export const NOTIFY_KINDS = ["newMessage", "sla", "mention", "accessRequest", "failedSend", "syncFailed", "noReply", "followUp"] as const;
 export type NotifyKind = (typeof NOTIFY_KINDS)[number];
 export type Prefs = Record<NotifyKind, { browser: boolean; email: boolean }>;
 
@@ -88,11 +89,47 @@ export function clearFailureCache(): void {
   failureCache = null;
 }
 
+/** One answer a flow could not hand over (lib/automation/sync-failures.ts), and whose it is. */
+type SyncFailedRow = {
+  conversation_id: string;
+  name: string | null;
+  phone: string;
+  company_id: string;
+  /** Who sent the flow, when a person did who still works here. */
+  sender: string | null;
+  /** The chat's agent, when they still work here. */
+  assigned_agent_id: string | null;
+  /** When the call was made. ISO, UTC. */
+  at: string;
+  erp: boolean;
+};
+
+// How far back the bell looks for them. They have no "done", so they cannot stay
+// long, but one from Friday evening must still be there on Monday morning.
+const SYNC_FAILED_DAYS = 3;
+
+// The bell's copy of them, kept the same way: plain rows, a minute, this isolate.
+// `from` is where the kept read starts; a reader who looks further back reads again.
+let syncCache: { until: number; from: string; rows: SyncFailedRow[] } | null = null;
+
+async function recentSyncFailures(from: string, read: () => Promise<SyncFailedRow[]>): Promise<SyncFailedRow[]> {
+  if (syncCache && syncCache.until > Date.now() && syncCache.from <= from) return syncCache.rows;
+  const rows = await read();
+  syncCache = { until: Date.now() + 60_000, from, rows };
+  return rows;
+}
+
+/** For the smoke test, which changes the rows between two reads. */
+export function clearSyncFailureCache(): void {
+  syncCache = null;
+}
+
 /**
  * Everything that happened for this person since `since`: customer messages in
  * their chats (given to them, or nobody's and for them, lib/chat-recipients.ts),
  * those chats crossing the SLA, @mentions in
- * Internal, new access requests if they can approve them, and chats still
+ * Internal, new access requests if they can approve them, messages WhatsApp did
+ * not deliver, a customer's answer that a flow could not pass on to the ERP, and chats still
  * waiting REMIND_AFTER_DAYS for a staff reply, and my own "Remind me" reminders that are due.
  */
 export async function noticesSince(
@@ -312,6 +349,77 @@ export async function noticesSince(
         href: `/inbox/${r.conversation_id}`,
         at: String(r.at),
         name: r.name || r.phone,
+      });
+    }
+  }
+
+  if (prefs.syncFailed.browser) {
+    // A customer's answer (Confirm, Amend) that a flow could not hand to the ERP or
+    // to another system: the call_rest_api step failed, the flow went on and the
+    // customer was thanked. Nothing is retried, so somebody must enter it by hand.
+    // Read from the run's log with failedCalls, as the line on the thread is
+    // (lib/automation/progress.ts), so both count the same calls.
+    // To whoever sent the flow and to the chat's agent. When nobody who works here
+    // has the chat, the approvers of the customer's company are told as well: whoever
+    // sent the flow did it in the ERP and may not use Connect. A run with no chat to
+    // open is left out; the engine notes the chat of a call that fails (engine.ts).
+    // One notice per failed call, at the time of the call: a run's updated_at moves
+    // whenever the run moves, the entry's time never does, so an alert fires once
+    // and the bell lets go of it after SYNC_FAILED_DAYS.
+    const from = (opts.all ? new Date(Math.min(since.getTime(), Date.now() - SYNC_FAILED_DAYS * 86_400_000)) : since).toISOString();
+    const load = async (): Promise<SyncFailedRow[]> => {
+      // The time first, on the few runs that moved (no index on updated_at), then the
+      // JSON test: the other way round reads every log in the table.
+      const runs = await read<{ conversation_id: string | null; name: string | null; phone: string; company_id: string; sender: string | null; assigned_agent_id: string | null; log: unknown }>(sql`
+        with recent as materialized (
+          select contact_id, context, log, updated_at
+          from connect.automation_run
+          where updated_at > ${from}::timestamptz
+        )
+        select cv.id as conversation_id, ct.name, ct.phone, ct.company_id,
+          s.id as sender, a.id as assigned_agent_id, r.log
+        from recent r
+        join connect.contact ct on ct.id = r.contact_id
+        left join connect.conversation cv on cv.id = r.context->>'conversationId'
+        left join connect.member s on s.id = r.context->>'sentByMemberId' and s.active and s.status <> 'disabled'
+        left join connect.member a on a.id = cv.assigned_agent_id and a.active and a.status <> 'disabled'
+        where jsonb_path_exists(coalesce(r.log, '[]'::jsonb), '$[*] ? (@.type == "call_rest_api" && @.ok == false)')
+        order by r.updated_at desc
+        limit 500`);
+      return runs.flatMap((r) => {
+        const chat = r.conversation_id;
+        if (!chat) return [];
+        return failedCalls(r.log)
+          .filter((f) => f.at > from)
+          .map((f) => ({ conversation_id: chat, name: r.name, phone: r.phone, company_id: r.company_id, sender: r.sender, assigned_agent_id: r.assigned_agent_id, at: f.at, erp: f.erp }));
+      });
+    };
+    // The bell (every open tab): one read for everyone, kept a minute in this
+    // isolate. A browser alert reads afresh, because each poll asks only for
+    // what is newer than the poll before it (NotifyPoller): a failure logged just
+    // after the kept read was made is not in it, and is too old for the next poll.
+    const found = opts.all ? await recentSyncFailures(from, load).catch(skip) : await load().catch(skip);
+    const rows = found
+      .filter(
+        (r) =>
+          r.at > from &&
+          (r.sender === me.id ||
+            r.assigned_agent_id === me.id ||
+            (me.inbox && opts.approver && !r.assigned_agent_id && r.company_id === me.companyId))
+      )
+      .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
+      .slice(0, max);
+    for (const r of rows) {
+      const who = r.name || r.phone;
+      out.push({
+        kind: "syncFailed",
+        title: `${r.erp ? "Check the ERP" : "Check the other system"}: ${who}`,
+        body: r.erp
+          ? "Check the ERP and update it by hand: this customer's answer or change may not have been saved there"
+          : "Check the other system and update it by hand: this customer's answer or change may not have reached it",
+        href: `/inbox/${r.conversation_id}`,
+        at: r.at,
+        name: who,
       });
     }
   }

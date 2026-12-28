@@ -453,6 +453,15 @@ async function execNode(
       // [[services]] ERP -> autocount-sync-api); absent in local dev / scripts,
       // where the call simply goes over the network.
       const res = await callRestApi(d, varCtx, { secrets, bindings: erpBindings(), policy: restPolicy(extraRestHosts()) });
+      // The notice opens the chat this step ran in (lib/notifications.ts). A run's
+      // context otherwise names the chat of its last wait, which somebody may have
+      // resolved since, or none. Before the log entry, which is what a notice looks for.
+      if (!res.ok) {
+        await db
+          .update(automationRun)
+          .set({ context: sql`coalesce(${automationRun.context}, '{}'::jsonb) || ${JSON.stringify({ conversationId: ctx.conversationId })}::jsonb` })
+          .where(eq(automationRun.id, ctx.runId));
+      }
       await logStep(ctx.runId, {
         node: node.id,
         type: node.type,

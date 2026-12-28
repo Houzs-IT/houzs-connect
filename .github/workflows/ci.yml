@@ -72,6 +72,11 @@ jobs:
       - name: Notice groups smoke test (pure, no DB)
         run: node scripts/smoke-notice-groups.mjs
 
+      # 2026-12-27: which steps of a run's log are a customer's answer that did not
+      # reach the ERP. The thread line and the bell read them through one function.
+      - name: Sync failures smoke test (pure, no DB)
+        run: node scripts/smoke-sync-failures.mjs
+
       # 2026-12-22: a Pending chat can be taken out of Pending.
       - name: Remove from pending smoke test (pure, no DB)
         run: node scripts/smoke-remove-pending.mjs
@@ -291,6 +296,12 @@ jobs:
       # webhook keeps Meta's reason there, and each person sees only their own.
       - name: Failed send smoke test (real Postgres)
         run: node scripts/smoke-failed-send.mjs
+
+      # 2026-12-27: a customer's answer that did not reach the ERP is read from
+      # connect.automation_run only: who is told, once, the bell and the browser
+      # alert agree, and the thread shows its line.
+      - name: Sync failed smoke test (real Postgres)
+        run: node scripts/smoke-sync-failed.mjs
 
       # 2026-12-28: Meta reported "delivered" before "sent" and the message went
       # back to SENT. A status only moves forward, in whatever order they arrive.

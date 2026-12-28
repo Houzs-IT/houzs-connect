@@ -2,7 +2,9 @@ import { and, desc, eq, gte, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { automation, automationRun } from "@/db/schema";
 import { ensureAutomationRunColumns } from "@/db/ensure-automation-run";
+import { bypassReadCache } from "@/db/fresh";
 import { nodeMeta } from "./nodeCatalog";
+import { failedCalls, toErp } from "./sync-failures";
 import { asGraph, type FlowGraph, type FlowNode } from "./types";
 
 /*
@@ -13,7 +15,8 @@ import { asGraph, type FlowGraph, type FlowNode } from "./types";
   a flow runs.
 */
 
-export type StepState = "done" | "current" | "todo";
+/** failed: the last time this step ran, the customer's answer did not reach the other system (sync-failures.ts). */
+export type StepState = "done" | "failed" | "current" | "todo";
 export type RunStatus = "running" | "waiting" | "paused" | "completed" | "superseded" | string;
 
 export type AutomationProgress = {
@@ -41,16 +44,20 @@ export type AutomationEvent = {
     // The customer tapped a button on a date opener: `button` for `date`.
     | "date_tap"
     // …or on an opener a newer send had already replaced: not counted.
-    | "stale_tap";
+    | "stale_tap"
+    // The customer's answer did not reach the other system (sync-failures.ts): someone must enter it by hand.
+    | "sync_failed";
   name: string;
   at: Date;
   /** date_tap / stale_tap: the button tapped ("Confirm Date"). */
   button?: string;
   /** date_tap / stale_tap: the date(s) the tapped message proposed, when known. */
   date?: string;
+  /** sync_failed: the other system is the ERP. */
+  erp?: boolean;
 };
 
-type LogEntry = { node?: string; type?: string; awaiting?: string; at?: string; button?: string; proposedDate?: string };
+type LogEntry = { node?: string; type?: string; awaiting?: string; at?: string; button?: string; proposedDate?: string; url?: string };
 
 /** How many runs back the thread looks for events. */
 const EVENT_RUNS = 10;
@@ -74,7 +81,8 @@ function gist(text: string): string {
   return first.length > 34 ? `${first.slice(0, 32)}…` : first;
 }
 
-function stepLabel(node: FlowNode): string {
+/** `called`: the address a call_rest_api step went to, once it has run. The line on the thread goes by it too. */
+function stepLabel(node: FlowNode, called?: string): string {
   const d = (node.data ?? {}) as Record<string, string | undefined> & { message?: string; tag?: string; key?: string; value?: string };
   // A step the author named keeps its name.
   if (d.label || d.title) return String(d.label ?? d.title);
@@ -92,7 +100,7 @@ function stepLabel(node: FlowNode): string {
     case "set_attribute":
       return d.key ? `Update ${d.key.replace(/_/g, " ")}` : "Update field";
     case "call_rest_api":
-      return /erp/i.test(String(d.url ?? "")) ? "Sync back to ERP" : "Call another system";
+      return (called ? toErp(called) : toErp(d.url) || /erp/i.test(String(d.url ?? ""))) ? "Sync back to ERP" : "Call another system";
     default:
       break;
   }
@@ -128,10 +136,14 @@ function buildSteps(
   );
   const path = trigger ? [trigger.id, ...seen] : [...seen];
 
+  // By its last entry: a step that failed and then went through is done.
+  const last = new Map(log.map((e, i) => [e.node, i]));
+  const failed = new Set(failedCalls(log).map((f) => f.index));
+
   const steps: AutomationProgress["steps"] = path.map((id) => ({
     id,
-    label: stepLabel(byId.get(id)!),
-    state: !finished && id === cursor ? "current" : "done",
+    label: stepLabel(byId.get(id)!, log[last.get(id) ?? -1]?.url),
+    state: !finished && id === cursor ? "current" : failed.has(last.get(id) ?? -1) ? "failed" : "done",
   }));
 
   // Preview the road ahead along default edges, so the card shows how far
@@ -160,7 +172,7 @@ export async function getAutomationProgress(contactId: string): Promise<Automati
   const db = getDb();
   await ensureAutomationRunColumns(db).catch(() => {});
   const runs = await db.query.automationRun.findMany({
-    where: and(eq(automationRun.contactId, contactId), notIdle),
+    where: and(eq(automationRun.contactId, contactId), notIdle, bypassReadCache()),
     orderBy: desc(automationRun.updatedAt),
     limit: 5,
   });
@@ -190,8 +202,11 @@ export async function getAutomationProgress(contactId: string): Promise<Automati
 
 /**
  * Flow milestones for the thread: started, stopped to wait for the customer,
- * finished. Limited to runs created since `since` (the oldest message on
- * screen), so they line up with the messages around them.
+ * finished, and an answer that did not reach the other system. Limited to what
+ * happened since `since` (the oldest message on screen), so they line up with the
+ * messages around them, in the runs that moved last. By when a run moved, not when it
+ * began, and read past Hyperdrive's cache: an answer that did not reach the ERP must
+ * not be missing from the chat its own alert has just opened.
  */
 export async function getAutomationEvents(contactId: string, since: Date): Promise<AutomationEvent[]> {
   const db = getDb();
@@ -199,10 +214,11 @@ export async function getAutomationEvents(contactId: string, since: Date): Promi
   const runs = await db.query.automationRun.findMany({
     where: and(
       eq(automationRun.contactId, contactId),
-      gte(automationRun.createdAt, since),
-      notIdle
+      gte(automationRun.updatedAt, since),
+      notIdle,
+      bypassReadCache()
     ),
-    orderBy: desc(automationRun.createdAt),
+    orderBy: desc(automationRun.updatedAt),
     limit: EVENT_RUNS,
   });
   if (runs.length === 0) return [];
@@ -242,9 +258,11 @@ export async function getAutomationEvents(contactId: string, since: Date): Promi
         });
       }
     });
+    // An answer the flow could not hand over: the same entries the bell reads (lib/notifications.ts).
+    for (const f of failedCalls(r.log)) out.push({ id: `${r.id}:${f.index}`, kind: "sync_failed", name, at: new Date(f.at), erp: f.erp });
     if (r.status === "completed") out.push({ id: `${r.id}:done`, kind: "completed", name, at: r.updatedAt });
     if (r.status === "paused") out.push({ id: `${r.id}:paused`, kind: "paused", name, at: r.updatedAt });
     if (r.status === "failed") out.push({ id: `${r.id}:done`, kind: "failed", name, at: r.updatedAt });
   }
-  return out;
+  return out.filter((e) => e.at >= since);
 }
