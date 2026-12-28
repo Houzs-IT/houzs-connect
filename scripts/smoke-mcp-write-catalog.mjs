@@ -312,7 +312,7 @@ for (const [id, kind] of [["send_message", "network"], ["toggle_conversation_tag
 // code, and must be either an automatic sender (its reads count) or a person's
 // own send (a catalog write, gated itself). A new caller fails until it is sorted.
 const SENDER_FILES = [
-  "src/lib/automation/sweeper.ts", "src/lib/automation/dispatch.ts", "src/lib/automation/engine.ts", "src/lib/drip.ts",
+  "src/lib/automation/sweeper.ts", "src/lib/automation/dispatch.ts", "src/lib/automation/engine.ts", "src/lib/automation/ask-to-type.ts", "src/lib/drip.ts",
   "src/app/(app)/campaigns/send.ts", "src/app/(app)/campaigns/audience.ts", "src/lib/auto-reply/run.ts", "src/lib/inbox-writes.ts",
   "src/app/api/v1/messages/route.ts", "src/lib/whatsapp/stop-word.ts",
 ].map((f) => resolve(root, f));

@@ -226,7 +226,7 @@ export function summariseWaitingNow(rows: WaitingNowRow[], total: number, now: n
       lastMessage: r.lastMessage || null,
     })),
     ...(rows.length < total ? { note: `Showing the ${rows.length} longest waits of ${total}.` } : {}),
-    timing: "Waiting = not closed and nobody has answered the customer; measured from their first message after our last reply (clock time). An automatic welcome or away message is not a reply.",
+    timing: "Waiting = not closed and nobody has answered the customer; measured from their first message after our last reply (clock time). An automatic message (welcome, away, 'please type your answer') is not a reply.",
   };
 }
 

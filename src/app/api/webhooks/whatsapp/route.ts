@@ -12,6 +12,7 @@ import {
 import { attrs } from "@/lib/format";
 import { getOrCreateConversation, recordInbound } from "@/lib/whatsapp/transport";
 import { handleInboundMessage } from "@/lib/automation/dispatch";
+import { askToType } from "@/lib/automation/ask-to-type";
 import { loadRoutingTable, pickInboundChannel } from "@/lib/whatsapp/channels";
 import { maybeAutoReply } from "@/lib/auto-reply/run";
 import { autoAssignConversation } from "@/lib/assignment/auto-assign";
@@ -364,8 +365,20 @@ export async function POST(req: NextRequest) {
         // nobody writing in. It does get an owner: a thumbs-up on "please confirm
         // your delivery date" is an answer only a person can read. Never allowed to
         // fail the delivery: the customer's message is already saved.
+        //
+        // A voice note or the like, sent where a flow waits for a typed answer, gets
+        // "please type your answer" in its place (automation/ask-to-type.ts).
         if (flows.resumed === 0 && flows.taken === 0) {
-          if (!reaction) {
+          const askedToType = await askToType(db, {
+            contactId: contact.id,
+            conversationId: convo.id,
+            inboundMessageId: inbound.id,
+            type: m.type,
+          }).catch((e) => {
+            console.error("ASK_TO_TYPE_FAIL", e);
+            return false;
+          });
+          if (!reaction && !askedToType) {
             await maybeAutoReply(db, {
               conversationId: convo.id,
               companyId: channel.companyId,

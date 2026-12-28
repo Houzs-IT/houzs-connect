@@ -222,7 +222,7 @@ export async function sendOutbound(
     return row;
   }
 
-  // Refused, a welcome or away message is still not an answer to the customer (lib/waiting.ts).
+  // Refused, an automatic message is still not an answer to the customer (lib/waiting.ts).
   const auto = isAutoReply(opts.payload) ? { autoReply: true } : {};
 
   // LIVE: actually send via the Meta Cloud API and stamp the returned message id.
