@@ -19,6 +19,7 @@ import {
   serviceCaseReceivedFlow,
   overdueOrderFlow,
   courierParcelPackedFlow,
+  courierTrackingLinkFlow,
   serviceDriverInfoFlow,
   serviceReminder1Flow,
   serviceReminder2Flow,
@@ -56,6 +57,7 @@ export const REBUILD_FLOWS: SeedFlow[] = [
   serviceCaseReceivedFlow,
   overdueOrderFlow,
   courierParcelPackedFlow,
+  courierTrackingLinkFlow,
   serviceArrangementFlow,
   // Service-line copies: after serviceArrangementFlow, whose number and published
   // state a new copy takes on (scripts/seed-flows.ts).

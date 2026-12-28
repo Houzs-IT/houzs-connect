@@ -2,7 +2,7 @@ import type { SeedFlow } from "./types";
 import { buildTemplateSendGraph } from "./shared";
 import { serviceLineName } from "../service-line";
 import { DELIVERY, SERVICE, WATCH } from "../stages";
-import { COURIER_PARCEL_PACKED } from "../tms-flows";
+import { COURIER_PARCEL_PACKED, COURIER_TRACKING_LINK } from "../tms-flows";
 
 /**
  * The "send one approved template" WS-A flows (decision B): reminders, driver
@@ -230,6 +230,20 @@ export const courierParcelPackedFlow = templateFlow({
   templateName: "courier_parcel_packed",
   params: ["{sender_name}", "{courier}", "{pickup_time}", "{tracking_no}", "{order_no}", "{pickup_address}"],
   message: `Hi, this is {sender_name}. 1 {courier} parcel is packed and ready to collect, {pickup_time}. Tracking {tracking_no} (order {order_no}). Pickup address: {pickup_address}. Thank you.`,
+});
+
+// The courier collected the SO's first parcel: tells the customer, once per SO, where to
+// follow the whole order. Asked for by the Houzs TMS too, and its template is provisional
+// in the same way.
+export const courierTrackingLinkFlow = templateFlow({
+  key: "courier_tracking_link",
+  name: COURIER_TRACKING_LINK,
+  description:
+    "Sends the customer the tracking page of their order when the courier has collected its first parcel (courier_tracking_link). Sent by the Houzs TMS; no buttons.",
+  event: "courier_tracking_link",
+  templateName: "courier_tracking_link",
+  params: ["{customer_name}", "{courier}", "{order_no}", "{tracking_link}", "{sender_name}"],
+  message: `Hi {customer_name}, your {courier} parcel for order {order_no} is on the way. Track your whole order here: {tracking_link}. Thank you, {sender_name}.`,
 });
 
 // After-sales (ASSR) acknowledgement — the FIRST message a customer gets when a

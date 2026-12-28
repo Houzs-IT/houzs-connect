@@ -85,7 +85,8 @@ every 15 minutes until it hears that WhatsApp took the message.
 - `sends` has one entry per message. `ok` is true only with WhatsApp's own message id, false
   when it surely did not go (also in DEMO), null when it is not known: no answer, a 5xx, a
   200 with no id, or cut off half-way.
-- `connect.tms_request` keeps every `requestId`. Only one that surely did not go is sent again.
+- `connect.tms_request` keeps every `requestId` for good. Only one that surely did not go is
+  sent again, to the number and with the values of the newest request.
 - A message is filled from its own request (`own` on the run), and nothing of the parcel is
   saved on the contact.
 

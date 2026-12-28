@@ -24,6 +24,8 @@ process.env.WHATSAPP_ACCESS_TOKEN = process.env.WHATSAPP_TOKEN = "zztest-not-a-t
 
 const FLOW = "Courier Parcel Packed";
 const BODY = "From {{1}}. {{2}} parcel, {{3}}. Tracking {{4}} (order {{5}}). Pickup address: {{6}}. Thank you.";
+const LINK_FLOW = "Courier Tracking Link";
+const LINK_BODY = "Hi {{1}}, your {{2}} parcel for order {{3}} is on the way. Track your whole order here: {{4}}. Thank you, {{5}}.";
 const posted = [];
 let meta = () => Response.json({ messages: [{ id: `wamid.${h.T}.${posted.length}` }] });
 globalThis.fetch = async (url, init) => {
@@ -32,7 +34,8 @@ globalThis.fetch = async (url, init) => {
     posted.push(JSON.parse(init.body));
     return meta();
   }
-  return Response.json({ data: [{ id: "t", name: "courier_parcel_packed", category: "UTILITY", language: "en", status: "APPROVED", components: [{ type: "BODY", text: BODY }] }] });
+  const template = (name, text) => ({ id: name, name, category: "UTILITY", language: "en", status: "APPROVED", components: [{ type: "BODY", text }] });
+  return Response.json({ data: [template("courier_parcel_packed", BODY), template("courier_tracking_link", LINK_BODY)] });
 };
 const accepted = meta;
 const metaSays = async (answer, run) => {
@@ -72,26 +75,27 @@ const trackingOf = (p) => p.template?.components?.find((c) => c.type === "body")
 
 try {
   // ── the flow ──
-  const houzs = COMPANY_FLOW_SETS.find((s) => s.slug === "houzs-century").flows.find((f) => f.name === FLOW);
-  check(!!houzs, "Houzs has the flow Courier Parcel Packed");
-  for (const slug of ["houzs-century", "2990"]) {
+  const houzsFlow = (name) => COMPANY_FLOW_SETS.find((s) => s.slug === "houzs-century").flows.find((f) => f.name === name);
+  const houzs = houzsFlow(FLOW);
+  for (const name of [FLOW, LINK_FLOW]) check(!!houzsFlow(name), `Houzs has the flow ${name}`);
+  for (const [slug, name] of ["houzs-century", "2990"].flatMap((s) => [FLOW, LINK_FLOW].map((n) => [s, n]))) {
     const set = COMPANY_FLOW_SETS.find((s) => s.slug === slug);
-    const flow = set.flows.find((f) => f.name === FLOW);
+    const flow = set.flows.find((f) => f.name === name);
     const graph = flow && graphForCompany(flow.build({}), set);
-    check(!!graph && validateGraph(graph).length === 0 && templateGaps(graph, set).length === 0, `${slug}: its graph can be seeded`);
+    check(!!graph && validateGraph(graph).length === 0 && templateGaps(graph, set).length === 0, `${slug}, ${name}: its graph can be seeded`);
     const nodes = graph?.nodes.filter((n) => n.type === "send_template") ?? [];
-    check(nodes.length === 1 && !nodes[0].data.buttons?.length, `${slug}: one template without buttons`);
-    check(flow?.triggerType === "WEBHOOK" && !flow.silent && !set.enabled, `${slug}: seeded as a draft, switched off`);
+    check(nodes.length === 1 && !nodes[0].data.buttons?.length, `${slug}, ${name}: one template without buttons`);
+    check(flow?.triggerType === "WEBHOOK" && !flow.silent && !set.enabled, `${slug}, ${name}: seeded as a draft, switched off`);
     const words = nodes[0]?.data.message ?? "{x}";
-    check(!/^\s*\{|\}\s*$/.test(words) && !/\}[^a-z0-9]*\{/i.test(words), `${slug}: no variable at the start, at the end, or beside another`);
+    check(!/^\s*\{|\}\s*$/.test(words) && !/\}[^a-z0-9]*\{/i.test(words), `${slug}, ${name}: no variable at the start, at the end, or beside another`);
   }
 
   const graph = houzs?.build({}) ?? buildTemplateSendGraph({ templateName: "courier_parcel_packed", params: ["sender_name", "courier", "pickup_time", "tracking_no", "order_no", "pickup_address"].map((k) => `{${k}}`), message: "x" });
   await client`insert into connect.company (id, name, slug, code, created_at) values (${id("a")}, ${`ZZTEST ${h.T}`}, ${id("a")}, ${CODE}, '1990-01-01')`;
   await client`insert into connect.channel (id, company_id, display_name, phone, phone_number_id, is_default) values (${id("ch")}, ${id("a")}, 'ZZTEST', '60000000009', ${id("pn")}, true)`;
-  const flowRow = async (key, name, trigger = "WEBHOOK", config = {}) =>
+  const flowRow = async (key, name, trigger = "WEBHOOK", config = {}, steps = graph) =>
     client`insert into connect.automation (id, company_id, channel_id, name, trigger_type, trigger_config, status, enabled, graph)
-      values (${id(key)}, ${id("a")}, ${id("ch")}, ${name}, ${trigger}, ${JSON.stringify(config)}::jsonb, 'PUBLISHED', true, ${JSON.stringify(graph)}::jsonb)`;
+      values (${id(key)}, ${id("a")}, ${id("ch")}, ${name}, ${trigger}, ${JSON.stringify(config)}::jsonb, 'PUBLISHED', true, ${JSON.stringify(steps)}::jsonb)`;
   await flowRow("packed", FLOW);
   await flowRow("other", "Zz Other Flow");
 
@@ -191,6 +195,30 @@ try {
   await client`update connect.automation set enabled = true where id = ${id("packed")}`;
   check((await posts(() => send("off", "TRKO"))).n === 1, "switched on: the next request sends it");
 
+  // ── the tracking link, to the customer ──
+  const linkGraph = houzsFlow(LINK_FLOW)?.build({});
+  if (linkGraph) await flowRow("link", LINK_FLOW, "WEBHOOK", {}, linkGraph);
+  const linkValues = { company_code: CODE, customer_name: "Mei Ling", courier: "SPX", order_no: "SO-L1", tracking_link: "https://track.example.test/t/AbC-123_x?o=1&k=2", sender_name: "ZZTEST Warehouse" };
+  const link = (requestId, phone, more = {}) =>
+    posts(() => call(KEY.tms, { requestId: id(requestId), automation: LINK_FLOW, phone, name: "Mei Ling", attributes: { ...linkValues, ...more } }));
+  const went = await link("l1", "60100000031");
+  check(went.n === 1 && went.value.status === 200 && first(went.value).ok === true && !!first(went.value).messageId, `the TMS key sends the tracking link (${JSON.stringify(went.value.body)})`);
+  check(first(went.value).text === `Hi Mei Ling, your SPX parcel for order SO-L1 is on the way. Track your whole order here: ${linkValues.tracking_link}. Thank you, ZZTEST Warehouse.`, `with the whole address, unchanged (${first(went.value).text})`);
+  check((await link("l1", "60100000032")).n === 0, "one per SO: sent before, so not sent to another number either");
+  for (const key of Object.keys(linkValues)) {
+    const r = await link("l-gap", "60100000031", { [key]: "" });
+    check(r.n === 0 && r.value.status === 400 && r.value.body.error.includes(key), `without ${key} it is refused, and named`);
+  }
+  // Refused; staff correct the number, and the TMS asks again days later.
+  const wrong = await metaSays(refusal, () => link("l2", "60100000033"));
+  check(first(wrong.value).ok === false, "a wrong number: ok false");
+  await client`update connect.tms_request set created_at = now() - interval '9 days', updated_at = now() - interval '9 days' where request_id = ${id("l2")}`;
+  const fixed = await link("l2", "60100000034", { customer_name: "Mei Ling Tan" });
+  check(fixed.n === 1 && posted.at(-1).to === "60100000034" && /^Hi Mei Ling Tan,/.test(first(fixed.value).text ?? ""), `it goes to the newest number, with the newest values (${posted.at(-1).to})`);
+  await client`update connect.tms_request set created_at = now() - interval '90 days', updated_at = now() - interval '90 days' where request_id = ${id("l2")}`;
+  const late = await link("l2", "60100000034");
+  check(late.n === 0 && isDeepStrictEqual(late.value.body.sends, fixed.value.body.sends), "and is remembered months later");
+
   // ── DEMO: nothing reaches WhatsApp, so nothing is called sent ──
   process.env.WHATSAPP_MODE = "DEMO";
   const demo = await posts(() => send("d1", "TRKD"));
@@ -207,9 +235,10 @@ try {
   const [customer] = await client`select attributes from connect.contact where company_id = ${id("a")} and phone = '60100000023'`;
   check(customer.attributes.ref_1 === "SO-1", "and is saved on the contact as before");
   const all = await posts(() => call(KEY.erp, { phone: "60100000023", attributes: attributes("E2") }));
-  check(all.n === 1 && !all.value.body.triggered.includes(FLOW), `an ERP event with no name does not message a customer about a courier (${all.value.body.triggered})`);
+  check(all.n === 1 && ![FLOW, LINK_FLOW].some((f) => all.value.body.triggered.includes(f)), `an ERP event with no name does not message a customer about a courier (${all.value.body.triggered})`);
   const named = await posts(() => call(KEY.erp, { ...packed(id("e3"), "E3"), phone: "60100000023" }));
-  check(named.n === 0, "nor does the ERP by its name");
+  const namedLink = await posts(() => call(KEY.erp, { automation: LINK_FLOW, phone: "60100000023", attributes: linkValues }));
+  check(named.n === 0 && namedLink.n === 0, "nor does the ERP by their names");
 
   // ── the migration ──
   const flat = (s) => s.replace(/\s+/g, " ");
