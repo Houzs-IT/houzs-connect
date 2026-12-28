@@ -22,7 +22,7 @@ import { applyParams, cleanParam, interpolate } from "./vars";
 import { DELIVERY_STATUS_KEY, DELIVERY_STATUS_REF_KEY, statusOrderRef } from "./delivery-status";
 import { PROPOSED_DATE_KEY, readPinned, withPinned, type PinnedAttrs } from "./order-pin";
 import { applyTag, removeTagsByName } from "./stage-apply";
-import { attrs } from "@/lib/format";
+import { attrs, mediaCaption } from "@/lib/format";
 import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport";
 import { approvedTemplateBody } from "@/lib/whatsapp/templates";
 import { generateAgentReply } from "@/lib/ai";
@@ -871,8 +871,12 @@ export async function resumeRun(
     await advance(ctx, nextNodeId(ctx.graph, cursor, input.buttonId));
     return true;
   }
-  if (context.waitingFor === "text" && input.text != null) {
-    if (context.saveTo) await setContactAttr(ctx.contactId, context.saveTo, input.text);
+  // Only words answer a typed question, a photo's caption included. A voice note, a
+  // sticker, a location pin or a photo without one ("[attachment]") leaves it open, for a
+  // person to read: taken as the answer, it saved an empty address, never asked for again.
+  const words = mediaCaption(input.text);
+  if (context.waitingFor === "text" && words) {
+    if (context.saveTo) await setContactAttr(ctx.contactId, context.saveTo, words);
     await advance(ctx, nextNodeId(ctx.graph, cursor));
     return true;
   }
