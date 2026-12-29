@@ -12,6 +12,7 @@ export const PAGES = [
   "/no-access", "/payments", "/settings", "/settings/access", "/settings/ai-connector", "/settings/auto-assign",
   "/settings/auto-replies", "/settings/billing", "/settings/departments", "/settings/developers", "/settings/files",
   "/settings/integrations", "/settings/library", "/settings/notifications", "/settings/numbers", "/settings/profile",
+  "/settings/reports",
   "/settings/requests", "/settings/roles", "/settings/security", "/settings/team", "/settings/forms",
   "/settings/forms/[id]", "/settings/templates", "/settings/templates/new", "/settings/templates/[id]",
 ];

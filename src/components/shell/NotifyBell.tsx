@@ -33,6 +33,7 @@ const LOOK: Record<RowKind, { tone: string; label: string; Icon: ComponentType<S
   alert: { ...RED, Icon: IconBolt },
   reminder: { ...AMBER, Icon: IconFlag },
   request: { ...AMBER, Icon: IconContacts },
+  report: { ...RED, Icon: IconFlag },
   customer: { ...PETROL, Icon: IconInbox },
   brief: { ...PETROL, Icon: IconLogs },
   colleague: { ...PURPLE, Icon: IconInternal },

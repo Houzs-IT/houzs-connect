@@ -6,6 +6,8 @@ import { mayOpenOthers, nobodysChatForMe, stillActive, type ChatViewer } from "@
 import { failedCalls } from "@/lib/automation/sync-failures";
 import { REMIND_AFTER_DAYS, SLA_MINUTES, SYNC_FAILED_DAYS } from "@/lib/sla";
 import { notAutoReply } from "@/lib/waiting";
+import { ensureInternalTables } from "@/db/ensure-internal";
+import { blockedDm, openReportsQuery } from "@/lib/staff-safety";
 
 /*
   What can reach a person, and their choice per kind (connect.notification_pref,
@@ -40,7 +42,7 @@ const ALERT_WORDS: Record<string, string> = {
 };
 
 export type Notice = {
-  kind: NotifyKind | "brief";
+  kind: NotifyKind | "brief" | "report";
   title: string;
   body: string;
   href: string;
@@ -131,7 +133,7 @@ export function clearSyncFailureCache(): void {
 export async function noticesSince(
   me: ChatViewer,
   since: Date,
-  opts: { approver: boolean; /** Gives the final approval of access requests. */ finalApprover?: boolean; /** Sees every access request, not only their department's. */ allRequests?: boolean; /** Approves AI Connector requests. */ aiAdmin?: boolean; all?: boolean; /** Called when one kind could not be read; the rest still come back. */ onUnread?: () => void }
+  opts: { approver: boolean; /** Gives the final approval of access requests. */ finalApprover?: boolean; /** Sees every access request, not only their department's. */ allRequests?: boolean; /** Approves AI Connector requests. */ aiAdmin?: boolean; /** Manages this company's users: told of open Team chat reports. */ userAdmin?: { email: string } | null; all?: boolean; /** Called when one kind could not be read; the rest still come back. */ onUnread?: () => void }
 ): Promise<Notice[]> {
   const db = getDb();
   const loaded = await loadPrefs(me.id);
@@ -230,7 +232,19 @@ export async function noticesSince(
     }
   }
 
+  if (opts.userAdmin) {
+    // Reports from Team chat (lib/staff-safety.ts). Who sent one is not in the notice.
+    await ensureInternalTables(db).catch(skip);
+    const rows = await q<{ id: string; created_at: string }>(
+      openReportsQuery({ id: me.id, email: opts.userAdmin.email, companyId: me.companyId }, opts.all ? null : since.toISOString())
+    );
+    for (const r of rows) {
+      out.push({ kind: "report", title: "A report was sent", body: "Open it to read and act", href: "/settings/reports", at: String(r.created_at) });
+    }
+  }
+
   if (prefs.mention.browser) {
+    await ensureInternalTables(db).catch(skip);
     const rows = await q<{ id: string; channel_id: string; parent_id: string | null; body: string; author: string | null; created_at: string }>(sql`
       select m.id, m.channel_id, m.parent_id, m.body, a.name as author, m.created_at
       from connect.internal_message m
@@ -239,6 +253,7 @@ export async function noticesSince(
       where m.created_at > ${since.toISOString()}::timestamptz and coalesce(m.author_member_id, '') <> ${me.id}
         and exists (select 1 from connect.internal_channel_member x where x.channel_id = c.id and x.member_id = ${me.id} and x.state = 'member' and not x.muted)
         and (m.mentions ? ${me.id} or m.mentions ? 'channel' or c.kind = 'dm')
+        and not ${blockedDm(sql`c.id`, me.id)}
       order by m.created_at desc
       limit ${max}
     `);

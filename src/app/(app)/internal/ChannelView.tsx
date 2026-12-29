@@ -17,6 +17,8 @@ import { ChannelMenu } from "./ChannelMenu";
 import { JoinGate } from "./JoinGate";
 import { LiveRefresh } from "./LiveRefresh";
 import { Avatar, MessageRow, dayKey } from "./parts";
+import { BlockedNotice, ReportMenu } from "@/components/ReportMenu";
+import { dmBlock, rulesAgreed } from "@/lib/staff-safety";
 
 /**
  * One channel or DM: the timeline, the composer, and beside it an open thread
@@ -66,10 +68,13 @@ export async function ChannelView({ channelId, threadId, info = false }: { chann
     );
   }
 
+  const [block, agreed] = await Promise.all([dmBlock(getDb(), me, ch.id), rulesAgreed(getDb(), me.email)]);
+  const dmId = isChannel ? null : ch.id;
+
   const [msgs, people, thread, members, events, shared] = await Promise.all([
-    channelMessages(ch.id),
+    channelMessages(ch.id, me.id),
     companyPresence(me.companyId),
-    threadId && !showInfo ? threadMessages(ch.id, threadId) : Promise.resolve([]),
+    threadId && !showInfo ? threadMessages(ch.id, me.id, threadId) : Promise.resolve([]),
     isChannel ? channelMembers(ch.id) : Promise.resolve([]),
     showInfo ? channelEvents(ch.id) : Promise.resolve([]),
     showInfo ? channelShared(ch.id) : Promise.resolve({ links: [], conversations: [] }),
@@ -144,6 +149,7 @@ export async function ChannelView({ channelId, threadId, info = false }: { chann
               <span className="text-[12.5px] text-[var(--color-muted)]">{fmt(L.members, { n: memberCount })}</span>
             </span>
           )}
+          {dmId && <ReportMenu subject={{ kind: "dm", dmId, blocked: block.byMe }} />}
           <CompanySwitcher companies={await companyChoices(getDb(), me)} canCreateCompany={isSuperAdmin(me.role)} className="hidden md:block" />
           {panelHref && !showInfo && (
             <Link
@@ -164,7 +170,8 @@ export async function ChannelView({ channelId, threadId, info = false }: { chann
 
         <div className="scroll-thin flex min-h-0 flex-1 flex-col-reverse overflow-y-auto bg-[var(--color-surface)]">
           <div className="py-3">
-            {msgs.length === 0 && <p className="px-5 py-16 text-center text-[13px] text-[var(--color-faint)]">{L.empty}</p>}
+            {block.byMe && dmId && <BlockedNotice dmId={dmId} />}
+            {msgs.length === 0 && !block.byMe && <p className="px-5 py-16 text-center text-[13px] text-[var(--color-faint)]">{L.empty}</p>}
             {msgs.map((m, i) => {
               const k = dayKey(m.createdAt);
               const newDay = i === 0 || dayKey(msgs[i - 1].createdAt) !== k;
@@ -183,6 +190,8 @@ export async function ChannelView({ channelId, threadId, info = false }: { chann
                   )}
                   <MessageRow
                     m={m}
+                    meId={me.id}
+                    dmId={dmId}
                     names={names}
                     L={L}
                     threadHref={`/internal/${ch.id}?t=${m.parentId ?? m.id}`}
@@ -195,8 +204,11 @@ export async function ChannelView({ channelId, threadId, info = false }: { chann
         </div>
 
         <div className="border-t border-[var(--color-border-subtle)] bg-[var(--color-surface)] p-3 md:px-5 md:pb-4">
-          {canPost ? (
+          {block.byMe || block.byThem ? (
+            <p className="rounded-[10px] bg-[var(--color-surface-2)] px-4 py-3 text-center text-[13px] text-[var(--color-muted)]">{t.safety.cannotSend}</p>
+          ) : canPost ? (
             <Composer
+              agreed={agreed}
               channelId={ch.id}
               channelName={ch.name}
               people={mentionable}
@@ -220,17 +232,20 @@ export async function ChannelView({ channelId, threadId, info = false }: { chann
             </Link>
           </div>
           <div className="scroll-thin min-h-0 flex-1 overflow-y-auto py-2">
-            <MessageRow m={root} names={names} L={L} compactCard />
+            <MessageRow m={root} meId={me.id} dmId={dmId} names={names} L={L} compactCard />
             <div className="mx-5 my-2 border-t border-[var(--color-border-subtle)] pt-2 text-[12px] text-[var(--color-faint)]">
               {thread.length - 1 === 1 ? L.oneReply : fmt(L.replies, { n: thread.length - 1 })}
             </div>
             {thread.slice(1).map((m) => (
-              <MessageRow key={m.id} m={m} names={names} L={L} compactCard />
+              <MessageRow key={m.id} m={m} meId={me.id} dmId={dmId} names={names} L={L} compactCard />
             ))}
           </div>
           <div className="border-t border-[var(--color-border-subtle)] p-3">
-            {canPost ? (
+            {block.byMe || block.byThem ? (
+              <p className="px-2 py-2 text-center text-[12.5px] text-[var(--color-muted)]">{t.safety.cannotSend}</p>
+            ) : canPost ? (
               <Composer
+                agreed={agreed}
                 channelId={ch.id}
                 channelName={ch.name}
                 parentId={root.id}

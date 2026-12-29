@@ -16,6 +16,7 @@ import { approveAiDraft, rejectAiDraft } from "@/app/(app)/inbox/ai-draft-action
 import { NO_ANSWER } from "@/lib/whatsapp/window";
 import type { NewerMessage } from "@/lib/ai-drafts";
 import { ReadFailed } from "@/components/ReadFailed";
+import { ReportMenu } from "@/components/ReportMenu";
 import { AiFilePreview, type AiFileView } from "@/components/AiFilePreview";
 import { primaryBtn, secondaryBtn } from "@/components/inbox/HeaderActions";
 
@@ -46,19 +47,19 @@ const STATUS_LABEL: Record<AiDraftView["status"], string> = {
 
 const when = (iso: string) => new Date(iso).toLocaleString("en-MY", { timeZone: "Asia/Kuala_Lumpur", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
-export function AiDrafts({ drafts, canDecide }: { drafts: AiDraftView[] | null; canDecide: boolean }) {
+export function AiDrafts({ drafts, canDecide, conversationId }: { drafts: AiDraftView[] | null; canDecide: boolean; conversationId: string }) {
   if (!drafts) return <div className="px-4 py-3"><ReadFailed text="Could not check whether an AI reply is waiting for approval on this chat. Reload the page in a minute." /></div>;
   if (!drafts.length) return null;
   return (
     <div className="border-t border-[var(--color-border)] bg-[var(--color-surface-2)] px-4 py-3" data-testid="ai-drafts">
       {drafts.map((d) => (
-        <DraftCard key={d.id} d={d} canDecide={canDecide} />
+        <DraftCard key={d.id} d={d} canDecide={canDecide} conversationId={conversationId} />
       ))}
     </div>
   );
 }
 
-function DraftCard({ d, canDecide }: { d: AiDraftView; canDecide: boolean }) {
+function DraftCard({ d, canDecide, conversationId }: { d: AiDraftView; canDecide: boolean; conversationId: string }) {
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(d.text);
@@ -91,6 +92,7 @@ function DraftCard({ d, canDecide }: { d: AiDraftView; canDecide: boolean }) {
         <span>via {d.viaApp}</span>
         <span>{when(d.createdAt)}</span>
         <span className="ml-auto font-semibold">{d.status === "FAILED" && d.note === NO_ANSWER ? "Approved, result not known" : STATUS_LABEL[d.status]}</span>
+        <ReportMenu subject={{ kind: "ai", conversationId, draftId: d.id }} className="-my-1.5" />
       </div>
       {editing ? (
         <textarea

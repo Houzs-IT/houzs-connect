@@ -330,6 +330,13 @@
       "when": 1794832800000,
       "tag": "0047_receipt_read_count",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1794919200000,
+      "tag": "0048_staff_safety",
+      "breakpoints": true
     }
   ]
 }

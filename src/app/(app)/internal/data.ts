@@ -7,6 +7,7 @@ import { photoSrcs } from "@/lib/member-photo";
 import type { InternalAttachment } from "@/lib/internal-media";
 import { SLA_MINUTES } from "@/lib/sla";
 import { notAutoReply } from "@/lib/waiting";
+import { blockedDm } from "@/lib/staff-safety";
 
 /*
   Reads for Internal (staff chat). Raw SQL: every list joins channels, read
@@ -198,14 +199,15 @@ const unread = (meId: string) => sql`(
   select count(*)::int from connect.internal_message m
   where m.channel_id = c.id and (m.parent_id is null or m.also_in_channel)
     and coalesce(m.author_member_id, '') <> ${meId}
+    and not ${blockedDm(sql`c.id`, meId)}
     and m.created_at > coalesce(cm.last_read_at, now() - interval '7 days')
 )`;
 
 /** The newest top-level message in channel c: who and what (the phone list previews it). */
-const last = sql`(
+const last = (meId: string) => sql`(
   select json_build_object('by', a.name, 'body', m.body) from connect.internal_message m
   left join connect.member a on a.id = m.author_member_id
-  where m.channel_id = c.id and (m.parent_id is null or m.also_in_channel)
+  where m.channel_id = c.id and (m.parent_id is null or m.also_in_channel) and not ${blockedDm(sql`c.id`, meId)}
   order by m.created_at desc limit 1
 )`;
 type Last = { by: string | null; body: string | null } | null;
@@ -214,7 +216,7 @@ export async function sidebar(companyId: string, meId: string, companyAdminFlag 
   const companyAdmin = companyAdminFlag ? sql`true` : sql`false`;
   const [channels, dms, discussions] = await Promise.all([
     rows<{ id: string; name: string; topic: string | null; unread: number; last: Last; pending: number; muted: boolean }>(sql`
-      select c.id, c.name, c.topic, ${unread(meId)} as unread, ${last} as last, cm.muted,
+      select c.id, c.name, c.topic, ${unread(meId)} as unread, ${last(meId)} as last, cm.muted,
         case when cm.role = 'admin' or ${companyAdmin} then (
           select count(*)::int from connect.internal_channel_member p where p.channel_id = c.id and p.state = 'pending'
         ) else 0 end as pending
@@ -224,7 +226,7 @@ export async function sidebar(companyId: string, meId: string, companyAdminFlag 
       order by (c.name = 'general'), c.created_at, c.name
     `),
     rows<{ id: string; other_id: string; other_name: string; unread: number; last: Last }>(sql`
-      select c.id, o.member_id as other_id, mo.name as other_name, ${unread(meId)} as unread, ${last} as last
+      select c.id, o.member_id as other_id, mo.name as other_name, ${unread(meId)} as unread, ${last(meId)} as last
       from connect.internal_channel c
       join connect.internal_channel_member cm on cm.channel_id = c.id and cm.member_id = ${meId}
       join connect.internal_channel_member o on o.channel_id = c.id and o.member_id <> ${meId}
@@ -240,7 +242,7 @@ export async function sidebar(companyId: string, meId: string, companyAdminFlag 
       join connect.internal_channel_member dm on dm.channel_id = c.id and dm.member_id = ${meId} and dm.state = 'member'
       join connect.conversation cv on cv.id = m.conversation_id
       join connect.contact ct on ct.id = cv.contact_id
-      where m.conversation_id is not null
+      where m.conversation_id is not null and not ${blockedDm(sql`c.id`, meId)}
       order by m.conversation_id, m.created_at desc
       limit 12
     `),
@@ -559,7 +561,7 @@ export async function browseChannels(companyId: string, meId: string): Promise<B
 }
 
 /** The channel's timeline: top-level messages and replies also sent to it, oldest first. */
-export async function channelMessages(channelId: string, limit = 200): Promise<ChatMessage[]> {
+export async function channelMessages(channelId: string, meId: string, limit = 200): Promise<ChatMessage[]> {
   const r = await rows<Row>(sql`
     select * from (
       select ${MESSAGE_SELECT},
@@ -568,7 +570,7 @@ export async function channelMessages(channelId: string, limit = 200): Promise<C
         (select json_agg(distinct xa.name) from connect.internal_message x join connect.member xa on xa.id = x.author_member_id where x.parent_id = m.id) as reply_authors
       from connect.internal_message m
       ${MESSAGE_JOINS}
-      where m.channel_id = ${channelId} and (m.parent_id is null or m.also_in_channel)
+      where m.channel_id = ${channelId} and (m.parent_id is null or m.also_in_channel) and not ${blockedDm(channelId, meId)}
       order by m.created_at desc
       limit ${limit}
     ) t order by created_at asc
@@ -577,12 +579,12 @@ export async function channelMessages(channelId: string, limit = 200): Promise<C
 }
 
 /** A thread: the root message and every reply, oldest first. */
-export async function threadMessages(channelId: string, rootId: string): Promise<ChatMessage[]> {
+export async function threadMessages(channelId: string, meId: string, rootId: string): Promise<ChatMessage[]> {
   const r = await rows<Row>(sql`
     select ${MESSAGE_SELECT}, 0 as replies
     from connect.internal_message m
     ${MESSAGE_JOINS}
-    where m.channel_id = ${channelId} and (m.id = ${rootId} or m.parent_id = ${rootId})
+    where m.channel_id = ${channelId} and (m.id = ${rootId} or m.parent_id = ${rootId}) and not ${blockedDm(channelId, meId)}
     order by (m.id <> ${rootId}), m.created_at asc
   `);
   return withPhotos(r.map(toMessage));
@@ -601,7 +603,7 @@ export async function searchMessages(
     from connect.internal_message m
     join connect.internal_channel c on c.id = m.channel_id and (c.company_id = ${companyId} or c.kind = 'dm')
     ${MESSAGE_JOINS}
-    where m.body ilike ${like}
+    where m.body ilike ${like} and not ${blockedDm(sql`c.id`, meId)}
       ${channelId ? sql`and c.id = ${channelId}` : sql``}
       and exists (select 1 from connect.internal_channel_member x where x.channel_id = c.id and x.member_id = ${meId} and x.state = 'member')
     order by m.created_at desc

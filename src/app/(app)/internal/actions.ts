@@ -13,6 +13,7 @@ import { conversationLinkAllowed, dmHome, dmKey } from "@/lib/internal-dm";
 import { myModules } from "@/lib/full-access";
 import { isAdminRole } from "@/lib/permissions";
 import { isReviewEmail, storeReview } from "@/lib/store-review";
+import { CANNOT_SEND, NOT_AGREED, YOU_BLOCKED, dmBlock, rulesAgreed } from "@/lib/staff-safety";
 import { MAX_ATTACHMENTS, MAX_FILE_BYTES, MAX_TOTAL_BYTES, kindFor } from "@/lib/internal-media";
 import { channelInfo, markRead, slug } from "./data";
 
@@ -25,6 +26,13 @@ async function ctx() {
   if (!me) return null;
   await ensureInternalTables(getDb());
   return me;
+}
+
+/** Why this person may not write here: the chat rules not agreed yet, or a block on a one-to-one chat. */
+async function cannotWrite(me: { id: string; email: string; companyId: string }, channelId: string): Promise<string | null> {
+  if (!(await rulesAgreed(getDb(), me.email))) return NOT_AGREED;
+  const block = await dmBlock(getDb(), me, channelId);
+  return block.byMe ? YOU_BLOCKED : block.byThem ? CANNOT_SEND : null;
 }
 
 /** A customer conversation may be linked into a DM only when everyone in it is in that conversation's company. */
@@ -71,6 +79,8 @@ export async function postMessage(input: {
   if (ch.kind === "channel" && ch.permPost === "admins" && !ch.isChannelAdmin && !isAdminRole(me.role)) {
     return { ok: false, error: "Only admins can send messages in this channel." };
   }
+  const refused = await cannotWrite(me, ch.id);
+  if (refused) return { ok: false, error: refused };
 
   let parentId: string | null = null;
   if (input.parentId) {
@@ -147,6 +157,8 @@ export async function postAttachmentMessage(
   if (ch.kind === "channel" && ch.permPost === "admins" && !ch.isChannelAdmin && !isAdminRole(me.role)) {
     return { ok: false, error: "Only admins can send messages in this channel." };
   }
+  const refused = await cannotWrite(me, ch.id);
+  if (refused) return { ok: false, error: refused };
 
   let parentId: string | null = null;
   if (parentIdIn) {

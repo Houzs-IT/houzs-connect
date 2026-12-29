@@ -247,6 +247,22 @@ How long each signed-in page takes to show, sent to the Houzs IT Hub's System he
   Previews and staging pass nothing on.
 - Check: `node scripts/smoke-page-speed.mjs`.
 
+## 6g. Team chat safety
+
+Rules live in `src/lib/staff-safety.ts`; tables are self-applied (`db/ensure-internal.ts`,
+migration 0048). Check `scripts/smoke-staff-safety.mjs`.
+
+- Before a person's first message they agree to the chat rules; the server refuses a post
+  until then (the AI Connector's posts too).
+- Every message from someone else has a "..." button: report the message or the person. An
+  AI draft and an AI-written automatic reply can be reported as an answer. A one-to-one chat
+  also offers block and unblock.
+- A block stops one-to-one messages both ways and hides that chat from the person who
+  blocked. Channels are unaffected.
+- Reports are on Settings -> Reports and in the bell, for those who manage users in the
+  reporter's or the reported person's company, never for the reported person.
+- The store review account has no Internal chat, so it sees none of this.
+
 ## 7. Build phases
 
 - **Phase 0 — Foundation (DONE):** repo, schema, DB, Houzs seed (8 members/org chart,

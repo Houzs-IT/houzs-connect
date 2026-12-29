@@ -144,7 +144,7 @@ export const INTERNAL_ENDPOINTS: Endpoint[] = [
       }
       const thread = strParam(q.thread, 64);
       if (thread && !ID.test(thread)) throw new ReadError(400, "Invalid thread id.");
-      const msgs = thread ? await threadMessages(ch.id, thread) : await channelMessages(ch.id, intParam(q.limit, 100, 1, 200));
+      const msgs = thread ? await threadMessages(ch.id, ctx.me.id, thread) : await channelMessages(ch.id, ctx.me.id, intParam(q.limit, 100, 1, 200));
       return { channelId: ch.id, name: ch.name, kind: ch.kind, ...(thread ? { thread } : {}), messages: msgs.map(messageView) };
     },
   },

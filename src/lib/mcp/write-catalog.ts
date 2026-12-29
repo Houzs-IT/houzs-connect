@@ -137,6 +137,7 @@ function route(method: WriteEntry["method"], path: string, id: string, module: W
 }
 
 const READ_ONLY = "Reads only (a server action that changes nothing); reads go through the connector's read catalogue.";
+const OWN_CHOICE = "A person's own safety step (agreeing to the chat rules, reporting, blocking, closing a report): done by them on the screen.";
 const UPLOAD = "File upload not offered through the connector: no use of it was found in the 90 days to 25 Dec 2026. attach_file covers files to customers, internal chat and profile photos.";
 const CONNECTOR = "The AI Connector's own access and settings: never changed through the connector itself.";
 const SESSION = "Changes the browser session (sign-in cookie / company switch), not business data.";
@@ -173,6 +174,7 @@ const START = "(app)/inbox/conversation-actions.ts";
 const MEDIA = "(app)/inbox/media-actions.ts";
 const AI_DRAFT = "(app)/inbox/ai-draft-actions.ts";
 const INTERNAL = "(app)/internal/actions.ts";
+const SAFETY = "(app)/internal/safety-actions.ts";
 const LOGS = "(app)/logs/actions.ts";
 const PAY = "(app)/payments/actions.ts";
 const SEARCH = "(app)/search-actions.ts";
@@ -332,6 +334,11 @@ export const WRITE_CATALOG: WriteEntry[] = [
   act(INTERNAL, "openDm", "open_dm", "internal", "normal", "create", "Open (or find) a direct-message chat with a colleague.", "Signed in; the colleague in the same company.", { otherId: "id!" }),
   no(INTERNAL, "findConversations", "find_conversations_for_link", "internal", "Find a customer conversation to link in a post.", READ_ONLY),
   act(INTERNAL, "markChannelRead", "mark_channel_read", "internal", "normal", "update", "Mark a channel read for the person.", "Signed in (the person's own read marker).", { channelId: "id!" }, { target: "channelId" }),
+  no(SAFETY, "agreeChatRules", "agree_chat_rules", "internal", "Agree to the chat rules.", OWN_CHOICE),
+  no(SAFETY, "reportStaff", "report_staff", "internal", "Report a Team chat message or person.", OWN_CHOICE),
+  no(SAFETY, "reportAiAnswer", "report_ai_answer", "internal", "Report an AI-written answer.", OWN_CHOICE),
+  no(SAFETY, "setBlocked", "block_colleague", "internal", "Block or unblock a person in one-to-one chat.", OWN_CHOICE),
+  no(SAFETY, "markReportDone", "close_report", "internal", "Mark a report as dealt with.", OWN_CHOICE),
 
   // ── System Logs ──
   act(LOGS, "resendMessage", "resend_message", "logs", "normal", "send", "Send a failed outgoing WhatsApp message again (text or template), to the same customer.", "Signed in; message in the person's company; only a FAILED outgoing message.", { messageId: "id!" }, { target: "messageId", openWorld: true }),

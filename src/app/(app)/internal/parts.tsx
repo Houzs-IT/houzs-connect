@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { PersonAvatar } from "@/components/PersonAvatar";
 import { Linkified } from "@/components/Linkified";
+import { ReportMenu } from "@/components/ReportMenu";
 import { initials, tint } from "@/lib/format";
 import { fmt, type Dict } from "@/lib/i18n/dict";
 import { Attachments } from "./Attachments";
@@ -123,8 +124,14 @@ export function MessageRow({
   threadHref,
   active = false,
   compactCard = false,
+  meId,
+  dmId,
 }: {
   m: ChatMessage;
+  /** The reader: their own messages have nothing to report. Null where the row is itself a link (search). */
+  meId: string | null;
+  /** Set in a one-to-one chat, where the person can also be blocked. */
+  dmId: string | null;
   names: string[];
   L: Dict["internal"];
   /** Where "N replies" goes; omitted inside the thread itself. */
@@ -142,6 +149,9 @@ export function MessageRow({
             {m.dept ? `${m.dept} · ` : ""}
             {hhmm(m.createdAt)}
           </span>
+          {meId && m.authorId && m.authorId !== meId && (
+            <ReportMenu subject={{ kind: "message", messageId: m.id, dmId }} className="-my-1.5 ml-auto self-center" />
+          )}
         </div>
         {m.attachments.length > 0 && (
           <Attachments items={m.attachments} labels={{ download: L.download, image: L.imageAlt, preview: L.preview, noPreview: L.noPreview }} />

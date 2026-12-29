@@ -5,7 +5,7 @@ import type { Notice } from "@/lib/notifications";
   and "Updates" (good to know). Pure, runs in the browser; test scripts/smoke-notice-groups.mjs.
 */
 
-export type RowKind = "wait" | "reminder" | "failed" | "sync" | "request" | "alert" | "customer" | "colleague" | "brief";
+export type RowKind = "wait" | "reminder" | "failed" | "sync" | "request" | "alert" | "customer" | "colleague" | "brief" | "report";
 export type NoticeRow = {
   key: string;
   kind: RowKind;
@@ -20,7 +20,7 @@ export type NoticeRow = {
 /** Rows a group shows before "Show all": room for one of every kind that is to do. */
 export const FIRST_ROWS = 6;
 
-const TODO_ORDER: RowKind[] = ["wait", "reminder", "failed", "sync", "request", "alert"];
+const TODO_ORDER: RowKind[] = ["wait", "reminder", "failed", "sync", "report", "request", "alert"];
 
 /** Meta's code in words a salesperson can act on; any other reason stays as Meta wrote it. */
 const FAILED_WORDS: Record<string, string> = {
@@ -46,6 +46,8 @@ function kindOf(n: Notice): RowKind {
       return "customer";
     case "mention":
       return "colleague";
+    case "report":
+      return "report";
     case "brief":
       return n.alert ? "alert" : "brief";
   }
@@ -65,7 +67,7 @@ export function groupNotices(items: Notice[]): { todo: NoticeRow[]; updates: Not
     // The waiting row already says it, with the message in it.
     if (kind === "customer" && waiting.has(n.href)) return;
     // One row per chat and kind. A colleague's messages, and briefs and alerts, are each their own.
-    const own = kind === "colleague" || kind === "brief" || kind === "alert" || n.href === "/settings/ai-connector";
+    const own = kind === "colleague" || kind === "brief" || kind === "alert" || kind === "report" || n.href === "/settings/ai-connector";
     const key = own ? `${kind}:${n.href}:${n.at}:${i}` : `${kind}:${n.href}`;
     if (seen.has(key)) return;
     seen.add(key);

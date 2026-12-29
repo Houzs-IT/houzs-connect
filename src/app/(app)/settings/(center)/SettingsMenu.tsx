@@ -70,6 +70,7 @@ export async function SettingsMenu({ phoneList = false }: { phoneList?: boolean 
                       { href: "/settings/roles", label: L.roles, sub: fmt(L.nRoles, { n: 7 }), icon: "⛨", tone: "purple" },
                       { href: "/settings/team", label: L.team, sub: fmt(L.nPeople, { p: people, c: companies }), icon: "⊖", tone: "purple" },
                       { href: "/settings/access", label: L.access, sub: L.accessMenuSub, icon: "⚿", tone: "green" },
+                      { href: "/settings/reports", label: t.safety.pageTitle, icon: "⚑", tone: "pink" },
                     ]
                   : []),
                 { href: "/settings/departments", label: L.departments, sub: fmt(L.nDepts, { n: depts }), icon: "▤", tone: "cyan" },

@@ -145,6 +145,8 @@ try {
 
   // ── linking a chat in Internal, and opening it ──
   await h.app("src/db/ensure-internal.ts").ensureInternalTables(h.db);
+  // The two who post below have agreed to the chat rules.
+  for (const who of ["agent", "colleague"]) await client`insert into connect.staff_rules_agreed (email) values (${mail(who)}) on conflict do nothing`;
   const linkable = async (who) => (await as(who), (await internal.findConversations("Zzcust")).map((c) => c.name.split(" ")[1]).sort().join(","));
   check((await linkable("agent")) === "mine", "the link search finds only chats the person may open");
   check((await linkable("seller")) === "sold", "a Sales person's own customer is one");

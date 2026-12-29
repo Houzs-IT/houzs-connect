@@ -510,7 +510,7 @@ export default async function ConversationPage({
             <DemoReplyBar conversationId={convo.id} />
           </div>
         )}
-        <AiDrafts drafts={draftViews} canDecide={canDecideDrafts} />
+        <AiDrafts drafts={draftViews} canDecide={canDecideDrafts} conversationId={convo.id} />
         {readOnly ? (
           <p className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 text-[12.5px] text-[var(--color-muted)]">
             {s.viewerOnly}
