@@ -165,7 +165,7 @@ export const SCREENS: Screen[] = [
     title: "Reports (Team chat and AI answers)",
     sidebar: "Reports",
     keywords: ["report", "reported message", "complaint about a colleague", "举报"],
-    purpose: "Messages and people reported in Team chat, and AI answers reported as wrong, for those who manage users. The person reported is not told who sent it.",
+    purpose: "Messages and people reported in Team chat, and AI answers that were reported, for those who manage users. The person reported is not told who sent it.",
     tabs: [],
     actions: [{ label: "Mark as done", what: "Close a report once it has been dealt with.", keywords: ["close report", "handled"] }],
   },
