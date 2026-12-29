@@ -11,7 +11,7 @@ export function SaidForm({ action, className, children }: { action: (data: FormD
   const [said, setSaid] = useState<string | null>(null);
   // A picker keeps the choice it was given; a refused one starts over from the saved value.
   const [refusals, setRefusals] = useState(0);
-  const words = { ownCompany: L.noOwnCompany, lastSuper: L.noLastSuper, superOnly: L.noSuperOnly, erpGrant: L.noErpGrant, gone: L.noGone };
+  const words = { ownCompany: L.noOwnCompany, lastSuper: L.noLastSuper, superOnly: L.noSuperOnly, erpGrant: L.noErpGrant, gone: L.noGone, demoCompany: L.noDemoCompany };
   return (
     <form
       className={className}

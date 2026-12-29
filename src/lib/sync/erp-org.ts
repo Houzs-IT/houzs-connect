@@ -224,7 +224,8 @@ export function planOrgSync(erp: ErpOrg, existing: ExistingOrg, review: StoreRev
 
   const syncedErpCompanyIds = new Set(erp.companies.map((c) => c.id));
   // The store review demo company (lib/store-review.ts): the review account is
-  // never copied, and "every company" does not include this one.
+  // never copied, and nobody else is copied into the demo company, whether by
+  // "every company" or by a grant that names it.
   const demoErpIds = new Set(erp.companies.filter((c) => isReviewCode(c.code, review)).map((c) => c.id));
   const demoConnectIds = new Set(existing.companies.filter((c) => isReviewCode(c.code, review)).map((c) => c.id));
 
@@ -255,7 +256,7 @@ export function planOrgSync(erp: ErpOrg, existing: ExistingOrg, review: StoreRev
     // Fail-open: no explicit grants (undefined or empty) -> all synced companies.
     const targetErpCompanyIds =
       grant && grant.length > 0
-        ? grant.filter((id) => syncedErpCompanyIds.has(id))
+        ? grant.filter((id) => syncedErpCompanyIds.has(id) && !demoErpIds.has(id))
         : erp.companies.filter((c) => !demoErpIds.has(c.id)).map((c) => c.id);
 
     const email = u.email.toLowerCase();
@@ -581,6 +582,8 @@ export async function applyOrgHierarchy(db: DB, erp: ErpOrg): Promise<void> {
     divOf.set(u.id, (u.division ?? "").trim() || null);
   }
 
+  const demoErpIds = new Set(erp.companies.filter((c) => isReviewCode(c.code)).map((c) => c.id));
+
   // The (connect company, department name) pairs we will need — one per company a
   // user is granted, matching the base sync's fan-out.
   const wanted = new Set<string>();
@@ -588,7 +591,7 @@ export async function applyOrgHierarchy(db: DB, erp: ErpOrg): Promise<void> {
     const name = deptOf.get(u.id);
     if (!name) continue;
     const grant = erp.grants[u.id];
-    const targetErp = grant && grant.length > 0 ? grant : erp.companies.map((c) => c.id);
+    const targetErp = (grant && grant.length > 0 ? grant : erp.companies.map((c) => c.id)).filter((id) => !demoErpIds.has(id));
     for (const ec of targetErp) {
       const cid = connectCompanyByErp.get(ec);
       if (cid) wanted.add(`${cid}${SEP}${name}`);

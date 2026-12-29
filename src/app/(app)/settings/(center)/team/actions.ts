@@ -26,6 +26,7 @@ import { bypassReadCache } from "@/db/fresh";
 import { company, department, member } from "@/db/schema";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { readerCompanyIds } from "@/lib/companies";
+import { isReviewCompany, isReviewEmail, shownPerson } from "@/lib/store-review";
 import { knownErpRole, roleFromErp } from "@/lib/erp-auth";
 import { photoSrcs } from "@/lib/member-photo";
 import { isAdminRole } from "@/lib/permissions";
@@ -304,6 +305,8 @@ export async function toggleAccess(formData: FormData): Promise<Said> {
       .returning({ id: member.id });
     if (!off.length) return refused("erpGrant");
   } else {
+    // The store review demo company takes nobody but the review account (lib/store-review.ts).
+    if (!isReviewEmail(email) && (await isReviewCompany(db, companyId))) return refused("demoCompany");
     // Owner and Super Admin are kept: the picker's list does not hold them.
     const held = await db.query.member.findMany({ columns: { role: true }, where: and(eq(member.email, email), eq(member.active, true), bypassReadCache()) });
     const role = held.some((r) => r.role === "SUPER_ADMIN") ? "SUPER_ADMIN" : held.some((r) => r.role === "OWNER") ? "OWNER" : asked;
@@ -483,7 +486,7 @@ export async function restoreAccess(formData: FormData): Promise<void> {
   const ids = r.flatMap((x) => (Array.isArray(x.member_ids) ? x.member_ids : []));
   await db.execute(sql`
     update connect.member set active = true
-    where (lower(email) = ${target} or (erp_user_id = ${saved.id}::int and email not like ${`${LEFT}%`})) and (${ids.length === 0} or erp_user_id is not null or id in (select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)))
+    where (lower(email) = ${target} or (erp_user_id = ${saved.id}::int and email not like ${`${LEFT}%`})) and (${ids.length === 0} or erp_user_id is not null or id in (select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))) and ${shownPerson("connect.member")}
   `);
   revalidatePath("/settings/team");
   revalidatePath("/inbox");

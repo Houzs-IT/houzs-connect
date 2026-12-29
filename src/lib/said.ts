@@ -1,5 +1,5 @@
 /** What a settings form action answers when it changes nothing: the screen says why. */
-export type Said = { ok: boolean; why?: "ownCompany" | "lastSuper" | "superOnly" | "erpGrant" | "gone"; error?: string };
+export type Said = { ok: boolean; why?: "ownCompany" | "lastSuper" | "superOnly" | "erpGrant" | "gone" | "demoCompany"; error?: string };
 
 export const DONE: Said = { ok: true };
 
@@ -9,6 +9,7 @@ const ENGLISH = {
   superOnly: "Only a Super Admin can change this.",
   erpGrant: "The Houzs ERP gives this access. Change it there.",
   gone: "This person's row changed. Reload the page and try again.",
+  demoCompany: "This company is only for the app store review. Nobody else can be added to it.",
 } as const;
 
 export const refused = (why: NonNullable<Said["why"]>): Said => ({ ok: false, why, error: ENGLISH[why] });

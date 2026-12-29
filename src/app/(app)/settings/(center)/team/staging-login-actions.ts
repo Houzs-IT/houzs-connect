@@ -16,6 +16,7 @@ import {
   newStaffPassword,
   type StagingRole,
 } from "@/lib/staging-logins";
+import { mayJoin } from "@/lib/store-review";
 
 export type StagingLoginResult =
   | { ok: true; email: string; password: string; reset: boolean }
@@ -70,12 +71,13 @@ export async function createStagingLogin(input: {
 
   // Show the person on the Team page straight away, in the company sign-in uses.
   const home = (await db.execute(sql`
-    select id from connect.company order by created_at asc limit 1
-  `)) as unknown as { id: string }[];
-  if (home[0]) {
+    select id, code from connect.company order by created_at asc
+  `)) as unknown as { id: string; code: string | null }[];
+  const first = home.find((c) => mayJoin(email, c.code));
+  if (first) {
     await db.execute(sql`
       insert into connect.member (id, company_id, name, email, role, title, active)
-      values (${createId()}, ${home[0].id}, ${name}, ${email}, ${role}::"connect"."Role", ${STAGING_ROLE_NAMES[role]}, true)
+      values (${createId()}, ${first.id}, ${name}, ${email}, ${role}::"connect"."Role", ${STAGING_ROLE_NAMES[role]}, true)
       on conflict (company_id, email) do update set name = excluded.name, active = true,
         role = case when connect.member.role::text = 'SUPER_ADMIN' then connect.member.role else excluded.role end
     `);

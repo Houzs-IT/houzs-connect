@@ -1,7 +1,8 @@
 import { count, eq } from "drizzle-orm";
-import { isReviewEmail } from "@/lib/store-review";
+import { isReviewEmail, reviewOnly } from "@/lib/store-review";
+import { channelCount, companyCount } from "@/lib/settings-counts";
 import { getDb } from "@/db/client";
-import { autoAssign, autoReply, channel, company, contactField, department, member, quickReply, tag } from "@/db/schema";
+import { autoAssign, autoReply, company, contactField, department, member, quickReply, tag } from "@/db/schema";
 import { SecondaryMenu } from "@/components/shell/SecondaryMenu";
 import { getCurrentMember } from "@/lib/current-member";
 import { myModules } from "@/lib/full-access";
@@ -28,7 +29,7 @@ export async function SettingsMenu({ phoneList = false }: { phoneList?: boolean 
   const [co, people, companies, depts, ar, aa, qr, tags, fields, numbers] = await Promise.all([
     db.query.company.findFirst({ columns: { name: true }, where: eq(company.id, me.companyId) }),
     n(db.select({ n: count() }).from(member).where(eq(member.companyId, me.companyId))),
-    n(db.select({ n: count() }).from(company).where(eq(company.active, true))),
+    n(companyCount(db, reviewOnly(me))),
     n(db.select({ n: count() }).from(department).where(eq(department.companyId, me.companyId))),
     db.query.autoReply.findFirst({ columns: { welcomeEnabled: true }, where: eq(autoReply.companyId, me.companyId) }).catch(() => null),
     db.query.autoAssign.findFirst({ columns: { enabled: true }, where: eq(autoAssign.companyId, me.companyId) }).catch(() => null),
@@ -37,7 +38,7 @@ export async function SettingsMenu({ phoneList = false }: { phoneList?: boolean 
     n(db.select({ n: count() }).from(contactField).where(eq(contactField.companyId, me.companyId))),
     // The Channels page lists every number on the WhatsApp account, whichever
     // company it is assigned to, so the count does too.
-    n(db.select({ n: count() }).from(channel)),
+    n(channelCount(db, reviewOnly(me))),
   ]);
 
   return (

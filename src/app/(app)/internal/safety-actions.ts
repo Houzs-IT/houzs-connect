@@ -10,7 +10,7 @@ import { message } from "@/db/schema";
 import { ensureInternalTables } from "@/db/ensure-internal";
 import { listDrafts } from "@/lib/ai-drafts";
 import { mayReadChat } from "@/lib/chat-read";
-import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
+import { getCurrentMember, getStaffMember } from "@/lib/current-member";
 import { myModules } from "@/lib/full-access";
 import { isAdminRole } from "@/lib/permissions";
 import { agreeRules, closeReport, REPORT_REASONS, saveReport, setDmBlock, teamTarget, type ReportReason, type ReportTarget } from "@/lib/staff-safety";
@@ -60,8 +60,9 @@ export async function reportAiAnswer(input: {
   reason: string;
   note: string;
 }): Promise<ReportResult> {
-  const me = await ctx();
+  const me = await getStaffMember(); // not the store review account
   const db = getDb();
+  if (me) await ensureInternalTables(db);
   const conversationId = String(input.conversationId ?? "");
   if (!me || !(await mayReadChat(db, me, conversationId))) return { ok: false, why: "gone" };
   let found: { id: string; text: string } | null = null;
@@ -90,7 +91,8 @@ export async function setBlocked(channelId: string, blocked: boolean): Promise<{
 
 /** Mark a report as dealt with. Only for someone who manages users. */
 export async function markReportDone(formData: FormData): Promise<void> {
-  const me = await ctx();
+  const me = await getStaffMember(); // not the store review account
+  if (me) await ensureInternalTables(getDb());
   if (!me || !isAdminRole(me.role) || !(await myModules()).includes("settings")) return;
   await closeReport(getDb(), me, String(formData.get("id") ?? ""));
   revalidatePath("/settings/reports");

@@ -9,6 +9,7 @@ import { createId } from "@paralleldrive/cuid2";
 import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
+import { reviewOnly } from "@/lib/store-review";
 
 export const REPORT_REASONS = ["rude", "sexual", "not_work", "other"] as const;
 export type ReportReason = (typeof REPORT_REASONS)[number];
@@ -169,10 +170,12 @@ export async function saveReport(db: DB, me: Person, t: ReportTarget, reason: Re
 
 /**
  * SQL: the reports `me` may act on. Their company's (sent from it, or about one
- * of its people), never one about themselves.
+ * of its people), never one about themselves. The store review account: only
+ * those sent from its own company, so no other company's reporter is named.
  */
-const forManager = (me: Person) => sql`(r.company_id = ${me.companyId} or r.reported_company_id = ${me.companyId})
-  and coalesce(r.reported_email, '') <> ${mail(me.email)}`;
+const forManager = (me: Person) => sql`${
+  reviewOnly(me) ? sql`r.company_id = ${me.companyId}` : sql`(r.company_id = ${me.companyId} or r.reported_company_id = ${me.companyId})`
+} and coalesce(r.reported_email, '') <> ${mail(me.email)}`;
 
 export type ReportRow = {
   id: string;

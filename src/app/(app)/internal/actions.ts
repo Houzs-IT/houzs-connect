@@ -6,13 +6,13 @@ import { sql } from "drizzle-orm";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { ensureInternalTables } from "@/db/ensure-internal";
-import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
+import { getCurrentMember } from "@/lib/current-member";
 import { mayReadChat, readableChatIds } from "@/lib/chat-read";
 import { NOT_VISIBLE } from "@/lib/inbox-guard";
 import { conversationLinkAllowed, dmHome, dmKey } from "@/lib/internal-dm";
 import { myModules } from "@/lib/full-access";
 import { isAdminRole } from "@/lib/permissions";
-import { isReviewEmail, storeReview } from "@/lib/store-review";
+import { isReviewCode, isReviewEmail, reviewOnly, shownPerson, storeReview } from "@/lib/store-review";
 import { CANNOT_SEND, NOT_AGREED, YOU_BLOCKED, dmBlock, rulesAgreed } from "@/lib/staff-safety";
 import { MAX_ATTACHMENTS, MAX_FILE_BYTES, MAX_TOTAL_BYTES, kindFor } from "@/lib/internal-media";
 import { channelInfo, markRead, slug } from "./data";
@@ -26,6 +26,20 @@ async function ctx() {
   if (!me) return null;
   await ensureInternalTables(getDb());
   return me;
+}
+
+/**
+ * Member ids from the browser, for the store review account only those of its
+ * own (demo) company that it may be shown, so no other person's name is ever
+ * written beside a channel.
+ */
+async function reviewPeople(me: { email: string; companyId: string }, ids: string[]): Promise<string[]> {
+  const only = reviewOnly(me);
+  if (!only || !ids.length) return ids;
+  const r = await q<{ id: string }>(sql`
+    select id from connect.member m where m.company_id = ${only} and ${shownPerson("m")} and m.id in (${sql.join(ids.map((x) => sql`${x}`), sql`, `)})
+  `);
+  return r.map((x) => x.id);
 }
 
 /** Why this person may not write here: the chat rules not agreed yet, or a block on a one-to-one chat. */
@@ -51,7 +65,7 @@ async function linkAllowed(ch: { id: string; kind: "channel" | "dm" }, companyId
 async function mentionsIn(companyId: string, body: string): Promise<string[]> {
   if (!body.includes("@")) return [];
   const people = await q<{ id: string; name: string }>(sql`
-    select id, name from connect.member where company_id = ${companyId} and active = true and status = 'active'
+    select id, name from connect.member m where company_id = ${companyId} and active = true and status = 'active' and ${shownPerson("m")}
   `);
   const lower = body.toLowerCase();
   const out = new Set<string>();
@@ -309,7 +323,7 @@ export async function createChannel(
   `);
   if (dup[0]) return { ok: false, error: `#${clean} already exists.` };
   const id = createId();
-  const others = [...new Set(memberIds)].filter((m) => m && m !== me.id).slice(0, 500);
+  const others = await reviewPeople(me, [...new Set(memberIds)].filter((m) => m && m !== me.id).slice(0, 500));
   await getDb().transaction(async (tx) => {
     await tx.execute(sql`
       insert into connect.internal_channel (id, company_id, kind, name, topic, created_by_member_id, access, settled)
@@ -490,6 +504,7 @@ export async function decideJoinRequest(id: string, memberId: string, approve: b
   const r = await rights(me, id);
   if (!r) return { ok: false, error: "Channel not found." };
   if (!r.manage) return { ok: false, error: NO_RIGHT };
+  if (!(await reviewPeople(me, [memberId])).length) return { ok: false, error: "Colleague not found." };
   await getDb().execute(
     approve
       ? sql`update connect.internal_channel_member set state = 'member', joined_at = now()
@@ -508,7 +523,7 @@ export async function addChannelMembers(id: string, memberIds: string[]): Promis
   const r = await rights(me, id);
   if (!r) return { ok: false, error: "Channel not found." };
   if (!r.add) return { ok: false, error: "Only admins can add people to this channel." };
-  const ids = [...new Set(memberIds)].filter(Boolean).slice(0, 500);
+  const ids = await reviewPeople(me, [...new Set(memberIds)].filter(Boolean).slice(0, 500));
   if (!ids.length) return { ok: true };
   await getDb().execute(sql`
     insert into connect.internal_channel_member (channel_id, member_id, state, role)
@@ -528,6 +543,7 @@ export async function removeChannelMember(id: string, memberId: string): Promise
   const r = await rights(me, id);
   if (!r) return { ok: false, error: "Channel not found." };
   if (!r.manage) return { ok: false, error: NO_RIGHT };
+  if (!(await reviewPeople(me, [memberId])).length) return { ok: false, error: "Colleague not found." };
   await getDb().execute(sql`delete from connect.internal_channel_member where channel_id = ${id} and member_id = ${memberId}`);
   await logEvent(id, me.id, "removed", memberId);
   revalidatePath("/internal", "layout");
@@ -541,6 +557,7 @@ export async function setChannelRole(id: string, memberId: string, role: "admin"
   const r = await rights(me, id);
   if (!r) return { ok: false, error: "Channel not found." };
   if (!r.manage) return { ok: false, error: NO_RIGHT };
+  if (!(await reviewPeople(me, [memberId])).length) return { ok: false, error: "Colleague not found." };
   await getDb().execute(sql`
     update connect.internal_channel_member set role = ${role === "admin" ? "admin" : "member"}
     where channel_id = ${id} and member_id = ${memberId} and state = 'member'
@@ -555,11 +572,16 @@ export async function openDm(otherId: string): Promise<{ ok: boolean; id?: strin
   const me = await ctx();
   if (!me) return { ok: false, error: "Not signed in." };
   if (otherId === me.id) return { ok: false, error: "Pick a colleague." };
-  const other = await q<{ id: string; name: string; company_id: string; email: string }>(sql`
-    select id, name, company_id, email from connect.member where id = ${otherId} and active = true and status = 'active'
+  const other = await q<{ id: string; name: string; company_id: string; email: string; code: string | null }>(sql`
+    select m.id, m.name, m.company_id, m.email, c.code from connect.member m
+    left join connect.company c on c.id = m.company_id
+    where m.id = ${otherId} and m.active = true and m.status = 'active' and ${shownPerson("m")}
   `);
-  // The store review account is not a colleague anyone can message (lib/store-review.ts).
-  if (!other[0] || isReviewEmail(other[0].email)) return { ok: false, error: "Colleague not found." };
+  // lib/store-review.ts: the review account is not a colleague anyone can message;
+  // it messages only its own company, and nobody outside the demo company messages into it.
+  const found0 = other[0];
+  const outside = found0 && found0.company_id !== me.companyId && (reviewOnly(me) !== null || isReviewCode(found0.code));
+  if (!found0 || isReviewEmail(found0.email) || outside) return { ok: false, error: "Colleague not found." };
   const key = dmKey(me.id, otherId);
   const home = dmHome(me, { id: otherId, companyId: other[0].company_id });
   const found = await q<{ id: string }>(sql`
@@ -600,13 +622,16 @@ export type DirectoryPerson = {
  * department and company (owner decision 2026-12-18). Matches any of those
  * words; with no text it lists the first 40 by name. Only for people who have
  * the Internal module, since a server action is reachable by any signed-in member.
+ * The store review account finds its own (demo) company only, and nobody else
+ * finds the demo company's people from outside it (lib/store-review.ts).
  */
 export async function searchPeople(text: string): Promise<DirectoryPerson[]> {
   const me = await ctx();
   if (!me) return [];
   if (!(await myModules()).includes("internal")) return [];
   const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
-  const review = storeReview().email;
+  const { email: review, companyCode: demo } = storeReview();
+  const only = reviewOnly(me);
   const match = words.map(
     (w) => sql`and (lower(m.name) like ${"%" + w + "%"} or coalesce(m.phone, '') like ${"%" + w + "%"} or lower(coalesce(m.title, '')) like ${"%" + w + "%"} or lower(coalesce(d.name, '')) like ${"%" + w + "%"} or lower(c.name) like ${"%" + w + "%"})`
   );
@@ -615,7 +640,9 @@ export async function searchPeople(text: string): Promise<DirectoryPerson[]> {
     from connect.member m
     join connect.company c on c.id = m.company_id
     left join connect.department d on d.id = m.department_id
-    where m.active = true and m.status = 'active' and m.id <> ${me.id} and (${review} = '' or lower(trim(m.email)) <> ${review}) ${sql.join(match, sql` `)}
+    where m.active = true and m.status = 'active' and m.id <> ${me.id} and (${review} = '' or lower(trim(m.email)) <> ${review})
+      and (${demo} = '' or m.company_id = ${me.companyId} or upper(trim(coalesce(c.code, ''))) <> ${demo})
+      and ${shownPerson("m")} ${only ? sql`and m.company_id = ${only}` : sql``} ${sql.join(match, sql` `)}
     order by m.name
     limit 40
   `);

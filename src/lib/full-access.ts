@@ -33,8 +33,8 @@ export async function moduleChoices(companyId: string, email: string, erpUserId:
 async function modulesOfCurrent(): Promise<Module[]> {
   const me = await getCurrentMember();
   if (!me) return [];
-  // The store review account: Service only, whatever its role or ticks say (lib/store-review.ts).
-  if (isReviewEmail(me.email)) return ["inbox"];
+  // The store review account: these three whatever its role or ticks say (lib/store-review.ts).
+  if (isReviewEmail(me.email)) return ["inbox", "internal", "contacts"];
   // A Super Admin has every module whatever was saved: nothing to read, so nothing can lock them out.
   return resolveModules(me.role, me.role === "SUPER_ADMIN" ? [] : await moduleChoices(me.companyId, me.email, me.erpUserId));
 }

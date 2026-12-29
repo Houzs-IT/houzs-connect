@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
 import { applyOnce } from "@/db/ensure-once";
+import { shownPerson } from "@/lib/store-review";
 
 /*
   Online status: connect.member.last_seen_at (migration 0010).
@@ -69,8 +70,8 @@ export async function companyPresence(companyId: string): Promise<Seen[]> {
   const db = getDb();
   try {
     const rows = (await db.execute(sql`
-      SELECT "id", "name", "last_seen_at" FROM "connect"."member"
-      WHERE "company_id" = ${companyId} AND "active" = true AND "status" = 'active'
+      SELECT "id", "name", "last_seen_at" FROM "connect"."member" m
+      WHERE "company_id" = ${companyId} AND "active" = true AND "status" = 'active' AND ${shownPerson("m")}
       ORDER BY "last_seen_at" DESC NULLS LAST, "name"
     `)) as unknown as { id: string; name: string; last_seen_at: string | Date | null }[];
     const now = Date.now();
@@ -81,8 +82,8 @@ export async function companyPresence(companyId: string): Promise<Seen[]> {
   } catch {
     // Before migration 0010: no column yet, so nobody is known to be online.
     const rows = (await db.execute(sql`
-      SELECT "id", "name" FROM "connect"."member"
-      WHERE "company_id" = ${companyId} AND "active" = true AND "status" = 'active' ORDER BY "name"
+      SELECT "id", "name" FROM "connect"."member" m
+      WHERE "company_id" = ${companyId} AND "active" = true AND "status" = 'active' AND ${shownPerson("m")} ORDER BY "name"
     `)) as unknown as { id: string; name: string }[];
     return rows.map((r) => ({ id: r.id, name: r.name, lastSeen: null, online: false }));
   }
@@ -100,8 +101,8 @@ export async function recentPresence(companyId: string): Promise<Active[]> {
     await ensureColumn(db);
     const since = new Date(Date.now() - AWAY_WINDOW_MS).toISOString();
     const rows = (await db.execute(sql`
-      SELECT "id", "name", "role"::text AS "role", "last_seen_at", "last_path" FROM "connect"."member"
-      WHERE "company_id" = ${companyId} AND "active" = true AND "status" = 'active'
+      SELECT "id", "name", "role"::text AS "role", "last_seen_at", "last_path" FROM "connect"."member" m
+      WHERE "company_id" = ${companyId} AND "active" = true AND "status" = 'active' AND ${shownPerson("m")}
         AND "last_seen_at" >= ${since}::timestamptz
       ORDER BY "last_seen_at" DESC
     `)) as unknown as { id: string; name: string; role: string; last_seen_at: string | Date; last_path: string | null }[];

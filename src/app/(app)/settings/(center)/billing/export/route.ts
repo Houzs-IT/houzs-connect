@@ -3,6 +3,7 @@ import { isAdminRole } from "@/lib/permissions";
 import { myModules } from "@/lib/full-access";
 import { loadBilling, pickMonth } from "@/lib/billing";
 import { recordExport } from "@/lib/export-log";
+import { reviewOnly } from "@/lib/store-review";
 import { NOT_ALLOWED, SIGNED_OUT } from "@/lib/plain-answers";
 
 /** Billing → Export: the month's Meta charges per company, number and category. Admins with the Settings module only: it shows every company. */
@@ -11,7 +12,7 @@ export async function GET(req: Request) {
   if (!me) return new Response(SIGNED_OUT, { status: 401 });
   if (!isAdminRole(me.role) || !(await myModules()).includes("settings")) return new Response(NOT_ALLOWED, { status: 403 });
   const { month } = pickMonth(new URL(req.url).searchParams.get("month") ?? undefined);
-  const { bill, companies } = await loadBilling(month);
+  const { bill, companies } = await loadBilling(month, reviewOnly(me));
   // A refusal must not download as an empty bill that looks like nothing was charged.
   if (!bill.ok) return new Response(`Meta did not give this month's spend: ${bill.error}`, { status: 502 });
 
