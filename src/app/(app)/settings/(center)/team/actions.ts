@@ -27,7 +27,7 @@ import { company, department, member } from "@/db/schema";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { readerCompanyIds } from "@/lib/companies";
 import { isReviewCompany, isReviewEmail, shownPerson } from "@/lib/store-review";
-import { nothingSent, reviewer } from "@/lib/review-writes";
+import { demoNotice, nothingSent, reviewer } from "@/lib/review-writes";
 import { knownErpRole, roleFromErp } from "@/lib/erp-auth";
 import { photoSrcs } from "@/lib/member-photo";
 import { isAdminRole } from "@/lib/permissions";
@@ -267,6 +267,7 @@ export async function fetchTeam(): Promise<TeamView> {
  * write catalogue.
  */
 export async function setHouzsLogin(formData: FormData): Promise<void> {
+  if (await reviewer()) return demoNotice();
   const me = await getCurrentMember();
   if (!me || me.role !== "SUPER_ADMIN") return;
   const memberId = String(formData.get("memberId") ?? "");
@@ -283,6 +284,7 @@ export async function setHouzsLogin(formData: FormData): Promise<void> {
 // which left the matrix inert on the deployed page.
 
 export async function toggleAccess(formData: FormData): Promise<Said> {
+  if (await reviewer()) return refused("demo");
   const me = await manager();
   // Which companies a person may open is a Super Admin's call (CONNECT-0003).
   if (me?.role !== "SUPER_ADMIN") return refused("superOnly");
@@ -325,6 +327,7 @@ export async function toggleAccess(formData: FormData): Promise<Said> {
 }
 
 export async function setRoleForm(formData: FormData): Promise<Said> {
+  if (await reviewer()) return refused("demo");
   const me = await manager();
   if (!me) return refused("superOnly");
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
@@ -447,6 +450,7 @@ export async function removeAccess(email: string): Promise<{ ok: boolean; error?
 
 /** "Sign out everywhere" for one person (a lost phone, a shared computer). Super Admin only; their access stays. */
 export async function signOutPerson(email: string): Promise<{ ok: boolean; error?: string }> {
+  if (await reviewer()) return nothingSent;
   const me = await getCurrentMember();
   if (!me || me.role !== "SUPER_ADMIN") return { ok: false, error: "Only a Super Admin can do this." };
   const target = email.trim().toLowerCase();
@@ -461,6 +465,7 @@ export async function signOutPerson(email: string): Promise<{ ok: boolean; error
  * were recorded), and the ERP's (the next sync settles those).
  */
 export async function restoreAccess(formData: FormData): Promise<void> {
+  if (await reviewer()) return demoNotice();
   const me = await manager();
   if (!me) return;
   const target = String(formData.get("email") ?? "").trim().toLowerCase();
@@ -504,6 +509,7 @@ export async function restoreAccess(formData: FormData): Promise<void> {
  * company ticks.
  */
 export async function setOrg(input: { email: string; department: string; division: string; reportsTo: string }): Promise<{ ok: boolean; error?: string }> {
+  if (await reviewer()) return nothingSent;
   const me = await getCurrentMember();
   if (me?.role !== "SUPER_ADMIN") return { ok: false, error: "Only a Super Admin can change this." };
   const email = input.email.trim().toLowerCase();

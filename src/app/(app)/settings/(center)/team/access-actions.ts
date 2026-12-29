@@ -12,6 +12,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { alreadyHere, companiesOf, requestScope } from "@/lib/access-requests";
 import { erpAccounts, type ErpAccount } from "@/lib/access-accounts";
 import { mayJoin } from "@/lib/store-review";
+import { nothingSent, reviewer } from "@/lib/review-writes";
 
 const GRANTABLE = new Set(["ADMIN", "MANAGER", "AGENT", "SALES", "VIEWER", "DRIVER"]);
 
@@ -34,6 +35,7 @@ async function load(id: string) {
 
 /** Step 1: a department manager vouches for the person. */
 export async function approveAsManager(id: string): Promise<{ ok: boolean; error?: string }> {
+  if (await reviewer()) return nothingSent;
   const x = await load(id);
   if (!x) return { ok: false, error: "Not found." };
   if (!(await can(x.me, "approveDept"))) return { ok: false, error: "Only a department manager can do this step." };
@@ -53,6 +55,7 @@ export async function approveAsManager(id: string): Promise<{ ok: boolean; error
  * account with the same email — Connect checks the ERP password.
  */
 export async function approveFinal(id: string, role: string, companyIds: string[], knowsAlreadyHere: boolean): Promise<{ ok: boolean; error?: string; accounts?: ErpAccount[] }> {
+  if (await reviewer()) return nothingSent;
   const x = await load(id);
   if (!x) return { ok: false, error: "Not found." };
   if (!(await can(x.me, "approveFinal"))) return { ok: false, error: "Only a Super Admin can give final approval." };
@@ -107,6 +110,7 @@ export async function approveFinal(id: string, role: string, companyIds: string[
 }
 
 export async function rejectRequest(id: string, reason: string): Promise<{ ok: boolean; error?: string }> {
+  if (await reviewer()) return nothingSent;
   const x = await load(id);
   if (!x) return { ok: false, error: "Not found." };
   const step = x.req.status === "pending_manager" ? "approveDept" : "approveFinal";

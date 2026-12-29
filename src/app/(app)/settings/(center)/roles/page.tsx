@@ -5,6 +5,7 @@ import { getDict } from "@/lib/i18n/server";
 import { CAPABILITIES, MATRIX_ROLES, can, companyMatrix } from "@/lib/permissions";
 import { SettingsHead } from "../ui";
 import { RolesMatrix } from "./RolesMatrix";
+import { isReviewEmail } from "@/lib/store-review";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +35,7 @@ export default async function RolesPage() {
     >
       <div className="p-4 md:p-6">
         <SettingsHead title={L.roles} sub={L.rolesSub} />
-        <RolesMatrix matrix={matrix} roles={MATRIX_ROLES} caps={CAPABILITIES} editable={editable} />
+        <RolesMatrix matrix={matrix} roles={MATRIX_ROLES} caps={CAPABILITIES} editable={editable || isReviewEmail(me.email)} />
       </div>
     </PageChrome>
   );

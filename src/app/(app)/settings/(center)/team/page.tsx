@@ -14,6 +14,7 @@ import { InvitePerson } from "./InvitePerson";
 import { StagingLogin } from "./StagingLogin";
 import { AccessRequests } from "./AccessRequests";
 import { TeamClient } from "./TeamClient";
+import { reviewRequests } from "@/lib/review-examples";
 
 // Membership and access change from another company's actions, so never serve a
 // cached matrix.
@@ -24,13 +25,14 @@ export default async function TeamPage() {
   if (!me) notFound();
   const t = await getDict();
   const L = t.set;
+  const demo = isReviewEmail(me.email);
   const [view, canDept, canFinal, requests] = await Promise.all([
-    isReviewEmail(me.email) ? reviewTeam(me) : fetchTeam(),
-    can(me, "approveDept"),
-    can(me, "approveFinal"),
-    openRequests(me.id, true).catch(() => null),
+    demo ? reviewTeam(me) : fetchTeam(),
+    demo || can(me, "approveDept"),
+    demo || can(me, "approveFinal"),
+    demo ? reviewRequests() : openRequests(me.id, true).catch(() => null),
   ]);
-  const canSuper = me.role === "SUPER_ADMIN";
+  const canSuper = demo || me.role === "SUPER_ADMIN";
   const block =
     (canDept || canFinal) && !requests ? (
       <ReadFailed text={L.notRead} />
@@ -40,7 +42,7 @@ export default async function TeamPage() {
     ) : null;
 
   const staging = getCloudflareContext().env.CONNECT_STAGING === "1";
-  const actions = view.permitted && !isReviewEmail(me.email) ? (
+  const actions = view.permitted ? (
     <div className="flex items-center gap-2">
       {staging && isAdminRole(me.role) ? <StagingLogin /> : null}
       <InvitePerson />
@@ -65,7 +67,7 @@ export default async function TeamPage() {
             L={L}
             roles={t.role}
             canSuper={canSuper}
-            canManage={me.role === "SUPER_ADMIN"}
+            canManage={canSuper}
             requests={block}
           />
         )}

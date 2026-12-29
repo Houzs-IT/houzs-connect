@@ -47,8 +47,7 @@ async function ConversationRail() {
       // Rows are told "another company" against this at render time.
       homeCompanyId={me.companyId}
       showOrigin={channels.length > 1}
-      // The store review account is shown no templates, so it could not finish one.
-      canStart={reply && !isReviewEmail(me.email)}
+      canStart={reply}
       canChange={!viewerReadOnly(me.role, { reply, assign })}
     />
   );
@@ -82,7 +81,7 @@ export default async function InboxLayout({
           mobileTitle={t.nav.inbox}
           current={{ ...me, photo: await getMyPhotoSrc() }}
           companies={await companyChoices(getDb(), me)}
-          canCreateCompany={isSuperAdmin(me.role)}
+          canCreateCompany={isSuperAdmin(me.role) || isReviewEmail(me.email)}
         />
       </InboxTopbarSlot>
       <InboxPanes

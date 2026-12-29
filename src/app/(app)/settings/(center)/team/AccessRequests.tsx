@@ -227,6 +227,7 @@ export function AccessRequests({
           placeholder={L.reason}
           className="mb-3 h-[36px] w-full rounded-[8px] border border-[var(--color-border)] px-3 text-[13px] outline-none focus:border-[var(--color-accent)]"
         />
+        {error && <p role="alert" className="mb-3 text-[12.5px] text-[var(--color-danger)]">{error}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" onClick={() => setRejecting(null)} className="h-[34px] rounded-[8px] border border-[var(--color-border)] px-3 text-[13px] font-semibold">
             {L.cancel}

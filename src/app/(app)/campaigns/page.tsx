@@ -19,6 +19,7 @@ import { DueBanner } from "./DueBanner";
 import { RangePicker } from "./RangePicker";
 import { CampIcon, StatusBadge, campStatus, whenLabel, type CampStatus } from "./ui";
 import { tagCompanyId } from "@/lib/tag-scope";
+import { isReviewEmail } from "@/lib/store-review";
 
 // Recipient counts change whenever anyone edits a contact, and "due" is a
 // question about the clock — never serve this page from a cache.
@@ -171,7 +172,7 @@ export default async function CampaignsPage({
 
   const canApprove = MANAGERS.has(me.role);
   // Resume runs the same send as Send now (actions.ts ctx: the "Send campaigns" switch).
-  const canSend = await can(me, "campaigns");
+  const canSend = isReviewEmail(me.email) || (await can(me, "campaigns"));
 
   const columns: DataColumn[] = [
     { key: "campaign", label: L.colCampaign },

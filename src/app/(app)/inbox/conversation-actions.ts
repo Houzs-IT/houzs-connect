@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { and, asc, desc, eq, ne } from "drizzle-orm";
-import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
+import { getCurrentMember } from "@/lib/current-member";
 import { can } from "@/lib/permissions";
 import { NO_INBOX, NO_REPLY } from "@/lib/inbox-guard";
 import { myModules } from "@/lib/full-access";
@@ -12,6 +12,8 @@ import { getDb } from "@/db/client";
 import { channel, contact, conversation } from "@/db/schema";
 import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport";
 import { NO_ANSWER } from "@/lib/whatsapp/window";
+import { demoNotice } from "@/lib/review-writes";
+import { isReviewEmail } from "@/lib/store-review";
 
 /**
  * Start (or reopen) a conversation with a contact by sending an approved
@@ -71,6 +73,8 @@ export async function startConversation(formData: FormData): Promise<{ ok: true;
   if (!convo.assignedAgentId && (!convo.assignedDepartmentId || (await can(me, "assign")))) {
     await db.update(conversation).set({ assignedAgentId: me.id }).where(eq(conversation.id, convo.id));
   }
+  // The store review account: kept in its demo company, and transport.ts sends nothing for that.
+  if (isReviewEmail(me.email)) await demoNotice();
   const sent = await sendOutbound(convo.id, preview || `[template: ${templateName}]`, {
     isBot: false,
     sentByMemberId: me.id,

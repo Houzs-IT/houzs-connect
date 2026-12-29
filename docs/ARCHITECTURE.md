@@ -206,29 +206,49 @@ does anything. Test `scripts/smoke-store-review.mjs`.
   names its entry to `requireModule()` / `requireAdmin()`; the actions' module list
   (`myModules()`) is unchanged, so an action opens to it only through its own review branch
   (`src/lib/review-writes.ts`). Its role is read as agent, whatever
-  the row says, so pages shared by every company stay closed. Screens that would read beyond
-  the demo company or ask an outside service show invented stand-ins
-  (`src/lib/review-standins.ts`); nothing is fetched and the real hub, Meta and AI connector are
+  the row says. Every page and menu entry of every role opens for it. Screens that would read
+  beyond the demo company or ask an outside service are the staff's own screens filled with
+  invented stand-ins (`src/lib/review-standins.ts`, `review-examples.ts`, `review-files.ts`):
+  Logs -> Webhooks, AI actions and an AI reply waiting in the first demo chat, the AI Connector,
+  WhatsApp numbers, access requests, files, the WhatsApp bill, integrations, IT Support. Their
+  real tables are not read, nothing is fetched, and the real hub, Meta and AI connector are
   never reached. A new screen on the list needs a row in `scripts/smoke-review-screens.mjs`,
   which plants another company's rows and checks they do not appear.
 - On those screens it creates, changes and deletes the demo company's own rows where the write
   stays in the database and the company. Every other company's row id is refused. Anything that
   would send, cost money, switch something on or change something shared answers
   "Demo company: nothing was sent." and keeps a draft where that makes sense; that covers
-  "Sync from ERP" and the templates "Sync with Meta" link. A send on a demo channel asks no
+  "Sync from ERP", the templates "Sync with Meta" link, roles, access, people, numbers, the AI
+  Connector, approving an AI reply or action, and making a company. A send on a demo channel asks no
   outside service for anything. Test
   `scripts/smoke-review-writes.mjs`; a new action opened to the account needs a case there.
 - Change history, the activity log and the dashboard name only the account, the invented
   colleagues and the system to it. The activity log leaves out a row done by anyone else or
   whose words name anyone else (`reviewActivity()`).
-- It may change the number of its demo company's own contacts and merge two of them.
+- It sees every contact of its demo company, may change their number, merge two, import a list
+  and save one as a file. It may download its own chats, payments, campaigns and bill.
+- Report and block work for it as for staff: a colleague's message, a colleague, an AI reply in
+  a chat ("Demo Customer Two") and the invented AI reply waiting in "Demo Customer One".
+- Not open to it, on purpose: connecting a real AI app (`api/mcp/oauth/authorize`), entering
+  another company, the link to WhatsApp Manager, the sign-in tool that exists on staging only,
+  the "Houzs ERP sign-in" switch (shown only in Hookka and Conts companies), and the real files
+  behind `api/ai-file` and `api/template-media`.
+- What the stores are told (at most 500 characters; every sentence must stay true):
+
+  > This app is for company staff only. Sign in with the email and password we gave you; no
+  > code is needed. Wait until the security check has finished, then tap Sign In. You are in a
+  > demo company: its people, chats and files are invented. Nothing you do is sent to real
+  > people. To report or block a colleague, tap Internal, open Demo Colleague One, then the
+  > three dots at the top. To report an AI answer, tap Service, open Demo Customer Two, then
+  > the three dots under the reply marked Bot.
+
 - The set-up also writes invented, switched-off rows for those screens
   (`scripts/lib/review-screen-rows.ts`), so run it again after a screen is added.
   Every invented contact but one has said yes to marketing, so a campaign and a broadcast have
   people to send to; a new run sets that again on the invented contact ids only.
 - Where a list or count would span companies, the account gets its own company only
   (`reviewOnly()`): the staff directory and direct chat, channel member changes, billing (Meta is
-  not asked), the Settings menu counts, abuse reports and access requests (none). From outside the
+  not asked), the Settings menu counts and abuse reports. From outside the
   demo company, its people are not found in the directory or messaged. A new cross-company read
   the account can reach must use `reviewOnly()`: nothing enforces that either.
 - A demo company payment is never sent to the ERP and its slip is not read.

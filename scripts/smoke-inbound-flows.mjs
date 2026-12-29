@@ -15,6 +15,7 @@
 //     customer both sides have left quiet, and an owner who can open and answer it.
 //     A welcomed customer is still waiting, on every list that says so; a reaction
 //     gets an owner, but no reply and no flow;
+//   - an assign step gives the chat to a person or department of its own company only;
 //   - a flow reads the message that started it, whatever arrives in the meantime.
 // LOCALHOST ONLY — it refuses any other DATABASE_URL, and WHATSAPP_MODE=LIVE.
 //   DATABASE_URL='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' node scripts/smoke-inbound-flows.mjs
@@ -53,11 +54,12 @@ const { migrate } = await import("drizzle-orm/postgres-js/migrator");
 await migrate(db, { migrationsFolder: resolve(projectRoot, "src/db/migrations"), migrationsSchema: "connect", migrationsTable: "__drizzle_migrations" });
 
 const { and, eq, inArray } = await import("drizzle-orm");
-const { company, channel, contact, conversation, message, automation, automationRun, autoReply, autoAssign } = await import("../src/db/schema.ts");
+const { company, channel, contact, conversation, message, automation, automationRun, autoReply, autoAssign, member, department } = await import("../src/db/schema.ts");
 const { ensureAutoReplyTable } = await import("../src/db/ensure-auto-reply.ts");
 const { ensureAutoAssignTable } = await import("../src/db/ensure-auto-assign.ts");
 const { ensureActivityLogTable } = await import("../src/db/ensure-activity-log.ts");
 const { ensureAccessTables } = await import("../src/db/ensure-access.ts");
+const { startRun } = await import("../src/lib/automation/engine.ts");
 const { handleInboundMessage } = await import("../src/lib/automation/dispatch.ts");
 const { deliveryLockFlow } = await import("../src/lib/automation/flows/deliveryLock.ts");
 const { optInOutFlow } = await import("../src/lib/automation/flows/optInOut.ts");
@@ -69,10 +71,14 @@ const { POST } = await import("../src/app/api/webhooks/whatsapp/route.ts");
 for (const ensure of [ensureAutoReplyTable, ensureAutoAssignTable, ensureActivityLogTable, ensureAccessTables]) await ensure(db);
 
 const SLUG = "smoke-inbound-co";
+const OTHER_SLUG = "smoke-inbound-elsewhere";
 // The numbers' Meta ids, which a delivery names; also how this smoke finds its own webhook_event rows.
 const PN = { delivery: "smoke-inbound-pn-delivery", service: "smoke-inbound-pn-service" };
 const cleanup = async () => {
   await client`delete from connect.webhook_event where source = 'whatsapp' and payload::text like '%smoke-inbound-pn-%'`;
+  await client`delete from connect.member where company_id in (select id from connect.company where slug = ${OTHER_SLUG})`;
+  await client`delete from connect.department where company_id in (select id from connect.company where slug = ${OTHER_SLUG})`;
+  await db.delete(company).where(eq(company.slug, OTHER_SLUG));
   const co = await db.query.company.findFirst({ where: eq(company.slug, SLUG) });
   if (!co) return;
   for (const table of ["auto_reply", "auto_assign", "activity_log", "module_access", "member"]) {
@@ -89,6 +95,7 @@ const cleanup = async () => {
   await db.delete(automation).where(eq(automation.companyId, co.id));
   await db.delete(contact).where(eq(contact.companyId, co.id));
   await db.delete(channel).where(eq(channel.companyId, co.id));
+  await db.delete(department).where(eq(department.companyId, co.id));
   await db.delete(company).where(eq(company.id, co.id));
 };
 
@@ -246,6 +253,45 @@ try {
     anyNumber.started === 2 && anyNumber.taken === 1,
     `with no number given both flows start, and only the one that asked has taken it, got ${JSON.stringify(anyNumber)}`
   );
+
+  // ── 4b. An assign step gives a chat to its own company's person and department only ──
+  const [elsewhere] = await db.insert(company).values({ name: "Smoke Elsewhere", slug: OTHER_SLUG }).returning();
+  const [mate, stranger] = await db.insert(member).values([co, elsewhere].map((x, i) => ({ companyId: x.id, name: `Smoke person ${i}`, email: `smoke-inbound-assign-${i}@smoke.test` }))).returning();
+  const [team, strangeTeam] = await db.insert(department).values([co, elsewhere].map((x, i) => ({ companyId: x.id, name: `Smoke team ${i}` }))).returning();
+  const [giver] = await db
+    .insert(automation)
+    .values({ companyId: co.id, channelId: delivery.id, name: "Smoke assign", triggerType: "NEW_INCOMING_MESSAGE", status: "DRAFT", enabled: false, graph: { nodes: [], edges: [] } })
+    .returning();
+  const assigning = async (i, data) => {
+    const who = await customer(`6011111204${i}`, `Smoke Assign ${i}`, delivery.id);
+    const graph = {
+      nodes: [{ id: "trigger", type: "trigger", x: 0, y: 0, data: {} }, { id: "give", type: "assign", x: 0, y: 0, data }, { id: "after", type: "send_text", x: 0, y: 0, data: { message: "Smoke after assign" } }],
+      edges: [{ from: "trigger", to: "give" }, { from: "give", to: "after" }],
+    };
+    await db.update(automation).set({ graph }).where(eq(automation.id, giver.id));
+    await startRun(giver.id, who.id, { channelId: delivery.id });
+    const [run] = await runsOf(who.id, giver.id);
+    const cv = await db.query.conversation.findFirst({ where: eq(conversation.id, who.conversationId) });
+    assert(run.status === "completed" && (await sentIn(who.conversationId)).length === 1, `the flow goes on after the assign step, got ${run.status}`);
+    return { person: cv.assignedAgentId, team: cv.assignedDepartmentId, skipped: logOf(run).find((e) => e.type === "assign")?.skipped ?? null };
+  };
+  const both = await assigning(0, { memberId: mate.id, departmentId: team.id });
+  assert(both.person === mate.id && both.team === team.id && !both.skipped, `its own person and department are given the chat, got ${JSON.stringify(both)}`);
+  const onlyTeam = await assigning(1, { memberId: "", departmentId: team.id });
+  assert(onlyTeam.person === null && onlyTeam.team === team.id && !onlyTeam.skipped, `a department alone, with no person picked, got ${JSON.stringify(onlyTeam)}`);
+  for (const [i, data, words] of [
+    [2, { memberId: stranger.id }, "the person is not in this chat's company"],
+    [3, { departmentId: strangeTeam.id }, "the department is not in this chat's company"],
+    [4, { memberId: mate.id, departmentId: strangeTeam.id }, "the department is not in this chat's company"],
+    [5, { memberId: "smoke-inbound-nobody" }, "the person is not in this chat's company"],
+  ]) {
+    const r = await assigning(i, data);
+    assert(r.person === null && r.team === null && r.skipped?.startsWith(words), `another company's is skipped and the log says so, got ${JSON.stringify(r)}`);
+  }
+  await db.delete(automationRun).where(eq(automationRun.automationId, giver.id));
+  await db.delete(automation).where(eq(automation.id, giver.id));
+  await client`update connect.conversation set assigned_agent_id = null, assigned_department_id = null where assigned_department_id = ${team.id}`;
+  await db.delete(member).where(eq(member.id, mate.id));
 
   // ── 5. Through the webhook, as Meta delivers it: the welcome and the owner ──
   const WELCOME = "Smoke welcome: we have your message.";

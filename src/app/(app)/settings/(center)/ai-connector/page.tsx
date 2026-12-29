@@ -2,16 +2,17 @@ import { headers } from "next/headers";
 import { isReviewEmail } from "@/lib/store-review";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { DemoCards } from "@/components/DemoCards";
 import { PageChrome } from "@/components/PageChrome";
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
-import { adminOverview, myConnector } from "@/lib/mcp/admin";
+import { adminOverview, myConnector, type AdminOverview, type MyConnector } from "@/lib/mcp/admin";
 import { originFor } from "@/lib/mcp/core";
-import { myBriefSettings } from "@/lib/mcp/proactive-run";
+import { myBriefSettings, type MyBriefSettings } from "@/lib/mcp/proactive-run";
 import { listMyActions, pendingActionCount } from "@/lib/ai-drafts";
-import { AiActionsList } from "@/app/(app)/ai-actions/AiActionsList";
+import { AiActionsList, type AiActionView } from "@/app/(app)/ai-actions/AiActionsList";
+import type { Dict } from "@/lib/i18n/dict";
 import { getDict } from "@/lib/i18n/server";
+import { REVIEW_CONNECTOR_URL, reviewAiActions, reviewConnector } from "@/lib/review-examples";
 import { aiActionViews, changedAudiences } from "@/app/(app)/ai-actions/views";
 import { SettingsHead } from "../ui";
 import { AiConnectorClient } from "./AiConnectorClient";
@@ -39,17 +40,11 @@ export const dynamic = "force-dynamic";
 export default async function AiConnectorPage() {
   const me = await getCurrentMember();
   if (!me) notFound();
-  // The store review account: what the screen is for, with no address to connect to and nothing to approve.
+  // The store review account: the same screen with invented people, apps and lookups. Its real tables hold every company's.
   if (isReviewEmail(me.email)) {
-    const d = (await getDict()).demo;
-    return (
-      <PageChrome section="settings" crumbs={["AI Connector"]}>
-        <div className="max-w-[1000px] p-4 md:p-6">
-          <SettingsHead title="AI Connector" sub={d.aiSub} />
-          <DemoCards items={[{ name: d.aiApp, state: d.state, body: d.aiAppBody }]} />
-        </div>
-      </PageChrome>
-    );
+    const { mine, overview, brief } = reviewConnector(me);
+    const t = await getDict();
+    return <Screen sub={t.demo.aiSub} me={me} mine={mine} overview={overview} brief={brief} waiting={0} approvals={reviewAiActions()} url={REVIEW_CONNECTOR_URL} words={t.aiPage} />;
   }
   const db = getDb();
   const h = await headers();
@@ -63,20 +58,46 @@ export default async function AiConnectorPage() {
   const waiting = mine.allowed ? await pendingActionCount(db, me).catch(() => null) : 0;
   const myActions = overview ? await listMyActions(db, me).catch(() => null) : [];
   const approvals = !myActions ? null : overview ? aiActionViews(myActions, await changedAudiences(db, me, myActions)).filter((x) => x.status === "PENDING") : [];
+  return (
+    <Screen
+      sub="Ask Claude or ChatGPT about Houzs Connect with your own login. It sees only what you can see. Read-only unless the admin turns on AI actions; then a change runs only after you confirm it, and a high-risk action or a message to a customer only after a click on Approve inside Houzs Connect (AI actions page, or the chat itself)."
+      me={me}
+      mine={mine}
+      overview={overview}
+      brief={brief}
+      waiting={waiting}
+      approvals={approvals}
+      url={`${origin}/api/mcp`}
+      words={(await getDict()).aiPage}
+    />
+  );
+}
+
+function Screen({ sub, me, mine, overview, brief, waiting, approvals, url, words }: {
+  sub: string;
+  me: { name: string; email: string };
+  mine: MyConnector;
+  overview: AdminOverview | null;
+  brief: MyBriefSettings;
+  waiting: number | null;
+  approvals: AiActionView[] | null;
+  url: string;
+  words: Dict["aiPage"];
+}) {
   const switchState = overview ? [overview.actions.switches.main, ...overview.actions.list.map((x) => x.enabled)].map((on) => (on ? 1 : 0)).join("") : "";
   return (
     <PageChrome section="settings" crumbs={["AI Connector"]}>
       <div className="flex max-w-[1000px] flex-col gap-4 p-4 md:p-6">
         <SettingsHead
           title="AI Connector"
-          sub="Ask Claude or ChatGPT about Houzs Connect with your own login. It sees only what you can see. Read-only unless the admin turns on AI actions; then a change runs only after you confirm it, and a high-risk action or a message to a customer only after a click on Approve inside Houzs Connect (AI actions page, or the chat itself)."
+          sub={sub}
         />
         {overview && (
           <>
             <AiActionSwitches a={overview.actions} />
             <Section testId="ai-section-approvals" title={`AI actions waiting for your approval${approvals?.length ? ` (${approvals.length})` : ""}`} sub="High-risk actions you proposed through Claude or ChatGPT run only when you click Approve. Not approved within 24 hours, they expire and never run. Replies to customers wait on the chat itself.">
               <div className="px-4 py-3 sm:px-5">
-                <AiActionsList items={approvals} words={(await getDict()).aiPage} />
+                <AiActionsList items={approvals} words={words} />
               </div>
             </Section>
             <SwitchHistory version={switchState} />
@@ -87,7 +108,7 @@ export default async function AiConnectorPage() {
             AI actions waiting for your approval ({waiting ?? "could not be counted just now, open to check"})
           </Link>
         )}
-        <AiConnectorClient connectorUrl={`${origin}/api/mcp`} me={{ name: me.name, email: me.email }} mine={mine} overview={overview} />
+        <AiConnectorClient connectorUrl={url} me={{ name: me.name, email: me.email }} mine={mine} overview={overview} />
         {mine.allowed && <BriefSettings s={brief} />}
       </div>
     </PageChrome>

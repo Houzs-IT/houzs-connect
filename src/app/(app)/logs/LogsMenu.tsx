@@ -5,6 +5,8 @@ import { SecondaryMenu } from "@/components/shell/SecondaryMenu";
 import { getCurrentMember } from "@/lib/current-member";
 import { isSuperAdmin } from "@/lib/companies";
 import { getDict } from "@/lib/i18n/server";
+import { reviewWebhookCounts } from "@/lib/review-examples";
+import { isReviewEmail } from "@/lib/store-review";
 
 const SOURCE_DOT: Record<string, string> = {
   whatsapp: "var(--color-success)",
@@ -22,7 +24,8 @@ export async function LogsMenu() {
   const db = getDb();
   const mine = eq(contact.companyId, me.companyId);
   // Webhook deliveries are every company's (webhooks/page.tsx).
-  const all = isSuperAdmin(me.role);
+  const demo = isReviewEmail(me.email);
+  const all = demo || isSuperAdmin(me.role);
   const msgCount = (extra?: ReturnType<typeof eq>) =>
     db
       .select({ n: count() })
@@ -35,7 +38,7 @@ export async function LogsMenu() {
     msgCount(),
     msgCount(eq(message.status, "FAILED")),
     msgCount(eq(message.status, "QUEUED")),
-    all ? db.select({ source: webhookEvent.source, n: count() }).from(webhookEvent).groupBy(webhookEvent.source) : [],
+    demo ? reviewWebhookCounts() : all ? db.select({ source: webhookEvent.source, n: count() }).from(webhookEvent).groupBy(webhookEvent.source) : [],
   ]);
   const hooks = sources.reduce((n, s) => n + s.n, 0);
 

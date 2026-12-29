@@ -40,10 +40,11 @@ const SOURCE = "store-review-demo";
 const YEARS_10 = 10 * 365 * 24 * 3600 * 1000;
 
 // Every name and line is invented. No number starts 600 in real life: nothing
-// follows Malaysia's country code with a 0.
-const CHATS: { name: string; phone: string; lines: ["IN" | "OUT", string][] }[] = [
+// follows Malaysia's country code with a 0. "AI" is a reply the chat marks as AI, with
+// its Report button; every id is counted by place, so new lines go last.
+const CHATS: { name: string; phone: string; lines: ["IN" | "OUT" | "AI", string][] }[] = [
   { name: "Demo Customer One (demo)", phone: "600000000001", lines: [["IN", "Hello, when will my sofa arrive?"], ["OUT", "Good morning. It is planned for Thursday."], ["IN", "Thursday afternoon please."]] },
-  { name: "Demo Customer Two (demo)", phone: "600000000002", lines: [["IN", "Can you send me the invoice again?"], ["OUT", "Sure, I will send it today."]] },
+  { name: "Demo Customer Two (demo)", phone: "600000000002", lines: [["IN", "Can you send me the invoice again?"], ["OUT", "Sure, I will send it today."], ["IN", "What time does the showroom close?"], ["AI", "The showroom closes at 8 pm today (demo)."]] },
   { name: "Demo Customer Three (demo)", phone: "600000000003", lines: [["IN", "The delivery was on time, thank you."], ["OUT", "Glad to hear it."], ["IN", "One cushion is missing."]] },
 ];
 
@@ -168,6 +169,7 @@ async function readBack(companyId: string) {
       teamLines !== wanted && "the Team chat messages",
       !(chats.length === chatIds.length && chats.every((c) => c.channelId === channelId)) && "the chats",
       messages.length !== messageIds.length && "the messages",
+      messages.filter((m) => m.isBot && (m.interactivePayload as { ai?: unknown } | null)?.ai === true).length !== 1 && "the AI reply",
       (await countReviewScreenRows(db, companyId)) !== REVIEW_SCREEN_ROWS && "the rows behind the other screens",
     ].filter(Boolean);
     if (wrong.length) refuse(`read back after writing, this is not as expected: ${wrong.join(", ")}. Tell Claude.`);
@@ -223,9 +225,9 @@ async function main() {
       .filter((m) => !isReviewEmail(m.email, review) && !colleagueIdsIn(demo.id).includes(m.id));
     if (others.length) refuse(`that company has ${others.length} other people in it, whose names the review account would see. Take them off it on Settings, Team, then run this again.`);
     const reviewer = held[0] ?? { id: `storereview_member_${demo.id}`, name: "Store Reviewer" };
-    // Contacts the review account added itself stay: added by hand, with itself as Sales person.
+    // Contacts the review account added itself stay: added by hand or from a file, with itself as Sales person.
     const own = (c: { source: string | null; attributes: unknown }) =>
-      c.source === "manual" && (c.attributes as { sales_person?: unknown } | null)?.sales_person === reviewer.name;
+      (c.source === "manual" || c.source === "csv") && (c.attributes as { sales_person?: unknown } | null)?.sales_person === reviewer.name;
     const foreign = (await db.select().from(contact).where(eq(contact.companyId, demo.id))).some((c) => c.source !== SOURCE && !own(c));
     if (foreign) refuse("that company holds contacts this script did not make.");
 
@@ -265,10 +267,11 @@ async function main() {
             .values({
               id: `storereview_message_${i}_${j}_${demo.id}`,
               conversationId,
-              direction,
+              direction: direction === "IN" ? "IN" : "OUT",
               body,
               status: direction === "IN" ? "READ" : "SENT",
-              isBot: false,
+              isBot: direction === "AI",
+              interactivePayload: direction === "AI" ? { ai: true } : null,
               sentByMemberId: direction === "OUT" ? reviewer.id : null,
               createdAt: new Date(last.getTime() - (chat.lines.length - 1 - j) * 60 * 1000),
             })
@@ -332,6 +335,8 @@ async function main() {
             on conflict (channel_id, member_id) do nothing
           `);
         }
+        // A channel admin there, so the channel's own settings can be opened.
+        await tx.execute(q`update connect.internal_channel_member set role = 'admin' where channel_id = ${roomId} and member_id = ${reviewer.id}`);
         await say(roomId, `room${i}`, room.lines, 5 - i);
       }
       const other = colleagueIds[DIRECT.with];

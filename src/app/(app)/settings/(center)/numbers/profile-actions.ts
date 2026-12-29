@@ -35,6 +35,8 @@ import { myModules } from "@/lib/full-access";
 import { getDb } from "@/db/client";
 import { channelForNumber, loadRoutingTable } from "@/lib/whatsapp/channels";
 import { NUMBERS_DENIED, numberRefusal } from "@/lib/whatsapp/number-scope";
+import { nothingSent, reviewer } from "@/lib/review-writes";
+import { REVIEW_PROFILE } from "@/lib/review-examples";
 
 /**
  * A Super Admin, or an owner / admin (with the Settings module) of the company the number is assigned to
@@ -69,6 +71,7 @@ const UNCONFIGURED: ProfileResult = {
 };
 
 export async function loadBusinessProfile(phoneId: string): Promise<ProfileResult> {
+  if (await reviewer()) return { ok: true, profile: REVIEW_PROFILE };
   const refused = await numberGate(phoneId);
   if (refused) return { ok: false, error: refused };
   const cfg = wabaConfig();
@@ -90,6 +93,7 @@ export async function saveBusinessProfile(
   phoneId: string,
   input: ProfileInput
 ): Promise<ProfileResult> {
+  if (await reviewer()) return nothingSent;
   const refused = await numberGate(phoneId);
   if (refused) return { ok: false, error: refused };
   const cfg = wabaConfig();
@@ -132,6 +136,7 @@ export async function saveBusinessProfile(
 
 /** Upload a new profile photo (JPEG or PNG, up to 5 MB) and set it. */
 export async function uploadBusinessPhoto(formData: FormData): Promise<ProfileResult> {
+  if (await reviewer()) return nothingSent;
   const phoneId = String(formData.get("phoneId") ?? "");
   const refused = await numberGate(phoneId);
   if (refused) return { ok: false, error: refused };
@@ -174,6 +179,7 @@ export async function uploadBusinessPhoto(formData: FormData): Promise<ProfileRe
 
 /** Submit a new display name for Meta's review. */
 export async function submitDisplayName(phoneId: string, name: string): Promise<ProfileResult> {
+  if (await reviewer()) return nothingSent;
   const refused = await numberGate(phoneId);
   if (refused) return { ok: false, error: refused };
   const cfg = wabaConfig();

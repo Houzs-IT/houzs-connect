@@ -2135,18 +2135,9 @@ const en = {
   },
   demo: {
     label: "Demo company: invented data. Nothing is sent outside the app.",
-    files: [
-      ["Sofa photo (demo).jpg", "An invented photo from a demo chat. No file is kept."],
-      ["Delivery order (demo).pdf", "An invented document from a demo chat. No file is kept."],
-    ] as [string, string][],
-    requests: [["Demo Colleague Four (demo)", "An invented request to join, waiting for a manager. There is nothing to approve."]] as [string, string][],
-    state: "Demo",
     notConnected: "Demo only. Not connected, and nothing is sent or received.",
-    aiSub: "Ask an AI assistant about Houzs Connect with your own sign-in. In the demo company nothing can be connected.",
-    aiApp: "Demo assistant (demo)",
-    aiAppBody: "An invented connected app. No address is given here and no assistant can sign in.",
-    aiDraft: "Send a reply to Demo Customer One (demo)",
-    aiDraftBody: "An invented draft waiting for approval. There is nothing to approve and nothing is sent.",
+    numbers: "These numbers are invented, to show how the screen looks. Nothing here reaches WhatsApp.",
+    aiSub: "Ask an AI assistant about Houzs Connect with your own sign-in. The people, apps and lookups below are invented (demo): nothing can be connected and no change is made.",
   },
   safety: {
     menu: "Report or block",
@@ -4521,18 +4512,9 @@ const zh: Dict = {
   },
   demo: {
     label: "示范公司：资料都是虚构的。不会向系统外发送任何东西。",
-    files: [
-      ["沙发照片（演示）.jpg", "演示聊天里的虚构照片，没有真实文件。"],
-      ["送货单（演示）.pdf", "演示聊天里的虚构文件，没有真实文件。"],
-    ] as [string, string][],
-    requests: [["演示同事四（演示）", "虚构的加入申请，等待经理处理。这里没有可批准的内容。"]] as [string, string][],
-    state: "示范",
     notConnected: "仅供示范。没有连接，不会发送或接收任何东西。",
-    aiSub: "用自己的账号向 AI 助手询问 Houzs Connect。示范公司无法连接任何应用。",
-    aiApp: "示范助手（示范）",
-    aiAppBody: "虚构的已连接应用。这里不提供网址，任何助手都无法登录。",
-    aiDraft: "回复示范客户一（示范）",
-    aiDraftBody: "虚构的待批准草稿。没有可批准的内容，也不会发送。",
+    numbers: "这些号码是虚构的，只用来展示页面。这里的操作不会传到 WhatsApp。",
+    aiSub: "用自己的账号向 AI 助手询问 Houzs Connect。下面的人员、应用和查询都是虚构的（示范）：无法连接任何应用，也不会改动任何东西。",
   },
   safety: {
     menu: "举报或屏蔽",

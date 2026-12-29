@@ -67,8 +67,8 @@ assert.ok(read("src/components/shell/MobileTabBar.tsx").includes('"broadcast"'),
 for (const p of ["src/app/(app)/payments/PaymentReview.tsx", "src/components/AiFilePreview.tsx", "src/app/(app)/templates/TemplateSide.tsx"]) {
   assert.ok(read(p).includes("openInApp(") && read(p).includes("{viewer}"), `${p}: opens over the page in the app`);
 }
-assert.ok(read("src/app/(app)/inbox/layout.tsx").includes("canStart={reply && !isReviewEmail(me.email)}"), "no dead end for the store reviewer");
-assert.ok(read("src/components/inbox/Composer.tsx").includes("{!reviewer && ("), "nor an empty template picker");
+assert.ok(read("src/app/(app)/inbox/layout.tsx").includes("canStart={reply}") && read("src/app/actions.ts").includes("if (isReviewEmail(me.email)) return reviewSendableTemplates();"), "the store reviewer can start a chat and has a template to pick");
+assert.ok(!read("src/components/inbox/Composer.tsx").includes("reviewer"), "in an open chat too");
 
 // ── Honest states ──
 assert.ok(read("src/app/actions.ts").includes("if (!res.ok) return null;"), "a failed template list is not an empty one");

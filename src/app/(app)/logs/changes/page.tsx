@@ -7,7 +7,7 @@ import { PageChrome } from "@/components/PageChrome";
 import { getCurrentMember } from "@/lib/current-member";
 import { isSuperAdmin } from "@/lib/companies";
 import { getDb } from "@/db/client";
-import { reviewOnly, shownPerson } from "@/lib/store-review";
+import { reviewOnly, shownPerson, isReviewEmail } from "@/lib/store-review";
 import { reviewTrail } from "@/lib/review-standins";
 import { getDict, getLang } from "@/lib/i18n/server";
 import { isLive } from "@/lib/whatsapp/cloud-api";
@@ -79,7 +79,7 @@ export default async function ChangeHistoryPage({ searchParams }: { searchParams
   for (const c of numbers) if (c.displayName) names.set(c.id, c.displayName);
 
   return (
-    <PageChrome section="logs" page="changes" center={<LogsTabs L={L} on="changes" webhooks={isSuperAdmin(me.role)} />} actions={<LiveChip live={isLive()} L={L} />}>
+    <PageChrome section="logs" page="changes" center={<LogsTabs L={L} on="changes" webhooks={isSuperAdmin(me.role) || isReviewEmail(me.email)} />} actions={<LiveChip live={isLive()} L={L} />}>
       <div className="flex flex-col gap-3 p-4">
         <p className="text-[12.5px] text-[var(--color-muted)]">{L.changesHint}</p>
         <form className="flex flex-wrap items-center gap-2">

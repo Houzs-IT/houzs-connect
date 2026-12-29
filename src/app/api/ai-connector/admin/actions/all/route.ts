@@ -4,6 +4,8 @@ import { setSwitches, switchName } from "@/lib/mcp/actions";
 import { switchAdmin } from "@/lib/mcp/switch-access";
 import { allSwitchKeys } from "@/lib/mcp/switch-rows";
 import { mcpDb } from "@/lib/mcp/store";
+import { reviewer } from "@/lib/review-writes";
+import { DEMO_NOTHING_SENT } from "@/lib/review-screens";
 
 // POST /api/ai-connector/admin/actions/all {enabled, expected} — "Turn all on" /
 // "Turn all off" on Settings → AI Connector (owner 2026-12-14). Every switch on
@@ -20,6 +22,7 @@ const json = (body: unknown, status = 200) => Response.json(body, { status, head
 const STALE = "The switches changed since you opened this. Check the list again.";
 
 export async function POST(req: Request) {
+  if (await reviewer()) return json({ error: DEMO_NOTHING_SENT }, 403);
   const g = await switchAdmin("POST", req.url);
   if (!g.ok) return json({ error: g.error }, g.status);
   const body = (await req.json().catch(() => null)) as { enabled?: unknown; expected?: unknown } | null;

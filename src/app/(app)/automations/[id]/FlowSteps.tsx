@@ -60,7 +60,8 @@ function Ways({ step, last, L }: { step: StepLine; last: number; L: Dict["autos"
   const cls = "mt-1.5 text-[12.5px] text-[var(--color-ink)]";
   if (step.next.length === 1 && !step.next[0].when) {
     const { to } = step.next[0];
-    if (to === null) return step.n === last && last === 1 ? null : <p className={cls}>{L.stepsEnd}</p>;
+    // A step nothing leads to is already said not to run.
+    if (to === null) return step.loose || last === 1 ? null : <p className={cls}>{L.stepsEnd}</p>;
     return to === step.n + 1 ? null : <p className={cls}>{fmt(L.stepsNext, { n: to })}</p>;
   }
   if (step.next.length === 0) return null;

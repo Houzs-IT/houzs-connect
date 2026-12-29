@@ -51,7 +51,7 @@ export function ExportChoices({
   onDone: () => void;
   itemCls: string;
 }) {
-  const { t, lang, reviewer } = useShell();
+  const { t, lang } = useShell();
   const s = t.service;
   const toast = useToast();
   const [pngBusy, setPngBusy] = useState(false);
@@ -59,7 +59,6 @@ export function ExportChoices({
   const size = (n: number) => (
     <span className="shrink-0 text-[11.5px] tabular-nums text-[var(--color-faint)]">~{formatBytes(n)}</span>
   );
-  if (reviewer) return null; // the server refuses it too (inbox/[id]/export)
   return (
     <>
       <a href={`/inbox/${conversationId}/export`} download onClick={onDone} className={cls}>
@@ -106,7 +105,7 @@ export function ConversationMenu({
   /** Live drips the agent can enrol this contact into (inbox menu). */
   drips?: { id: string; name: string }[];
 }) {
-  const { t, reviewer } = useShell();
+  const { t } = useShell();
   const s = t.service;
   const run = useChatAction();
   const [open, setOpen] = useState(false);
@@ -117,7 +116,7 @@ export function ConversationMenu({
     setOpen(next);
     if (next) {
       setSizes(null);
-      if (!reviewer) void fetchExportSizes(conversationId).then(setSizes);
+      void fetchExportSizes(conversationId).then(setSizes);
     }
   }
 
@@ -162,19 +161,17 @@ export function ConversationMenu({
                 </button>
               </form>
             ))}
-            {!reviewer && (
-              <div className="border-t border-[var(--color-border)] pt-1">
-                <div className="px-3 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">
-                  {s.exportChat}
-                </div>
-                <ExportChoices
-                  conversationId={conversationId}
-                  sizes={sizes}
-                  onDone={() => setOpen(false)}
-                  itemCls="px-3 py-2 text-left text-[13px] text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-2)]"
-                />
+            <div className="border-t border-[var(--color-border)] pt-1">
+              <div className="px-3 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">
+                {s.exportChat}
               </div>
-            )}
+              <ExportChoices
+                conversationId={conversationId}
+                sizes={sizes}
+                onDone={() => setOpen(false)}
+                itemCls="px-3 py-2 text-left text-[13px] text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-2)]"
+              />
+            </div>
             {!readOnly && drips.length > 0 && (
               <div className="border-t border-[var(--color-border)] pt-1">
                 <div className="px-3 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">

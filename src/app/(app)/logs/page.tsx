@@ -169,7 +169,7 @@ export default async function MessageHistoryPage({ searchParams }: { searchParam
     <PageChrome
       section="logs"
       page="messages"
-      center={<LogsTabs L={L} on="messages" webhooks={isSuperAdmin(me.role)} />}
+      center={<LogsTabs L={L} on="messages" webhooks={isSuperAdmin(me.role) || isReviewEmail(me.email)} />}
       actions={<LiveChip live={isLive()} L={L} />}
     >
       <div className="flex flex-col gap-3.5 p-4">

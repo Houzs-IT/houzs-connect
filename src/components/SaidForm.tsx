@@ -3,6 +3,7 @@
 import { Fragment, useState } from "react";
 import { useShell } from "@/components/shell/ShellProvider";
 import type { Said } from "@/lib/said";
+import { DEMO_NOTHING_SENT } from "@/lib/review-screens";
 
 /** A settings form that says so when the server changed nothing, and shows what is saved again. */
 export function SaidForm({ action, className, children }: { action: (data: FormData) => Promise<Said>; className?: string; children: React.ReactNode }) {
@@ -11,7 +12,7 @@ export function SaidForm({ action, className, children }: { action: (data: FormD
   const [said, setSaid] = useState<string | null>(null);
   // A picker keeps the choice it was given; a refused one starts over from the saved value.
   const [refusals, setRefusals] = useState(0);
-  const words = { ownCompany: L.noOwnCompany, lastSuper: L.noLastSuper, superOnly: L.noSuperOnly, erpGrant: L.noErpGrant, gone: L.noGone, demoCompany: L.noDemoCompany };
+  const words = { ownCompany: L.noOwnCompany, lastSuper: L.noLastSuper, superOnly: L.noSuperOnly, erpGrant: L.noErpGrant, gone: L.noGone, demoCompany: L.noDemoCompany, demo: DEMO_NOTHING_SENT };
   return (
     <form
       className={className}

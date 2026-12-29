@@ -15,6 +15,7 @@ import { decideAction, decideDraft, type Decision } from "@/lib/ai-drafts";
 import { runBinding } from "@/lib/mcp/write-registry";
 import { catalogDeps, sessionIdentity } from "@/lib/mcp/server";
 import { runQueued } from "@/lib/mcp/catalog-actions";
+import { nothingSent, reviewer } from "@/lib/review-writes";
 
 const DRAFT_ID = /^aid_[a-f0-9]{32}$/;
 
@@ -29,11 +30,13 @@ async function decide(draftId: string, decision: "approve" | "reject", edited?: 
 
 /** Send the AI draft as drafted, or with the approver's edited words (a plain reply only). */
 export async function approveAiDraft(draftId: string, editedText?: string | null, seenLast?: string | null): Promise<Decision> {
+  if (await reviewer()) return nothingSent;
   return decide(draftId, "approve", editedText ?? null, typeof seenLast === "string" ? seenLast : null);
 }
 
 /** Never send this AI draft. */
 export async function rejectAiDraft(draftId: string): Promise<Decision> {
+  if (await reviewer()) return nothingSent;
   return decide(draftId, "reject");
 }
 
@@ -53,10 +56,12 @@ async function decideHigh(id: string, decision: "approve" | "reject", typed?: st
 
 /** Run a high-risk action this person proposed through the AI connector. */
 export async function approveAiAction(id: string, typed?: string | null) {
+  if (await reviewer()) return nothingSent;
   return decideHigh(id, "approve", typed ?? null);
 }
 
 /** Drop a high-risk action this person proposed through the AI connector; nothing runs. */
 export async function rejectAiAction(id: string) {
+  if (await reviewer()) return nothingSent;
   return decideHigh(id, "reject");
 }

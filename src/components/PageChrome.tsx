@@ -7,6 +7,7 @@ import type { Dict } from "@/lib/i18n/dict";
 import type { NavKey } from "./shell/nav";
 import { Topbar, type Crumb } from "./Topbar";
 import { SettingsBack } from "./shell/SettingsBack";
+import { isReviewEmail } from "@/lib/store-review";
 
 /**
  * Server wrapper: one page column — Topbar (breadcrumbs + current member) over
@@ -41,10 +42,11 @@ export async function PageChrome({
         center={center}
         current={{ ...me, photo: await getMyPhotoSrc() }}
         companies={await companyChoices(getDb(), me)}
-        canCreateCompany={isSuperAdmin(me.role)}
+        canCreateCompany={isSuperAdmin(me.role) || isReviewEmail(me.email)}
       />
       <main className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         {section === "settings" && <SettingsBack />}
+        {center && <div className="overflow-x-auto px-4 pt-3 md:hidden">{center}</div>}
         {children}
       </main>
     </div>

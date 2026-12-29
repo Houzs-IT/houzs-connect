@@ -19,6 +19,7 @@ import { LiveRefresh } from "./LiveRefresh";
 import { Avatar, MessageRow, dayKey } from "./parts";
 import { BlockedNotice, ReportMenu } from "@/components/ReportMenu";
 import { dmBlock, rulesAgreed } from "@/lib/staff-safety";
+import { isReviewEmail } from "@/lib/store-review";
 
 /**
  * One channel or DM: the timeline, the composer, and beside it an open thread
@@ -52,7 +53,7 @@ export async function ChannelView({ channelId, threadId, info = false }: { chann
             ‹
           </Link>
           <h1 className="min-w-0 flex-1 truncate text-[16px] font-semibold text-[var(--color-ink)]">{title}</h1>
-          <CompanySwitcher companies={await companyChoices(getDb(), me)} canCreateCompany={isSuperAdmin(me.role)} className="hidden md:block" />
+          <CompanySwitcher companies={await companyChoices(getDb(), me)} canCreateCompany={isSuperAdmin(me.role) || isReviewEmail(me.email)} className="hidden md:block" />
           {canManage && <ChannelMenu id={ch.id} name={ch.name} topic={ch.topic} access={ch.access} />}
         </header>
         <JoinGate
@@ -150,7 +151,7 @@ export async function ChannelView({ channelId, threadId, info = false }: { chann
             </span>
           )}
           {dmId && <ReportMenu subject={{ kind: "dm", dmId, blocked: block.byMe }} />}
-          <CompanySwitcher companies={await companyChoices(getDb(), me)} canCreateCompany={isSuperAdmin(me.role)} className="hidden md:block" />
+          <CompanySwitcher companies={await companyChoices(getDb(), me)} canCreateCompany={isSuperAdmin(me.role) || isReviewEmail(me.email)} className="hidden md:block" />
           {panelHref && !showInfo && (
             <Link
               href={panelHref}

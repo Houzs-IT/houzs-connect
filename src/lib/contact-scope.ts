@@ -15,8 +15,10 @@ import type { DB } from "@/db/client";
 import { contact, member } from "@/db/schema";
 import { subtreeMemberIds } from "@/lib/access";
 import { can, isAdminRole } from "@/lib/permissions";
+import { isReviewEmail } from "@/lib/store-review";
 
 export type ContactScopeKind = "all" | "own";
+type ScopedMember = { id: string; role: string; companyId: string; name: string; /** Absent: no wider than anyone else. */ email?: string };
 
 /** Everyone in the company, or only their own customers. */
 export function contactScopeKind(role: string | null | undefined, seeAll: boolean): ContactScopeKind {
@@ -24,8 +26,9 @@ export function contactScopeKind(role: string | null | undefined, seeAll: boolea
 }
 
 /** The SQL predicate for `contact`, or undefined when the person sees every contact. */
-export async function contactScope(db: DB, me: { id: string; role: string; companyId: string; name: string }): Promise<SQL | undefined> {
-  const seeAll = isAdminRole(me.role) ? true : await can(me, "seeAll");
+export async function contactScope(db: DB, me: ScopedMember): Promise<SQL | undefined> {
+  // The store review account: every invented contact of its demo company (each caller also asks for the company).
+  const seeAll = isAdminRole(me.role) || isReviewEmail(me.email) || (await can(me, "seeAll"));
   if (contactScopeKind(me.role, seeAll) === "all") return undefined;
   const members = await db.query.member.findMany({ where: eq(member.companyId, me.companyId), columns: { id: true, managerId: true, name: true } });
   const ids = subtreeMemberIds(me.id, members);
@@ -40,7 +43,7 @@ export async function contactScope(db: DB, me: { id: string; role: string; compa
 }
 
 /** The ids among `ids` this person may touch, in the same company. */
-export async function contactIdsInScope(db: DB, me: { id: string; role: string; companyId: string; name: string }, ids: string[]): Promise<string[]> {
+export async function contactIdsInScope(db: DB, me: ScopedMember, ids: string[]): Promise<string[]> {
   if (ids.length === 0) return [];
   const scope = await contactScope(db, me);
   const rows = await db

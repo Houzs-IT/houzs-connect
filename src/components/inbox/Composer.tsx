@@ -314,7 +314,7 @@ export function Composer({
     window.addEventListener(REPLY_EVENT, onReply);
     return () => window.removeEventListener(REPLY_EVENT, onReply);
   }, [canReply]);
-  const { t, reviewer } = useShell();
+  const { t } = useShell();
   const s = t.service;
 
   // ── Voice notes ────────────────────────────────────────────────────────────
@@ -1384,11 +1384,9 @@ export function Composer({
           <Tool label={s.tQuick} onClick={() => void openQuick()} showText>
             <IconBolt width={15} height={15} />
           </Tool>
-          {!reviewer && (
-            <Tool label={s.tTpl} onClick={() => void openTemplates()} disabled={note} showText>
-              <IconForm width={15} height={15} />
-            </Tool>
-          )}
+          <Tool label={s.tTpl} onClick={() => void openTemplates()} disabled={note} showText>
+            <IconForm width={15} height={15} />
+          </Tool>
           <Tool label={s.tAttach} onClick={openAttachment} disabled={note}>
             <IconPaperclip width={15} height={15} />
           </Tool>

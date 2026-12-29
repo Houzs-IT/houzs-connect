@@ -417,7 +417,8 @@ export async function setAutomationEnabled(automationId: string, enabled: boolea
  * with, and the contact fields their blanks can be filled from. Changes nothing.
  */
 export async function listStepTemplates(): Promise<TemplateStepOptions> {
-  const me = await getCurrentMember(); // not the store review account: the list is Meta's
+  // The store review account: loadTemplateList gives it invented templates.
+  const me = (await reviewer()) ?? (await getCurrentMember());
   if (!me || !(await mayAutomate(me))) return { ok: false };
   return loadTemplateStepOptions(me.companyId);
 }

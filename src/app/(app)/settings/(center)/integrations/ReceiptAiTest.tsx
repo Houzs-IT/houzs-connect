@@ -10,9 +10,9 @@ import { testReceiptAi } from "./actions";
  * instead of from the Worker's logs.
  */
 export function ReceiptAiTest({ labels }: { labels: { test: string; testing: string; ok: string; fail: string } }) {
-  const [result, setResult] = useState<ProbeResult | null>(null);
+  const [result, setResult] = useState<ProbeResult | string | null>(null);
   const [pending, start] = useTransition();
-  const allOk = !!result && result.steps.length > 0 && result.steps.every((s) => s.ok);
+  const allOk = !!result && typeof result !== "string" && result.steps.length > 0 && result.steps.every((s) => s.ok);
 
   return (
     <div className="mt-2.5">
@@ -24,7 +24,8 @@ export function ReceiptAiTest({ labels }: { labels: { test: string; testing: str
       >
         {pending ? labels.testing : labels.test}
       </button>
-      {result && (
+      {typeof result === "string" && <p className="mt-2.5 text-[12.5px] font-semibold text-[var(--color-ink)]">{result}</p>}
+      {result && typeof result !== "string" && (
         <div className="mt-2.5 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-2.5">
           <p className={`text-[12.5px] font-semibold ${allOk ? "text-[var(--color-success)]" : "text-[var(--color-danger)]"}`}>
             {allOk ? labels.ok : labels.fail}

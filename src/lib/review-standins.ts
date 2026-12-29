@@ -83,6 +83,11 @@ export async function reviewTrail(me: Me & { id: string }, rows: TrailRow[]): Pr
   });
 }
 
+/** Someone whose access was taken away, so Restore can be seen (Settings -> Team). */
+const reviewRemoved = () => [
+  { address: "demo-colleague-6@example.invalid", email: "demo-colleague-6@example.invalid", name: "Demo Colleague Six (demo)", removedBy: "Demo Colleague One (demo)", removedAt: new Date(Date.now() - 9 * 24 * 3600_000).toISOString(), canRestore: true },
+];
+
 export async function reviewTeam(me: Me): Promise<TeamView> {
   const [co, rows] = await Promise.all([
     getDb().query.company.findFirst({ columns: { id: true, name: true }, where: eq(company.id, me.companyId) }),
@@ -103,14 +108,14 @@ export async function reviewTeam(me: Me): Promise<TeamView> {
     erpRoleUnknown: false,
     roleSetHere: false,
   }));
-  return { permitted: true, companies: [{ id: me.companyId, name: co?.name ?? "", erp: "houzs" }], people, removed: [] };
+  return { permitted: true, companies: [{ id: me.companyId, name: co?.name ?? "", erp: "houzs" }], people, removed: reviewRemoved() };
 }
 
 export async function reviewAccess(me: Me): Promise<AccessView> {
   const rows = await demoPeople(me.companyId);
   return {
     permitted: true,
-    canEdit: false,
+    canEdit: true,
     people: rows.map((m) => ({ email: m.email, name: m.name, role: m.role, modules: resolveModules(m.role, []), custom: false })),
   };
 }

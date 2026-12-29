@@ -57,4 +57,20 @@ assert(stepList(en, { nodes: [node("t", "trigger")], edges: [{ from: "t", to: "g
 assert(stepList(DICTS.zh.flow, graph)[0].label !== list[0].label, "in the reader's language");
 for (const words of [DICTS.en.autos, DICTS.zh.autos]) assert(words.stepsWhen.includes("{when}") && words.stepsWhen.includes("{n}") && words.stepsNext.includes("{n}") && words.stepsWhenEnd.includes("{when}"), "the sentences carry their numbers");
 
+// The list itself: a step nothing leads to says that it does not run, and not also that the flow stops there.
+const React = (await import("react")).default;
+globalThis.React = React;
+const { renderToStaticMarkup } = await import("react-dom/server");
+const { FlowSteps } = await load("../src/app/(app)/automations/[id]/FlowSteps.tsx");
+const draw = (g) => renderToStaticMarkup(React.createElement(FlowSteps, { name: "zz", live: false, when: "zz", steps: stepList(en, g), L: DICTS.en.autos }));
+const times = (html, words) => html.split(words).length - 1;
+const two = { nodes: [node("t", "trigger"), node("a", "send_text", { message: "One" }), node("z", "send_text", { message: "Loose" })], edges: [{ from: "t", to: "a" }] };
+const drawn = draw(two);
+assert(times(drawn, DICTS.en.autos.stepsLoose) === 1 && times(drawn, DICTS.en.autos.stepsEnd) === 1 && drawn.indexOf(DICTS.en.autos.stepsEnd) < drawn.indexOf("Loose"), "the last step says the flow stops there, a loose one only that it does not run");
+
+// The demo company's invented flow (scripts/lib/review-screen-rows.ts): every step is reached.
+const { WELCOME_FLOW } = await load("./lib/review-screen-rows.ts");
+const demo = stepList(en, WELCOME_FLOW);
+assert(demo.length === 5 && demo.every((x) => !x.loose) && demo[1].next.length === 2, `the invented flow has its steps, all joined (${JSON.stringify(demo.map((x) => x.next))})`);
+
 console.log(`smoke-flow-steps: ${n} assertions passed`);

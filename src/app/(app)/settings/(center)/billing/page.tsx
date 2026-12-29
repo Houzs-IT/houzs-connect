@@ -30,12 +30,8 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
   const L = t.set;
   const { month, months } = pickMonth((await searchParams).month);
   const only = reviewOnly(me);
-  const loaded = await loadBilling(month, only);
-  // The store review account: an invented bill, so the screen can be looked at. Meta is not asked.
-  const demoRows = [{ category: "MARKETING", volume: 120, cost: 42 }, { category: "UTILITY", volume: 80, cost: 9.6 }];
-  const bill: typeof loaded.bill = only ? { ok: true, currency: "MYR", total: demoRows, numbers: [], unassigned: [] } : loaded.bill;
-  const companies = only ? loaded.companies.map((c) => ({ ...c, rows: demoRows })) : loaded.companies;
-  const admin = isAdminRole(me.role);
+  const { bill, companies } = await loadBilling(month, only);
+  const admin = !!only || isAdminRole(me.role);
   const mine = companies.find((c) => c.id === me.companyId);
   const rows = mine?.rows ?? [];
   const max = Math.max(1, ...rows.map((r) => r.cost));
