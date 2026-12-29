@@ -5,7 +5,8 @@
 //
 // A contact is "mine" when a conversation with that customer is assigned to me
 // or to someone who reports up to me, or when the customer's Sales person field
-// is my name. Department chats are deliberately NOT counted: the department sees
+// is my name or theirs. Whoever sees a contact this way may also change it
+// (contactInScope / contactIdsInScope). Department chats are deliberately NOT counted: the department sees
 // the chat in Service, but the customer list stays personal.
 
 import { and, eq, inArray, or, sql, type SQL } from "drizzle-orm";
@@ -25,9 +26,11 @@ export function contactScopeKind(role: string | null | undefined, seeAll: boolea
 export async function contactScope(db: DB, me: { id: string; role: string; companyId: string; name: string }): Promise<SQL | undefined> {
   const seeAll = isAdminRole(me.role) ? true : await can(me, "seeAll");
   if (contactScopeKind(me.role, seeAll) === "all") return undefined;
-  const members = await db.query.member.findMany({ where: eq(member.companyId, me.companyId), columns: { id: true, managerId: true } });
+  const members = await db.query.member.findMany({ where: eq(member.companyId, me.companyId), columns: { id: true, managerId: true, name: true } });
   const ids = subtreeMemberIds(me.id, members);
-  const bySales = me.name.trim() ? sql`lower(${contact.attributes} ->> 'sales_person') = ${me.name.trim().toLowerCase()}` : undefined;
+  const under = new Set(ids);
+  const names = [me.name, ...members.filter((m) => under.has(m.id)).map((m) => m.name)].map((n) => n.trim().toLowerCase()).filter(Boolean);
+  const bySales = names.length ? inArray(sql`lower(btrim(${contact.attributes} ->> 'sales_person'))`, names) : undefined;
   return or(
     // Raw aliased columns: inside db.query.contact.findMany drizzle rewrites schema column references to the outer table's alias.
     sql`exists (select 1 from connect.conversation cv where cv.contact_id = ${contact.id} and cv.assigned_agent_id in (${sql.join(ids.map((i) => sql`${i}`), sql`, `)}))`,

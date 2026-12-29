@@ -265,7 +265,31 @@ try {
   check((await names("seller")) === "nochat,sold", "and the salesperson still does");
   r = await startConversation(form({ contactId: id("sold"), templateName: "hello" }));
   check(!r.ok && /colleague looks after/.test(r.error), "their customer's open chat, held by a colleague, is refused in plain words");
+
+  // The Contacts page follows the same "own and downline" rule, to look and to change.
+  const { contactScope } = h.app("src/lib/contact-scope.ts");
+  const { contactsWhere } = h.app("src/app/(app)/contacts/queries.ts");
+  const listed = async (who) => {
+    const scope = await contactScope(h.db, { id: id(who), role: "AGENT", companyId: id("a"), name: `ZZTEST ${who}` });
+    const rows = await h.db.query.contact.findMany({ columns: { name: true }, where: contactsWhere(id("a"), { scope }) });
+    return rows.map((c) => c.name.split(" ")[1]).sort().join(",");
+  };
+  check((await listed("agent")) === "mine,nochat,sold", "a supervisor's Contacts page lists their team member's customers");
+  check((await listed("seller")) === "nochat,sold", "the salesperson's list is as before");
+  check((await listed("friend")) === "", "someone outside that line sees none of them");
+  await as("agent");
+  check((await tags.setContactTag(id("nochat"), id("tag"), true)).ok === true, "the supervisor may change what they see");
   await client`update connect.member set manager_id = null where id = ${id("seller")}`;
+  // "nochat" now has a chat of the supervisor's own (started above); "sold" never did.
+  check((await listed("agent")) === "mine,nochat", "and no longer once the person stops reporting to them");
+  check((await tags.setContactTag(id("sold"), id("tag"), true)).ok === false, "nor changes them");
+
+  // The merge card names the customer that is kept: only one of the person's own.
+  const merge = (keep) => checkRefs(h.db, { id: id("agent"), role: "AGENT", companyId: id("a"), name: "ZZTEST agent" }, "merge_contacts", { mergeId: id("mine"), keepId: id(keep) });
+  r = await merge("theirs");
+  check(/colleague looks after/.test(r.error ?? "") && !JSON.stringify(r).includes("Zzcust") && !JSON.stringify(r).includes("60000001002"), "a merge card does not name a colleague's customer");
+  await client`insert into connect.contact (id, company_id, name, phone, attributes) values (${id("mine2")}, ${id("a")}, 'Zzcust mine2', '60000001005', ${JSON.stringify({ sales_person: "ZZTEST agent" })}::jsonb)`;
+  check(/Zzcust mine2/.test((await merge("mine2")).labels?.keepId ?? ""), "it names one's own");
 
   // A driver: the customers of their own jobs, by assigned chat or by Drivers Name.
   check((await names("friend")) === "", "a driver with no job picks nobody");
