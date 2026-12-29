@@ -51,7 +51,7 @@ import { loadSettingsFile } from "./settings-files";
 import { ENDPOINTS, ReadError, companyName, documentCandidates, endpointOpenTo, findEndpoint, moduleCatalog, searchRecords, type McpMember, type ReadCtx } from "./reads";
 import { runGetDocument, runGetFile, type FetchedFile, type FileRef, type GetDocumentDeps, type GetDocumentReply, type ImageItem, type ResourceItem } from "./get-document";
 import { checkAccessToken, countRecentCalls, getClient, logCalls, mcpDb, pgFeedbackStore, type McpCallRow } from "./store";
-import { clientVersionOf, errorClassOf, questionOf, reportWrongAnswer, WRONG_ANSWER_TOOL, type HubConfig } from "./wrong-answer";
+import { clientVersionOf, errorClassOf, noteOrRefusal, questionOf, reportWrongAnswer, WRONG_ANSWER_TOOL, type HubConfig } from "./wrong-answer";
 import { GLOSSARY } from "./howto-ref";
 import {
   buildDailyBrief,
@@ -1533,7 +1533,7 @@ async function callTool(db: DB, id: Identity, name: string, args: Record<string,
     target,
     status,
     ok: !result.isError,
-    note,
+    note: noteOrRefusal(note, !result.isError, result.content[0]),
     ms: Date.now() - t0,
     questionRedacted: question,
     question: question === null ? questionOf(name, args) : "",
