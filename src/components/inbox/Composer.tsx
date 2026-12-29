@@ -13,7 +13,7 @@ import {
   sendContactCard,
   sendVoiceNote,
 } from "@/app/(app)/inbox/media-actions";
-import { PICKER_HINT, pickerTerm } from "@/lib/contact-picker";
+import { PICKER_HINT, PICKER_NOT_MINE, pickerTerm } from "@/lib/contact-picker";
 import { IconBolt, IconContacts, IconForm, IconPaperclip, IconSend } from "@/components/icons";
 import { useShell } from "@/components/shell/ShellProvider";
 import { EmojiPicker } from "@/components/inbox/EmojiPicker";
@@ -241,6 +241,7 @@ export function Composer({
   const [files, setFiles] = useState<File[]>([]);
   const [caption, setCaption] = useState("");
   const [contacts, setContacts] = useState<ContactOption[]>([]);
+  const [contactNotMine, setContactNotMine] = useState<keyof typeof PICKER_NOT_MINE.en | null>(null);
   const [contactQuery, setContactQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -690,7 +691,9 @@ export function Composer({
 
   async function loadContacts(q: string) {
     setLoading(true);
-    setContacts(await listInboxContacts(q));
+    const found = await listInboxContacts(q);
+    setContacts(found.contacts);
+    setContactNotMine(found.notMine);
     setLoading(false);
   }
 
@@ -1173,7 +1176,7 @@ export function Composer({
           {loading && <Empty>Loading contacts…</Empty>}
           {!loading && contacts.length === 0 && (
             <Empty>
-              {pickerTerm(contactQuery) ? "No contact matches that." : PICKER_HINT.en}
+              {contactNotMine ? PICKER_NOT_MINE.en[contactNotMine] : pickerTerm(contactQuery) ? "No contact matches that." : PICKER_HINT.en}
             </Empty>
           )}
           {!loading &&

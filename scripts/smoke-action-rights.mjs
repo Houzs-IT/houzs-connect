@@ -32,6 +32,9 @@ try {
   for (const k of ["theirs", "free", "fresh"]) {
     await client`insert into connect.contact (id, company_id, name, phone) values (${id(k)}, ${id("a")}, ${`Zzcust ${k}`}, ${`6000000001${k.length}${k.charCodeAt(1)}`})`;
   }
+  // "fresh" is the agent's own customer (Sales person), "free" is the driver's delivery (Drivers Name).
+  await client`update connect.contact set attributes = ${JSON.stringify({ sales_person: "ZZTEST agent" })}::jsonb where id = ${id("fresh")}`;
+  await client`update connect.contact set attributes = ${JSON.stringify({ drivers_name: "zztest driver" })}::jsonb where id = ${id("free")}`;
   await client`insert into connect.conversation (id, channel_id, contact_id, assigned_agent_id) values (${id("cv-theirs")}, ${id("ch")}, ${id("theirs")}, ${id("colleague")})`;
   await client`insert into connect.conversation (id, channel_id, contact_id) values (${id("cv-free")}, ${id("ch")}, ${id("free")})`;
   const holder = async (cid) => (await client`select assigned_agent_id from connect.conversation where contact_id = ${id(cid)}`)[0]?.assigned_agent_id;
@@ -40,14 +43,16 @@ try {
 
   // ── starting and taking over ──
   let r = await start("agent", "theirs");
-  check(!r.ok && /not one you can see/.test(r.error), "a chat a colleague holds is not written into from New conversation");
+  check(!r.ok && /colleague looks after/.test(r.error), "a chat a colleague holds is not written into from New conversation");
   check((await sentInto("theirs")) === 0, "and nothing is sent");
   r = await start("colleague", "theirs");
   check(r.ok, "its holder still can");
+  r = await start("agent", "free");
+  check(!r.ok && /not assigned to you/.test(r.error), "nor to a customer who is not theirs");
   r = await start("driver", "free");
-  check(r.ok && (await holder("free")) === id("driver"), "a chat nobody holds is taken by who starts it, as before");
+  check(r.ok && (await holder("free")) === id("driver"), "a driver starts the chat for their own delivery, and takes it");
   r = await start("agent", "fresh");
-  check(r.ok && (await holder("fresh")) === id("agent"), "and so is a new one");
+  check(r.ok && (await holder("fresh")) === id("agent"), "and a salesperson takes the new chat of their own customer");
   r = await start("viewer", "fresh");
   check(!r.ok && /may not reply/.test(r.error), "without Reply to customers it says so");
 
@@ -67,11 +72,11 @@ try {
   check((await hits("boss")) === 1, "search finds a contact for someone with the Contacts page");
   check((await hits("colleague")) === 0, "and not for someone without it");
   await h.as("driver");
-  check((await listInboxContacts("Zzcust")).length === 3, "whoever may reply can still pick a contact to send to");
-  check((await listInboxContacts("")).length === 0 && (await listInboxContacts("Zz")).length === 0, "nobody is listed until 3 characters are typed");
-  check((await listInboxContacts("Zzcust")).every((c) => !("email" in c)), "and no email comes with them");
+  check((await listInboxContacts("Zzcust")).contacts.map((c) => c.id).join() === id("free"), "a driver picks the customers of their own deliveries");
+  check((await listInboxContacts("")).contacts.length === 0 && (await listInboxContacts("Zz")).contacts.length === 0, "nobody is listed until 3 characters are typed");
+  check((await listInboxContacts("Zzcust")).contacts.every((c) => !("email" in c)), "and no email comes with them");
   await h.as("viewer");
-  check((await listInboxContacts("Zzcust")).length === 0, "someone who may not send gets no picker list");
+  check((await listInboxContacts("Zzcust")).contacts.length === 0, "someone who may not send gets no picker list");
 
   // ── a viewer on Contacts ──
   await h.as("viewer");

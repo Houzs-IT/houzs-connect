@@ -19,7 +19,7 @@ import {
 } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { can } from "@/lib/permissions";
-import { contactEditFacts, contactInScope, mayDeleteContacts } from "@/lib/contact-access";
+import { contactEditFacts, contactInScope, mayDeleteContacts, NOT_MINE, notMine } from "@/lib/contact-access";
 import { contactIdsInScope, contactScope } from "@/lib/contact-scope";
 import { CONTACT_NOT_VISIBLE, readOnlyRefusal, contactEditRefusal, mergeRefusal, waDigits } from "@/lib/contact-edit-guard";
 import { recordAuditEvent } from "@/lib/audit-trail";
@@ -142,7 +142,7 @@ export async function addContact(
   const scoped = (await contactScope(c.db, c.me)) !== undefined;
   if (scoped) {
     const existing = await c.db.query.contact.findFirst({ columns: { id: true }, where: and(eq(contact.companyId, c.companyId), eq(contact.phone, phone)) });
-    if (existing && !(await contactInScope(c.db, c.me, existing.id))) return { error: "That number is already a customer you do not look after. Ask an admin." };
+    if (existing && !(await contactInScope(c.db, c.me, existing.id))) return { error: NOT_MINE[await notMine(c.db, existing.id)] };
   }
   await c.db
     .insert(contact)

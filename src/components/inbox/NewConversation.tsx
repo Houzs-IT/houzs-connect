@@ -8,7 +8,7 @@ import { listInboxContacts } from "@/app/(app)/inbox/media-actions";
 import { startConversation } from "@/app/(app)/inbox/conversation-actions";
 import { fmt } from "@/lib/i18n/dict";
 import { useShell } from "@/components/shell/ShellProvider";
-import { PICKER_HINT, pickerTerm } from "@/lib/contact-picker";
+import { PICKER_HINT, PICKER_NOT_MINE, pickerTerm } from "@/lib/contact-picker";
 import { IconClose, IconSearch } from "@/components/icons";
 import { SearchableSelect } from "@/components/SearchableSelect";
 
@@ -35,6 +35,7 @@ export function NewConversation() {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [contacts, setContacts] = useState<Contact[]>([]);
+  const [notMine, setNotMine] = useState<keyof typeof PICKER_NOT_MINE.en | null>(null);
   const [picked, setPicked] = useState<Contact | null>(null);
   const [templates, setTemplates] = useState<Template[] | null>(null);
   const [tpl, setTpl] = useState<Template | null>(null);
@@ -70,7 +71,11 @@ export function NewConversation() {
   function search(v: string) {
     setQ(v);
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(async () => setContacts(await listInboxContacts(v)), 250);
+    timer.current = setTimeout(async () => {
+      const found = await listInboxContacts(v);
+      setContacts(found.contacts);
+      setNotMine(found.notMine);
+    }, 250);
   }
 
   async function send() {
@@ -163,6 +168,7 @@ export function NewConversation() {
                     </label>
                     <div className="scroll-thin max-h-48 overflow-y-auto rounded-[8px] border border-[var(--color-border-subtle)]">
                       {!pickerTerm(q) && <p className="px-3 py-2 text-[12.5px] text-[var(--color-faint)]">{PICKER_HINT[lang]}</p>}
+                      {notMine && <p className="px-3 py-2 text-[12.5px] text-[var(--color-ink)]">{PICKER_NOT_MINE[lang][notMine]}</p>}
                       {contacts.map((c) => (
                         <button
                           key={c.id}

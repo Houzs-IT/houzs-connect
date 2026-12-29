@@ -156,6 +156,7 @@ export const AGENT_GUIDES: HowtoGuide[] = [
       // conversation-actions.ts startConversation — the contact must be in your company, not blocked, and the company needs a WhatsApp number.
       "The customer is saved as a contact in your company (Contacts → \"Add contact\").",
       "The customer is not blocked.",
+      "The customer is yours: your chat, your team member's, or your name as Sales person (drivers: your delivery). If a colleague looks after them, ask your supervisor.",
       "Your company has a WhatsApp number set up.",
       "There is an approved template to send.",
     ],
@@ -165,7 +166,7 @@ export const AGENT_GUIDES: HowtoGuide[] = [
     page: "/inbox",
     sidebar: "Service",
     fields: [
-      { label: "Customer", required: true, format: "Pick from the list; search by name or number.", validation: "Must be a contact of this company.", example: "Aisha (demo) · 012-000 0001" },
+      { label: "Customer", required: true, format: "Pick from the list; search by name or number.", validation: "Must be one of your own customers; \"See every chat\" lists everyone.", example: "Aisha (demo) · 012-000 0001" },
       { label: "Template", required: true, format: "An approved template.", validation: "Only approved templates are listed.", example: "delivery_reminder" },
       // components/inbox/NewConversation.tsx — the send button stays disabled until every value box (Value for #1, #2 …) is filled.
       { label: "Send and open conversation", required: true, format: "After picking the template: one value box per variable (Value for #1, #2 …), then this button.", validation: "Disabled until a customer, a template and every value box are filled.", example: "#1 = Aisha" },

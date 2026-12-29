@@ -9,6 +9,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { automationRun, contact, conversation, department, dripCampaign, dripEnrollment, dripStep, member, tag } from "@/db/schema";
+import { mayMessageContact, NOT_MINE, notMine } from "@/lib/contact-access";
 import { tagCompanyId } from "@/lib/tag-scope";
 
 type Obj = Record<string, unknown>;
@@ -28,7 +29,7 @@ const missing = (what: string, where: string) => ({ error: `That ${what} was not
 const COLLEAGUE = new Set(["assign_conversation", "add_chat_member"]);
 const TAGS = new Set(["toggle_conversation_tag", "set_contact_tag"]);
 
-export async function checkRefs(db: DB, me: { companyId: string }, actionId: string, c: Obj): Promise<Refs> {
+export async function checkRefs(db: DB, me: { id: string; role: string; companyId: string; name: string }, actionId: string, c: Obj): Promise<Refs> {
   const labels: Record<string, string> = {};
   const co = me.companyId;
   const customer = (id: unknown) => db.query.contact.findFirst({ where: and(eq(contact.id, s(id)), eq(contact.companyId, co)), columns: { name: true, phone: true, blocked: true } });
@@ -76,6 +77,8 @@ export async function checkRefs(db: DB, me: { companyId: string }, actionId: str
   if (actionId === "record_payment" || actionId === "send_contact_card" || actionId === "start_conversation") {
     const who = await customer(c.contactId);
     if (!who) return missing("customer", "/contacts");
+    // The card names them, so whose customer they are is checked before it is shown.
+    if (actionId === "send_contact_card" && !(await mayMessageContact(db, me, s(c.contactId)))) return { error: NOT_MINE[await notMine(db, s(c.contactId))] };
     if (actionId === "start_conversation" && who.blocked) return { error: blockedWords(flat(who.name) || who.phone) };
     mark = `${flat(who.name)}|${who.phone}`;
     if (actionId !== "start_conversation") labels.contactId = `${flat(who.name) || "no name"} (${who.phone})`;
