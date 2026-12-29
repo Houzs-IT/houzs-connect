@@ -186,6 +186,14 @@ does anything. Test `scripts/smoke-store-review.mjs`.
 
 - The ERP copy and the Hookka / Conts directory never copy the account. A user with no
   company grant ("every company") is not copied into the demo company.
+- Nobody but the review account and the invented colleagues is placed in or switched into the
+  demo company: the company switcher, the Team page tick, access approval, restoring access,
+  sign-in, the ERP copy (also for a grant that names it) and the Hookka / Conts directory all
+  leave it out, and no new company may take its code.
+- Its people reads (directory, direct chat, presence, channel members, message authors,
+  department grouping, the Service assignment list) show only the review account and the
+  invented colleagues, by their set-up ids (`shownPerson()`). A new read of people the account
+  can reach must use it: nothing enforces that.
 - Sign-in and every request keep it in the demo company; with no company set it opens nothing.
 - It opens Service, Team chat, Contacts and its own settings. IT Support, AI Connector, exports,
   adding to a campaign, tag management, company switching and admin actions treat it as nobody
@@ -210,7 +218,7 @@ does anything. Test `scripts/smoke-store-review.mjs`.
   **mode** `apply` and `CREATE` in **confirm**. It sets the Worker's two secrets first, then
   makes the `DEMO` company if the ERP copy has not brought it yet, the account's place in it,
   the invented chats, colleagues, Team chat messages, contacts and tags, and reads them back on a new connection. Running it again changes
-  nothing that is there. The log prints no address, host or database message.
+  nothing that is there, and keeps the contacts the review account added itself. The log prints no address, host or database message.
   - If it says Cloudflare did not take a secret and to run **Deploy Houzs Connect**: a pull
     request's preview version is newer than the live one, and Cloudflare then refuses secret
     changes. Run that workflow on `main`, then this one again. No data was written.

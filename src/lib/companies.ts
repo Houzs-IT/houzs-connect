@@ -20,6 +20,7 @@ import { bypassReadCache } from "@/db/fresh";
 import { company, member } from "@/db/schema";
 import { rowSystem, type LoginSystem } from "@/lib/login-erp";
 import { memberLogins } from "@/lib/member-login";
+import { mayJoin } from "@/lib/store-review";
 
 export interface CompanyChoice {
   id: string;
@@ -78,7 +79,7 @@ export async function companyChoices(db: DB, me: Who): Promise<CompanyChoice[]> 
     .filter(
       (c) =>
         c.id === me.companyId ||
-        (sameErp(c) && (rowIn.has(c.id) || (isSuperAdmin(me.role) && c.erpCompanyId == null)))
+        (mayJoin(me.email, c.code) && sameErp(c) && (rowIn.has(c.id) || (isSuperAdmin(me.role) && c.erpCompanyId == null)))
     )
     .map((c) => ({
       id: c.id,

@@ -11,6 +11,7 @@ import { can, isAdminRole } from "@/lib/permissions";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { alreadyHere, companiesOf, requestScope } from "@/lib/access-requests";
 import { erpAccounts, type ErpAccount } from "@/lib/access-accounts";
+import { mayJoin } from "@/lib/store-review";
 
 const GRANTABLE = new Set(["ADMIN", "MANAGER", "AGENT", "SALES", "VIEWER", "DRIVER"]);
 
@@ -60,7 +61,8 @@ export async function approveFinal(id: string, role: string, companyIds: string[
   const companies = (await x.db.execute(sql`
     select id, name, code from connect.company where active = true
   `)) as unknown as { id: string; name: string; code: string | null }[];
-  const valid = new Set(companies.map((c) => c.id));
+  // Never the store review demo company (lib/store-review.ts).
+  const valid = new Set(companies.filter((c) => mayJoin(x.req.email, c.code)).map((c) => c.id));
   const chosen = [...new Set(companyIds)].filter((c) => valid.has(c));
   if (!chosen.length) return { ok: false, error: "Choose at least one company." };
   // A Super Admin anywhere; anyone else who may approve, only into companies they hold, and never as Admin.

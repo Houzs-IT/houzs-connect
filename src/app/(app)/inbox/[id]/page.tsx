@@ -20,7 +20,7 @@ import { ContactNameToggle, FactsButton } from "@/components/inbox/ContactNameTo
 import { DemoReplyBar } from "@/components/inbox/DemoReplyBar";
 import { WindowTimer } from "@/components/inbox/WindowTimer";
 import { getCurrentMember } from "@/lib/current-member";
-import { isReviewCompany } from "@/lib/store-review";
+import { isReviewCompany, shownPerson } from "@/lib/store-review";
 import { chatIsOfCompany } from "@/lib/file-access";
 import { mayReadChat } from "@/lib/chat-read";
 import { can } from "@/lib/permissions";
@@ -176,7 +176,7 @@ export default async function ConversationPage({
     // columns were fetched on every re-render of this page.
     db.query.member.findMany({
       columns: { id: true, name: true },
-      where: eq(member.companyId, me.companyId),
+      where: and(eq(member.companyId, me.companyId), shownPerson(member)),
       orderBy: asc(member.name),
     }),
     db.query.department.findMany({

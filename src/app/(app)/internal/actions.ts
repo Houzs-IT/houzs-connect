@@ -12,7 +12,7 @@ import { NOT_VISIBLE } from "@/lib/inbox-guard";
 import { conversationLinkAllowed, dmHome, dmKey } from "@/lib/internal-dm";
 import { myModules } from "@/lib/full-access";
 import { isAdminRole } from "@/lib/permissions";
-import { isReviewCode, isReviewEmail, reviewOnly, storeReview } from "@/lib/store-review";
+import { isReviewCode, isReviewEmail, reviewOnly, shownPerson, storeReview } from "@/lib/store-review";
 import { CANNOT_SEND, NOT_AGREED, YOU_BLOCKED, dmBlock, rulesAgreed } from "@/lib/staff-safety";
 import { MAX_ATTACHMENTS, MAX_FILE_BYTES, MAX_TOTAL_BYTES, kindFor } from "@/lib/internal-media";
 import { channelInfo, markRead, slug } from "./data";
@@ -30,13 +30,14 @@ async function ctx() {
 
 /**
  * Member ids from the browser, for the store review account only those of its
- * own (demo) company, so no other person's name is ever written beside a channel.
+ * own (demo) company that it may be shown, so no other person's name is ever
+ * written beside a channel.
  */
 async function reviewPeople(me: { email: string; companyId: string }, ids: string[]): Promise<string[]> {
   const only = reviewOnly(me);
   if (!only || !ids.length) return ids;
   const r = await q<{ id: string }>(sql`
-    select id from connect.member where company_id = ${only} and id in (${sql.join(ids.map((x) => sql`${x}`), sql`, `)})
+    select id from connect.member m where m.company_id = ${only} and ${shownPerson("m")} and m.id in (${sql.join(ids.map((x) => sql`${x}`), sql`, `)})
   `);
   return r.map((x) => x.id);
 }
@@ -64,7 +65,7 @@ async function linkAllowed(ch: { id: string; kind: "channel" | "dm" }, companyId
 async function mentionsIn(companyId: string, body: string): Promise<string[]> {
   if (!body.includes("@")) return [];
   const people = await q<{ id: string; name: string }>(sql`
-    select id, name from connect.member where company_id = ${companyId} and active = true and status = 'active'
+    select id, name from connect.member m where company_id = ${companyId} and active = true and status = 'active' and ${shownPerson("m")}
   `);
   const lower = body.toLowerCase();
   const out = new Set<string>();
@@ -574,7 +575,7 @@ export async function openDm(otherId: string): Promise<{ ok: boolean; id?: strin
   const other = await q<{ id: string; name: string; company_id: string; email: string; code: string | null }>(sql`
     select m.id, m.name, m.company_id, m.email, c.code from connect.member m
     left join connect.company c on c.id = m.company_id
-    where m.id = ${otherId} and m.active = true and m.status = 'active'
+    where m.id = ${otherId} and m.active = true and m.status = 'active' and ${shownPerson("m")}
   `);
   // lib/store-review.ts: the review account is not a colleague anyone can message;
   // it messages only its own company, and nobody outside the demo company messages into it.
@@ -641,7 +642,7 @@ export async function searchPeople(text: string): Promise<DirectoryPerson[]> {
     left join connect.department d on d.id = m.department_id
     where m.active = true and m.status = 'active' and m.id <> ${me.id} and (${review} = '' or lower(trim(m.email)) <> ${review})
       and (${demo} = '' or m.company_id = ${me.companyId} or upper(trim(coalesce(c.code, ''))) <> ${demo})
-      ${only ? sql`and m.company_id = ${only}` : sql``} ${sql.join(match, sql` `)}
+      and ${shownPerson("m")} ${only ? sql`and m.company_id = ${only}` : sql``} ${sql.join(match, sql` `)}
     order by m.name
     limit 40
   `);

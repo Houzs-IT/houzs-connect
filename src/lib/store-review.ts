@@ -15,13 +15,16 @@
 //     (current-member.ts);
 //   - whatever it reads of people, bills and counts is the demo company's only
 //     (reviewOnly below); staff elsewhere do not find the demo company's people;
+//   - nobody else can be placed in or switched into the demo company (companies.ts,
+//     the Team page, access approval, the ERP copy), and its people reads show only
+//     the review account and the invented colleagues (shownPerson below);
 //   - a demo company payment is never sent to the ERP (sync/erp-payments.ts);
 //   - a send on a demo company channel is stored and never reaches WhatsApp,
 //     and nothing automatic acts there (whatsapp/transport.ts, automation).
 //
 // No next/* imports, so scripts/smoke-store-review.mjs runs it.
 
-import { eq } from "drizzle-orm";
+import { eq, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { channel, company } from "@/db/schema";
 
@@ -52,9 +55,45 @@ export function reviewOnly(me: { email: string; companyId: string }, review: Sto
   return isReviewEmail(me.email, review) ? me.companyId : null;
 }
 
-/** The member rows a sign-in may use: the reviewer's demo company ones only; anyone else's unchanged. */
+/** The invented colleagues the set-up script creates beside the review account. */
+export const REVIEW_COLLEAGUES = 3;
+export const reviewColleagueId = (n: number, companyId: string) => `storereview_colleague_${n}_${companyId}`;
+
+type PersonColumns = { id: SQLWrapper; email: SQLWrapper; companyId: SQLWrapper };
+
+/**
+ * SQL over one connect.member row (its alias in raw SQL, or its columns): may this
+ * person be shown? In the demo company only the review account and the invented
+ * colleagues, by id: a positive list, so a row placed there any other way is not
+ * shown. Everyone elsewhere, and everyone while the setting is absent.
+ */
+export function shownPerson(m: string | PersonColumns, review: StoreReview = storeReview()): SQL {
+  if (!review.companyCode) return sql`true`;
+  const c = typeof m === "string" ? { id: sql.raw(`${m}.id`), email: sql.raw(`${m}.email`), companyId: sql.raw(`${m}.company_id`) } : m;
+  const invented = Array.from({ length: REVIEW_COLLEAGUES }, (_, n) => sql`${reviewColleagueId(n, "")}::text || ${c.companyId}`);
+  return sql`(lower(trim(${c.email})) = ${review.email} or ${c.id} in (${sql.join(invented, sql`, `)}) or not exists (
+    select 1 from connect.company demo_co where demo_co.id = ${c.companyId} and upper(trim(coalesce(demo_co.code, ''))) = ${review.companyCode}))`;
+}
+
+/** SQL: chat `channelId` is not a one-to-one chat with someone who may not be shown. */
+export function shownChat(channelId: SQLWrapper, review: StoreReview = storeReview()): SQL {
+  if (!review.companyCode) return sql`true`;
+  return sql`not exists (
+    select 1 from connect.internal_channel dc
+    join connect.internal_channel_member dx on dx.channel_id = dc.id
+    join connect.member dp on dp.id = dx.member_id
+    where dc.id = ${channelId} and dc.kind = 'dm' and not ${shownPerson("dp", review)})`;
+}
+
+/** May this address be given a row in the company with this code? The demo company takes the review account only. */
+export function mayJoin(email: string | null | undefined, code: string | null | undefined, review: StoreReview = storeReview()): boolean {
+  return !isReviewCode(code, review) || isReviewEmail(email, review);
+}
+
+/** The member rows a sign-in may use: the reviewer's demo company ones only; anyone else's all but those. */
 export function reviewRows<T extends { companyCode?: string | null }>(email: string, rows: T[], review: StoreReview = storeReview()): T[] {
-  return isReviewEmail(email, review) ? rows.filter((r) => isReviewCode(r.companyCode, review)) : rows;
+  if (isReviewEmail(email, review)) return rows.filter((r) => isReviewCode(r.companyCode, review));
+  return rows.some((r) => isReviewCode(r.companyCode, review)) ? rows.filter((r) => !isReviewCode(r.companyCode, review)) : rows;
 }
 
 /** Is this the demo company? Nothing is read while the setting is absent. */

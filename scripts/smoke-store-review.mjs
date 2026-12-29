@@ -54,7 +54,9 @@ check(R.isReviewEmail(`  ${EMAIL} `), "the email matches after trim and lower-ca
 check(!R.isReviewEmail(h.mail("staff")), "another email does not match");
 const rows = [{ companyCode: "REAL" }, { companyCode: CODE }];
 check(R.reviewRows(EMAIL, rows).length === 1 && R.reviewRows(EMAIL, rows)[0].companyCode === CODE, "sign-in keeps only the demo company row");
-check(R.reviewRows(h.mail("staff"), rows) === rows, "anyone else keeps every row");
+check(isDeepStrictEqual(R.reviewRows(h.mail("staff"), rows), [rows[0]]), "anyone else never lands in the demo company");
+const plainRows = [rows[0]];
+check(R.reviewRows(h.mail("staff"), plainRows) === plainRows, "and keeps every other row");
 off();
 check(R.reviewRows(EMAIL, rows) === rows, "setting absent: sign-in rows unchanged");
 
@@ -85,7 +87,7 @@ const plan = planOrgSync(erp, existing);
 const written = [...plan.members.insert, ...plan.members.update];
 check(!written.some((m) => m.email === EMAIL), "the review account is never copied");
 check(!written.some((m) => m.email === h.mail("staff") && m.erpCompanyId === 2), "'every company' does not include the demo company");
-check(written.some((m) => m.email === h.mail("granted") && m.erpCompanyId === 2), "an explicit grant to the demo company still counts");
+check(!written.some((m) => m.erpCompanyId === 2), "nor does an explicit grant that names it");
 check(plan.members.deactivate.length === 1 && plan.members.deactivate[0].id === "stray", "its row in a real company is switched off, its demo row stays");
 const { planDirectory } = app("src/lib/sync/other-erp-directory.ts");
 const listed = [{ email: EMAIL, name: "ZZTEST", active: true, phone: null, position: null }];
@@ -138,7 +140,16 @@ check((await internal.searchPeople(`${T} reviewer`)).some((p) => p.id === review
 on();
 
 // ── Team chat and Contacts: the demo company only ──
-const mate = await h.member("mate", "demo", "AGENT");
+// The one colleague here is an invented one, by the set-up's id. "planted" stands for
+// anyone else who got a row in the demo company some other way.
+const mate = R.reviewColleagueId(0, demo);
+await client`insert into connect.member (id, company_id, name, email, role) values (${mate}, ${demo}, 'ZZTEST mate', ${h.mail("mate")}, 'AGENT')`;
+const planted = await h.member("planted", "demo", "SUPER_ADMIN");
+const auth = app("src/lib/erp-auth.ts");
+const asMate = async () => {
+  h.jar.clear();
+  h.jar.set(auth.SESSION_COOKIE, await auth.signSession(mate, "zztest-session-secret"));
+};
 const safety = app("src/app/(app)/internal/safety-actions.ts");
 const tags = app("src/app/(app)/contacts/tag-actions.ts");
 const contacts = app("src/app/(app)/contacts/actions.ts");
@@ -167,7 +178,7 @@ check((await internal.setChannelRole(room.id, staff, "admin")).ok === false, "no
 check((await internal.removeChannelMember(room.id, staff)).ok === false, "no removal of an outsider");
 check((await internal.decideJoinRequest(room.id, staff, true)).ok === false, "no decision on an outsider");
 check((await named()) === 0, "and no outsider is written into its member changes");
-await h.as("mate");
+await asMate();
 await safety.agreeChatRules();
 const theirs = await internal.postMessage({ channelId: room.id, body: "ZZTEST from a colleague" });
 await h.as("reviewer");
@@ -185,6 +196,87 @@ const serve = app("src/app/(app)/internal/media/[id]/route.ts").GET;
 check(sentFile.ok && (await serve(new Request("http://zz.localhost/"), { params: Promise.resolve({ id: att.id }) })).status === 200 && calls.length === 0, "a file in the chat is kept and served, nothing sent out");
 await client`delete from connect.internal_attachment where id = ${att.id}`;
 files.clear();
+
+// ── only the invented people are shown, even with another row in the demo company ──
+const data = app("src/app/(app)/internal/data.ts");
+const presence = app("src/lib/presence.ts");
+const dmOld = h.id("dm_old");
+const ids = (list) => list.map((x) => x.id);
+check(isDeepStrictEqual(ids(await internal.searchPeople("")), [mate]), "the directory is a positive list");
+check((await internal.openDm(planted)).ok === false, "no direct chat with anyone else in the company");
+check((await internal.addChannelMembers(room.id, [planted])).ok && !(await inRoom()).includes(planted), "nor is anyone else added to a channel");
+// Rows that were there already: a channel membership, a message, a change, a direct chat.
+await client`insert into connect.internal_channel_member (channel_id, member_id, state, role) values (${room.id}, ${planted}, 'member', 'member')`;
+await client`insert into connect.internal_message (id, channel_id, author_member_id, body) values (${h.id("msg_old")}, ${room.id}, ${planted}, 'ZZTEST planted line https://example.invalid/p')`;
+await client`insert into connect.internal_channel_event (id, channel_id, actor_member_id, action, target_member_id) values (${h.id("ev_old")}, ${room.id}, ${planted}, 'added', ${planted})`;
+await client`insert into connect.internal_channel (id, company_id, kind, name, dm_key, created_by_member_id) values (${dmOld}, ${demo}, 'dm', 'ZZTEST planted', ${dmOld}, ${planted})`;
+await client`insert into connect.internal_channel_member (channel_id, member_id) values (${dmOld}, ${planted}), (${dmOld}, ${reviewer})`;
+await client`insert into connect.internal_message (id, channel_id, author_member_id, body) values (${h.id("msg_dm")}, ${dmOld}, ${planted}, 'ZZTEST planted direct')`;
+await presence.touchPresence(planted, "/internal");
+await presence.touchPresence(mate, "/internal");
+const seen = async () => ({
+  org: (await data.peopleOrg(demo)).has(planted),
+  online: ids(await presence.companyPresence(demo)).includes(planted),
+  recent: ids(await presence.recentPresence(demo)).includes(planted),
+  members: ids(await data.channelMembers(room.id)).includes(planted),
+  events: (await data.channelEvents(room.id)).some((e) => e.actor === "ZZTEST planted" || e.target === "ZZTEST planted"),
+  author: (await data.channelMessages(room.id, reviewer)).some((m) => m.author === "ZZTEST planted" || m.authorId === planted),
+  links: (await data.channelShared(room.id)).links.some((l) => l.by === "ZZTEST planted"),
+  side: (await data.sidebar(demo, reviewer)).dms.some((d) => d.otherId === planted),
+  chat: (await data.channelInfo(demo, dmOld, reviewer)) !== null,
+  search: (await data.searchMessages(demo, reviewer, "planted direct")).length > 0,
+});
+const hidden = await seen();
+check(Object.values(hidden).every((v) => v === false), `no org, presence, channel or direct-chat read shows them (${JSON.stringify(hidden)})`);
+check(ids(await presence.companyPresence(demo)).includes(mate) && ids(await data.channelMembers(room.id)).includes(mate), "the invented colleague is still shown");
+off();
+const shownAgain = await seen();
+check(Object.values(shownAgain).every((v) => v === true), `setting absent: all read as before (${JSON.stringify(shownAgain)})`);
+on();
+
+// ── nobody else is placed in or switched into the demo company ──
+const boss = await h.member("boss", "real", "SUPER_ADMIN");
+const bossMe = { id: boss, companyId: real, email: h.mail("boss"), role: "SUPER_ADMIN" };
+const { companyChoices } = app("src/lib/companies.ts");
+const { switchCompany, createCompany } = app("src/app/company-actions.ts");
+const { toggleAccess } = app("src/app/(app)/settings/(center)/team/actions.ts");
+const { approveFinal } = app("src/app/(app)/settings/(center)/team/access-actions.ts");
+const demoRows = async (email) => (await client`select 1 from connect.member where company_id = ${demo} and email = ${email} and active`).length;
+const offered = async () => ids(await companyChoices(h.db, bossMe)).includes(demo);
+const switchIn = async () => {
+  await h.as("boss");
+  const f = new FormData();
+  f.set("companyId", demo);
+  await switchCompany(f).catch((e) => { if (e.message !== "redirect") throw e; });
+};
+const tick = async () => {
+  await h.as("boss");
+  const f = new FormData();
+  for (const [k, v] of Object.entries({ email: h.mail("ticked"), companyId: demo, on: "0", role: "AGENT" })) f.set(k, v);
+  return toggleAccess(f);
+};
+check(!(await offered()), "a Super Admin is not offered the demo company");
+await switchIn();
+check((await demoRows(h.mail("boss"))) === 0, "nor switched into it by a hand-posted id");
+const ticked = await tick();
+check(ticked.ok === false && ticked.why === "demoCompany" && (await demoRows(h.mail("ticked"))) === 0, `the Team tick is refused (${ticked.why})`);
+await client`insert into connect.access_request (id, company_id, name, email, status) values (${h.id("req_demo")}, ${real}, 'ZZTEST asker', ${h.mail("approved")}, 'pending_final')`;
+await h.as("boss");
+const approved = await approveFinal(h.id("req_demo"), "AGENT", [demo], false);
+check(approved.ok === false && (await demoRows(h.mail("approved"))) === 0, "approving a request cannot give it either");
+await h.as("boss");
+const copy = await createCompany(CODE);
+check(copy.ok === false && (await client`select 1 from connect.company where upper(code) = ${CODE}`).length === 1, "no second company may take its code");
+off();
+check(await offered(), "setting absent: offered like any Connect-only company");
+await switchIn();
+check((await demoRows(h.mail("boss"))) === 1, "setting absent: the switch goes through");
+check((await tick()).ok && (await demoRows(h.mail("ticked"))) === 1, "setting absent: so does the tick");
+on();
+await client`delete from connect.member where company_id = ${demo} and email in (${h.mail("boss")}, ${h.mail("ticked")})`;
+await client`delete from connect.access_request where id = ${h.id("req_demo")}`;
+await client`delete from connect.role_override where email like ${`${T.toLowerCase()}%`}`;
+await h.as("reviewer");
 
 // A report sent from another company about someone here is not shown to the reviewer's side.
 const { listReports } = app("src/lib/staff-safety.ts");
@@ -254,6 +346,7 @@ await client`delete from connect.internal_channel_member where channel_id in (${
 await client`delete from connect.internal_channel_event where channel_id in (${rooms})`;
 await client`delete from connect.internal_channel where company_id in (${demo}, ${real})`;
 await client`delete from connect.contact where company_id = ${demo} and phone = '600000000099'`;
+await client`delete from connect.member where id = ${mate}`;
 await h.as("staff");
 
 // ── sends ──
@@ -377,7 +470,19 @@ const scope = await contactScope.contactScope(h.db, { id: placedRow.id, role: "A
 const { contactsWhere } = app("src/app/(app)/contacts/queries.ts");
 const { contact } = app("src/db/schema.ts");
 check((await h.db.$count(contact, contactsWhere(placedRow.company_id, { scope }))) === 6, "and all six invented contacts");
+// The account adds a contact of its own; the set-up still runs again and keeps it.
+const own = new FormData();
+own.set("phone", "600000000098");
+own.set("name", "ZZTEST own (demo)");
+check((await contacts.addContact({}, own)).ok === true, "the set-up account adds a contact");
 off();
+const again = setup(process.env.DATABASE_URL, SETUP_EMAIL, "CREATE");
+check(again.status === 0 && /Read back: .*6 invented contacts/.test(again.stdout) && (await teamRows()).contacts === 7, `the set-up runs again and keeps it ${again.stdout}${again.stderr}`);
+// A contact that account did not add still stops it.
+await client`insert into connect.contact (id, company_id, name, phone, source) values (${h.id("ct_stray")}, ${placedRow.company_id}, 'ZZTEST stray', ${`000stray${T}`}, 'manual')`;
+const strayed = setup(process.env.DATABASE_URL, SETUP_EMAIL, "CREATE");
+check(strayed.status === 1 && /contacts this script did not make/.test(strayed.stderr), `a contact it did not add stops the set-up ${strayed.stderr}`);
+await client`delete from connect.contact where id = ${h.id("ct_stray")}`;
 // Another person placed in the demo company: the set-up refuses, their name would show.
 const outsider = await h.member("outsider", "demo", "AGENT");
 await client`update connect.member set company_id = ${placedRow.company_id} where id = ${outsider}`;
@@ -422,6 +527,7 @@ for (const t of ["internal_message", "internal_channel_member", "internal_channe
 await client`delete from connect.internal_channel where id like 'storereview_%'`;
 await client`delete from connect.member where id like 'storereview_colleague_%'`;
 await client`delete from connect.contact where source = 'store-review-demo'`;
+await client`delete from connect.contact where phone = '600000000098'`;
 await client`delete from connect.channel where id like 'storereview_channel_%'`;
 await client`delete from connect.member where email = ${SETUP_EMAIL}`;
 if (!hadDemo) await client`delete from connect.company where id = 'storereview_company'`;

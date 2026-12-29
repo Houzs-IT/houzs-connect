@@ -21,6 +21,7 @@ import { bypassReadCache } from "@/db/fresh";
 import type { DB } from "@/db/client";
 import { channel, company, conversation } from "@/db/schema";
 import { channelForNumber, loadRoutingTable } from "./channels";
+import { isReviewCode } from "@/lib/store-review";
 
 export type AssignTarget = { companyId: string } | { newCompanyName: string };
 
@@ -74,9 +75,12 @@ export async function createConnectCompany(
   );
   let slug = base;
   for (let n = 2; taken.has(slug); n++) slug = `${base}-${n}`;
+  const code = base.replace(/-/g, "").toUpperCase().slice(0, 16) || null;
+  // A second company with the demo company's code would be treated as it (lib/store-review.ts).
+  if (isReviewCode(code)) return { error: "That name is kept for the store review demo company. Choose another." };
   const [created] = await db
     .insert(company)
-    .values({ name, slug, code: base.replace(/-/g, "").toUpperCase().slice(0, 16) || null })
+    .values({ name, slug, code })
     .returning({ id: company.id, name: company.name });
   return { id: created.id, name: created.name, created: true };
 }

@@ -8,6 +8,7 @@ import { REMIND_AFTER_DAYS, SLA_MINUTES, SYNC_FAILED_DAYS } from "@/lib/sla";
 import { notAutoReply } from "@/lib/waiting";
 import { ensureInternalTables } from "@/db/ensure-internal";
 import { blockedDm, openReportsQuery } from "@/lib/staff-safety";
+import { shownChat, shownPerson } from "@/lib/store-review";
 
 /*
   What can reach a person, and their choice per kind (connect.notification_pref,
@@ -249,11 +250,11 @@ export async function noticesSince(
       select m.id, m.channel_id, m.parent_id, m.body, a.name as author, m.created_at
       from connect.internal_message m
       join connect.internal_channel c on c.id = m.channel_id and (c.company_id = ${me.companyId} or c.kind = 'dm')
-      left join connect.member a on a.id = m.author_member_id
+      left join connect.member a on a.id = m.author_member_id and ${shownPerson("a")}
       where m.created_at > ${since.toISOString()}::timestamptz and coalesce(m.author_member_id, '') <> ${me.id}
         and exists (select 1 from connect.internal_channel_member x where x.channel_id = c.id and x.member_id = ${me.id} and x.state = 'member' and not x.muted)
         and (m.mentions ? ${me.id} or m.mentions ? 'channel' or c.kind = 'dm')
-        and not ${blockedDm(sql`c.id`, me.id)}
+        and not ${blockedDm(sql`c.id`, me.id)} and ${shownChat(sql`c.id`)}
       order by m.created_at desc
       limit ${max}
     `);

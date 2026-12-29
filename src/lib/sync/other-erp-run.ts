@@ -8,6 +8,7 @@ import { brandKeyForCompany } from "@/lib/company-brand";
 import { OTHER_ERPS, configuredErps, type OtherErp } from "@/lib/erp-logins";
 import { disableBlocked, planDirectory, readDirectory, type MemberRow } from "./other-erp-directory";
 import { orgSyncDue } from "./erp-org-schedule";
+import { isReviewCode } from "@/lib/store-review";
 
 const SOURCE = "erp-directory";
 const ERROR = "erp-directory:error";
@@ -35,7 +36,8 @@ export async function sweepOtherErpDirectories(): Promise<Record<string, unknown
   const log = (eventType: string, payload: Record<string, unknown>) =>
     db.insert(webhookEvent).values({ source: SOURCE, eventType, payload, processed: true }).catch(() => undefined);
 
-  const companies = await db.select({ id: company.id, name: company.name }).from(company).where(eq(company.active, true));
+  // Never the store review demo company (lib/store-review.ts).
+  const companies = (await db.select({ id: company.id, name: company.name, code: company.code }).from(company).where(eq(company.active, true))).filter((c) => !isReviewCode(c.code));
   const report: Record<string, unknown> = {};
   let failed = false;
   for (const erp of erps) {

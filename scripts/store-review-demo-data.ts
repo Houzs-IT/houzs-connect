@@ -21,18 +21,18 @@
 //
 // Dry run unless --apply or CREATE is typed (--workflow: MODE and CONFIRM). It writes into the demo company and
 // no other: --company must be STORE_REVIEW_COMPANY_CODE, and the company must
-// hold no WhatsApp number, no contact this script did not make and no other
-// person (the review account would see their name). It creates no
+// hold no WhatsApp number, no contact other than this script's and the ones the
+// review account added itself, and no other person. It creates no
 // password: the reviewer signs in with their Houzs ERP account of the same
 // address. Run it again and the existing rows are left as they are.
 
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { and, eq, inArray, isNotNull, ne, or, isNull, sql as q } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql as q } from "drizzle-orm";
 import { scriptDb } from "./_env";
 import { channel, company, contact, contactTag, conversation, member, message, tag } from "../src/db/schema";
 import { dmKey } from "../src/lib/internal-dm";
-import { isReviewCode, isReviewEmail, storeReview } from "../src/lib/store-review";
+import { isReviewCode, isReviewEmail, REVIEW_COLLEAGUES, reviewColleagueId, storeReview } from "../src/lib/store-review";
 import { ask } from "./lib/ask.mjs";
 
 const SOURCE = "store-review-demo";
@@ -53,6 +53,9 @@ const COLLEAGUES: { name: string; phone: string; title: string }[] = [
   { name: "Demo Colleague Two (demo)", phone: "600000000012", title: "Delivery (demo)" },
   { name: "Demo Colleague Three (demo)", phone: "600000000013", title: "Service (demo)" },
 ];
+
+// The app shows the review account these ids and no other person (lib/store-review.ts).
+const colleagueIdsIn = (companyId: string) => Array.from({ length: REVIEW_COLLEAGUES }, (_, i) => reviewColleagueId(i, companyId));
 
 // Who speaks: 0-2 a colleague above, "me" the review account.
 type Line = [number | "me", string];
@@ -143,7 +146,10 @@ async function readBack(companyId: string) {
     const messages = await db.select().from(message).where(inArray(message.id, messageIds));
     const channelId = `storereview_channel_${companyId}`;
     const counted = async (s: ReturnType<typeof q>) => Number(((await db.execute(s)) as unknown as { n: number }[])[0]?.n ?? 0);
-    const colleagues = (await db.select().from(member).where(eq(member.companyId, companyId))).filter((m) => m.id.startsWith("storereview_colleague_"));
+    const colleagues = (await db.select().from(member).where(eq(member.companyId, companyId))).filter((m) => colleagueIdsIn(companyId).includes(m.id));
+    // The reviewer may have added contacts of their own: the invented ones are looked for by id.
+    const contactIds = [...CHATS, ...CONTACTS].map((_, i) => `storereview_contact_${i}_${companyId}`);
+    const invented = contacts.filter((c) => contactIds.includes(c.id) && c.source === SOURCE);
     const teamLines = await counted(q`select count(*)::int as n from connect.internal_message where id like ${"storereview_team_%_" + companyId}`);
     const wanted = ROOMS.reduce((n, r) => n + r.lines.length, DIRECT.lines.length);
     const tagged = await counted(q`select count(*)::int as n from connect.contact_tag where contact_id like ${"storereview_contact_%_" + companyId}`);
@@ -151,7 +157,7 @@ async function readBack(companyId: string) {
       !(companies.length === 1 && companies[0].id === companyId) && "the demo company",
       !(held.length === 1 && held[0].companyId === companyId && held[0].active) && "the review account's place in it",
       !(channels.some((c) => c.id === channelId) && channels.every((c) => !c.phoneNumberId)) && "the channel with no number",
-      !(contacts.length === CHATS.length + CONTACTS.length && contacts.every((c) => c.source === SOURCE)) && "the invented contacts",
+      invented.length !== contactIds.length && "the invented contacts",
       tagged < CONTACTS.length && "the contact tags",
       colleagues.length !== COLLEAGUES.length && "the invented colleagues",
       teamLines !== wanted && "the Team chat messages",
@@ -159,7 +165,7 @@ async function readBack(companyId: string) {
       messages.length !== messageIds.length && "the messages",
     ].filter(Boolean);
     if (wrong.length) refuse(`read back after writing, this is not as expected: ${wrong.join(", ")}. Tell Claude.`);
-    console.log(`Read back: 1 demo company, the review account in it and nowhere else, 1 channel with no number, ${contacts.length} invented contacts, ${chats.length} chats, ${messages.length} messages, ${colleagues.length} invented colleagues, ${teamLines} Team chat messages.`);
+    console.log(`Read back: 1 demo company, the review account in it and nowhere else, 1 channel with no number, ${invented.length} invented contacts, ${chats.length} chats, ${messages.length} messages, ${colleagues.length} invented colleagues, ${teamLines} Team chat messages.`);
   } finally {
     await sql.end();
   }
@@ -205,14 +211,17 @@ async function main() {
 
     const numbered = await db.query.channel.findFirst({ where: and(eq(channel.companyId, demo.id), isNotNull(channel.phoneNumberId)) });
     if (numbered) refuse("that company has a WhatsApp number. It is not a demo company.");
-    const foreign = await db.query.contact.findFirst({ where: and(eq(contact.companyId, demo.id), or(isNull(contact.source), ne(contact.source, SOURCE))) });
-    if (foreign) refuse("that company holds contacts this script did not make.");
     const held = (await db.select().from(member)).filter((m) => isReviewEmail(m.email, review));
     if (held.some((m) => m.companyId !== demo.id)) refuse("the review address already has access to another company. Remove it there first.");
     const others = (await db.select().from(member).where(and(eq(member.companyId, demo.id), eq(member.active, true))))
-      .filter((m) => !isReviewEmail(m.email, review) && !m.id.startsWith("storereview_colleague_"));
+      .filter((m) => !isReviewEmail(m.email, review) && !colleagueIdsIn(demo.id).includes(m.id));
     if (others.length) refuse(`that company has ${others.length} other people in it, whose names the review account would see. Take them off it on Settings, Team, then run this again.`);
     const reviewer = held[0] ?? { id: `storereview_member_${demo.id}`, name: "Store Reviewer" };
+    // Contacts the review account added itself stay: added by hand, with itself as Sales person.
+    const own = (c: { source: string | null; attributes: unknown }) =>
+      c.source === "manual" && (c.attributes as { sales_person?: unknown } | null)?.sales_person === reviewer.name;
+    const foreign = (await db.select().from(contact).where(eq(contact.companyId, demo.id))).some((c) => c.source !== SOURCE && !own(c));
+    if (foreign) refuse("that company holds contacts this script did not make.");
 
     const lines = CHATS.reduce((n, c) => n + c.lines.length, 0);
     console.log(`${matches.length ? "Company" : "New company"} ${demo.code}, ${held.length ? "review account already in it" : "review account added to it"}: 1 channel with no number, ${CHATS.length + CONTACTS.length} invented contacts, ${CHATS.length} chats, ${lines} messages, ${COLLEAGUES.length} invented colleagues, ${ROOMS.length} Team chat channels and 1 direct chat.`);
@@ -277,7 +286,7 @@ async function main() {
       }
 
       // Team chat: colleagues, two open channels and one direct chat with the review account.
-      const colleagueIds = COLLEAGUES.map((_, i) => `storereview_colleague_${i}_${demo.id}`);
+      const colleagueIds = colleagueIdsIn(demo.id);
       for (const [i, c] of COLLEAGUES.entries()) {
         await tx
           .insert(member)
