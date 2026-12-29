@@ -176,6 +176,37 @@ try {
   check((await picture("friend")) !== 403, "with its pictures");
   check(!(await opens("seller", "cv-theirs")), "someone outside that channel still does not");
 
+  // ── the bell tells the sender that their message or flow failed, and links to the chat ──
+  const sent = (key, status, days) => client`insert into connect.message (id, conversation_id, direction, type, body, status, sent_by_member_id, created_at)
+    values (${id(key)}, ${id("cv-mine")}, 'OUT', 'TEXT', 'zz', ${status}, ${id("colleague")}, now() - make_interval(days => ${days}))`;
+  await sent("ok", "SENT", 0);
+  await sent("old", "FAILED", 10);
+  check(!(await opens("colleague", "cv-mine")), "having written in a chat once does not keep it open");
+  await sent("failed", "FAILED", 0);
+  check(await opens("colleague", "cv-mine"), "the sender of a message that just failed opens the chat");
+  check(!(await opens("seller", "cv-mine")), "nobody else does");
+  const flow = (key, ok) => client`insert into connect.automation_run (id, automation_id, contact_id, context, log) values (${id(key)}, ${id("zzflow")}, ${id("sold")},
+    ${JSON.stringify({ conversationId: id("cv-sold"), sentByMemberId: id("agent") })}::jsonb, ${JSON.stringify([{ type: "call_rest_api", ok }])}::jsonb)`;
+  await flow("run-ok", true);
+  check(!(await opens("agent", "cv-sold")), "a flow that went through opens nothing");
+  await flow("run-bad", false);
+  check(await opens("agent", "cv-sold"), "the sender of a flow whose answer did not reach the ERP opens the chat");
+
+  // ── the Contacts panel: a customer of mine with a second chat that is a colleague's ──
+  await client`insert into connect.channel (id, company_id, display_name, phone) values (${id("ch2")}, ${id("a")}, 'ZZTEST', '60000000002')`;
+  await client`insert into connect.conversation (id, channel_id, contact_id, assigned_agent_id, last_message_at) values (${id("cv-second")}, ${id("ch2")}, ${id("mine")}, ${id("colleague")}, now() + interval '1 hour')`;
+  await client`insert into connect.message (id, conversation_id, direction, type, body) values (${id("second")}, ${id("cv-second")}, 'IN', 'TEXT', ${id("words")})`;
+  const panel = async (who) => {
+    await as(who);
+    const me = await h.app("src/lib/current-member.ts").getCurrentMember();
+    const { ContactDetail } = h.app("src/app/(app)/contacts/ContactDetail.tsx");
+    return textOf(await ContactDetail({ me, id: id("mine"), closeHref: "/contacts", s: h.app("src/lib/i18n/dict.ts").DICTS.en.contacts, statusLabel: {}, yesterday: "", scope: undefined }));
+  };
+  page = await panel("agent");
+  check(page.includes(`/inbox/${id("cv-mine")}`) && !page.includes(id("cv-second")) && !page.includes(id("words")), "the panel links to the chat one may open, not to a colleague's or its words");
+  page = await panel("admin");
+  check(page.includes(`/inbox/${id("cv-second")}`) && page.includes(id("words")), "someone who sees every chat still gets the newest");
+
   // ── the Service module switched off ──
   await tick("colleague", "inbox", false);
   await as("colleague");
@@ -200,6 +231,7 @@ try {
     await client.unsafe(`delete from connect.${q} where ${q === "internal_channel" ? "id" : "channel_id"} like $1`, [`${h.T}%`]).catch(() => {});
   await client`delete from connect.webhook_event where id like ${h.T + "%"}`.catch(() => {});
   for (const q of ["api_key", "tag", "drip_campaign", "automation", "activity_log"]) await client.unsafe(`delete from connect.${q} where company_id like $1`, [`${h.T}%`]).catch(() => {});
+  await client`delete from connect.automation_run where id like ${h.T + "%"}`.catch(() => {});
   await h.cleanup();
 }
 done("smoke-own-records");

@@ -162,7 +162,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
         </div>
         {activeId && (
           <ContactDetail
-            companyId={me.companyId}
+            me={me}
             id={activeId}
             closeHref={`/contacts${closeParams.size ? `?${closeParams}` : ""}`}
             s={s}
