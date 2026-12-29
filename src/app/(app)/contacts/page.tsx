@@ -91,7 +91,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
     filterOptions(me.companyId, scope),
     findDuplicates(me.companyId, scope),
   ]);
-  const last = await lastMessages(contacts.map((c) => c.id));
+  const last = await lastMessages(contacts.map((c) => c.id), scope ? me : null);
 
   const rows: ContactRow[] = contacts.map((c) => {
     const a = attrs(c.attributes);
@@ -106,7 +106,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
       orderSub: [a.brand_1, a.product_1].filter(Boolean).join(" · ") || null,
       sales: a.sales_person ?? null,
       tags: c.tagLinks.map((l) => ({ id: l.tag.id, name: l.tag.name, color: l.tag.color })),
-      last: lm ? { body: previewText(lm, t.service) || "—", inbound: lm.direction === "IN" } : null,
+      last: lm?.open ? { body: previewText(lm, t.service) || "—", inbound: lm.direction === "IN" } : null,
       updated: shortWhen(lm && lm.at > c.updatedAt ? lm.at : c.updatedAt, t.service.yesterday),
       updatedTs: (lm && lm.at > c.updatedAt ? lm.at : c.updatedAt).getTime(),
       email: c.email,

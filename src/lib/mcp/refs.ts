@@ -9,7 +9,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { automationRun, contact, conversation, department, dripCampaign, dripEnrollment, dripStep, member, tag } from "@/db/schema";
-import { mayMessageContact, NOT_MINE, notMine } from "@/lib/contact-access";
+import { contactInScope, mayMessageContact, NOT_MINE, notMine } from "@/lib/contact-access";
 import { tagCompanyId } from "@/lib/tag-scope";
 
 type Obj = Record<string, unknown>;
@@ -72,6 +72,8 @@ export async function checkRefs(db: DB, me: { id: string; role: string; companyI
     const k = await customer(c.keepId);
     if (!k) return missing("customer to keep", "/contacts");
     if (s(c.keepId) === s(c.mergeId)) return { error: "The customer to keep and the duplicate are the same one." };
+    // The card names them, so only one of the person's own customers (mergeContacts asks the same).
+    if (!(await contactInScope(db, me, s(c.keepId)))) return { error: NOT_MINE[await notMine(db, s(c.keepId))] };
     labels.keepId = `${flat(k.name) || "no name"} (${k.phone})`;
   }
   if (actionId === "record_payment" || actionId === "send_contact_card" || actionId === "start_conversation") {

@@ -83,10 +83,15 @@ Campaigns. QuickReplies. DriverEvents. WebhookEvents (ERP/driver-app inbound).
 department, assigned to a team they're on, or owned by someone who reports up to them
 (transitive via `managerId`). OWNER/ADMIN see all. DRIVER sees only their delivery jobs.
 
+**Whose customers** (Contacts page, search, AI Connector): "See every chat" sees all;
+everyone else sees customers with a chat assigned to them or to someone who reports up
+to them, or whose Sales person is their name or such a person's (`lib/contact-scope.ts`).
+Seeing a customer this way is also what lets them change it. Which of the customer's
+chats they may open, and whether the list shows its last message, is `lib/chat-read.ts`.
+
 **Picking a customer to message** (New conversation, Send a contact): only the person's
-own customers (`lib/contact-access.ts messagingScope`: the Contacts rule, plus
-customers whose Sales person reports up to them, plus for a driver the customers whose
-Drivers Name is theirs). A new conversation is also allowed
+own customers (`lib/contact-access.ts messagingScope`: the Contacts rule, plus for a
+driver the customers whose Drivers Name is theirs). A new conversation is also allowed
 into a chat the person may already reply in. "See every chat" keeps the whole list.
 
 ## 6a. AI Connector (MCP) — where the code lives
