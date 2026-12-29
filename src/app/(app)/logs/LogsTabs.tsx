@@ -6,7 +6,7 @@ export function LogsTabs({ L, on, webhooks }: { L: Dict["logs"]; on: "messages" 
   const tab = (href: string, label: string, active: boolean) => (
     <Link
       href={href}
-      className={`flex h-[30px] items-center rounded-[7px] px-3.5 text-[13px] font-semibold ${
+      className={`flex h-[30px] shrink-0 items-center whitespace-nowrap rounded-[7px] px-3.5 text-[13px] font-semibold ${
         active
           ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[0_1px_2px_rgba(17,23,34,0.08)]"
           : "text-[var(--color-muted)] hover:text-[var(--color-ink)]"
@@ -16,7 +16,7 @@ export function LogsTabs({ L, on, webhooks }: { L: Dict["logs"]; on: "messages" 
     </Link>
   );
   return (
-    <div className="flex rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-1">
+    <div className="flex w-max rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-1">
       {tab("/logs", L.messageHistory, on === "messages")}
       {tab("/logs/activity", L.activity, on === "activity")}
       {tab("/logs/changes", L.changes, on === "changes")}

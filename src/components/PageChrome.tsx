@@ -46,6 +46,7 @@ export async function PageChrome({
       />
       <main className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         {section === "settings" && <SettingsBack />}
+        {center && <div className="overflow-x-auto px-4 pt-3 md:hidden">{center}</div>}
         {children}
       </main>
     </div>

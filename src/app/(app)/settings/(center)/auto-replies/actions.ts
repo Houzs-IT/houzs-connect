@@ -83,5 +83,5 @@ export async function saveAutoReplies(input: AutoReplySettings): Promise<SaveRes
     .values(values)
     .onConflictDoUpdate({ target: autoReply.companyId, set: values });
   revalidatePath("/settings/auto-replies");
-  return demo && (clean.welcomeEnabled || clean.awayEnabled) ? nothingSent : { ok: true };
+  return demo ? nothingSent : { ok: true };
 }

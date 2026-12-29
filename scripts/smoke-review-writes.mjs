@@ -385,7 +385,7 @@ check((await client`select status from connect.access_request where id = ${h.id(
 check((await count("company", "name", "ZZ new")) === 0, "nor was a company made");
 check((await run(() => connector.previewMyBrief()))?.subject === "Morning brief (demo)", "brief preview: an invented one");
 check((await run(() => numberProfile.loadBusinessProfile(h.id("pn"))))?.profile?.address === "1 Demo Street (demo)", "a number's profile: an invented one, whatever number is asked for");
-check((await run(() => app(`${S}/integrations/actions.ts`).testReceiptAi()))?.steps?.[0]?.detail === SENT, "test connection: answered in the app");
+check((await run(() => app(`${S}/integrations/actions.ts`).testReceiptAi())) === SENT, "test connection: answered in the app");
 const post = (path) => app(path).POST(new Request("http://zz.localhost/", { method: "POST", body: "{}" }));
 const allOff = await post("src/app/api/ai-connector/admin/actions/all/route.ts");
 check(allOff.status === 403 && (await allOff.json()).error === SENT, "every AI switch at once: nothing changes");
