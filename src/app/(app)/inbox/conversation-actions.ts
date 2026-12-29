@@ -60,8 +60,10 @@ export async function startConversation(formData: FormData): Promise<{ ok: true;
   });
   const inChat = open ? await authorizeInboxWrite(db, me, open.id, "reply") : null;
   if (!inChat?.ok) {
+    // Could not be checked is not "a colleague's customer".
+    if (inChat?.unread) return { ok: false, error: inChat.error };
     if (!(await mayMessageContact(db, me, contactId))) return { ok: false, error: NOT_MINE[await notMine(db, contactId)] };
-    if (inChat && (open?.assignedAgentId || open?.assignedDepartmentId)) return { ok: false, error: inChat.error };
+    if (open?.assignedAgentId || open?.assignedDepartmentId) return { ok: false, error: NOT_MINE.colleague };
   }
   const convo = await getOrCreateConversation(ch.id, contactId);
   // A new conversation started by an agent is theirs to follow up. Taking one a

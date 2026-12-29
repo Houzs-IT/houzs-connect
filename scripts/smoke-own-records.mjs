@@ -36,6 +36,7 @@ const inbox = h.app("src/app/(app)/inbox/actions.ts");
 const root = h.app("src/app/actions.ts");
 const { startConversation } = h.app("src/app/(app)/inbox/conversation-actions.ts");
 const internal = h.app("src/app/(app)/internal/actions.ts");
+const { checkRefs } = h.app("src/lib/mcp/refs.ts");
 const pay = h.app("src/app/(app)/payments/actions.ts");
 const camps = h.app("src/app/(app)/campaigns/actions.ts");
 const drips = h.app("src/app/(app)/drip-campaigns/actions.ts");
@@ -246,6 +247,25 @@ try {
   await as("admin");
   r = await card("theirs");
   check(!/colleague looks after|not assigned/.test(r.error ?? ""), "someone who sees every chat still sends any card");
+
+  // The AI Connector's card names the contact before anybody says yes: the same rule.
+  const asked = (who, role, contact) => checkRefs(h.db, { id: id(who), role, companyId: id("a"), name: `ZZTEST ${who}` }, "send_contact_card", { conversationId: id("cv-mine"), contactId: id(contact) });
+  r = await asked("agent", "AGENT", "theirs");
+  check(/colleague looks after/.test(r.error ?? "") && !JSON.stringify(r).includes("Zzcust"), "the connector's card does not name a colleague's customer");
+  check(/Zzcust mine/.test((await asked("agent", "AGENT", "mine")).labels?.contactId ?? ""), "it names one's own");
+  check(/Zzcust theirs/.test((await asked("admin", "ADMIN", "theirs")).labels?.contactId ?? ""), "and anyone's for someone who sees every chat");
+
+  // A supervisor keeps the customers of the people under them, one with no chat yet included.
+  await client`insert into connect.contact (id, company_id, name, phone, attributes) values (${id("nochat")}, ${id("a")}, 'Zzcust nochat', '60000001004', ${JSON.stringify({ sales_person: "ZZTEST seller " })}::jsonb)`;
+  check((await names("agent")) === "mine", "someone else's new customer is not listed");
+  await client`update connect.member set manager_id = ${id("agent")} where id = ${id("seller")}`;
+  check((await names("agent")) === "mine,nochat,sold", "their supervisor finds them");
+  r = await startConversation(form({ contactId: id("nochat"), templateName: "hello" }));
+  check(r.ok, `and messages them (${r.error ?? ""})`);
+  check((await names("seller")) === "nochat,sold", "and the salesperson still does");
+  r = await startConversation(form({ contactId: id("sold"), templateName: "hello" }));
+  check(!r.ok && /colleague looks after/.test(r.error), "their customer's open chat, held by a colleague, is refused in plain words");
+  await client`update connect.member set manager_id = null where id = ${id("seller")}`;
 
   // A driver: the customers of their own jobs, by assigned chat or by Drivers Name.
   check((await names("friend")) === "", "a driver with no job picks nobody");

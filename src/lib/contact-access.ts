@@ -2,9 +2,10 @@
 // purpose: everything exported from a "use server" module is a public POST
 // endpoint, and this takes the member as an argument.
 
-import { and, eq, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { DB } from "@/db/client";
-import { contact, conversation } from "@/db/schema";
+import { contact, conversation, member } from "@/db/schema";
+import { subtreeMemberIds } from "@/lib/access";
 import { myModules } from "@/lib/full-access";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
 import { can } from "@/lib/permissions";
@@ -37,15 +38,24 @@ export async function contactInScope(db: DB, me: Scoped, contactId: string): Pro
 }
 
 /**
- * The customers a person may pick to message: their own (contactScope), plus,
- * for a driver, the customers whose delivery carries the driver's name
- * (Drivers Name, set by the driver app). undefined = every contact.
+ * The customers a person may pick to message: their own (contactScope), those
+ * whose Sales person is someone who reports up to them (a customer with no chat
+ * yet is held by that name alone), plus, for a driver, the customers whose
+ * delivery carries the driver's name (Drivers Name, set by the driver app).
+ * undefined = every contact.
  */
 export async function messagingScope(db: DB, me: Scoped): Promise<SQL | undefined> {
   const scope = await contactScope(db, me);
+  if (!scope) return undefined;
+  const members = await db.query.member.findMany({ where: eq(member.companyId, me.companyId), columns: { id: true, managerId: true, name: true } });
+  const under = new Set(subtreeMemberIds(me.id, members));
+  const team = members.filter((m) => under.has(m.id)).map((m) => m.name.trim().toLowerCase()).filter(Boolean);
   const name = me.name.trim().toLowerCase();
-  if (!scope || me.role !== "DRIVER" || !name) return scope;
-  return or(scope, sql`lower(${contact.attributes} ->> 'drivers_name') = ${name}`);
+  return or(
+    scope,
+    team.length ? inArray(sql`lower(btrim(${contact.attributes} ->> 'sales_person'))`, team) : undefined,
+    me.role === "DRIVER" && name ? sql`lower(btrim(${contact.attributes} ->> 'drivers_name')) = ${name}` : undefined
+  );
 }
 
 export async function mayMessageContact(db: DB, me: Scoped, contactId: string): Promise<boolean> {

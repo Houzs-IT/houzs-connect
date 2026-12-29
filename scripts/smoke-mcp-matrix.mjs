@@ -111,7 +111,7 @@ let serial = 0;
 const phoneBase = 60100000000 + (Date.now() % 8000000) * 100;
 async function fixture(co = CO, ch = CH, agent = null) {
   const n = ++serial;
-  const f = Object.fromEntries(["c", "dup", "other", "v", "p", "tOn", "tOff", "au", "ver", "run", "cpD", "cpA", "cpS", "cpR", "dr", "drLive", "mem", "msg"].map((k) => [k, `${tag}_${n}${k}`]));
+  const f = Object.fromEntries(["c", "dup", "other", "own", "v", "p", "tOn", "tOff", "au", "ver", "run", "cpD", "cpA", "cpS", "cpR", "dr", "drLive", "mem", "msg"].map((k) => [k, `${tag}_${n}${k}`]));
   f.file = `aif_${(Date.now().toString(16) + n.toString(16).padStart(8, "0")).padStart(32, "0")}`;
   f.phone = String(phoneBase + n * 4);
   f.newPhone = String(phoneBase + n * 4 + 3);
@@ -120,6 +120,7 @@ async function fixture(co = CO, ch = CH, agent = null) {
   const graph = JSON.stringify({ nodes: [{ id: "n1", type: "send_message", x: 0, y: 0, data: { message: "ZZTEST hello" } }], edges: [] });
   await sql.unsafe(`
     insert into connect.contact (id, company_id, name, phone) values (${q(f.c)}, ${q(co)}, 'ZZTEST Chan ${n}', '${f.phone}'), (${q(f.other)}, ${q(co)}, 'ZZTEST Lim ${n}', '${phoneBase + n * 4 + 1}'), (${q(f.dup)}, ${q(co)}, 'ZZTEST Chan ${n}', '${phoneBase + n * 4 + 2}');
+    insert into connect.contact (id, company_id, name, phone, attributes) values (${q(f.own)}, ${q(co)}, 'ZZTEST Wong ${n}', '${f.phone}9', jsonb_strip_nulls(jsonb_build_object('sales_person', (select name from connect.member where id = ${q(agent)}))));
     insert into connect.conversation (id, channel_id, contact_id, assigned_agent_id, last_message_at, window_expires_at) values (${q(f.v)}, ${q(ch)}, ${q(f.c)}, ${q(agent)}, now(), now() + interval '3 hours');
     insert into connect.message (id, conversation_id, direction, body) values (${q(f.msg)}, ${q(f.v)}, 'IN', 'ZZTEST hello');
     insert into connect.payment (id, contact_id, amount, status, reference_no, method) values (${q(f.p)}, ${q(f.c)}, 250, 'PENDING', 'ZZR${n}', 'Cash');
@@ -163,7 +164,7 @@ const SAMPLE = {
   set_chat_reminder: (f) => ({ ...V(f), choice: "1h" }),
   start_conversation: (f) => ({ ...C(f), templateName: T, language: "en", params: `Chan\nZZ${f.n}` }),
   send_attachment: (f, t) => ({ ...V(f), fileId: f.file, caption: t }),
-  send_contact_card: (f) => ({ ...V(f), contactId: f.other }),
+  send_contact_card: (f) => ({ ...V(f), contactId: f.own }), // a card only of the person's own customer
   set_contact_columns: () => ({ cols: ["name", "phone"] }),
   add_contact: (f, t) => ({ phone: f.newPhone, name: t }),
   set_contact_blocked: (f) => ({ ...C(f), blocked: true }),
