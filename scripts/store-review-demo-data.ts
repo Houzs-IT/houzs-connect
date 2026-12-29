@@ -1,5 +1,7 @@
 // One-off: the demo company, the review account's place in it and invented chats,
-// for the App Store / Google Play reviewers.
+// colleagues, Team chat messages, contacts and tags, for the App Store / Google
+// Play reviewers. Run it only once the app build of the same commit is live: that
+// build keeps the invented colleagues out of real staff's directory.
 //
 //   GitHub > Actions > "Store review account" > Run workflow   (the normal way;
 //     runs this with --workflow and the stored secrets, docs/ARCHITECTURE.md 6d)
@@ -19,15 +21,17 @@
 //
 // Dry run unless --apply or CREATE is typed (--workflow: MODE and CONFIRM). It writes into the demo company and
 // no other: --company must be STORE_REVIEW_COMPANY_CODE, and the company must
-// hold no WhatsApp number and no contact this script did not make. It creates no
+// hold no WhatsApp number, no contact this script did not make and no other
+// person (the review account would see their name). It creates no
 // password: the reviewer signs in with their Houzs ERP account of the same
 // address. Run it again and the existing rows are left as they are.
 
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { and, eq, inArray, isNotNull, ne, or, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, ne, or, isNull, sql as q } from "drizzle-orm";
 import { scriptDb } from "./_env";
-import { channel, company, contact, conversation, member, message } from "../src/db/schema";
+import { channel, company, contact, contactTag, conversation, member, message, tag } from "../src/db/schema";
+import { dmKey } from "../src/lib/internal-dm";
 import { isReviewCode, isReviewEmail, storeReview } from "../src/lib/store-review";
 import { ask } from "./lib/ask.mjs";
 
@@ -40,6 +44,33 @@ const CHATS: { name: string; phone: string; lines: ["IN" | "OUT", string][] }[] 
   { name: "Demo Customer One (demo)", phone: "600000000001", lines: [["IN", "Hello, when will my sofa arrive?"], ["OUT", "Good morning. It is planned for Thursday."], ["IN", "Thursday afternoon please."]] },
   { name: "Demo Customer Two (demo)", phone: "600000000002", lines: [["IN", "Can you send me the invoice again?"], ["OUT", "Sure, I will send it today."]] },
   { name: "Demo Customer Three (demo)", phone: "600000000003", lines: [["IN", "The delivery was on time, thank you."], ["OUT", "Glad to hear it."], ["IN", "One cushion is missing."]] },
+];
+
+// Invented people for Team chat. Their addresses are in a domain nobody can hold,
+// so none of them can sign in.
+const COLLEAGUES: { name: string; phone: string; title: string }[] = [
+  { name: "Demo Colleague One (demo)", phone: "600000000011", title: "Sales (demo)" },
+  { name: "Demo Colleague Two (demo)", phone: "600000000012", title: "Delivery (demo)" },
+  { name: "Demo Colleague Three (demo)", phone: "600000000013", title: "Service (demo)" },
+];
+
+// Who speaks: 0-2 a colleague above, "me" the review account.
+type Line = [number | "me", string];
+const ROOMS: { name: string; topic: string; lines: Line[] }[] = [
+  { name: "general", topic: "Everyone (demo)", lines: [[0, "Good morning. The showroom opens at ten today."], [2, "Noted, thank you."], ["me", "I will be at the front desk."]] },
+  { name: "delivery", topic: "Delivery runs (demo)", lines: [[1, "Two deliveries are planned for Thursday."], ["me", "Customer One asked for the afternoon."], [1, "Fine, that one goes last."]] },
+];
+const DIRECT: { with: number; lines: Line[] } = { with: 0, lines: [[0, "Can you follow up with Customer Three about the cushion?"], ["me", "Yes, today."]] };
+
+// Customers without a chat: the Contacts page lists them as the review account's own (Sales person).
+const CONTACTS: { name: string; phone: string; tag: number }[] = [
+  { name: "Demo Contact Four (demo)", phone: "600000000021", tag: 0 },
+  { name: "Demo Contact Five (demo)", phone: "600000000022", tag: 1 },
+  { name: "Demo Contact Six (demo)", phone: "600000000023", tag: 0 },
+];
+const TAGS: { name: string; color: string }[] = [
+  { name: "Follow up (demo)", color: "#b45309" },
+  { name: "Showroom visit (demo)", color: "#16695f" },
 ];
 
 // GitHub Actions logs of this repository may be public.
@@ -111,16 +142,24 @@ async function readBack(companyId: string) {
     const messageIds = CHATS.flatMap((c, i) => c.lines.map((_, j) => `storereview_message_${i}_${j}_${companyId}`));
     const messages = await db.select().from(message).where(inArray(message.id, messageIds));
     const channelId = `storereview_channel_${companyId}`;
+    const counted = async (s: ReturnType<typeof q>) => Number(((await db.execute(s)) as unknown as { n: number }[])[0]?.n ?? 0);
+    const colleagues = (await db.select().from(member).where(eq(member.companyId, companyId))).filter((m) => m.id.startsWith("storereview_colleague_"));
+    const teamLines = await counted(q`select count(*)::int as n from connect.internal_message where id like ${"storereview_team_%_" + companyId}`);
+    const wanted = ROOMS.reduce((n, r) => n + r.lines.length, DIRECT.lines.length);
+    const tagged = await counted(q`select count(*)::int as n from connect.contact_tag where contact_id like ${"storereview_contact_%_" + companyId}`);
     const wrong = [
       !(companies.length === 1 && companies[0].id === companyId) && "the demo company",
       !(held.length === 1 && held[0].companyId === companyId && held[0].active) && "the review account's place in it",
       !(channels.some((c) => c.id === channelId) && channels.every((c) => !c.phoneNumberId)) && "the channel with no number",
-      !(contacts.length === CHATS.length && contacts.every((c) => c.source === SOURCE)) && "the invented contacts",
+      !(contacts.length === CHATS.length + CONTACTS.length && contacts.every((c) => c.source === SOURCE)) && "the invented contacts",
+      tagged < CONTACTS.length && "the contact tags",
+      colleagues.length !== COLLEAGUES.length && "the invented colleagues",
+      teamLines !== wanted && "the Team chat messages",
       !(chats.length === chatIds.length && chats.every((c) => c.channelId === channelId)) && "the chats",
       messages.length !== messageIds.length && "the messages",
     ].filter(Boolean);
     if (wrong.length) refuse(`read back after writing, this is not as expected: ${wrong.join(", ")}. Tell Claude.`);
-    console.log(`Read back: 1 demo company, the review account in it and nowhere else, 1 channel with no number, ${contacts.length} invented contacts, ${chats.length} chats, ${messages.length} messages.`);
+    console.log(`Read back: 1 demo company, the review account in it and nowhere else, 1 channel with no number, ${contacts.length} invented contacts, ${chats.length} chats, ${messages.length} messages, ${colleagues.length} invented colleagues, ${teamLines} Team chat messages.`);
   } finally {
     await sql.end();
   }
@@ -170,10 +209,13 @@ async function main() {
     if (foreign) refuse("that company holds contacts this script did not make.");
     const held = (await db.select().from(member)).filter((m) => isReviewEmail(m.email, review));
     if (held.some((m) => m.companyId !== demo.id)) refuse("the review address already has access to another company. Remove it there first.");
-    const reviewer = held[0] ?? { id: `storereview_member_${demo.id}` };
+    const others = (await db.select().from(member).where(and(eq(member.companyId, demo.id), eq(member.active, true))))
+      .filter((m) => !isReviewEmail(m.email, review) && !m.id.startsWith("storereview_colleague_"));
+    if (others.length) refuse(`that company has ${others.length} other people in it, whose names the review account would see. Take them off it on Settings, Team, then run this again.`);
+    const reviewer = held[0] ?? { id: `storereview_member_${demo.id}`, name: "Store Reviewer" };
 
     const lines = CHATS.reduce((n, c) => n + c.lines.length, 0);
-    console.log(`${matches.length ? "Company" : "New company"} ${demo.code}, ${held.length ? "review account already in it" : "review account added to it"}: 1 channel with no number, ${CHATS.length} invented contacts, ${CHATS.length} chats, ${lines} messages.`);
+    console.log(`${matches.length ? "Company" : "New company"} ${demo.code}, ${held.length ? "review account already in it" : "review account added to it"}: 1 channel with no number, ${CHATS.length + CONTACTS.length} invented contacts, ${CHATS.length} chats, ${lines} messages, ${COLLEAGUES.length} invented colleagues, ${ROOMS.length} Team chat channels and 1 direct chat.`);
     if (prompt) apply = (await ask("Type CREATE and press Enter to do it (anything else changes nothing): ", { shown: true })).toUpperCase() === "CREATE";
     if (!apply) {
       console.log(prompt ? "Nothing was changed." : workflow ? "Plan: nothing written or set. Run again with mode apply and CREATE to do it." : "Dry run: nothing written. Add --apply to write.");
@@ -217,6 +259,74 @@ async function main() {
             .onConflictDoNothing();
         }
       }
+
+      // Customers without a chat, and the tags they carry. A tag name already there is used as it is.
+      const tagIds: string[] = [];
+      for (const [i, t] of TAGS.entries()) {
+        await tx.insert(tag).values({ id: `storereview_tag_${i}_${demo.id}`, companyId: demo.id, name: t.name, color: t.color }).onConflictDoNothing();
+        const [row] = await tx.select({ id: tag.id }).from(tag).where(and(eq(tag.companyId, demo.id), eq(tag.name, t.name)));
+        tagIds.push(row.id);
+      }
+      for (const [i, c] of CONTACTS.entries()) {
+        const contactId = `storereview_contact_${CHATS.length + i}_${demo.id}`;
+        await tx
+          .insert(contact)
+          .values({ id: contactId, companyId: demo.id, name: c.name, phone: c.phone, source: SOURCE, marketingOptIn: false, attributes: { sales_person: reviewer.name } })
+          .onConflictDoNothing();
+        await tx.insert(contactTag).values({ contactId, tagId: tagIds[c.tag] }).onConflictDoNothing();
+      }
+
+      // Team chat: colleagues, two open channels and one direct chat with the review account.
+      const colleagueIds = COLLEAGUES.map((_, i) => `storereview_colleague_${i}_${demo.id}`);
+      for (const [i, c] of COLLEAGUES.entries()) {
+        await tx
+          .insert(member)
+          .values({ id: colleagueIds[i], companyId: demo.id, name: c.name, phone: c.phone, title: c.title, email: `demo-colleague-${i + 1}@example.invalid`, role: "AGENT" })
+          .onConflictDoNothing();
+      }
+      const say = async (channelId: string, key: string, lines: Line[], hoursAgo: number) => {
+        for (const [j, [who, body]] of lines.entries()) {
+          const author = who === "me" ? reviewer.id : colleagueIds[who];
+          const at = new Date(now - hoursAgo * 3600_000 + j * 60_000).toISOString();
+          await tx.execute(q`
+            insert into connect.internal_message (id, channel_id, author_member_id, body, created_at)
+            values (${`storereview_team_${key}_${j}_${demo.id}`}, ${channelId}, ${author}, ${body}, ${at}::timestamptz)
+            on conflict (id) do nothing
+          `);
+        }
+      };
+      for (const [i, room] of ROOMS.entries()) {
+        // A channel of this name already there (the app makes #general on a first visit) is used.
+        const there = (await tx.execute(q`
+          select id from connect.internal_channel where company_id = ${demo.id} and kind = 'channel' and name = ${room.name} order by created_at limit 1
+        `)) as unknown as { id: string }[];
+        const roomId = there[0]?.id ?? `storereview_room_${i}_${demo.id}`;
+        if (!there.length) {
+          await tx.execute(q`
+            insert into connect.internal_channel (id, company_id, kind, name, topic, access, settled)
+            values (${roomId}, ${demo.id}, 'channel', ${room.name}, ${room.topic}, 'open', 2)
+          `);
+        }
+        for (const memberId of [reviewer.id, ...colleagueIds]) {
+          await tx.execute(q`
+            insert into connect.internal_channel_member (channel_id, member_id, state, role) values (${roomId}, ${memberId}, 'member', 'member')
+            on conflict (channel_id, member_id) do nothing
+          `);
+        }
+        await say(roomId, `room${i}`, room.lines, 5 - i);
+      }
+      const other = colleagueIds[DIRECT.with];
+      const key = dmKey(reviewer.id, other);
+      await tx.execute(q`
+        insert into connect.internal_channel (id, company_id, kind, name, dm_key, created_by_member_id)
+        values (${`storereview_dm_${demo.id}`}, ${demo.id}, 'dm', ${COLLEAGUES[DIRECT.with].name}, ${key}, ${other})
+        on conflict (company_id, dm_key) do nothing
+      `);
+      const [dm] = (await tx.execute(q`select id from connect.internal_channel where company_id = ${demo.id} and dm_key = ${key}`)) as unknown as { id: string }[];
+      for (const memberId of [reviewer.id, other]) {
+        await tx.execute(q`insert into connect.internal_channel_member (channel_id, member_id) values (${dm.id}, ${memberId}) on conflict (channel_id, member_id) do nothing`);
+      }
+      await say(dm.id, "dm", DIRECT.lines, 2);
     });
     console.log("Written.");
     await readBack(demo.id);

@@ -8,6 +8,7 @@ import { isAdminRole } from "@/lib/permissions";
 import { sumCost, sumVolume } from "@/lib/whatsapp/spend";
 import { SetCard, SettingsHead } from "../ui";
 import { loadBilling, pickMonth } from "@/lib/billing";
+import { reviewOnly } from "@/lib/store-review";
 
 export const dynamic = "force-dynamic";
 
@@ -28,7 +29,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
   const t = await getDict();
   const L = t.set;
   const { month, months } = pickMonth((await searchParams).month);
-  const { bill, companies } = await loadBilling(month);
+  const { bill, companies } = await loadBilling(month, reviewOnly(me));
   const admin = isAdminRole(me.role);
   const mine = companies.find((c) => c.id === me.companyId);
   const rows = mine?.rows ?? [];

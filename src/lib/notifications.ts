@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { requestScope } from "@/lib/access-requests";
+import { notReviewer, requestScope } from "@/lib/access-requests";
 import { ensureSettingsExtras } from "@/db/ensure-settings-extras";
 import { mayOpenOthers, nobodysChatForMe, stillActive, type ChatViewer } from "@/lib/chat-recipients";
 import { failedCalls } from "@/lib/automation/sync-failures";
@@ -274,7 +274,7 @@ export async function noticesSince(
     // The bell lists every request still waiting, however old.
     const sinceTs = opts.all ? sql`'-infinity'::timestamptz` : sql`${since.toISOString()}::timestamptz`;
     const forFinal = opts.finalApprover
-      ? sql`(r.status = 'pending_final' and r.manager_decided_at > ${sinceTs} and not exists (
+      ? sql`(r.status = 'pending_final' and ${notReviewer(me.id)} and r.manager_decided_at > ${sinceTs} and not exists (
           select 1 from connect.member x join connect.member self on lower(self.email) = lower(x.email)
           where x.id = r.manager_member_id and self.id = ${me.id}))`
       : sql`false`;

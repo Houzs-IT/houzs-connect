@@ -187,10 +187,16 @@ does anything. Test `scripts/smoke-store-review.mjs`.
 - The ERP copy and the Hookka / Conts directory never copy the account. A user with no
   company grant ("every company") is not copied into the demo company.
 - Sign-in and every request keep it in the demo company; with no company set it opens nothing.
-- It opens Service and its own settings. IT Support, Internal, AI Connector, exports, company
-  switching and admin actions treat it as nobody (`getStaffMember()`). Staff cannot find or
-  message it in the directory. A new action that the account has no use for must use
-  `getStaffMember()`: nothing enforces that.
+- It opens Service, Team chat, Contacts and its own settings. IT Support, AI Connector, exports,
+  adding to a campaign, tag management, company switching and admin actions treat it as nobody
+  (`getStaffMember()`). A new action that the account has no use for must use `getStaffMember()`:
+  nothing enforces that.
+- Where a list or count would span companies, the account gets its own company only
+  (`reviewOnly()`): the staff directory and direct chat, channel member changes, billing (Meta is
+  not asked), the Settings menu counts, abuse reports and access requests (none). From outside the
+  demo company, its people are not found in the directory or messaged. A new cross-company read
+  the account can reach must use `reviewOnly()`: nothing enforces that either.
+- A demo company payment is never sent to the ERP and its slip is not read.
 - On a demo company channel a person's send (text, voice, photo, file, contact card) is stored
   as sent and never reaches WhatsApp; files are kept in R2. Campaigns, drips, automations,
   auto replies and AI agents never act for that company.
@@ -202,12 +208,14 @@ does anything. Test `scripts/smoke-store-review.mjs`.
   here is by address alone, so it must be exactly the one given to the ERP). Nobody pastes a
   connection string. Run it once with **mode** `plan` (the default, changes nothing), then with
   **mode** `apply` and `CREATE` in **confirm**. It sets the Worker's two secrets first, then
-  makes the `DEMO` company if the ERP copy has not brought it yet, the account's place in it
-  and the invented chats, and reads them back on a new connection. Running it again changes
+  makes the `DEMO` company if the ERP copy has not brought it yet, the account's place in it,
+  the invented chats, colleagues, Team chat messages, contacts and tags, and reads them back on a new connection. Running it again changes
   nothing that is there. The log prints no address, host or database message.
   - If it says Cloudflare did not take a secret and to run **Deploy Houzs Connect**: a pull
     request's preview version is newer than the live one, and Cloudflare then refuses secret
     changes. Run that workflow on `main`, then this one again. No data was written.
+- It refuses when another person is in the demo company. Run it after this build is live: the
+  build is what keeps the invented colleagues out of real staff's directory.
 - Run it before the Houzs ERP's demo company is created, so the nightly copy never puts "every
   company" people into it. The password is the account's Houzs ERP one (the ERP's
   `docs/modules/store-review-lock.md`); the ERP's lock does not stand in the way, because
@@ -261,7 +269,7 @@ migration 0048). Check `scripts/smoke-staff-safety.mjs`.
   blocked. Channels are unaffected.
 - Reports are on Settings -> Reports and in the bell, for those who manage users in the
   reporter's or the reported person's company, never for the reported person.
-- The store review account has no Internal chat, so it sees none of this.
+- The store review account sees and uses this inside its demo company only.
 
 ## 7. Build phases
 

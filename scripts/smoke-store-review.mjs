@@ -1,7 +1,8 @@
 // The store review account (src/lib/store-review.ts): the App Store and Google
 // Play reviewers sign in to a demo company and nothing they do reaches a real
-// company or WhatsApp. Against a throwaway localhost Postgres, through the real
-// server actions. Meta is a stand-in fetch that only counts calls, the bucket is
+// company or WhatsApp. It opens Service, Team chat and Contacts, on the demo
+// company's people and data only. Against a throwaway localhost Postgres, through
+// the real server actions. Meta is a stand-in fetch that only counts calls, the bucket is
 // in memory. Every check is paired with "setting absent changes nothing".
 
 import { spawnSync } from "node:child_process";
@@ -115,11 +116,11 @@ check(!((await hubFor()) instanceof Response), "setting absent: IT Support answe
 on();
 check((await getCurrentMember())?.id === reviewer, "the reviewer is signed in to the demo company");
 check((await getStaffMember()) === null, "the reviewer is nobody to staff-only actions");
-check(isDeepStrictEqual(await myModules(), ["inbox"]), "the reviewer opens Service only");
+check(isDeepStrictEqual(await myModules(), ["inbox", "internal", "contacts"]), "the reviewer opens Service, Team chat and Contacts only");
 const hub = await hubFor();
 check(hub instanceof Response && hub.status === 401, "IT Support refuses the reviewer");
 check((await internal.openDm(staff)).ok === false, "the reviewer cannot message a colleague");
-check((await internal.searchPeople("ZZTEST")).length === 0, "the reviewer cannot read the staff directory");
+check((await internal.searchPeople("ZZTEST")).length === 0, "the reviewer finds no staff of another company");
 check((await hasMcpAccess(h.db, EMAIL, "OWNER")) === false, "no AI Connector, whatever the role");
 await h.as("stray");
 check((await getCurrentMember()) === null, "a review account row in a real company opens nothing");
@@ -134,6 +135,126 @@ check(!(await internal.searchPeople(T)).some((p) => p.id === reviewer || p.id ==
 check((await internal.openDm(reviewer)).ok === false, "staff cannot message it");
 off();
 check((await internal.searchPeople(`${T} reviewer`)).some((p) => p.id === reviewer), "setting absent: listed like anyone");
+on();
+
+// ── Team chat and Contacts: the demo company only ──
+const mate = await h.member("mate", "demo", "AGENT");
+const safety = app("src/app/(app)/internal/safety-actions.ts");
+const tags = app("src/app/(app)/contacts/tag-actions.ts");
+const contacts = app("src/app/(app)/contacts/actions.ts");
+
+await h.as("staff");
+check(!(await internal.searchPeople(T)).some((p) => p.id === mate), "staff elsewhere do not find the demo company's people");
+check((await internal.openDm(mate)).ok === false, "nor can they message them");
+off();
+check((await internal.searchPeople(`${T} mate`)).some((p) => p.id === mate), "setting absent: the company is listed like any other");
+on();
+
+await h.as("reviewer");
+const found = await internal.searchPeople("ZZTEST");
+check(found.length === 1 && found[0].id === mate && found[0].sameCompany, `the reviewer finds demo colleagues only (${found.length})`);
+const dm = await internal.openDm(mate);
+check(dm.ok, `and can message one (${dm.error ?? ""})`);
+check((await internal.postMessage({ channelId: dm.id, body: "ZZTEST first" })).ok === false, "the chat rules come first, as for anyone");
+check((await safety.agreeChatRules()).ok, "the reviewer agrees to the chat rules");
+check((await internal.postMessage({ channelId: dm.id, body: "ZZTEST hello colleague" })).ok, "and posts");
+const room = await internal.createChannel(`zz ${T}`, "", "open", [mate, staff]);
+const inRoom = async () => (await client`select member_id from connect.internal_channel_member where channel_id = ${room.id}`).map((r) => r.member_id);
+const named = async () => (await client`select 1 from connect.internal_channel_event where channel_id = ${room.id} and target_member_id = ${staff}`).length;
+check(room.ok && (await inRoom()).includes(mate) && !(await inRoom()).includes(staff), "a channel takes demo colleagues only");
+check((await internal.addChannelMembers(room.id, [staff])).ok && !(await inRoom()).includes(staff), "adding someone else adds nobody");
+check((await internal.setChannelRole(room.id, staff, "admin")).ok === false, "no role for an outsider");
+check((await internal.removeChannelMember(room.id, staff)).ok === false, "no removal of an outsider");
+check((await internal.decideJoinRequest(room.id, staff, true)).ok === false, "no decision on an outsider");
+check((await named()) === 0, "and no outsider is written into its member changes");
+await h.as("mate");
+await safety.agreeChatRules();
+const theirs = await internal.postMessage({ channelId: room.id, body: "ZZTEST from a colleague" });
+await h.as("reviewer");
+check((await safety.reportStaff({ what: "message", messageId: theirs.id, reason: "rude", note: "" })).ok, "the reviewer can report a message");
+check((await safety.reportStaff({ what: "person", channelId: dm.id, reason: "rude", note: "" })).ok, "and a person");
+check((await safety.setBlocked(dm.id, true)).ok && (await internal.postMessage({ channelId: dm.id, body: "x" })).ok === false, "and block them");
+check((await safety.setBlocked(dm.id, false)).ok, "and unblock");
+const upload = new FormData();
+upload.set("channelId", dm.id);
+upload.append("files", new File([new Uint8Array(32)], "zz-team.png", { type: "image/png" }));
+calls.length = 0;
+const sentFile = await internal.postAttachmentMessage(upload);
+const [att] = await client`select id from connect.internal_attachment where message_id = ${sentFile.id}`;
+const serve = app("src/app/(app)/internal/media/[id]/route.ts").GET;
+check(sentFile.ok && (await serve(new Request("http://zz.localhost/"), { params: Promise.resolve({ id: att.id }) })).status === 200 && calls.length === 0, "a file in the chat is kept and served, nothing sent out");
+await client`delete from connect.internal_attachment where id = ${att.id}`;
+files.clear();
+
+// A report sent from another company about someone here is not shown to the reviewer's side.
+const { listReports } = app("src/lib/staff-safety.ts");
+await client`insert into connect.staff_report (id, company_id, reporter_member_id, reporter_email, reported_member_id, reported_email, reported_company_id, kind, target, reason)
+  values (${h.id("rep")}, ${real}, ${staff}, ${h.mail("staff")}, ${mate}, ${h.mail("mate")}, ${demo}, 'person', ${h.mail("mate")}, 'other')`;
+const asReviewer = { id: reviewer, email: EMAIL, companyId: demo };
+check(!(await listReports(h.db, asReviewer)).some((r) => r.id === h.id("rep")), "reports: only the reviewer's own company's");
+check((await listReports(h.db, { ...asReviewer, email: h.mail("boss") })).some((r) => r.id === h.id("rep")), "anyone else managing that company still sees it");
+
+// Access requests belong to no company of their own.
+const { openRequests } = app("src/lib/access-requests.ts");
+await client`insert into connect.access_request (id, company_id, name, email, status) values (${h.id("req")}, ${real}, 'ZZTEST asker', ${h.mail("asker")}, 'pending_manager')`;
+check((await openRequests(reviewer, true)).length === 0, "the reviewer is shown no access request, whatever they could approve");
+check((await openRequests(staff, true)).some((r) => r.id === h.id("req")), "staff still see them");
+
+// Billing and the Settings counts.
+const { loadBilling, pickMonth } = app("src/lib/billing.ts");
+const { companyCount, channelCount } = app("src/lib/settings-counts.ts");
+const only = R.reviewOnly({ email: EMAIL, companyId: demo });
+check(only === demo && R.reviewOnly({ email: h.mail("staff"), companyId: real }) === null, "only the reviewer is limited");
+calls.length = 0;
+const bill = await loadBilling(pickMonth(undefined).month, only);
+check(bill.companies.length === 1 && bill.companies[0].id === demo && bill.bill.ok === false && calls.length === 0, "billing: the demo company alone, Meta not asked");
+check((await loadBilling(pickMonth(undefined).month, null)).companies.some((c) => c.id === real), "billing: anyone else's is unchanged");
+check((await companyCount(h.db, only))[0].n === 1 && (await companyCount(h.db, null))[0].n > 1, "settings menu: one company for the reviewer");
+check((await channelCount(h.db, only))[0].n === 0, "settings menu: none of another company's numbers");
+
+// Contacts.
+await client`insert into connect.contact (id, company_id, name, phone) values (${h.id("ct_other")}, ${real}, 'ZZTEST other', ${`000other${T}`})`;
+await client`insert into connect.tag (id, company_id, name) values (${h.id("tag")}, ${demo}, ${`ZZTEST ${T}`})`;
+const added = new FormData();
+added.set("phone", "600000000099");
+added.set("name", "ZZTEST added (demo)");
+check((await contacts.addContact({}, added)).ok === true, "the reviewer adds a contact");
+const [mine] = await client`select id from connect.contact where company_id = ${demo} and phone = '600000000099'`;
+check((await tags.setContactTag(mine.id, h.id("tag"), true)).ok, "and tags it");
+check((await tags.setContactTag(h.id("ct_other"), h.id("tag"), true)).ok === false, "a contact of another company is out of reach");
+check((await tags.createTag("zz", "#000000")).ok === false, "tags are managed in Settings, which stays closed");
+await client`delete from connect.contact_tag where tag_id = ${h.id("tag")}`;
+await client`delete from connect.tag where id = ${h.id("tag")}`;
+
+// A demo company payment never goes to the ERP, and its slip is not read.
+const erpPay = app("src/lib/sync/erp-payments.ts");
+await erpPay.ensurePaymentErpColumns(h.db);
+for (const [key, companyId] of [["pd", demo], ["pr", real]]) {
+  await client`insert into connect.contact (id, company_id, name, phone) values (${h.id(`ct_${key}`)}, ${companyId}, 'ZZTEST', ${`000${key}${T}`})`;
+  await client`insert into connect.payment (id, contact_id, amount, status, receipt_media_url) values (${h.id(key)}, ${h.id(`ct_${key}`)}, 1, 'VERIFIED', 'media:zz')`;
+}
+const syncState = async (key) => (await client`select erp_sync from connect.payment where id = ${h.id(key)}`)[0].erp_sync;
+calls.length = 0;
+const skipped = await erpPay.pushPaymentToErp(h.id("pd"));
+await erpPay.onPaymentVerified(h.db, h.id("pd"));
+check(skipped.done === "skipped" && (await syncState("pd")) === null && calls.length === 0, "the demo payment is refused at the start, nothing written or sent");
+check((await erpPay.pushPaymentToErp(h.id("pr"))).done !== "skipped" && (await syncState("pr")) !== null, "a real company's payment is pushed as before");
+off();
+check((await erpPay.pushPaymentToErp(h.id("pd"))).done !== "skipped", "setting absent: no company is a demo one");
+on();
+
+await client`delete from connect.payment where id in (${h.id("pd")}, ${h.id("pr")})`;
+await client`delete from connect.staff_report where company_id in (${demo}, ${real})`;
+await client`delete from connect.staff_block where blocker_email = ${EMAIL.toLowerCase()}`;
+await client`delete from connect.staff_rules_agreed where email like ${`${T.toLowerCase()}%`}`;
+await client`delete from connect.access_request where id = ${h.id("req")}`;
+const rooms = client`select id from connect.internal_channel where company_id in (${demo}, ${real})`;
+await client`delete from connect.internal_message where channel_id in (${rooms})`;
+await client`delete from connect.internal_channel_member where channel_id in (${rooms})`;
+await client`delete from connect.internal_channel_event where channel_id in (${rooms})`;
+await client`delete from connect.internal_channel where company_id in (${demo}, ${real})`;
+await client`delete from connect.contact where company_id = ${demo} and phone = '600000000099'`;
+await h.as("staff");
 
 // ── sends ──
 for (const [key, companyId] of [["demo", demo], ["real", real]]) {
@@ -233,6 +354,36 @@ const placed = await client`select c.code, m.role::text as role from connect.mem
 check(placed.length === 1 && placed[0].code.toUpperCase() === "DEMO", "the review account is in the demo company and nowhere else");
 check(!made.stdout.includes(SETUP_EMAIL) && !made.stdout.includes(process.env.DATABASE_URL), "neither answer is printed");
 check(setup(process.env.DATABASE_URL, SETUP_EMAIL, "CREATE").status === 0, "it is run again without harm");
+// What Team chat and Contacts show the account that was just made.
+const [placedRow] = await client`select id, company_id from connect.member where email = ${SETUP_EMAIL}`;
+const teamRows = async () => (await client`select
+  (select count(*) from connect.member where company_id = ${placedRow.company_id} and email like 'demo-colleague-%@example.invalid')::int as people,
+  (select count(*) from connect.internal_channel where company_id = ${placedRow.company_id})::int as channels,
+  (select count(*) from connect.internal_message where id like 'storereview_team_%')::int as messages,
+  (select count(*) from connect.contact where company_id = ${placedRow.company_id})::int as contacts`)[0];
+const seeded = await teamRows();
+check(isDeepStrictEqual({ ...seeded }, { people: 3, channels: 3, messages: 8, contacts: 6 }), `colleagues, channels, messages and contacts are there, once (${JSON.stringify(seeded)})`);
+on();
+process.env.STORE_REVIEW_EMAIL = SETUP_EMAIL;
+process.env.STORE_REVIEW_COMPANY_CODE = "DEMO";
+h.jar.clear();
+h.jar.set(app("src/lib/erp-auth.ts").SESSION_COOKIE, await app("src/lib/erp-auth.ts").signSession(placedRow.id, "zztest-session-secret"));
+const { sidebar } = app("src/app/(app)/internal/data.ts");
+const side = await sidebar(placedRow.company_id, placedRow.id);
+check(side.channels.length === 2 && side.dms.length === 1 && side.channels.every((c) => c.lastBody), "the account sees two channels and a direct chat with messages");
+check((await internal.searchPeople("")).length === 3, "and the three invented colleagues");
+const contactScope = app("src/lib/contact-scope.ts");
+const scope = await contactScope.contactScope(h.db, { id: placedRow.id, role: "AGENT", companyId: placedRow.company_id, name: "Store Reviewer" });
+const { contactsWhere } = app("src/app/(app)/contacts/queries.ts");
+const { contact } = app("src/db/schema.ts");
+check((await h.db.$count(contact, contactsWhere(placedRow.company_id, { scope }))) === 6, "and all six invented contacts");
+off();
+// Another person placed in the demo company: the set-up refuses, their name would show.
+const outsider = await h.member("outsider", "demo", "AGENT");
+await client`update connect.member set company_id = ${placedRow.company_id} where id = ${outsider}`;
+const blocked = setup(process.env.DATABASE_URL, SETUP_EMAIL, "CREATE");
+check(blocked.status === 1 && /other people/.test(blocked.stderr) && !blocked.stderr.includes("ZZTEST outsider"), `another person in the demo company stops the set-up ${blocked.stderr}`);
+await client`delete from connect.member where id = ${outsider}`;
 // ── the same set-up run by the workflow: no questions, nothing secret in the log ──
 rmSync(puts);
 await client`delete from connect.message where id like 'storereview_message_%'`;
@@ -264,6 +415,12 @@ const down = run({ DATABASE_URL: "postgres://zzuser.zzref:zzpass@127.0.0.1:1/pos
 check(down.status === 1 && /failed \(code /.test(down.stderr) && !/zzref|zzpass|127\.0\.0\.1/.test(logOf(down)), `a database failure prints its code only ${down.stderr}`);
 await client`delete from connect.message where id like 'storereview_message_%'`;
 await client`delete from connect.conversation where id like 'storereview_chat_%'`;
+await client`delete from connect.contact_tag where contact_id like 'storereview_contact_%'`;
+await client`delete from connect.tag where id like 'storereview_tag_%'`;
+for (const t of ["internal_message", "internal_channel_member", "internal_channel_event"])
+  await client.unsafe(`delete from connect.${t} where channel_id like 'storereview_%'`);
+await client`delete from connect.internal_channel where id like 'storereview_%'`;
+await client`delete from connect.member where id like 'storereview_colleague_%'`;
 await client`delete from connect.contact where source = 'store-review-demo'`;
 await client`delete from connect.channel where id like 'storereview_channel_%'`;
 await client`delete from connect.member where email = ${SETUP_EMAIL}`;

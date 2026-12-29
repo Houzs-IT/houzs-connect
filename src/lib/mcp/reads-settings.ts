@@ -331,7 +331,7 @@ export const SETTINGS_ENDPOINTS: Endpoint[] = [
     params: { month: "YYYY-MM, one of the last 12 months" },
     async run({ me }, _p, q) {
       const { month, months } = pickMonth(strParam(q.month, 7));
-      const { bill, companies } = await loadBilling(month);
+      const { bill, companies } = await loadBilling(month, null); // the store review account has no connector
       const mine = companies.find((c) => c.id === me.companyId);
       return {
         month,

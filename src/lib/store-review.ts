@@ -10,8 +10,12 @@
 // What the rules are (each enforced on the server):
 //   - the ERP copy skips the account, sign-in and every request keep it in the
 //     demo company (sync/erp-org.ts, login/actions.ts, current-member.ts);
-//   - it opens Service and its own settings only (full-access.ts), and actions
-//     it has no need of use getStaffMember (current-member.ts);
+//   - it opens Service, Team chat, Contacts and its own settings only
+//     (full-access.ts), and actions it has no need of use getStaffMember
+//     (current-member.ts);
+//   - whatever it reads of people, bills and counts is the demo company's only
+//     (reviewOnly below); staff elsewhere do not find the demo company's people;
+//   - a demo company payment is never sent to the ERP (sync/erp-payments.ts);
 //   - a send on a demo company channel is stored and never reaches WhatsApp,
 //     and nothing automatic acts there (whatsapp/transport.ts, automation).
 //
@@ -41,6 +45,11 @@ export function isReviewEmail(email: string | null | undefined, review: StoreRev
 
 export function isReviewCode(code: string | null | undefined, review: StoreReview = storeReview()): boolean {
   return review.companyCode !== "" && (code ?? "").trim().toUpperCase() === review.companyCode;
+}
+
+/** For a list or count that would span companies: the one company the reviewer may see, or null (no limit) for anyone else. */
+export function reviewOnly(me: { email: string; companyId: string }, review: StoreReview = storeReview()): string | null {
+  return isReviewEmail(me.email, review) ? me.companyId : null;
 }
 
 /** The member rows a sign-in may use: the reviewer's demo company ones only; anyone else's unchanged. */

@@ -44,6 +44,7 @@ import { mediaIdOf } from "@/lib/whatsapp/download";
 import { loadReceipt } from "@/lib/chat-files";
 import { readReceipt, receiptVisionConfigured, type ReceiptReading } from "@/lib/receipt-vision";
 import { applyOnce } from "@/db/ensure-once";
+import { isReviewCompany, storeReview } from "@/lib/store-review";
 import {
   buildPaymentBody,
   erpLockReason,
@@ -213,6 +214,15 @@ function klDate(d: Date): string {
 
 // ─────────────────────────── Orchestrator ───────────────────────────
 
+/** A payment of the store review demo company: it is never sent to the ERP and its slip never read (lib/store-review.ts). */
+async function isDemoPayment(db: DB, paymentId: string): Promise<boolean> {
+  if (!storeReview().companyCode) return false;
+  const rows = (await db.execute(sql`
+    select c.company_id from connect.payment p join connect.contact c on c.id = p.contact_id where p.id = ${paymentId}
+  `)) as unknown as { company_id: string }[];
+  return rows[0] ? isReviewCompany(db, rows[0].company_id) : false;
+}
+
 export type PushResult = { done: "synced" | "pending" | "blocked" | "skipped"; reason?: string };
 
 /**
@@ -222,6 +232,7 @@ export type PushResult = { done: "synced" | "pending" | "blocked" | "skipped"; r
  */
 export async function pushPaymentToErp(paymentId: string): Promise<PushResult> {
   const db = getDb();
+  if (await isDemoPayment(db, paymentId)) return { done: "skipped", reason: "demo company" };
   await ensurePaymentErpColumns(db);
 
   const row = await loadPaymentForPush(db, paymentId);
@@ -334,6 +345,7 @@ export async function paymentErpLock(db: DB, paymentId: string): Promise<string 
  */
 export async function onPaymentVerified(db: DB, paymentId: string): Promise<void> {
   try {
+    if (await isDemoPayment(db, paymentId)) return;
     await ensurePaymentErpColumns(db);
     const rows = (await db.execute(sql`select status, erp_sync from connect.payment where id = ${paymentId}`)) as unknown as {
       status: string;

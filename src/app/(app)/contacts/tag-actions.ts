@@ -6,7 +6,7 @@ import { revalidatePath } from "next/cache";
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { contact, contactTag, conversationTag, tag } from "@/db/schema";
-import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
+import { getCurrentMember, getStaffMember } from "@/lib/current-member";
 import { can } from "@/lib/permissions";
 import { readOnlyRefusal } from "@/lib/contact-edit-guard";
 import { tagCompanyId } from "@/lib/tag-scope";
@@ -15,7 +15,7 @@ type Result = { ok: boolean; error?: string };
 
 /** Tags are company-wide: changing or deleting one is a Settings permission. */
 async function manager() {
-  const me = await getCurrentMember();
+  const me = await getStaffMember(); // not the store review account
   if (!me || !(await can(me, "settings"))) return null;
   return me;
 }

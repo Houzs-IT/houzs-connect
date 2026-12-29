@@ -44,7 +44,7 @@ export async function sendWhatsAppUsageToHub(): Promise<{ sent: number } | { ski
   let currency = "MYR";
   const months = [];
   for (const month of recentMonths(2)) {
-    const { bill, companies } = await loadBilling(month);
+    const { bill, companies } = await loadBilling(month, null);
     if (!bill.ok) {
       await log("hub:whatsapp-usage:error", { stage: "meta", month, error: bill.error });
       throw new Error(`Meta did not give ${month}'s spend: ${bill.error}`);

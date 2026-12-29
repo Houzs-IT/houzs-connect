@@ -2,6 +2,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
 import { ensureAccessTables } from "@/db/ensure-access";
+import { storeReview } from "@/lib/store-review";
 
 /*
   Access requests from the sign-in page. Two steps: a department manager
@@ -90,8 +91,23 @@ export async function homeCompanyId(): Promise<string | null> {
  * and final approvers: all of them. A department manager: the ones naming their
  * own department, in whichever company they are (requests carry no real company:
  * they are filed under the first one). Callers check the approve capability.
+ * The store review account: none of them (notReviewer).
  */
 export function requestScope(memberId: string, all: boolean): SQL {
+  return sql`(${notReviewer(memberId)} and ${departmentScope(memberId, all)})`;
+}
+
+/**
+ * Every request is filed under the first company, so none is the store review
+ * account's to see (lib/store-review.ts).
+ */
+export function notReviewer(memberId: string): SQL {
+  const { email } = storeReview();
+  if (!email) return sql`true`;
+  return sql`not exists (select 1 from connect.member rv where rv.id = ${memberId} and lower(trim(rv.email)) = ${email})`;
+}
+
+function departmentScope(memberId: string, all: boolean): SQL {
   if (all) return sql`true`;
   return sql`lower(trim(r.department)) in (
     select lower(trim(d.name)) from connect.member self
