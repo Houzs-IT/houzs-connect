@@ -152,6 +152,12 @@ const SCREENS = [
   ["AI Connector", `${S}/ai-connector/page.tsx`, null, {}, "Demo assistant (demo)"],
   ["AI drafts", `${A}/ai-actions/page.tsx`, null, {}, "Demo Customer One (demo)"],
   ["IT Support", `${A}/it-support/page.tsx`, null, {}, ""],
+  ["inbox list", `${A}/inbox/layout.tsx`, null, {}, "Demo Customer One (demo)"],
+  ["chat", `${A}/inbox/[id]/page.tsx`, null, id(mine("chat_0")), "kept note"],
+  ["second chat", `${A}/inbox/[id]/page.tsx`, null, id(mine("chat_2")), "Demo Customer Three (demo)"],
+  ["team chat", `${A}/internal/page.tsx`, `${A}/internal/layout.tsx`, {}, "general"],
+  ["team chat channel", `${A}/internal/[id]/page.tsx`, null, { params: Promise.resolve({ id: mine("room_1") }), searchParams: Promise.resolve({ info: "1" }) }, "delivery"],
+  ["profile", `${S}/profile/page.tsx`, null, {}, "Store Reviewer"],
   ["settings menu", `${S}/SettingsMenu.tsx#SettingsMenu`, null, {}, "/settings/ai-connector"],
   ["app shell", `${A}/layout.tsx`, null, {}, "dashboard"],
 ];
@@ -183,6 +189,30 @@ for (const [rid, name, email] of [[boss, REAL[2], h.mail("zzrealboss")], [realId
 }
 await client`insert into connect.audit_trail (company_id, actor_kind, actor_member_id, actor_name, actor_email, via, table_name, record_id, action, after)
   values (${demo}, 'member', ${reviewer}, 'Store Reviewer', ${EMAIL}, 'web', 'quick_reply', ${mine("quick_reply")}, 'create', ${JSON.stringify({ body: "kept line" })}::jsonb)`;
+// The same people, and another company's Super Admin, in every other place a person is printed from.
+await app("src/db/ensure-conversation-member.ts").ensureConversationMemberTable(h.db);
+await client`insert into connect.activity_log (id, company_id, actor_member_id, entity_type, entity_id, action, detail) values
+  (${h.id("act_to")}, ${demo}, ${reviewer}, 'conversation', ${mine("chat_0")}, 'assigned', ${JSON.stringify({ to: REAL[0] })}::jsonb),
+  (${h.id("act_merge")}, ${demo}, ${reviewer}, 'contact', ${mine("contact_0")}, 'merged', ${JSON.stringify({ into: "Demo Contact", from: REAL[1] })}::jsonb),
+  (${h.id("act_boss")}, ${demo}, ${boss}, 'conversation', ${mine("chat_0")}, 'status', ${JSON.stringify({ status: "open" })}::jsonb)`;
+await client`update connect.member set name = ${REAL[2]}, email = ${h.mail("zzrealboss")} where id = ${boss}`;
+await client`update connect.auto_reply set updated_by = ${h.mail("zzreal0")} where company_id = ${demo}`;
+await client`update connect.auto_assign set updated_by = ${h.mail("zzreal0")} where company_id = ${demo}`;
+await client`update connect.api_key set created_by_member_id = ${realIds[0]} where id = ${mine("api_key")}`;
+await client`update connect.campaign set requires_approval = true, approved_by_member_id = ${realIds[0]} where id = ${mine("campaign")}`;
+await client`update connect.conversation set assigned_agent_id = ${realIds[0]} where id = ${mine("chat_2")}`;
+await client`update connect.message set sent_by_member_id = ${realIds[0]} where id = ${mine("message_0_1")}`;
+await client`insert into connect.note (id, conversation_id, member_id, body) values (${h.id("note_real")}, ${mine("chat_0")}, ${realIds[0]}, 'kept note')`;
+await client`insert into connect.conversation_member (id, conversation_id, member_id, added_by_member_id) values (${h.id("watch")}, ${mine("chat_0")}, ${realIds[0]}, ${realIds[0]})`;
+await client`insert into connect.staff_report (id, company_id, reporter_member_id, reporter_email, reported_member_id, reported_company_id, kind, target, excerpt, reason)
+  values (${h.id("rep_real")}, ${demo}, ${realIds[0]}, ${h.mail("zzreal0")}, ${realIds[1]}, ${demo}, 'person', ${h.id("target")}, 'kept report', 'other')`;
+await client`update connect.member set manager_id = ${realIds[0]} where id = ${reviewer}`;
+await client`insert into connect.conversation_member (id, conversation_id, member_id, added_by_member_id) values (${h.id("watch2")}, ${mine("chat_2")}, ${reviewer}, ${realIds[0]})`;
+for (const [i, author] of [realIds[0], boss].entries()) {
+  await client`insert into connect.internal_message (id, channel_id, author_member_id, body) values (${h.id(`team${i}`)}, ${mine("room_1")}, ${author}, ${`kept line ${i}`})`;
+  await client`insert into connect.internal_channel_event (id, channel_id, actor_member_id, target_member_id, action) values (${h.id(`ev${i}`)}, ${mine("room_1")}, ${author}, ${reviewer}, 'added')`;
+}
+await client`update connect.internal_channel set created_by_member_id = ${boss} where id = ${mine("room_1")}`;
 const realSeen = (shown) => ["ZZREAL", "zzreal", "6019900"].find((w) => shown.includes(w));
 const changes = await show(`${A}/logs/changes/page.tsx`);
 check(changes.includes("kept line"), "change history keeps the reviewer's own change");
@@ -200,6 +230,10 @@ for (const [name, page, layout, props, needle] of SCREENS) {
   }
   check(calls.length === 0, `${name}: nothing fetched (${calls})`);
 }
+
+calls.length = 0;
+const afterSync = await show("src/app/(app)/settings/templates/(list)/page.tsx", q({ tool: "sync" }));
+check(afterSync.includes("Demo company: nothing was sent.") && !afterSync.includes("Read from Meta") && calls.length === 0, "templates sync: says nothing was sent, and nothing was read from Meta");
 
 // ── another company's record by its address ──
 for (const [name, page, rowId] of [["automation", `${A}/automations/[id]/page.tsx`, h.id("auto")], ["campaign", `${A}/campaigns/[id]/page.tsx`, h.id("camp")]]) {
@@ -246,6 +280,14 @@ const foreign = await app(`${A}/campaigns/[id]/export/route.ts`).GET(new Request
 check(foreign.status === 404, "another company's campaign cannot be downloaded");
 const billingCsv = await app(`${S}/billing/export/route.ts`).GET(new Request("http://zz.localhost/"));
 check(billingCsv.status === 401, "the billing download stays closed");
+
+// ── the bell, and the chat download, which is not this account's ──
+await signIn();
+const download = await app(`${A}/inbox/[id]/export/route.ts`).GET(new Request("http://zz.localhost/?format=png"), { params: Promise.resolve({ id: mine("chat_0") }) });
+check(download.status === 401, "a chat download stays closed to it");
+const reviewerMe = await app("src/lib/current-member.ts").getCurrentMember();
+const bell = JSON.stringify(await app("src/lib/notifications.ts").noticesSince(reviewerMe, new Date(Date.now() - 30 * 864e5), { approver: true, all: true, userAdmin: { email: EMAIL } }));
+check(!realSeen(bell), `bell: no real person (${bell.match(/.{0,80}(ZZREAL|zzreal|6019900).{0,40}/s)?.[0]})`);
 
 // ── with the setting absent nothing here applies ──
 delete process.env.STORE_REVIEW_EMAIL;

@@ -1,5 +1,6 @@
 "use server";
 
+import { isReviewEmail } from "@/lib/store-review";
 import { reviewer } from "@/lib/review-writes";
 import { revalidatePath } from "next/cache";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -57,6 +58,8 @@ async function editRefusal(c: NonNullable<Awaited<ReturnType<typeof ctx>>>, cont
   const viewer = await viewerRefusal(c);
   if (viewer) return viewer;
   const facts = await contactEditFacts(c.db, c.me, contactId);
+  // The store review account may change its demo company's own numbers, as it may delete them.
+  if (facts && isReviewEmail(c.me.email)) facts.manageSettings = true;
   return facts ? contactEditRefusal(facts, phoneChange) : CONTACT_NOT_VISIBLE;
 }
 
@@ -317,7 +320,7 @@ export async function mergeContacts(formData: FormData) {
   ]);
   if (!keep || !loser) return { ok: false, error: "One of those contacts no longer exists." };
   // The loser's records move to the keeper's number (review of #277, M2).
-  const refused = mergeRefusal({ contactsModule: true, manageSettings: await can(c.me, "settings") }, keep.phone, loser.phone);
+  const refused = mergeRefusal({ contactsModule: true, manageSettings: isReviewEmail(c.me.email) || (await can(c.me, "settings")) }, keep.phone, loser.phone);
   if (refused) return { ok: false, error: refused };
 
   await c.db.transaction(async (tx) => {

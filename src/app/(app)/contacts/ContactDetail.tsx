@@ -81,7 +81,7 @@ export async function ContactDetail({
   const latest = convos.find((cv) => readable.has(cv.id));
 
   return (
-    <aside className="scroll-thin hidden w-[340px] shrink-0 overflow-y-auto border-l border-[var(--color-border)] bg-[var(--color-surface)] lg:block">
+    <aside className="scroll-thin w-full shrink-0 overflow-y-auto border-l border-[var(--color-border)] bg-[var(--color-surface)] lg:w-[340px]">
       <div className="flex items-start gap-3 px-4 pb-3 pt-4">
         <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[15px] font-semibold text-white" style={{ background: tint(name) }}>
           {initials(name).toUpperCase()}

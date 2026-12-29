@@ -1,5 +1,5 @@
 import { createId } from "@paralleldrive/cuid2";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { ensureInternalTables } from "@/db/ensure-internal";
 import { autoJoinDepartmentChannels } from "@/lib/internal-auto-join";
@@ -35,7 +35,7 @@ export async function peopleOrg(companyId: string): Promise<Map<string, { dept: 
         select m.id, d.name as dept, m.division
         from connect.member m
         left join connect.department d on d.id = m.department_id
-        where m.company_id = ${companyId} and m.active = true and m.status = 'active' and ${shownPerson("m")}
+        where m.company_id = ${companyId} and m.active = true and m.status = 'active' and ${shownPerson("m", companyId)}
       `)
     );
   } catch {
@@ -45,7 +45,7 @@ export async function peopleOrg(companyId: string): Promise<Map<string, { dept: 
         select m.id, d.name as dept, null as division
         from connect.member m
         left join connect.department d on d.id = m.department_id
-        where m.company_id = ${companyId} and m.active = true and m.status = 'active' and ${shownPerson("m")}
+        where m.company_id = ${companyId} and m.active = true and m.status = 'active' and ${shownPerson("m", companyId)}
       `)
     );
   }
@@ -204,10 +204,12 @@ const unread = (meId: string) => sql`(
     and m.created_at > coalesce(cm.last_read_at, now() - interval '7 days')
 )`;
 
+const channelCompany = (channelId: string | SQL) => sql`(select ic.company_id from connect.internal_channel ic where ic.id = ${channelId})`;
+
 /** The newest top-level message in channel c: who and what (the phone list previews it). */
 const last = (meId: string) => sql`(
   select json_build_object('by', a.name, 'body', m.body) from connect.internal_message m
-  left join connect.member a on a.id = m.author_member_id and ${shownPerson("a")}
+  left join connect.member a on a.id = m.author_member_id and ${shownPerson("a", sql`c.company_id`)}
   where m.channel_id = c.id and (m.parent_id is null or m.also_in_channel) and not ${blockedDm(sql`c.id`, meId)}
   order by m.created_at desc limit 1
 )`;
@@ -232,7 +234,7 @@ export async function sidebar(companyId: string, meId: string, companyAdminFlag 
       join connect.internal_channel_member cm on cm.channel_id = c.id and cm.member_id = ${meId}
       join connect.internal_channel_member o on o.channel_id = c.id and o.member_id <> ${meId}
       join connect.member mo on mo.id = o.member_id
-      where c.kind = 'dm' and mo.status = 'active' and ${shownPerson("mo")}
+      where c.kind = 'dm' and mo.status = 'active' and ${shownPerson("mo", sql`c.company_id`)}
       order by mo.name
     `),
     rows<{ conversation_id: string; name: string | null; phone: string; attributes: unknown; channel_id: string; message_id: string }>(sql`
@@ -330,11 +332,11 @@ const MESSAGE_SELECT = sql`
     from connect.internal_attachment att where att.message_id = m.id) as attachments
 `;
 const messageJoins = () => sql`
-  left join connect.member a on a.id = m.author_member_id and ${shownPerson("a")}
+  left join connect.member a on a.id = m.author_member_id and ${shownPerson("a", channelCompany(sql`m.channel_id`))}
   left join connect.department d on d.id = a.department_id
   left join connect.conversation cv on cv.id = m.conversation_id
   left join connect.contact ct on ct.id = cv.contact_id
-  left join connect.member ag on ag.id = cv.assigned_agent_id and ${shownPerson("ag")}
+  left join connect.member ag on ag.id = cv.assigned_agent_id and ${shownPerson("ag", sql`ct.company_id`)}
 `;
 
 function toMessage(r: Row): ChatMessage {
@@ -413,10 +415,10 @@ export async function channelInfo(companyId: string, channelId: string, meId: st
       (select count(*)::int from connect.internal_channel_member x where x.channel_id = c.id and x.state = 'pending') as pending_count,
       (select count(*)::int from connect.internal_channel c2 where c2.company_id = c.company_id and c2.kind = 'channel') as channel_count,
       (select mo.name from connect.internal_channel_member o join connect.member mo on mo.id = o.member_id
-        where o.channel_id = c.id and o.member_id <> ${meId} and ${shownPerson("mo")} limit 1) as other_name
+        where o.channel_id = c.id and o.member_id <> ${meId} and ${shownPerson("mo", sql`c.company_id`)} limit 1) as other_name
     from connect.internal_channel c
     left join connect.internal_channel_member me on me.channel_id = c.id and me.member_id = ${meId}
-    left join connect.member cb on cb.id = c.created_by_member_id and ${shownPerson("cb")}
+    left join connect.member cb on cb.id = c.created_by_member_id and ${shownPerson("cb", sql`c.company_id`)}
     left join connect.company co on co.id = c.company_id
     where c.id = ${channelId} and (c.company_id = ${companyId} or c.kind = 'dm')
       and (c.kind = 'channel' or me.member_id is not null) and ${shownChat(sql`c.id`)}
@@ -462,7 +464,7 @@ export async function channelMembers(channelId: string): Promise<ChannelMember[]
     join connect.member m on m.id = x.member_id
     left join connect.department d on d.id = m.department_id
     left join connect.company co on co.id = m.company_id
-    where x.channel_id = ${channelId} and m.status = 'active' and ${shownPerson("m")}
+    where x.channel_id = ${channelId} and m.status = 'active' and ${shownPerson("m", channelCompany(channelId))}
     order by (x.state = 'pending') desc, (x.role = 'admin') desc, m.name
   `);
   return r.map((x) => ({
@@ -483,8 +485,8 @@ export async function channelEvents(channelId: string, limit = 60): Promise<Chan
   const r = await rows<{ id: string; action: string; actor: string | null; target: string | null; detail: string | null; created_at: string }>(sql`
     select e.id, e.action, a.name as actor, t.name as target, e.detail, e.created_at
     from connect.internal_channel_event e
-    left join connect.member a on a.id = e.actor_member_id and ${shownPerson("a")}
-    left join connect.member t on t.id = e.target_member_id and ${shownPerson("t")}
+    left join connect.member a on a.id = e.actor_member_id and ${shownPerson("a", channelCompany(channelId))}
+    left join connect.member t on t.id = e.target_member_id and ${shownPerson("t", channelCompany(channelId))}
     where e.channel_id = ${channelId}
     order by e.created_at desc
     limit ${limit}
@@ -502,7 +504,7 @@ export async function channelShared(channelId: string): Promise<SharedItems> {
   const [msgs, convos] = await Promise.all([
     rows<{ body: string; by: string | null; created_at: string }>(sql`
       select m.body, a.name as by, m.created_at from connect.internal_message m
-      left join connect.member a on a.id = m.author_member_id and ${shownPerson("a")}
+      left join connect.member a on a.id = m.author_member_id and ${shownPerson("a", channelCompany(channelId))}
       where m.channel_id = ${channelId} and m.body ~* 'https?://'
       order by m.created_at desc limit 40
     `),
@@ -568,7 +570,7 @@ export async function channelMessages(channelId: string, meId: string, limit = 2
       select ${MESSAGE_SELECT},
         (select count(*)::int from connect.internal_message x where x.parent_id = m.id) as replies,
         (select max(x.created_at) from connect.internal_message x where x.parent_id = m.id) as last_reply_at,
-        (select json_agg(distinct xa.name) from connect.internal_message x join connect.member xa on xa.id = x.author_member_id and ${shownPerson("xa")} where x.parent_id = m.id) as reply_authors
+        (select json_agg(distinct xa.name) from connect.internal_message x join connect.member xa on xa.id = x.author_member_id and ${shownPerson("xa", channelCompany(channelId))} where x.parent_id = m.id) as reply_authors
       from connect.internal_message m
       ${messageJoins()}
       where m.channel_id = ${channelId} and (m.parent_id is null or m.also_in_channel) and not ${blockedDm(channelId, meId)}

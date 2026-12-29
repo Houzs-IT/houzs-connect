@@ -207,7 +207,7 @@ export async function sendOutbound(
 
   // Every send passes here. A customer who said STOP gets no marketing template,
   // whoever or whatever is sending. Said on the message itself, so staff see why.
-  const checked = opts.template && !convo.contact.marketingOptIn
+  const checked = !demo && opts.template && !convo.contact.marketingOptIn
     ? await lookupTemplateCategory(opts.template.name)
     : null;
   const stopped = checked ? optOutRefusal(checked.category, checked.listRead) : null;

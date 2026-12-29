@@ -36,9 +36,12 @@ const setup = () => spawnSync(process.execPath, ["node_modules/tsx/dist/cli.mjs"
 await client`delete from connect.company where id = 'storereview_company'`;
 const first = setup();
 check(first.status === 0 && /Written/.test(first.stdout), `the set-up writes every screen's rows ${first.stdout}${first.stderr.slice(-600)}`);
+await client`update connect.contact set marketing_opt_in = false where id like 'storereview_contact_%_storereview_company'`;
 const second = setup();
 check(second.status === 0 && /Read back/.test(second.stdout), `and again, unchanged ${second.stdout}${second.stderr.slice(-600)}`);
 const demo = "storereview_company";
+const choices = await client`select marketing_opt_in as yes from connect.contact where company_id = ${demo} order by id`;
+check(choices.length === 6 && choices.filter((c) => c.yes).length === 5, `all invented contacts but one said yes to marketing, also after an earlier run (${choices.map((c) => c.yes)})`);
 const [{ id: reviewer }] = await client`select id from connect.member where email = ${EMAIL}`;
 
 // ── the other company: a marked row behind every screen ──
@@ -149,6 +152,23 @@ check((await count("contact", "id", ct)) === 1, "another company's contact stays
 await run(() => contacts.deleteContact(form({ id: added?.id ?? "" })));
 check((await count("contact", "id", added?.id ?? "")) === 0, "own contact deleted");
 
+// ── its own contacts: the number and a merge, and no other company's ──
+const profile = (id, name, phone) => run(() => contacts.updateContactProfile(form({ contactId: id, name, email: "", phone })));
+const addContact = async (phone, name) => {
+  await run(() => contacts.addContact({}, form({ phone, name })));
+  return (await client`select id from connect.contact where company_id = ${demo} and phone = ${phone}`)[0]?.id;
+};
+const keep = await addContact("600000000078", "zz keep (demo)");
+const loser = await addContact("600000000079", "zz loser (demo)");
+const renumbered = await profile(keep, "zz keep (demo)", "600000000080");
+check(renumbered?.ok === true && (await count("contact", "phone", "600000000080")) === 1, `own contact's number changes (${JSON.stringify(renumbered)})`);
+check(!!(await profile(ct, "zz", "600000000081"))?.error && (await count("contact", "phone", "600000000081")) === 0, "another company's number does not");
+const merge = (keepId, mergeId) => run(() => contacts.mergeContacts(form({ keepId, mergeId })));
+check((await merge(keep, ct))?.ok === false && (await merge(ct, loser))?.ok === false && (await count("contact", "id", ct)) === 1 && (await count("contact", "id", loser)) === 1, "nothing merges with another company's contact");
+const merged = await merge(keep, loser);
+check(merged?.ok === true && (await count("contact", "id", loser)) === 0, `two own contacts with different numbers merge (${JSON.stringify(merged)})`);
+await run(() => contacts.deleteContact(form({ id: keep })));
+
 // ── campaigns and broadcast ──
 const camp = app(`${A}/campaigns/actions.ts`);
 const spec = { templateName: "showroom_promo", templateLang: "en", templateBody: "Hello", bindings: [], audience: { kind: "ids", contactIds: [mine("contact_0")] } };
@@ -169,10 +189,11 @@ check((await run(() => camp.sendCampaignNow({ campaignId: h.id("camp"), confirm:
 check((await run(() => camp.prepareSavedSend(h.id("camp"))))?.error === "Campaign not found.", "review refuses another company's campaign");
 check((await client`select count(*)::int as n from connect.campaign where company_id = ${demo} and status <> 'draft' and id <> ${mine("campaign")}`)[0].n === 0, "the demo company keeps drafts only");
 const audience = await run(() => camp.countAudience({ kind: "all" }));
-check(audience?.matched >= 6, `audience counted from the demo contacts (${audience?.matched})`);
+check(audience?.matched >= 6 && audience?.recipients >= 5 && audience?.optedOut === 1, `New campaign has people to send to, and one who said no (${JSON.stringify(audience)})`);
 check((await run(() => camp.countAudience({ kind: "ids", contactIds: [ct] })))?.matched === 0, "and none of another company's");
 const book = await run(() => camp.listBroadcastContacts());
 check(book?.contacts.length >= 6 && !JSON.stringify(book).includes(MARK), "broadcast picker: own contacts");
+check(book?.contacts.filter((c) => c.marketingOptIn && !c.blocked).length >= 5, "broadcast picker: people who can be picked");
 check((await run(() => camp.listCampaignTemplates()))?.length > 0, "campaign templates: invented");
 await run(() => camp.duplicateCampaign(form({ id: saved?.id ?? "" })));
 check((await count("campaign", "name", "zzcamp (copy)")) === 1, "own campaign copied");
@@ -310,6 +331,14 @@ await run(() => inbox.sendMessage(form({ conversationId: mine("chat_0"), body: "
 check(h.jar.has(NOTICE) && (await count("message", "body", "zz reply")) === 1, "chat reply: kept in the demo chat, said as not sent");
 await run(() => inbox.sendMessage(form({ conversationId: h.id("cv"), body: "zz cross", kind: "reply" })));
 check((await count("message", "body", "zz cross")) === 0, "no reply into another company's chat");
+
+// A template by hand to a customer who said no: the only send that asked Meta for anything first.
+await client`update connect.contact set marketing_opt_in = false where id = ${mine("contact_0")}`;
+h.jar.delete(NOTICE);
+await run(() => inbox.sendTemplateMessage(form({ conversationId: mine("chat_0"), templateName: "showroom_promo", language: "en", preview: "zz template", params: "" })));
+check(h.jar.has(NOTICE) && (await count("message", "body", "zz template")) === 1, "template: kept in the demo chat, said as not sent");
+const synced = await run(() => app(`${S}/sync-actions.ts`).syncFromErp());
+check(synced?.kind === "demo", `sync from ERP: answered as not sent (${JSON.stringify(synced ?? null)})`);
 
 check((await snapshot()) === theirs, "nothing of the other company changed");
 check(calls.length === 0, `nothing fetched (${calls.join(" ")})`);

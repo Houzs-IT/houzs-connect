@@ -67,16 +67,31 @@ type PersonColumns = { id: SQLWrapper; email: SQLWrapper; companyId: SQLWrapper 
 
 /**
  * SQL over one connect.member row (its alias in raw SQL, or its columns): may this
- * person be shown? In the demo company only the review account and the invented
- * colleagues, by id: a positive list, so a row placed there any other way is not
- * shown. Everyone elsewhere, and everyone while the setting is absent.
+ * person be shown in what is read of company `inCompany`? Wherever the person's
+ * own company or the one being read is the demo company, only the review account
+ * and the invented colleagues, by id: a positive list, so a row that got there
+ * any other way is not shown. Everyone elsewhere, and everyone while the setting
+ * is absent.
  */
-export function shownPerson(m: string | PersonColumns, review: StoreReview = storeReview()): SQL {
+export function shownPerson(m: string | PersonColumns, inCompany: string | SQLWrapper, review: StoreReview = storeReview()): SQL {
   if (!review.companyCode) return sql`true`;
   const c = typeof m === "string" ? { id: sql.raw(`${m}.id`), email: sql.raw(`${m}.email`), companyId: sql.raw(`${m}.company_id`) } : m;
   const invented = Array.from({ length: REVIEW_COLLEAGUES }, (_, n) => sql`${reviewColleagueId(n, "")}::text || ${c.companyId}`);
   return sql`(lower(trim(${c.email})) = ${review.email} or ${c.id} in (${sql.join(invented, sql`, `)}) or not exists (
-    select 1 from connect.company demo_co where demo_co.id = ${c.companyId} and upper(trim(coalesce(demo_co.code, ''))) = ${review.companyCode}))`;
+    select 1 from connect.company demo_co where demo_co.id in (${c.companyId}, ${inCompany}) and upper(trim(coalesce(demo_co.code, ''))) = ${review.companyCode}))`;
+}
+
+/** The same rule for a member id already read: may `me` be shown who it is? Anyone but the review account: yes. */
+export function reviewMaySee(me: { id: string; email: string; companyId: string }, memberId: string | null | undefined, review: StoreReview = storeReview()): boolean {
+  if (!isReviewEmail(me.email, review)) return true;
+  return !!memberId && (memberId === me.id || Array.from({ length: REVIEW_COLLEAGUES }, (_, n) => reviewColleagueId(n, me.companyId)).includes(memberId));
+}
+
+/** An address stored as text ("last saved by"): the review account is shown only its own and the invented ones. */
+export function shownBy(me: { email: string }, by: string | null | undefined, review: StoreReview = storeReview()): string | null {
+  const email = (by ?? "").trim().toLowerCase();
+  if (!email) return null;
+  return !isReviewEmail(me.email, review) || email === review.email || email.endsWith("@example.invalid") ? (by ?? null) : null;
 }
 
 /** SQL: chat `channelId` is not a one-to-one chat with someone who may not be shown. */
@@ -86,7 +101,7 @@ export function shownChat(channelId: SQLWrapper, review: StoreReview = storeRevi
     select 1 from connect.internal_channel dc
     join connect.internal_channel_member dx on dx.channel_id = dc.id
     join connect.member dp on dp.id = dx.member_id
-    where dc.id = ${channelId} and dc.kind = 'dm' and not ${shownPerson("dp", review)})`;
+    where dc.id = ${channelId} and dc.kind = 'dm' and not ${shownPerson("dp", sql`dc.company_id`, review)})`;
 }
 
 /** May this address be given a row in the company with this code? The demo company takes the review account only. */

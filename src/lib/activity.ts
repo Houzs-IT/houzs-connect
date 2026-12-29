@@ -57,6 +57,7 @@ export async function logActivity(db: DB, entry: ActivityEntry): Promise<void> {
 
 export type ActivityRow = {
   id: string;
+  actorId: string | null;
   actor: string | null;
   entityType: string;
   entityId: string;
@@ -87,6 +88,7 @@ export async function recentActivity(
   const rows = await db
     .select({
       id: activityLog.id,
+      actorId: activityLog.actorMemberId,
       actor: member.name,
       entityType: activityLog.entityType,
       entityId: activityLog.entityId,
@@ -95,7 +97,7 @@ export async function recentActivity(
       createdAt: activityLog.createdAt,
     })
     .from(activityLog)
-    .leftJoin(member, and(eq(member.id, activityLog.actorMemberId), shownPerson({ id: member.id, email: member.email, companyId: member.companyId })))
+    .leftJoin(member, and(eq(member.id, activityLog.actorMemberId), shownPerson({ id: member.id, email: member.email, companyId: member.companyId }, opts.companyId)))
     .where(where)
     .orderBy(desc(activityLog.createdAt))
     .limit(opts.limit ?? 100);

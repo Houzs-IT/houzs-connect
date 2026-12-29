@@ -1,4 +1,5 @@
 import { can } from "@/lib/permissions";
+import { DEMO_NOTHING_SENT } from "@/lib/review-screens";
 import { templateWriteRefusal } from "@/lib/whatsapp/template-scope";
 import { asc, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
@@ -320,9 +321,9 @@ export default async function TemplatesPage({ searchParams }: { searchParams: Pr
     >
       <div className="flex min-h-full">
         <div className="flex min-w-0 flex-1 flex-col gap-3.5 p-4 md:p-6">
-          {tool === "sync" && configured && !error && (
+          {tool === "sync" && (reviewOnly(me) || (configured && !error)) && (
             <p className="rounded-[10px] bg-[var(--color-success-soft)] px-3 py-2 text-[12.5px] text-[var(--color-success)]">
-              {L.syncedNow}
+              {reviewOnly(me) ? DEMO_NOTHING_SENT : L.syncedNow}
             </p>
           )}
           {tool === "starter" && <StarterSetButton />}

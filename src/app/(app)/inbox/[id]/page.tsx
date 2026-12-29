@@ -20,7 +20,7 @@ import { ContactNameToggle, FactsButton } from "@/components/inbox/ContactNameTo
 import { DemoReplyBar } from "@/components/inbox/DemoReplyBar";
 import { WindowTimer } from "@/components/inbox/WindowTimer";
 import { getCurrentMember } from "@/lib/current-member";
-import { isReviewCompany, shownPerson } from "@/lib/store-review";
+import { isReviewCompany, shownPerson, reviewMaySee } from "@/lib/store-review";
 import { chatIsOfCompany } from "@/lib/file-access";
 import { mayReadChat } from "@/lib/chat-read";
 import { can } from "@/lib/permissions";
@@ -91,6 +91,7 @@ export default async function ConversationPage({
   // could read another tenant's thread, phone number and order attributes.
   if (!convo) notFound();
   const scopes = await getInboxScopes();
+  if (!reviewMaySee(me, convo.assignedAgentId)) convo.assignedAgent = null;
   if (!chatIsOfCompany(me, convo.contact.companyId)) {
     // Another company of this person's unified inbox (a bookmarked link, or the
     // rail of the company they just left): switch into it, then come back here.
@@ -146,7 +147,7 @@ export default async function ConversationPage({
     listDrafts(db, convo.id).catch(() => null),
     mayApprove(db, me, convo.id).catch(() => false),
   ]);
-  const draftViews: AiDraftView[] | null = drafts && drafts.map((d) => ({
+  const draftViews: AiDraftView[] | null = drafts && drafts.filter((d) => reviewMaySee(me, d.draftedById)).map((d) => ({
     id: d.id,
     status: d.status,
     text: d.sentText ?? d.preview,
@@ -176,7 +177,7 @@ export default async function ConversationPage({
     // columns were fetched on every re-render of this page.
     db.query.member.findMany({
       columns: { id: true, name: true },
-      where: and(eq(member.companyId, me.companyId), shownPerson(member)),
+      where: and(eq(member.companyId, me.companyId), shownPerson(member, me.companyId)),
       orderBy: asc(member.name),
     }),
     db.query.department.findMany({

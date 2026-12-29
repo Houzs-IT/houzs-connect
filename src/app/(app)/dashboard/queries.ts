@@ -417,7 +417,7 @@ export async function agentsReport(companyId: string, w: Pick<PeriodWindow, "sin
         eq(member.companyId, companyId),
         eq(member.active, true),
         deptId ? eq(member.departmentId, deptId) : undefined,
-        shownPerson({ id: member.id, email: member.email, companyId: member.companyId })
+        shownPerson({ id: member.id, email: member.email, companyId: member.companyId }, companyId)
       ),
       columns: { id: true, name: true, departmentId: true },
       orderBy: asc(member.name),
@@ -782,7 +782,7 @@ export async function liveNow(companyId: string) {
 async function memberNames(companyId: string) {
   const db = getDb();
   const rows = await db.query.member.findMany({
-    where: and(eq(member.companyId, companyId), shownPerson({ id: member.id, email: member.email, companyId: member.companyId })),
+    where: and(eq(member.companyId, companyId), shownPerson({ id: member.id, email: member.email, companyId: member.companyId }, companyId)),
     columns: { id: true, name: true },
   });
   return new Map(rows.map((m) => [m.id, m.name]));

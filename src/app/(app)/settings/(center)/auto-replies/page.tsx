@@ -1,6 +1,7 @@
 // Auto replies — what a customer receives automatically when they message this
 // company's WhatsApp number: a welcome, and an away message outside hours.
 
+import { shownBy } from "@/lib/store-review";
 import { notFound } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
@@ -70,7 +71,7 @@ export default async function AutoRepliesPage() {
           companyName={companyName}
           openNow={openNow}
           canEdit={canEdit}
-          lastSaved={row ? { at: row.updatedAt.toISOString(), by: row.updatedBy } : null}
+          lastSaved={row ? { at: row.updatedAt.toISOString(), by: shownBy(me, row.updatedBy) } : null}
           draft={!saved}
         />
       </div>

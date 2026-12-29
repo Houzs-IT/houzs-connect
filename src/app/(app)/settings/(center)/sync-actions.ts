@@ -12,6 +12,7 @@
 import { revalidatePath } from "next/cache";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
+import { reviewer } from "@/lib/review-writes";
 import { DEFAULT_ERP_BASE, runErpOrg } from "@/lib/sync/erp-org-run";
 import { isAdminRole } from "@/lib/permissions";
 import { myModules } from "@/lib/full-access";
@@ -22,9 +23,11 @@ export type SyncResult =
   | { kind: "held"; wouldSwitchOff: number }
   | { kind: "notSetUp" }
   | { kind: "notAllowed" }
+  | { kind: "demo" }
   | { kind: "failed" };
 
 export async function syncFromErp(): Promise<SyncResult> {
+  if (await reviewer()) return { kind: "demo" };
   const me = await getCurrentMember();
   if (!me || !isAdminRole(me.role) || !(await myModules()).includes("settings")) return { kind: "notAllowed" };
 

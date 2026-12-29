@@ -142,7 +142,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
     >
       <div className="flex h-full min-h-0">
         {!activeId && <PhoneList companyId={me.companyId} rows={rows} q={q} segment={segment} s={s} scope={scope} />}
-        <div className={`${activeId ? "flex" : "hidden md:flex"} min-w-0 flex-1`}>
+        <div className={`${activeId ? "flex max-lg:[&:has(+aside)]:hidden" : "hidden md:flex"} min-w-0 flex-1`}>
         <ContactsView
           rows={rows}
           total={total}

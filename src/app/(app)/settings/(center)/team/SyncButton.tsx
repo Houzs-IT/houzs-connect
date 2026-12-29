@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { useShell } from "@/components/shell/ShellProvider";
 import { fmt } from "@/lib/i18n/dict";
+import { DEMO_NOTHING_SENT } from "@/lib/review-screens";
 import { syncFromErp, type SyncResult } from "../sync-actions";
 
 /** "Sync from ERP", and what came of it. */
@@ -15,7 +16,9 @@ export function SyncButton() {
   const [busy, start] = useTransition();
 
   const said = (r: SyncResult) =>
-    r.kind === "done"
+    r.kind === "demo"
+      ? DEMO_NOTHING_SENT
+      : r.kind === "done"
       ? fmt(L.syncDone, { added: r.added, changed: r.changed, off: r.switchedOff })
       : r.kind === "held"
         ? fmt(L.syncHeld, { n: r.wouldSwitchOff })
@@ -44,7 +47,7 @@ export function SyncButton() {
         ↻ {busy ? L.syncing : L.syncNow}
       </button>
       {result && (
-        <p role="status" className={`w-full text-[12.5px] ${result.kind === "done" ? "text-[var(--color-success)]" : "text-[var(--color-danger)]"}`}>
+        <p role="status" className={`w-full text-[12.5px] ${result.kind === "done" || result.kind === "demo" ? "text-[var(--color-success)]" : "text-[var(--color-danger)]"}`}>
           {said(result)}
         </p>
       )}

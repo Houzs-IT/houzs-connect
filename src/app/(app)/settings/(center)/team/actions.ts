@@ -488,7 +488,7 @@ export async function restoreAccess(formData: FormData): Promise<void> {
   const ids = r.flatMap((x) => (Array.isArray(x.member_ids) ? x.member_ids : []));
   await db.execute(sql`
     update connect.member set active = true
-    where (lower(email) = ${target} or (erp_user_id = ${saved.id}::int and email not like ${`${LEFT}%`})) and (${ids.length === 0} or erp_user_id is not null or id in (select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))) and ${shownPerson("connect.member")}
+    where (lower(email) = ${target} or (erp_user_id = ${saved.id}::int and email not like ${`${LEFT}%`})) and (${ids.length === 0} or erp_user_id is not null or id in (select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))) and ${shownPerson("connect.member", sql`connect.member.company_id`)}
   `);
   revalidatePath("/settings/team");
   revalidatePath("/inbox");

@@ -7,6 +7,8 @@ import { getDict } from "@/lib/i18n/server";
 import { fmt } from "@/lib/i18n/dict";
 import { isLive } from "@/lib/whatsapp/cloud-api";
 import { recentActivity } from "@/lib/activity";
+import { reviewActivity } from "@/lib/review-standins";
+import { reviewOnly } from "@/lib/store-review";
 import { shortWhen } from "@/app/(app)/contacts/queries";
 import { initials, tint } from "@/lib/format";
 import { LiveChip, LogsTabs } from "../LogsTabs";
@@ -26,7 +28,8 @@ export default async function ActivityLogPage() {
   if (!me) return null;
   const t = await getDict();
   const L = t.logs;
-  const rows = await recentActivity(getDb(), { companyId: me.companyId, limit: 150 });
+  const recent = await recentActivity(getDb(), { companyId: me.companyId, limit: 150 });
+  const rows = reviewOnly(me) ? await reviewActivity(me, recent) : recent;
 
   return (
     <PageChrome section="logs" page="activity" center={<LogsTabs L={L} on="activity" webhooks={isSuperAdmin(me.role)} />} actions={<LiveChip live={isLive()} L={L} />}>

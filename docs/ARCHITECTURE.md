@@ -192,8 +192,10 @@ does anything. Test `scripts/smoke-store-review.mjs`.
   leave it out, and no new company may take its code.
 - Its people reads (directory, direct chat, presence, channel members, message authors,
   department grouping, the Service assignment list) show only the review account and the
-  invented colleagues, by their set-up ids (`shownPerson()`). A new read of people the account
-  can reach must use it: nothing enforces that.
+  invented colleagues, by their set-up ids (`shownPerson()`, which takes the company being read;
+  `reviewMaySee()` for an id already read, `shownBy()` for an address kept as text). A new read
+  that names a person, on any screen the account can open, must use one of them: nothing
+  enforces that.
 - Sign-in and every request keep it in the demo company; with no company set it opens nothing.
 - It works in Service, Team chat, Contacts and its own settings. Company switching and admin
   actions treat it as nobody (`getStaffMember()`). A new action that the account has no use for
@@ -211,12 +213,18 @@ does anything. Test `scripts/smoke-store-review.mjs`.
 - On those screens it creates, changes and deletes the demo company's own rows where the write
   stays in the database and the company. Every other company's row id is refused. Anything that
   would send, cost money, switch something on or change something shared answers
-  "Demo company: nothing was sent." and keeps a draft where that makes sense. Test
+  "Demo company: nothing was sent." and keeps a draft where that makes sense; that covers
+  "Sync from ERP" and the templates "Sync with Meta" link. A send on a demo channel asks no
+  outside service for anything. Test
   `scripts/smoke-review-writes.mjs`; a new action opened to the account needs a case there.
 - Change history, the activity log and the dashboard name only the account, the invented
-  colleagues and the system to it.
+  colleagues and the system to it. The activity log leaves out a row done by anyone else or
+  whose words name anyone else (`reviewActivity()`).
+- It may change the number of its demo company's own contacts and merge two of them.
 - The set-up also writes invented, switched-off rows for those screens
   (`scripts/lib/review-screen-rows.ts`), so run it again after a screen is added.
+  Every invented contact but one has said yes to marketing, so a campaign and a broadcast have
+  people to send to; a new run sets that again on the invented contact ids only.
 - Where a list or count would span companies, the account gets its own company only
   (`reviewOnly()`): the staff directory and direct chat, channel member changes, billing (Meta is
   not asked), the Settings menu counts, abuse reports and access requests (none). From outside the

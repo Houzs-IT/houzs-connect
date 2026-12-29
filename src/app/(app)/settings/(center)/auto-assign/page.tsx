@@ -2,6 +2,7 @@
 // handed to an available agent automatically (least open load, online first),
 // instead of sitting unassigned until someone picks it up.
 
+import { shownBy } from "@/lib/store-review";
 import { notFound } from "next/navigation";
 import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
@@ -53,7 +54,7 @@ export default async function AutoAssignPage() {
           canEdit={isAdminRole(me.role) || isReviewEmail(me.email)}
           online={presence.filter((p) => p.online).length}
           total={presence.length}
-          lastSaved={row ? { at: row.updatedAt.toISOString(), by: row.updatedBy } : null}
+          lastSaved={row ? { at: row.updatedAt.toISOString(), by: shownBy(me, row.updatedBy) } : null}
         />}
       </div>
     </PageChrome>

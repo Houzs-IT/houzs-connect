@@ -13,7 +13,8 @@ import type { DripTemplate } from "@/app/(app)/drip-campaigns/spec";
 import type { ItDetail, ItRequestRow } from "@/lib/it-support/shared";
 import { resolveModules } from "@/lib/module-access";
 import { DEMO_NOTHING_SENT } from "@/lib/review-screens";
-import { REVIEW_COLLEAGUES, reviewColleagueId, shownPerson, storeReview } from "@/lib/store-review";
+import { REVIEW_COLLEAGUES, reviewColleagueId, reviewMaySee, shownPerson, storeReview } from "@/lib/store-review";
+import type { ActivityRow } from "@/lib/activity";
 import type { TrailRow } from "@/lib/audit-trail";
 import { tagCompanyId } from "@/lib/tag-scope";
 import { demoTemplates } from "@/lib/whatsapp/demo-templates";
@@ -28,7 +29,7 @@ const demoPeople = (companyId: string) =>
     .select({ id: member.id, email: member.email, name: member.name, role: member.role, department: department.name })
     .from(member)
     .leftJoin(department, and(eq(department.id, member.departmentId), eq(department.companyId, companyId)))
-    .where(and(eq(member.companyId, companyId), eq(member.active, true), shownPerson({ id: member.id, email: member.email, companyId: member.companyId })));
+    .where(and(eq(member.companyId, companyId), eq(member.active, true), shownPerson({ id: member.id, email: member.email, companyId: member.companyId }, companyId)));
 
 /** Tables of the demo company's own working rows. People, sign-ins, access and companies are never listed. */
 const TRAIL_TABLES = new Set([
@@ -47,7 +48,7 @@ export async function reviewTrail(me: Me & { id: string }, rows: TrailRow[]): Pr
   const hidden = await getDb()
     .select({ id: member.id, email: member.email, name: member.name, phone: member.phone })
     .from(member)
-    .where(and(eq(member.companyId, me.companyId), not(shownPerson({ id: member.id, email: member.email, companyId: member.companyId }))));
+    .where(and(eq(member.companyId, me.companyId), not(shownPerson({ id: member.id, email: member.email, companyId: member.companyId }, me.companyId))));
   const words = hidden.flatMap((h) => [h.id, h.email, h.name, h.phone]).filter((w): w is string => !!w && w.length > 2);
   const review = storeReview().email;
   return rows.filter((r) => {
@@ -115,6 +116,20 @@ export async function reviewBook(me: Me): Promise<{ contacts: BroadcastContact[]
     contacts: rows.map((r) => ({ ...r, tags: links.filter((l) => l.contactId === r.id).map((l) => l.name) })),
     tags: tags.map((x) => x.name).sort((a, b) => a.localeCompare(b)),
   };
+}
+
+/** Activity rows for the review account: done by itself, an invented colleague or the system, and naming nobody else. */
+export async function reviewActivity(me: Me & { id: string; email: string }, rows: ActivityRow[]): Promise<ActivityRow[]> {
+  const everyone = await getDb().select({ id: member.id, email: member.email, name: member.name, phone: member.phone }).from(member);
+  const said = (m: (typeof everyone)[number]) => [m.name, m.email, m.phone].flatMap((w) => (w?.trim() ? [w.trim().toLowerCase()] : []));
+  const ours = new Set(everyone.filter((m) => reviewMaySee(me, m.id)).flatMap(said));
+  const others = new Set(everyone.filter((m) => !reviewMaySee(me, m.id)).flatMap(said).filter((w) => !ours.has(w)));
+  return rows.filter((r) => {
+    if (r.actorId && !reviewMaySee(me, r.actorId)) return false;
+    const detail = Object.entries(r.detail ?? {}).map(([k, v]) => [k, String(v ?? "").trim().toLowerCase()]);
+    const namesMember = ["assigned", "watcher_added", "watcher_removed"].includes(r.action);
+    return detail.every(([k, v]) => !v || (namesMember && k === "to" ? ours.has(v) : !others.has(v)));
+  });
 }
 
 const approved = () => demoTemplates().filter((t) => t.status === "APPROVED");

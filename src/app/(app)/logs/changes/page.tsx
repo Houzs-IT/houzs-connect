@@ -70,7 +70,7 @@ export default async function ChangeHistoryPage({ searchParams }: { searchParams
   const rows = reviewOnly(me) ? await reviewTrail(me, trail) : trail;
   const db = getDb();
   const [people, teams, places, numbers] = await Promise.all([
-    db.query.member.findMany({ columns: { id: true, name: true }, where: and(eq(member.companyId, me.companyId), shownPerson({ id: member.id, email: member.email, companyId: member.companyId })) }),
+    db.query.member.findMany({ columns: { id: true, name: true }, where: and(eq(member.companyId, me.companyId), shownPerson({ id: member.id, email: member.email, companyId: member.companyId }, me.companyId)) }),
     db.query.department.findMany({ columns: { id: true, name: true }, where: eq(department.companyId, me.companyId) }),
     db.query.company.findMany({ columns: { id: true, name: true }, where: reviewOnly(me) ? eq(company.id, me.companyId) : undefined }),
     db.query.channel.findMany({ columns: { id: true, displayName: true }, where: eq(channel.companyId, me.companyId) }),
