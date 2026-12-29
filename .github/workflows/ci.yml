@@ -502,6 +502,10 @@ jobs:
       - name: Own records smoke test (real Postgres)
         run: node scripts/smoke-own-records.mjs
 
+      # Team chat: agreed rules before a first message, reports, blocking.
+      - name: Staff safety smoke test (real Postgres)
+        run: node scripts/smoke-staff-safety.mjs
+
       # Follow-up series, the team list and staff photos stay within a company.
       - name: Company people smoke test (real Postgres)
         run: node scripts/smoke-company-people.mjs

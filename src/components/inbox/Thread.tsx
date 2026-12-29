@@ -10,6 +10,7 @@ import { ThreadScroll } from "./ThreadScroll";
 import { ReplyButton } from "./ReplyButton";
 import { PendingSends } from "./PendingSends";
 import { Linkified } from "@/components/Linkified";
+import { ReportMenu } from "@/components/ReportMenu";
 
 /**
  * Which day a message belongs to, in Malaysian time.
@@ -409,6 +410,9 @@ export async function Thread({
                   )}
                   <span title={stamp(m.createdAt)}>{clockTime(m.createdAt)}</span>
                   {out && <DeliveryState status={m.status} />}
+                  {(m.interactivePayload as { ai?: unknown } | null)?.ai === true && (
+                    <ReportMenu subject={{ kind: "ai", conversationId, messageId: m.id }} className="-my-2" />
+                  )}
                 </div>
               </div>
               {replyable && (

@@ -4,10 +4,14 @@ import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { ensureSettingsExtras } from "@/db/ensure-settings-extras";
 import { getCurrentMember } from "@/lib/current-member";
+import { myModules } from "@/lib/full-access";
 import { isMcpAdminRole } from "@/lib/mcp/core";
 import { NOTIFY_KINDS, noticesSince, type Notice } from "@/lib/notifications";
 import { isAdminRole } from "@/lib/permissions";
 import { noticeRights } from "@/lib/notice-rights";
+
+/** Those who manage users (Settings → Team) are told of Team chat reports. */
+const reportsFor = async (me: { role: string; email: string }) => (isAdminRole(me.role) && (await myModules()).includes("settings") ? { email: me.email } : null);
 
 /** What happened for me since `since` (ISO), for the browser alerts. */
 export async function checkNotices(since: string): Promise<Notice[]> {
@@ -19,7 +23,7 @@ export async function checkNotices(since: string): Promise<Notice[]> {
   const floor = new Date(Date.now() - 10 * 60_000);
   const { viewer, final, approver } = await noticeRights(me);
   const allRequests = final || isAdminRole(me.role);
-  return noticesSince(viewer, Number.isNaN(from.getTime()) || from < floor ? floor : from, { approver, finalApprover: final, allRequests, aiAdmin: isMcpAdminRole(me.role) });
+  return noticesSince(viewer, Number.isNaN(from.getTime()) || from < floor ? floor : from, { approver, finalApprover: final, allRequests, aiAdmin: isMcpAdminRole(me.role), userAdmin: await reportsFor(me) });
 }
 
 /**
@@ -32,7 +36,7 @@ export async function recentNotices(): Promise<{ items: Notice[]; unread: boolea
   let unread = false;
   const { viewer, final, approver } = await noticeRights(me);
   const allRequests = final || isAdminRole(me.role);
-  const items = await noticesSince(viewer, new Date(Date.now() - 86_400_000), { approver, finalApprover: final, allRequests, aiAdmin: isMcpAdminRole(me.role), all: true, onUnread: () => (unread = true) });
+  const items = await noticesSince(viewer, new Date(Date.now() - 86_400_000), { approver, finalApprover: final, allRequests, aiAdmin: isMcpAdminRole(me.role), userAdmin: await reportsFor(me), all: true, onUnread: () => (unread = true) });
   // One line each on the screen: no need to send whole messages every minute.
   return { items: items.map((n) => ({ ...n, body: n.body.slice(0, 160) })), unread };
 }

@@ -132,6 +132,47 @@ async function run(db: DB): Promise<void> {
   await db.execute(
     sql`CREATE INDEX IF NOT EXISTS "internal_attachment_channel_idx" ON "connect"."internal_attachment" ("channel_id", "created_at")`
   );
+  // Team chat safety (migration 0048, lib/staff-safety.ts): agreed chat rules,
+  // blocked people and reports.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS "connect"."staff_rules_agreed" (
+      "email" text PRIMARY KEY NOT NULL,
+      "agreed_at" timestamp with time zone DEFAULT now() NOT NULL
+    )
+  `);
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS "connect"."staff_block" (
+      "blocker_email" text NOT NULL,
+      "blocked_email" text NOT NULL,
+      "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+      PRIMARY KEY ("blocker_email", "blocked_email")
+    )
+  `);
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS "connect"."staff_report" (
+      "id" text PRIMARY KEY NOT NULL,
+      "company_id" text NOT NULL,
+      "reporter_member_id" text NOT NULL,
+      "reporter_email" text NOT NULL,
+      "reported_member_id" text,
+      "reported_email" text,
+      "reported_company_id" text,
+      "kind" text NOT NULL,
+      "target" text NOT NULL,
+      "channel_id" text,
+      "message_id" text,
+      "excerpt" text DEFAULT '' NOT NULL,
+      "reason" text NOT NULL,
+      "note" text,
+      "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+      "done_at" timestamp with time zone,
+      "done_by_member_id" text
+    )
+  `);
+  await db.execute(
+    sql`CREATE UNIQUE INDEX IF NOT EXISTS "staff_report_open_key" ON "connect"."staff_report" ("reporter_email", "kind", "target") WHERE "done_at" IS NULL`
+  );
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS "staff_report_company_idx" ON "connect"."staff_report" ("company_id", "created_at")`);
 }
 
 export async function ensureInternalTables(db: DB): Promise<void> {

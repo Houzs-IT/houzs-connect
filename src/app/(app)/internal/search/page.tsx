@@ -35,7 +35,7 @@ export default async function InternalSearch({ searchParams }: { searchParams: P
         {hits.map((m) => (
           <Link key={m.id} href={`/internal/${m.channelId}${m.parentId ? `?t=${m.parentId}` : ""}`} className="block">
             <div className="px-5 pt-2 text-[11.5px] font-semibold text-[var(--color-faint)]">{fmt(L.inChannel, { c: m.channelName })}</div>
-            <MessageRow m={m} names={names} L={L} compactCard />
+            <MessageRow m={m} meId={null} dmId={null} names={names} L={L} compactCard />
           </Link>
         ))}
       </div>

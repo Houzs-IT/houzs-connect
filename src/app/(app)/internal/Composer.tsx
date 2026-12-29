@@ -2,12 +2,14 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
+import { ActionDialog } from "@/components/ActionConfirm";
 import { EmojiPicker } from "@/components/inbox/EmojiPicker";
 import { useShell } from "@/components/shell/ShellProvider";
 import { enterSends, touchKeyboard } from "@/lib/enter-key";
 import { formatPhone } from "@/lib/format";
 import { MAX_ATTACHMENTS, MAX_FILE_BYTES, kindFor, type AttachmentKind } from "@/lib/internal-media";
 import { findConversations, postAttachmentMessage, postMessage } from "./actions";
+import { agreeChatRules } from "./safety-actions";
 
 type Convo = { id: string; name: string; phone: string; orderRef: string | null };
 /** A file staged in the composer, before send. `url` is a preview object URL (images only). */
@@ -26,7 +28,10 @@ export function Composer({
   placeholder,
   people,
   thread = false,
+  agreed,
 }: {
+  /** They have agreed to the chat rules. Asked once, before the first message. */
+  agreed: boolean;
   channelId: string;
   channelName: string;
   parentId?: string;
@@ -46,6 +51,8 @@ export function Composer({
   const [items, setItems] = useState<Staged[]>([]);
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [accepted, setAccepted] = useState(false);
   const [pending, start] = useTransition();
   const area = useRef<HTMLTextAreaElement>(null);
   const phoneArea = useRef<HTMLTextAreaElement>(null);
@@ -168,6 +175,22 @@ export function Composer({
 
   const send = () => {
     if (!body.trim() && !convo && items.length === 0) return;
+    if (!agreed && !accepted) return setAsking(true);
+    deliver();
+  };
+
+  const agree = () => {
+    setAsking(false);
+    setError(null);
+    start(async () => {
+      const r = await agreeChatRules().catch(() => ({ ok: false }));
+      if (!r.ok) return setError(t.safety.failed);
+      setAccepted(true);
+      deliver();
+    });
+  };
+
+  const deliver = () => {
     setError(null);
     start(async () => {
       let res: { ok: boolean; error?: string };
@@ -247,6 +270,12 @@ export function Composer({
           e.target.value = "";
         }}
       />
+      <ActionDialog open={asking} title={t.safety.rulesTitle} onClose={() => setAsking(false)} width="w-[400px]">
+        <p className="text-[13.5px] leading-relaxed text-[var(--color-ink)]">{t.safety.rules}</p>
+        <button type="button" autoFocus onClick={agree} className="mt-4 min-h-11 w-full rounded-[10px] bg-[var(--color-accent)] px-4 text-[13px] font-semibold text-white">
+          {t.safety.agree}
+        </button>
+      </ActionDialog>
       {dragging && (
         <div className="pointer-events-none absolute inset-0 z-30 grid place-items-center rounded-[12px] border-2 border-dashed border-[var(--color-accent)] bg-[var(--color-accent-soft)]/70 text-[13px] font-semibold text-[var(--color-accent-ink)]">
           {L.attach}

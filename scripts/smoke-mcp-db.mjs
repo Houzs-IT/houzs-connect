@@ -1194,6 +1194,8 @@ await sql.unsafe(`delete from connect.contact where id in ('${id("c7")}', '${id(
     await sql.unsafe(`insert into connect.internal_channel (id, company_id, name, created_by_member_id) values ('${id(k)}', '${id("co")}', '${nm}', '${owner.id}')`);
     await sql.unsafe(`insert into connect.internal_channel_member (channel_id, member_id, role) values ('${id(k)}', '${owner.id}', 'admin'), ('${id(k)}', '${id("b")}', 'member')`);
   }
+  // The person has agreed to the chat rules (asked once, before a first message).
+  await sql.unsafe(`insert into connect.staff_rules_agreed (email) select lower(email) from connect.member where id = '${owner.id}' on conflict do nothing`);
   await one("post_internal_message", id("ica"), { body: "ZZTEST a post in the staff channel" });
   assert(!(await gone("internal_message", `channel_id = '${id("ica")}'`)), "post_internal_message: the post is in the channel");
   await one("remove_channel_member", id("icb"), { memberId: id("b") });

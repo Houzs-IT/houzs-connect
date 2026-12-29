@@ -344,7 +344,7 @@ async function execNode(
         attributes: attrs(varCtx.attributes),
         history: recent.reverse(),
       });
-      if (reply !== null) await sendOutbound(ctx.conversationId, reply, { isBot: true, sentByMemberId: ctx.sentByMemberId ?? undefined });
+      if (reply !== null) await sendOutbound(ctx.conversationId, reply, { isBot: true, payload: { ai: true }, sentByMemberId: ctx.sentByMemberId ?? undefined });
       await logStep(ctx.runId, { node: node.id, type: node.type });
       return { next: nextNodeId(ctx.graph, node.id) };
     }
