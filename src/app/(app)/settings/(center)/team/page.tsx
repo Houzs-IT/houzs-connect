@@ -6,6 +6,8 @@ import { getCurrentMember } from "@/lib/current-member";
 import { getDict } from "@/lib/i18n/server";
 import { openRequests } from "@/lib/access-requests";
 import { can, isAdminRole } from "@/lib/permissions";
+import { reviewTeam } from "@/lib/review-standins";
+import { isReviewEmail } from "@/lib/store-review";
 import { SettingsHead } from "../ui";
 import { fetchTeam } from "./actions";
 import { InvitePerson } from "./InvitePerson";
@@ -23,7 +25,7 @@ export default async function TeamPage() {
   const t = await getDict();
   const L = t.set;
   const [view, canDept, canFinal, requests] = await Promise.all([
-    fetchTeam(),
+    isReviewEmail(me.email) ? reviewTeam(me) : fetchTeam(),
     can(me, "approveDept"),
     can(me, "approveFinal"),
     openRequests(me.id, true).catch(() => null),
@@ -38,7 +40,7 @@ export default async function TeamPage() {
     ) : null;
 
   const staging = getCloudflareContext().env.CONNECT_STAGING === "1";
-  const actions = view.permitted ? (
+  const actions = view.permitted && !isReviewEmail(me.email) ? (
     <div className="flex items-center gap-2">
       {staging && isAdminRole(me.role) ? <StagingLogin /> : null}
       <InvitePerson />

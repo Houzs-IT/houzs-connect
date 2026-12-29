@@ -1,12 +1,13 @@
 import Link from "next/link";
 import { eq } from "drizzle-orm";
-import { channel, department, member } from "@/db/schema";
+import { company, channel, department, member } from "@/db/schema";
 import { fmt } from "@/lib/i18n/dict";
 import { actionWords, fieldWords, recordWords, shown, tableWords, when, type Names, type TrailWords } from "@/lib/trail-words";
 import { PageChrome } from "@/components/PageChrome";
 import { getCurrentMember } from "@/lib/current-member";
 import { isSuperAdmin } from "@/lib/companies";
 import { getDb } from "@/db/client";
+import { reviewOnly } from "@/lib/store-review";
 import { getDict, getLang } from "@/lib/i18n/server";
 import { isLive } from "@/lib/whatsapp/cloud-api";
 import { actorLabel, readTrail, type TrailRow } from "@/lib/audit-trail";
@@ -68,7 +69,7 @@ export default async function ChangeHistoryPage({ searchParams }: { searchParams
   const [people, teams, places, numbers] = await Promise.all([
     db.query.member.findMany({ columns: { id: true, name: true }, where: eq(member.companyId, me.companyId) }),
     db.query.department.findMany({ columns: { id: true, name: true }, where: eq(department.companyId, me.companyId) }),
-    db.query.company.findMany({ columns: { id: true, name: true } }),
+    db.query.company.findMany({ columns: { id: true, name: true }, where: reviewOnly(me) ? eq(company.id, me.companyId) : undefined }),
     db.query.channel.findMany({ columns: { id: true, displayName: true }, where: eq(channel.companyId, me.companyId) }),
   ]);
   const names = new Map<string, string>([...people, ...teams, ...places].map((x) => [x.id, x.name]));

@@ -1,0 +1,274 @@
+// The screens the store review account looks at (src/lib/review-screens.ts), one
+// by one: each is rendered through its real page and layout guard as the review
+// account, with a second company's rows planted in the same database, and must
+// show the demo company's invented rows and none of the other's. Its actions stay
+// shut, and nothing is fetched. Throwaway localhost Postgres, ZZ rows only.
+
+import { spawnSync } from "node:child_process";
+import { harness, counter } from "./lib/db-harness.mjs";
+
+const h = await harness({ env: { IT_HUB_URL: "https://hub.invalid", IT_HUB_API_KEY: "zztest" } });
+const { check, done } = counter();
+const { app, client, T } = h;
+h.require.extensions[".css"] = () => {};
+
+process.env.WHATSAPP_MODE = "LIVE";
+process.env.WHATSAPP_TOKEN = "zztest-token";
+process.env.WHATSAPP_WABA_ID = "zztest-waba";
+process.env.WHATSAPP_PHONE_NUMBER_ID = "zztest-phone";
+const calls = [];
+globalThis.fetch = async (url) => {
+  calls.push(String(url));
+  return Response.json({ data: [] });
+};
+
+const EMAIL = h.mail("reviewer");
+const CODE = `ZZS${T.slice(-8)}`.toUpperCase();
+const on = () => {
+  process.env.STORE_REVIEW_EMAIL = EMAIL;
+  process.env.STORE_REVIEW_COMPANY_CODE = CODE;
+};
+on();
+
+// ── the demo company, written by the set-up script itself (run twice) ──
+const setup = () => spawnSync(process.execPath, ["node_modules/tsx/dist/cli.mjs", "scripts/store-review-demo-data.ts", "--company", CODE, "--apply"],
+  { cwd: h.root, env: { ...process.env }, encoding: "utf8" });
+await client`delete from connect.company where id = 'storereview_company'`;
+const first = setup();
+check(first.status === 0 && /Written/.test(first.stdout), `the set-up writes every screen's rows ${first.stdout}${first.stderr.slice(-600)}`);
+const second = setup();
+check(second.status === 0 && /Read back/.test(second.stdout), `and again, unchanged ${second.stdout}${second.stderr.slice(-600)}`);
+const demo = "storereview_company";
+const [{ id: reviewer }] = await client`select id from connect.member where email = ${EMAIL}`;
+
+// ── the other company: a marked row behind every screen ──
+const MARK = "ZZOTHERCO";
+const other = h.id("other");
+await client`insert into connect.company (id, name, slug, code) values (${other}, ${`${MARK} company`}, ${other}, ${`ZZO${T.slice(-6)}`})`;
+const boss = h.id("boss");
+const dept = h.id("dept");
+await client`insert into connect.department (id, company_id, name) values (${dept}, ${other}, ${`${MARK} dept`})`;
+await client`insert into connect.member (id, company_id, name, email, role, department_id) values (${boss}, ${other}, ${`${MARK} person`}, ${h.mail("boss")}, 'SUPER_ADMIN', ${dept})`;
+const ch = h.id("ch");
+await client`insert into connect.channel (id, company_id, display_name, phone, phone_number_id) values (${ch}, ${other}, ${`${MARK} number`}, '000999', ${h.id("pn")})`;
+const ct = h.id("ct");
+await client`insert into connect.contact (id, company_id, name, phone, marketing_opt_in) values (${ct}, ${other}, ${`${MARK} customer`}, '000998', true)`;
+await client`insert into connect.tag (id, company_id, name) values (${h.id("tag")}, ${other}, ${`${MARK} tag`})`;
+await client`insert into connect.contact_tag (contact_id, tag_id) values (${ct}, ${h.id("tag")})`;
+await client`insert into connect.conversation (id, channel_id, contact_id, assigned_agent_id, last_message_at) values (${h.id("cv")}, ${ch}, ${ct}, ${boss}, now())`;
+await client`insert into connect.message (id, conversation_id, direction, body, status) values (${h.id("msg")}, ${h.id("cv")}, 'OUT', ${`${MARK} message`}, 'FAILED')`;
+await client`insert into connect.payment (id, contact_id, amount, status, reference_no) values (${h.id("pay")}, ${ct}, 987654, 'PENDING', ${`${MARK}-ref`})`;
+await client`insert into connect.automation (id, company_id, channel_id, name, trigger_type) values (${h.id("auto")}, ${other}, ${ch}, ${`${MARK} flow`}, 'NEW_INCOMING_MESSAGE')`;
+await client`insert into connect.campaign (id, company_id, channel_id, name, status) values (${h.id("camp")}, ${other}, ${ch}, ${`${MARK} campaign`}, 'sent')`;
+await client`insert into connect.drip_campaign (id, company_id, channel_id, name) values (${h.id("drip")}, ${other}, ${ch}, ${`${MARK} drip`})`;
+await client`insert into connect.form (id, company_id, name) values (${h.id("form")}, ${other}, ${`${MARK} form`})`;
+await client`insert into connect.quick_reply (id, company_id, shortcut, body) values (${h.id("qr")}, ${other}, ${`${MARK}-qr`}, ${`${MARK} reply`})`;
+await client`insert into connect.contact_field (id, company_id, key, name) values (${h.id("cf")}, ${other}, 'zz', ${`${MARK} field`})`;
+await client`insert into connect.auto_reply (id, company_id, welcome_text) values (${h.id("ar")}, ${other}, ${`${MARK} welcome`})`;
+await client`insert into connect.api_key (id, company_id, name, prefix, hash) values (${h.id("key")}, ${other}, ${`${MARK} key`}, 'zz', ${h.id("hash")})`;
+await client`insert into connect.staff_report (id, company_id, reporter_member_id, reporter_email, reported_company_id, kind, target, excerpt, reason)
+  values (${h.id("rep")}, ${other}, ${boss}, ${h.mail("boss")}, ${other}, 'person', 'x', ${`${MARK} report`}, 'other')`;
+await client`insert into connect.access_request (id, company_id, name, email, status) values (${h.id("req")}, ${other}, ${`${MARK} asker`}, ${h.mail("asker")}, 'pending_manager')`;
+
+// ── render: a page's element tree as text, server components run, client ones read by their props ──
+const text = async (node, out, seen = new Set()) => {
+  if (node == null || typeof node === "boolean" || typeof node === "function") return;
+  if (typeof node !== "object") return void out.push(String(node));
+  if (typeof node.then === "function") return text(await node, out, seen);
+  if (seen.has(node)) return;
+  seen.add(node);
+  if (node.$$typeof) {
+    if (typeof node.type === "function") {
+      let made;
+      try {
+        made = await node.type(node.props);
+      } catch (e) {
+        if (e.message === "redirect" || e.message === "notFound") throw e;
+        return text({ ...node.props }, out, seen); // a client component (hooks): what it was handed
+      }
+      return text(made, out, seen);
+    }
+    return text({ ...node.props }, out, seen);
+  }
+  if (node instanceof Map || node instanceof Set) return text([...node.values()], out, seen);
+  for (const v of Object.values(node)) await text(v, out, seen);
+};
+const show = async (file, props = {}) => {
+  const out = [];
+  const [path, named = "default"] = file.split("#");
+  await text(await app(path)[named]({ params: Promise.resolve({}), searchParams: Promise.resolve({}), ...props }), out);
+  return out.join("\n");
+};
+const turnedAway = async (file, props) => {
+  try {
+    await show(file, props);
+    return false;
+  } catch (e) {
+    return e.message === "redirect" || e.message === "notFound";
+  }
+};
+
+const S = "src/app/(app)/settings/(center)";
+const A = "src/app/(app)";
+const q = (searchParams) => ({ searchParams: Promise.resolve(searchParams) });
+const id = (value) => ({ params: Promise.resolve({ id: value }) });
+const mine = (s) => `storereview_${s}_${demo}`;
+
+// name, page, its layout guard (null: the page guards itself), props, a demo row it must show ("" = none to show)
+const SCREENS = [
+  ["dashboard", `${A}/dashboard/page.tsx`, `${A}/dashboard/layout.tsx`, {}, "Store"],
+  ["dashboard support", `${A}/dashboard/page.tsx`, null, q({ tab: "support" }), ""],
+  ["dashboard live", `${A}/dashboard/page.tsx`, null, q({ tab: "live" }), ""],
+  ["contacts", `${A}/contacts/page.tsx`, `${A}/contacts/layout.tsx`, {}, "Demo Contact"],
+  ["automations", `${A}/automations/page.tsx`, `${A}/automations/layout.tsx`, {}, "Welcome flow (demo)"],
+  ["automation builder", `${A}/automations/[id]/page.tsx`, null, id(mine("automation")), "Welcome flow (demo)"],
+  ["campaigns", `${A}/campaigns/page.tsx`, `${A}/campaigns/layout.tsx`, {}, "Showroom weekend (demo)"],
+  ["campaign report", `${A}/campaigns/[id]/page.tsx`, null, id(mine("campaign")), "Showroom weekend (demo)"],
+  ["new campaign", `${A}/campaigns/new/page.tsx`, null, {}, "showroom_promo"],
+  ["broadcast", `${A}/broadcast/page.tsx`, `${A}/broadcast/layout.tsx`, {}, "Demo Contact"],
+  ["drip", `${A}/drip-campaigns/page.tsx`, `${A}/drip-campaigns/layout.tsx`, {}, "After delivery (demo)"],
+  ["payments", `${A}/payments/page.tsx`, `${A}/payments/layout.tsx`, {}, "Demo Customer"],
+  ["logs", `${A}/logs/page.tsx`, `${A}/logs/layout.tsx`, {}, "Demo Customer"],
+  ["activity log", `${A}/logs/activity/page.tsx`, null, {}, ""],
+  ["change log", `${A}/logs/changes/page.tsx`, null, {}, ""],
+  ["templates", "src/app/(app)/settings/templates/(list)/page.tsx", "src/app/(app)/settings/templates/layout.tsx", {}, "showroom_promo"],
+  ["templates menu", "src/app/(app)/settings/templates/(list)/layout.tsx", null, {}, ""],
+  ["forms", "src/app/(app)/settings/forms/page.tsx", "src/app/(app)/settings/forms/layout.tsx", {}, "Delivery feedback (demo)"],
+  ["general", `${S}/page.tsx`, `${S}/layout.tsx`, {}, "Demo channel (demo)"],
+  ["numbers", `${S}/numbers/page.tsx`, `${S}/numbers/layout.tsx`, {}, "Demo channel (demo)"],
+  ["billing", `${S}/billing/page.tsx`, `${S}/billing/layout.tsx`, {}, "Marketing"],
+  ["team", `${S}/team/page.tsx`, `${S}/team/layout.tsx`, {}, "Demo Colleague One (demo)"],
+  ["departments", `${S}/departments/page.tsx`, `${S}/departments/layout.tsx`, {}, "Delivery (demo)"],
+  ["auto replies", `${S}/auto-replies/page.tsx`, `${S}/auto-replies/layout.tsx`, {}, "Thank you for your message (demo)."],
+  ["auto assign", `${S}/auto-assign/page.tsx`, `${S}/auto-assign/layout.tsx`, {}, "Sales (demo)"],
+  ["library", `${S}/library/page.tsx`, `${S}/library/layout.tsx`, {}, "thanks-demo"],
+  ["roles", `${S}/roles/page.tsx`, `${S}/roles/layout.tsx`, {}, ""],
+  ["access", `${S}/access/page.tsx`, null, {}, "Demo Colleague One (demo)"],
+  ["files", `${S}/files/page.tsx`, `${S}/files/layout.tsx`, {}, ""],
+  ["integrations", `${S}/integrations/page.tsx`, `${S}/integrations/layout.tsx`, {}, "Not connected"],
+  ["developers", `${S}/developers/page.tsx`, `${S}/developers/layout.tsx`, {}, "Example key (demo)"],
+  ["reports", `${S}/reports/page.tsx`, null, {}, "An invented report (demo)."],
+  ["requests", `${S}/requests/page.tsx`, null, {}, ""],
+  ["AI Connector", `${S}/ai-connector/page.tsx`, null, {}, "Demo assistant (demo)"],
+  ["AI drafts", `${A}/ai-actions/page.tsx`, null, {}, "Demo Customer One (demo)"],
+  ["IT Support", `${A}/it-support/page.tsx`, null, {}, ""],
+  ["settings menu", `${S}/SettingsMenu.tsx#SettingsMenu`, null, {}, "/settings/ai-connector"],
+  ["app shell", `${A}/layout.tsx`, null, {}, "dashboard"],
+];
+
+await h.as("boss");
+// The planted rows are real: their own company's Super Admin is shown them (not through the review guard).
+check((await show(`${A}/automations/page.tsx`)).includes(MARK), "the render sees a company's rows when they are its own");
+
+const signIn = async () => {
+  h.jar.clear();
+  const auth = app("src/lib/erp-auth.ts");
+  h.jar.set(auth.SESSION_COOKIE, await auth.signSession(reviewer, "zztest-session-secret"));
+};
+await signIn();
+for (const [name, page, layout, props, needle] of SCREENS) {
+  calls.length = 0;
+  try {
+    if (layout) await show(layout, { children: "child" });
+    const shown = name === "app shell" ? await show(page, { children: "child" }) : await show(page, props);
+    check(!shown.includes(MARK) && !shown.includes(other), `${name}: nothing of another company (${shown.match(new RegExp(`.{0,80}${MARK}.{0,40}`, "s"))?.[0] ?? "id"})`);
+    check(shown.includes(needle), `${name}: shows the demo company's "${needle}"`);
+  } catch (e) {
+    check(false, `${name}: opens (${e.message} ${e.to ?? ""} ${e.stack?.split("\n")[1] ?? ""})`);
+  }
+  check(calls.length === 0, `${name}: nothing fetched (${calls})`);
+}
+
+// ── another company's record by its address ──
+for (const [name, page, rowId] of [["automation", `${A}/automations/[id]/page.tsx`, h.id("auto")], ["campaign", `${A}/campaigns/[id]/page.tsx`, h.id("camp")]]) {
+  check(await turnedAway(page, id(rowId)), `another company's ${name} is not found`);
+}
+
+// ── what stays closed ──
+const webhooks = await show(`${A}/logs/webhooks/page.tsx`);
+check(!webhooks.includes(MARK) && !webhooks.includes("<pre"), "webhook log: Super Admin only, nothing listed");
+const { requireModule, requireAdmin, myModules } = app("src/lib/full-access.ts");
+const shut = async (f) => f().then(() => false, (e) => e.message === "redirect");
+check(await shut(() => requireModule("settings")), "a settings screen that names none stays closed");
+check(await shut(() => requireAdmin()), "and an admin one");
+const me = await app("src/lib/current-member.ts").getCurrentMember();
+await client`update connect.member set role = 'SUPER_ADMIN' where id = ${reviewer}`;
+check(me.role === "AGENT" && (await app("src/lib/current-member.ts").getCurrentMember()).role === "AGENT", "never more than an agent, whatever its row says");
+await client`update connect.member set role = 'AGENT' where id = ${reviewer}`;
+check(JSON.stringify(await myModules()) === JSON.stringify(["inbox", "internal", "contacts"]), "the actions' module list is unchanged");
+
+// ── actions stay shut and write nothing ──
+const rows = async () => JSON.stringify(await client.unsafe(`select ${[
+  "quick_reply", "tag", "contact_field", "automation", "campaign", "drip_campaign", "form", "payment", "department", "api_key", "auto_reply", "auto_assign", "member", "company", "channel", "role_permission", "module_access",
+].map((t) => `(select md5(coalesce(string_agg(x::text, ',' order by x::text), '')) from connect.${t} x) as ${t}`).join(", ")}`));
+const form = (o) => { const f = new FormData(); for (const [k, v] of Object.entries(o)) f.set(k, v); return f; };
+const before = await rows();
+calls.length = 0;
+const settings = app(`${S}/actions.ts`);
+const tries = [
+  () => settings.addQuickReply(form({ shortcut: "zz", body: "zz" })),
+  () => settings.deleteTag(form({ id: mine("tag_0") })),
+  () => app(`${S}/developers/actions.ts`).createKey?.("zz"),
+  () => app(`${S}/numbers/actions.ts`).addPhoneNumber({ cc: "60", phoneNumber: "000", verifiedName: "zz" }),
+  () => app(`${S}/integrations/actions.ts`).probeReceiptAi?.(),
+  () => app(`${S}/roles/actions.ts`).saveRole?.("AGENT", "reply", false),
+  () => app(`${A}/payments/actions.ts`).verifyPayment?.(mine("payment_0")),
+  () => app(`${A}/automations/actions.ts`).toggleAutomation?.(mine("automation")),
+  () => app(`${A}/campaigns/actions.ts`).saveCampaign({ name: "zz", audience: { kind: "ids", ids: [] } }),
+  () => app(`${A}/forms/actions.ts`).createForm(form({ name: "zz" })),
+  () => app(`${A}/templates/actions.ts`).syncTemplates?.(),
+  () => app(`${A}/drip-campaigns/actions.ts`).createDrip?.(form({ name: "zz" })),
+];
+for (const t of tries) await Promise.resolve().then(t).catch(() => {});
+check((await rows()) === before, "no action writes anything");
+check(calls.length === 0, `nor sends anything (${calls})`);
+
+// ── IT Support: answered in the app ──
+const itGet = async (file, params) => app(file).GET(new Request("http://zz.localhost/"), { params: Promise.resolve(params ?? {}) });
+const list = await (await itGet("src/app/api/it-support/tickets/route.ts")).json();
+const one = await (await itGet("src/app/api/it-support/tickets/[code]/route.ts", { code: "CONNECT-0000" })).json();
+const unread = await (await itGet("src/app/api/it-support/unread-count/route.ts")).json();
+check(list.tickets.length === 1 && /demo/.test(list.tickets[0].title) && one.ticket.code === "CONNECT-0000" && unread.unread === 0, "IT Support shows invented requests");
+const posted = await app("src/app/api/it-support/tickets/route.ts").POST(new Request("http://zz.localhost/", { method: "POST", body: form({ title: "zz" }) }));
+check(posted.status === 403 && /nothing was sent/.test(await posted.text()) && calls.length === 0, "and a new one is answered in the app, not sent");
+
+// ── downloads: the demo company's rows only ──
+await signIn();
+for (const [name, file, params, needle] of [
+  ["payments export", `${A}/payments/export/route.ts`, {}, "DEMO-000"],
+  ["dashboard export", `${A}/dashboard/export/route.ts`, {}, "Store Reviewer"],
+  ["campaign export", `${A}/campaigns/[id]/export/route.ts`, { id: mine("campaign") }, "Customer"],
+]) {
+  const res = await app(file).GET(new Request("http://zz.localhost/"), { params: Promise.resolve(params) });
+  const csv = await res.text();
+  check(res.status === 200 && csv.includes(needle) && !csv.includes(MARK), `${name}: the demo company's rows only (${res.status})`);
+}
+const foreign = await app(`${A}/campaigns/[id]/export/route.ts`).GET(new Request("http://zz.localhost/"), { params: Promise.resolve({ id: h.id("camp") }) });
+check(foreign.status === 404, "another company's campaign cannot be downloaded");
+const billingCsv = await app(`${S}/billing/export/route.ts`).GET(new Request("http://zz.localhost/"));
+check(billingCsv.status === 401, "the billing download stays closed");
+
+// ── with the setting absent nothing here applies ──
+delete process.env.STORE_REVIEW_EMAIL;
+delete process.env.STORE_REVIEW_COMPANY_CODE;
+check(await turnedAway(`${A}/dashboard/layout.tsx`, { children: "x" }), "setting absent: an agent without the module is turned away as before");
+check((await app("src/lib/current-member.ts").getCurrentMember()).role === "AGENT", "setting absent: the row's own role");
+
+// ── tidy ──
+for (const t of ["staff_report", "access_request", "api_key", "auto_reply", "auto_assign", "contact_field", "quick_reply", "form", "drip_campaign", "campaign", "automation", "department", "tag"]) {
+  await client.unsafe(`delete from connect.${t} where company_id in ($1, $2)`, [other, demo]).catch(() => {});
+}
+for (const t of ["payment", "form_response", "drip_step"]) await client.unsafe(`delete from connect.${t} where id like 'storereview\\_%' or id like $1`, [`${T}%`]);
+await client`delete from connect.contact_tag where contact_id like 'storereview\_%' or contact_id = ${ct}`;
+await client`delete from connect.message where conversation_id like 'storereview\_%'`;
+const channels = client`select id from connect.internal_channel where company_id = ${demo}`;
+await client`delete from connect.internal_message where channel_id in (${channels})`;
+await client`delete from connect.internal_channel_member where channel_id in (${channels})`;
+await client`delete from connect.internal_channel where company_id = ${demo}`;
+await client`delete from connect.conversation where id like 'storereview\_%'`;
+await client`delete from connect.contact where company_id = ${demo}`;
+await client`delete from connect.channel where company_id = ${demo}`;
+await client`delete from connect.member where company_id = ${demo}`;
+await client`delete from connect.company where id = ${demo}`;
+await h.cleanup();
+done("store review screens");

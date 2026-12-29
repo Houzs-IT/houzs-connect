@@ -5,7 +5,7 @@ import { getDb } from "@/db/client";
 import { autoAssign, autoReply, company, contactField, department, member, quickReply, tag } from "@/db/schema";
 import { SecondaryMenu } from "@/components/shell/SecondaryMenu";
 import { getCurrentMember } from "@/lib/current-member";
-import { myModules } from "@/lib/full-access";
+import { shownModules } from "@/lib/full-access";
 import { can, isAdminRole } from "@/lib/permissions";
 import { fmt } from "@/lib/i18n/dict";
 import { getDict } from "@/lib/i18n/server";
@@ -19,10 +19,10 @@ export async function SettingsMenu({ phoneList = false }: { phoneList?: boolean 
   const L = t.set;
   const me = await getCurrentMember();
   if (!me) return null;
-  const companySettings = (await myModules()).includes("settings");
+  const companySettings = (await shownModules()).includes("settings");
   // Roles, Team and Access are for owners, admins and Super Admins (lib/full-access.ts requireAdmin).
-  const admin = isAdminRole(me.role);
-  const approver = (await can(me, "approveDept")) || (await can(me, "approveFinal"));
+  const admin = isAdminRole(me.role) || isReviewEmail(me.email);
+  const approver = isReviewEmail(me.email) || (await can(me, "approveDept")) || (await can(me, "approveFinal"));
   const db = getDb();
   const erp = await myErp(me);
   const n = (q: Promise<{ n: number }[]>) => q.then((r) => r[0]?.n ?? 0).catch(() => "?" as const); // not read: never shown as 0
@@ -54,7 +54,7 @@ export async function SettingsMenu({ phoneList = false }: { phoneList?: boolean 
             { href: "/settings/security", label: L.security, sub: fmt(L.fromMyErp, { erp: erp.name }), icon: "⚿", tone: "pink" },
             { href: "/settings/notifications", label: L.notifications, sub: L.nBrowser, icon: "♪", tone: "orange" },
             // AI Connector (lib/mcp): everyone's own status; the admin's approvals and log.
-            ...(isReviewEmail(me.email) ? [] : [{ href: "/settings/ai-connector", label: "AI Connector", sub: "Claude · ChatGPT", icon: "✦", tone: "purple" as const }]),
+            { href: "/settings/ai-connector", label: "AI Connector", sub: "Claude · ChatGPT", icon: "✦", tone: "purple" },
             ...(approver ? [{ href: "/settings/requests", label: L.reqPage, sub: L.reqPageSub, icon: "+", tone: "orange" }] : []),
             { href: PRIVACY_URL, label: t.login.privacy, sub: L.privacySub, icon: "§", tone: "cyan" },
           ],

@@ -34,6 +34,7 @@ import { channel, company, contact, contactTag, conversation, member, message, t
 import { dmKey } from "../src/lib/internal-dm";
 import { isReviewCode, isReviewEmail, REVIEW_COLLEAGUES, reviewColleagueId, storeReview } from "../src/lib/store-review";
 import { ask } from "./lib/ask.mjs";
+import { countReviewScreenRows, ensureReviewTables, REVIEW_SCREEN_ROWS, writeReviewScreenRows } from "./lib/review-screen-rows";
 
 const SOURCE = "store-review-demo";
 const YEARS_10 = 10 * 365 * 24 * 3600 * 1000;
@@ -163,6 +164,7 @@ async function readBack(companyId: string) {
       teamLines !== wanted && "the Team chat messages",
       !(chats.length === chatIds.length && chats.every((c) => c.channelId === channelId)) && "the chats",
       messages.length !== messageIds.length && "the messages",
+      (await countReviewScreenRows(db, companyId)) !== REVIEW_SCREEN_ROWS && "the rows behind the other screens",
     ].filter(Boolean);
     if (wrong.length) refuse(`read back after writing, this is not as expected: ${wrong.join(", ")}. Tell Claude.`);
     console.log(`Read back: 1 demo company, the review account in it and nowhere else, 1 channel with no number, ${invented.length} invented contacts, ${chats.length} chats, ${messages.length} messages, ${colleagues.length} invented colleagues, ${teamLines} Team chat messages.`);
@@ -235,6 +237,7 @@ async function main() {
 
     const channelId = `storereview_channel_${demo.id}`;
     const now = Date.now();
+    await ensureReviewTables(db);
     await db.transaction(async (tx) => {
       if (!matches.length) await tx.insert(company).values({ id: demo.id, name: "Demo Company", slug: "store-review-demo", code: review.companyCode }).onConflictDoNothing({ target: company.id });
       if (!held.length) await tx.insert(member).values({ id: reviewer.id, companyId: demo.id, name: "Store Reviewer", email: review.email, role: "AGENT" });
@@ -336,6 +339,8 @@ async function main() {
         await tx.execute(q`insert into connect.internal_channel_member (channel_id, member_id) values (${dm.id}, ${memberId}) on conflict (channel_id, member_id) do nothing`);
       }
       await say(dm.id, "dm", DIRECT.lines, 2);
+      // The screens it only looks at (lib/review-screens.ts).
+      await writeReviewScreenRows(tx as unknown as typeof db, { companyId: demo.id, channelId, reviewerId: reviewer.id, colleagueIds });
     });
     console.log("Written.");
     await readBack(demo.id);

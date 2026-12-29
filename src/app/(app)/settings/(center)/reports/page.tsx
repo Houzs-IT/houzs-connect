@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 
 /** Team chat and AI answer reports, for those who manage users. */
 export default async function ReportsPage() {
-  const me = await requireAdmin();
+  const me = await requireAdmin("reports");
   const t = await getDict();
   const L = t.safety;
   const reports = await ensureInternalTables(getDb())

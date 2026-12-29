@@ -1,8 +1,11 @@
-import { hubFetch, hubFor, itJson, readForm, relay } from "@/lib/it-support/hub";
+import { REVIEW_TICKETS } from "@/lib/review-standins";
+import { demoAnswer, hubFetch, hubFor, itJson, readForm, relay } from "@/lib/it-support/hub";
 import { IT_KINDS, IT_STATUSES, IT_URGENCIES, itAddFiles } from "@/lib/it-support/shared";
 
 /** GET /api/it-support/tickets?status=a,b — the signed-in person's own requests. */
 export async function GET(req: Request) {
+  const demo = await demoAnswer(() => ({ tickets: REVIEW_TICKETS }));
+  if (demo) return demo;
   const hub = await hubFor();
   if (hub instanceof Response) return hub;
   const wanted = (new URL(req.url).searchParams.get("status") ?? "").split(",");

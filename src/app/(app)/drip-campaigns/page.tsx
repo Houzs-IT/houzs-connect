@@ -9,6 +9,8 @@ import { getDict } from "@/lib/i18n/server";
 import { fmt } from "@/lib/i18n/dict";
 import { ensureDripTables } from "@/db/ensure-drip";
 import { listSendableTemplates } from "@/app/actions";
+import { reviewDripTemplates } from "@/lib/review-standins";
+import { isReviewEmail } from "@/lib/store-review";
 import { createDrip } from "./actions";
 import { DripBuilder } from "./DripBuilder";
 import type { DripUnit } from "./spec";
@@ -45,7 +47,7 @@ export default async function DripPage({ searchParams }: { searchParams: Promise
       .innerJoin(dripCampaign, eq(dripCampaign.id, dripEnrollment.dripId))
       .where(and(eq(dripCampaign.companyId, me.companyId), eq(dripEnrollment.status, "active")))
       .groupBy(dripEnrollment.dripId),
-    listSendableTemplates().then((r) => r ?? []),
+    isReviewEmail(me.email) ? reviewDripTemplates() : listSendableTemplates().then((r) => r ?? []),
     db.query.channel.findFirst({ where: eq(channelTable.companyId, me.companyId) }),
   ]);
 

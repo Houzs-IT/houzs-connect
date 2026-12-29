@@ -1,7 +1,8 @@
 import { can } from "@/lib/permissions";
 import { templateWriteRefusal } from "@/lib/whatsapp/template-scope";
-import { asc } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
+import { reviewOnly } from "@/lib/store-review";
 import { company as companyTable } from "@/db/schema";
 import { headerKey, storedHeaders } from "@/lib/whatsapp/templateMedia";
 import Link from "next/link";
@@ -69,7 +70,7 @@ export default async function TemplatesPage({ searchParams }: { searchParams: Pr
     loadTemplateList(),
     loadBindings(me.companyId),
     loadFieldsAndSample(me.companyId),
-    getDb().query.company.findMany({ columns: { id: true, code: true, name: true }, orderBy: asc(companyTable.createdAt) }),
+    getDb().query.company.findMany({ columns: { id: true, code: true, name: true }, where: reviewOnly(me) ? eq(companyTable.id, me.companyId) : undefined, orderBy: asc(companyTable.createdAt) }),
     loadTemplateOwnerOverrides(),
   ]);
 
@@ -102,7 +103,8 @@ export default async function TemplatesPage({ searchParams }: { searchParams: Pr
   );
 
   // Delivered / read counts, asked for only for the templates on screen.
-  const cfg = configured && !error ? templateConfig() : null;
+  // Meta is not asked for the store review account.
+  const cfg = configured && !error && !reviewOnly(me) ? templateConfig() : null;
   const analytics = cfg ? await fetchTemplateAnalytics(cfg, templates.map((x) => x.id)) : null;
   const days = analytics?.days ?? ANALYTICS_DAYS;
 

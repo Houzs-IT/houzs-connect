@@ -120,7 +120,7 @@ check((await getCurrentMember())?.id === reviewer, "the reviewer is signed in to
 check((await getStaffMember()) === null, "the reviewer is nobody to staff-only actions");
 check(isDeepStrictEqual(await myModules(), ["inbox", "internal", "contacts"]), "the reviewer opens Service, Team chat and Contacts only");
 const hub = await hubFor();
-check(hub instanceof Response && hub.status === 401, "IT Support refuses the reviewer");
+check(hub instanceof Response && hub.status === 403 && /nothing was sent/.test(await hub.text()), "IT Support never reaches the hub for the reviewer");
 check((await internal.openDm(staff)).ok === false, "the reviewer cannot message a colleague");
 check((await internal.searchPeople("ZZTEST")).length === 0, "the reviewer finds no staff of another company");
 check((await hasMcpAccess(h.db, EMAIL, "OWNER")) === false, "no AI Connector, whatever the role");

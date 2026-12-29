@@ -28,7 +28,7 @@ const exportedFns = (src) => [...src.matchAll(/^export async function (\w+)\(/gm
 const tpl = read("src/app/(app)/templates/actions.ts");
 const gate = tpl.slice(tpl.indexOf("async function requireMember()"), tpl.indexOf("const NO_ACCESS"));
 assert(/myModules\(\)\)\.includes\("settings"\)/.test(gate), "templates requireMember needs the Settings module (same as settings/templates/layout.tsx)");
-assert(read("src/app/(app)/settings/templates/layout.tsx").includes('requireModule("settings")'), "the Templates pages are gated on the Settings module");
+assert(read("src/app/(app)/settings/templates/layout.tsx").includes('requireModule("settings", "templates")'), "the Templates pages are gated on the Settings module");
 for (const fn of exportedFns(tpl)) {
   if (fn === "syncTemplates") continue; // revalidatePath only — reads and writes nothing
   // requireManager() / templateGate() (security audit 2026-12-15, CN-05) start with requireMember().
@@ -64,11 +64,11 @@ assert(/\.innerJoin\(tagTable, eq\(tagTable\.id, contactTagTable\.tagId\)\)\s*\.
 assert(/const tagCo = await tagCompanyId\(c\.db, c\.companyId\)/.test(picker), "the picker resolves the tag owner first");
 
 // ── Module guards on the pages the 2026-11-28 audit found open by URL ──
-for (const [file, mod] of [
+for (const [file, mod, screen = ""] of [
   ["src/app/(app)/inbox/layout.tsx", "inbox"],
   ["src/app/(app)/contacts/layout.tsx", "contacts"],
   ["src/app/(app)/internal/layout.tsx", "internal"],
-  ["src/app/(app)/settings/(center)/auto-assign/layout.tsx", "settings"],
-]) assert(read(file).includes(`requireModule("${mod}")`), `${file} requires the ${mod} module`);
+  ["src/app/(app)/settings/(center)/auto-assign/layout.tsx", "settings", `, "autoAssign"`],
+]) assert(read(file).includes(`requireModule("${mod}"${screen})`), `${file} requires the ${mod} module`);
 
 console.log(`smoke-action-guards: ok (${n} assertions)`);

@@ -1,5 +1,7 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { getStaffMember as getCurrentMember, type CurrentMember } from "@/lib/current-member"; // not the store review account
+import { getCurrentMember, type CurrentMember } from "@/lib/current-member";
+import { DEMO_NOTHING_SENT } from "@/lib/review-standins";
+import { isReviewEmail } from "@/lib/store-review";
 import { itRelayStatus } from "./shared";
 
 // The only code that talks to the Houzs IT Hub, server to server:
@@ -34,11 +36,19 @@ const json = (body: unknown, status: number) =>
 export async function hubFor(): Promise<Hub | Response> {
   const me = await getCurrentMember();
   if (!me) return json({ error: "Unauthorized" }, 401);
+  // The store review account never reaches the hub (lib/store-review.ts); the reads answer it themselves (demoAnswer).
+  if (isReviewEmail(me.email)) return json({ error: DEMO_NOTHING_SENT }, 403);
   const { env } = getCloudflareContext();
   const base = (env.IT_HUB_URL ?? "").trim().replace(/\/+$/, "");
   const key = (env.IT_HUB_API_KEY ?? "").trim();
   if (!base || !key) return json({ error: NOT_CONNECTED, code: "NOT_CONFIGURED" }, 501);
   return { base, key, reporterId: me.email.trim().toLowerCase(), me };
+}
+
+/** The store review account's answer to a read: made up here, nothing asked of the hub. Null for everyone else. */
+export async function demoAnswer(body: () => unknown): Promise<Response | null> {
+  const me = await getCurrentMember();
+  return me && isReviewEmail(me.email) ? json(body(), 200) : null;
 }
 
 export function hubFetch(hub: Hub, path: string, init: RequestInit = {}): Promise<Response> {

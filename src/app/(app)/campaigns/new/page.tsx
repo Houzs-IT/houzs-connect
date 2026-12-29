@@ -8,6 +8,8 @@ import { BUILT_IN_FIELDS } from "@/lib/automation/vars";
 import type { FieldOption } from "@/app/(app)/templates/types";
 import { CampaignComposer, type CampaignDraft } from "../CampaignComposer";
 import { listCampaignTemplates } from "../actions";
+import { reviewCampaignTemplates } from "@/lib/review-standins";
+import { isReviewEmail } from "@/lib/store-review";
 import { unpackSpec } from "../spec";
 import { tagCompanyId } from "@/lib/tag-scope";
 
@@ -65,7 +67,7 @@ export default async function NewCampaignPage({
       where: eq(contactField.companyId, me.companyId),
       orderBy: asc(contactField.key),
     }),
-    listCampaignTemplates(),
+    isReviewEmail(me.email) ? reviewCampaignTemplates() : listCampaignTemplates(),
   ]);
 
   const attributeFields: FieldOption[] = fields.map((f) => ({ key: f.key, name: f.name }));

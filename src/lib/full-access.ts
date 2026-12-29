@@ -12,9 +12,10 @@ import { getDb } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
 import { getCurrentMember } from "@/lib/current-member";
 import { actingMember } from "@/lib/acting-member";
-import { resolveModules, type Module } from "@/lib/module-access";
+import { MODULES, resolveModules, type Module } from "@/lib/module-access";
 import { isAdminRole } from "@/lib/permissions";
 import { accessTablesReady, readSavedAccess } from "@/lib/saved-access";
+import { reviewMay, type ReviewScreen } from "@/lib/review-screens";
 import { isReviewEmail } from "@/lib/store-review";
 import { isAboutPerson } from "@/lib/team-access";
 
@@ -50,17 +51,36 @@ export async function myModules(): Promise<Module[]> {
   return actingMember() ? modulesOfCurrent() : sessionModules();
 }
 
-/** Settings → Roles, Team and Access: owners, admins and Super Admins only, and only with the company's settings. */
-export async function requireAdmin() {
-  const me = await requireModule("settings");
-  if (!isAdminRole(me.role)) redirect("/no-access?page=admin");
+/**
+ * The modules a menu lists. The same as myModules() for everyone but the store
+ * review account, which also sees the screens it may only look at
+ * (lib/review-screens.ts). For menus and pages, never for an action's guard.
+ */
+export async function shownModules(): Promise<Module[]> {
+  const me = await getCurrentMember();
+  if (me && isReviewEmail(me.email)) return MODULES.filter((m) => m === "settings" || reviewMay(m));
+  return myModules();
+}
+
+/** Settings → Roles, Team, Access and Reports: owners, admins and Super Admins only, and only with the company's settings. */
+export async function requireAdmin(screen?: ReviewScreen) {
+  const me = await requireModule("settings", screen);
+  if (!isReviewEmail(me.email) && !isAdminRole(me.role)) redirect("/no-access?page=admin");
   return me;
 }
 
-/** For the layout or page of a module: someone without it is told the page's name and whom to ask. */
-export async function requireModule(module: Module) {
+/**
+ * For the layout or page of a module: someone without it is told the page's name
+ * and whom to ask. The store review account is let in only where `screen` (else
+ * the module's own name) is on its list: a page that names none stays closed.
+ */
+export async function requireModule(module: Module, screen?: ReviewScreen) {
   const me = await getCurrentMember();
   if (!me) redirect("/login");
+  if (isReviewEmail(me.email)) {
+    if (!reviewMay(screen ?? module)) redirect(`/no-access?page=${module}`);
+    return me;
+  }
   const mine = await myModules();
   if (!mine.includes(module)) redirect(`/no-access?page=${module}`);
   return me;

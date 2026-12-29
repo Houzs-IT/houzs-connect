@@ -87,9 +87,9 @@ export function appGuards() {
     const src = fs.readFileSync(file, "utf8");
     const g = {};
     // requireModule("x"), or the hand-written form `(await myModules()).includes("x")` + redirect.
-    const m = /requireModule\("([a-z]+)"\)/.exec(src) ?? /myModules\(\)\)\.includes\("([a-z]+)"\)/.exec(src);
+    const m = /requireModule\("([a-z]+)"(?:, "[A-Za-z]+")?\)/.exec(src) ?? /(?:myModules|shownModules)\(\)\)\.includes\("([a-z]+)"\)/.exec(src);
     if (m) g.module = m[1];
-    if (/\brequireAdmin\(\)/.test(src) && !/function requireAdmin/.test(src)) g.admin = true;
+    if (/\brequireAdmin\((?:"[a-z]+")?\)/.test(src) && !/function requireAdmin/.test(src)) g.admin = true;
     return g;
   };
   const out = {};

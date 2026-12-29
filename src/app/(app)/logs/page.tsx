@@ -8,6 +8,7 @@ import { isSuperAdmin } from "@/lib/companies";
 import { formatPhone, initials, previewText, tint } from "@/lib/format";
 import { fmt, type Dict } from "@/lib/i18n/dict";
 import { getDict } from "@/lib/i18n/server";
+import { isReviewEmail } from "@/lib/store-review";
 import { isLive, phoneNumberInfo, type PhoneNumberInfo } from "@/lib/whatsapp/cloud-api";
 import { shortWhen } from "@/app/(app)/contacts/queries";
 import { failureReasons, logRows, statusTimeline, todayStats } from "./data";
@@ -54,7 +55,8 @@ export default async function MessageHistoryPage({ searchParams }: { searchParam
   };
 
   const [wa, stats, rows] = await Promise.all([
-    phoneNumberInfo().catch(() => null),
+    // The store review account: nothing is asked of Meta, and the real number is not shown.
+    isReviewEmail(me.email) ? null : phoneNumberInfo().catch(() => null),
     todayStats(me.companyId),
     logRows(me.companyId, f),
   ]);

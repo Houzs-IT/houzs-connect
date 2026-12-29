@@ -9,6 +9,7 @@ import { openRequests } from "@/lib/access-requests";
 import { getCurrentMember } from "@/lib/current-member";
 import { getDict } from "@/lib/i18n/server";
 import { can, isAdminRole } from "@/lib/permissions";
+import { reviewOnly } from "@/lib/store-review";
 import { SettingsHead } from "../ui";
 import { AccessRequests } from "../team/AccessRequests";
 
@@ -19,12 +20,14 @@ export default async function RequestsPage() {
   const me = await getCurrentMember();
   if (!me) redirect("/login");
   const [canDept, canFinal] = await Promise.all([can(me, "approveDept"), can(me, "approveFinal")]);
-  if (!canDept && !canFinal) redirect("/settings/profile");
+  // The store review account looks only: access requests belong to no company, so it is shown none (lib/access-requests.ts).
+  const only = reviewOnly(me);
+  if (!only && !canDept && !canFinal) redirect("/settings/profile");
   const t = await getDict();
   const L = t.set;
   const [requests, companies] = await Promise.all([
     openRequests(me.id, canFinal || isAdminRole(me.role)).catch(() => null),
-    getDb().query.company.findMany({ columns: { id: true, name: true }, where: and(eq(company.active, true), bypassReadCache()), orderBy: (c, { asc }) => asc(c.createdAt) }),
+    getDb().query.company.findMany({ columns: { id: true, name: true }, where: and(eq(company.active, true), only ? eq(company.id, only) : undefined, bypassReadCache()), orderBy: (c, { asc }) => asc(c.createdAt) }),
   ]);
   return (
     <PageChrome section="settings" crumbs={[L.reqPage]}>

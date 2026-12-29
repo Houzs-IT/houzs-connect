@@ -6,6 +6,7 @@ import { attrs } from "@/lib/format";
 import { BUILT_IN_FIELDS, templateBindingGaps } from "@/lib/automation/vars";
 import { isLive } from "@/lib/whatsapp/cloud-api";
 import { getCurrentMember } from "@/lib/current-member";
+import { isReviewCompany } from "@/lib/store-review";
 import { brandForCompanyId } from "@/lib/brand-company";
 import { DEFAULT_BRAND } from "@/lib/brand";
 import { demoTemplates } from "@/lib/whatsapp/demo-templates";
@@ -22,6 +23,11 @@ import type { FieldOption, SampleContact } from "./types";
 export type TemplateList = { configured: boolean; templates: RemoteTemplate[]; error?: string };
 
 export const loadTemplateList = cache(async (): Promise<TemplateList> => {
+  const viewer = await getCurrentMember();
+  // The demo company: samples only. The WhatsApp account is not asked (lib/store-review.ts).
+  if (viewer && (await isReviewCompany(getDb(), viewer.companyId))) {
+    return { configured: true, templates: demoTemplates(await brandForCompanyId(viewer.companyId)) };
+  }
   const cfg = templateConfig();
   // DEMO mode shows sample templates so the page can be tried before Meta is
   // connected; a LIVE install without Meta settings still says so. The samples

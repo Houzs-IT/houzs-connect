@@ -6,7 +6,7 @@ import { requireModule } from "@/lib/full-access";
 
 export default async function Layout({ children }: { children: React.ReactNode }) {
   // Only for people with the company's settings (Settings → Access, lib/full-access.ts).
-  await requireModule("settings");
+  await requireModule("settings", "forms");
   const t = await getDict();
   return (
     <>

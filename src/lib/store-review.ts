@@ -10,9 +10,11 @@
 // What the rules are (each enforced on the server):
 //   - the ERP copy skips the account, sign-in and every request keep it in the
 //     demo company (sync/erp-org.ts, login/actions.ts, current-member.ts);
-//   - it opens Service, Team chat, Contacts and its own settings only
-//     (full-access.ts), and actions it has no need of use getStaffMember
+//   - it works in Service, Team chat, Contacts and its own settings only
+//     (myModules), and actions it has no need of use getStaffMember
 //     (current-member.ts);
+//   - it may also look at the screens listed in review-screens.ts, and it is
+//     never more than an agent (full-access.ts, current-member.ts);
 //   - whatever it reads of people, bills and counts is the demo company's only
 //     (reviewOnly below); staff elsewhere do not find the demo company's people;
 //   - nobody else can be placed in or switched into the demo company (companies.ts,

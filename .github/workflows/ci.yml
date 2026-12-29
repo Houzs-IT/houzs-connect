@@ -126,6 +126,9 @@ jobs:
       - name: Store review account smoke test (real Postgres)
         run: node scripts/smoke-store-review.mjs
 
+      - name: Store review account screens (each shows the demo company only)
+        run: node scripts/smoke-review-screens.mjs
+
       # A customer who said STOP gets no marketing from any path; replies and
       # service templates still go.
       - name: Marketing opt-out smoke test (real Postgres)
