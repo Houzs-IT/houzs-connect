@@ -4,6 +4,7 @@ import { PageChrome } from "@/components/PageChrome";
 import { FilterPill } from "@/components/shell/FilterPill";
 import { IconSearch } from "@/components/icons";
 import { getCurrentMember } from "@/lib/current-member";
+import { isSuperAdmin } from "@/lib/companies";
 import { formatPhone, initials, previewText, tint } from "@/lib/format";
 import { fmt, type Dict } from "@/lib/i18n/dict";
 import { getDict } from "@/lib/i18n/server";
@@ -166,7 +167,7 @@ export default async function MessageHistoryPage({ searchParams }: { searchParam
     <PageChrome
       section="logs"
       page="messages"
-      center={<LogsTabs L={L} on="messages" />}
+      center={<LogsTabs L={L} on="messages" webhooks={isSuperAdmin(me.role)} />}
       actions={<LiveChip live={isLive()} L={L} />}
     >
       <div className="flex flex-col gap-3.5 p-4">

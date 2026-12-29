@@ -16,6 +16,9 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { and, asc, eq, ilike, or } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
+import { myModules } from "@/lib/full-access";
+import { NO_INBOX } from "@/lib/inbox-guard";
+import { pickerTerm } from "@/lib/contact-picker";
 import { can } from "@/lib/permissions";
 import { getDb } from "@/db/client";
 import { contact, conversation, message } from "@/db/schema";
@@ -51,6 +54,7 @@ async function authorizeConversation(conversationId: string) {
   if (!conversationId) return { error: NOT_YOURS } as const;
   const me = await getCurrentMember();
   if (!me) return { error: NOT_YOURS } as const;
+  if (!(await myModules()).includes("inbox")) return { error: NO_INBOX } as const;
   const db = getDb();
   // Every action here SENDS to the customer: the company rule, the rail's
   // visibility and "Reply to customers" (lib/inbox-guard.ts).
@@ -278,33 +282,22 @@ const CONTACT_PAGE = 40;
  */
 export async function listInboxContacts(
   query = ""
-): Promise<{ id: string; name: string | null; phone: string; email: string | null }[]> {
+): Promise<{ id: string; name: string | null; phone: string }[]> {
   const me = await getCurrentMember();
   // Every use of the picker sends something to a customer.
-  if (!me || !(await can(me, "reply"))) return [];
-  const db = getDb();
-
-  // Strip the LIKE wildcards so a typed "%" searches for a literal %, not
-  // "everything", and cap the length so the pattern stays cheap.
-  const q = query.replace(/[%_\\]/g, "").trim().slice(0, 60);
-
-  const rows = await db.query.contact.findMany({
-    where: q
-      ? and(
-          eq(contact.companyId, me.companyId),
-          or(ilike(contact.name, `%${q}%`), ilike(contact.phone, `%${q}%`))
-        )
-      : eq(contact.companyId, me.companyId),
+  if (!me || !(await myModules()).includes("inbox") || !(await can(me, "reply"))) return [];
+  // Nobody is listed until enough is typed, and no email leaves the server.
+  const q = pickerTerm(query);
+  if (!q) return [];
+  return getDb().query.contact.findMany({
+    columns: { id: true, name: true, phone: true },
+    where: and(
+      eq(contact.companyId, me.companyId),
+      or(ilike(contact.name, `%${q}%`), ilike(contact.phone, `%${q}%`))
+    ),
     orderBy: asc(contact.name),
     limit: CONTACT_PAGE,
   });
-
-  return rows.map((c) => ({
-    id: c.id,
-    name: c.name,
-    phone: c.phone,
-    email: c.email,
-  }));
 }
 
 /**

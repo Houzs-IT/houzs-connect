@@ -3,6 +3,7 @@ import { getDb } from "@/db/client";
 import { contact, conversation, message, webhookEvent } from "@/db/schema";
 import { SecondaryMenu } from "@/components/shell/SecondaryMenu";
 import { getCurrentMember } from "@/lib/current-member";
+import { isSuperAdmin } from "@/lib/companies";
 import { getDict } from "@/lib/i18n/server";
 
 const SOURCE_DOT: Record<string, string> = {
@@ -20,6 +21,8 @@ export async function LogsMenu() {
   if (!me) return null;
   const db = getDb();
   const mine = eq(contact.companyId, me.companyId);
+  // Webhook deliveries are every company's (webhooks/page.tsx).
+  const all = isSuperAdmin(me.role);
   const msgCount = (extra?: ReturnType<typeof eq>) =>
     db
       .select({ n: count() })
@@ -32,7 +35,7 @@ export async function LogsMenu() {
     msgCount(),
     msgCount(eq(message.status, "FAILED")),
     msgCount(eq(message.status, "QUEUED")),
-    db.select({ source: webhookEvent.source, n: count() }).from(webhookEvent).groupBy(webhookEvent.source),
+    all ? db.select({ source: webhookEvent.source, n: count() }).from(webhookEvent).groupBy(webhookEvent.source) : [],
   ]);
   const hooks = sources.reduce((n, s) => n + s.n, 0);
 
@@ -44,7 +47,7 @@ export async function LogsMenu() {
           title: L.logs,
           items: [
             { href: "/logs", label: L.messageHistory, count: total.toLocaleString("en-US"), exact: true },
-            { href: "/logs/webhooks", label: L.webhooks, count: hooks.toLocaleString("en-US"), exact: true },
+            ...(all ? [{ href: "/logs/webhooks", label: L.webhooks, count: hooks.toLocaleString("en-US"), exact: true }] : []),
           ],
         },
         {
@@ -54,15 +57,17 @@ export async function LogsMenu() {
             { href: "/logs?status=QUEUED", label: L.waiting, count: queued, dot: "var(--color-pastel-orange-ink)" },
           ],
         },
-        {
-          title: L.source,
-          items: sources.map((s) => ({
-            href: `/logs/webhooks?source=${encodeURIComponent(s.source)}`,
-            label: L.src[s.source] ?? s.source,
-            count: s.n.toLocaleString("en-US"),
-            dot: SOURCE_DOT[s.source] ?? "var(--color-border-strong)",
-          })),
-        },
+        ...(all
+          ? [{
+              title: L.source,
+              items: sources.map((s) => ({
+                href: `/logs/webhooks?source=${encodeURIComponent(s.source)}`,
+                label: L.src[s.source] ?? s.source,
+                count: s.n.toLocaleString("en-US"),
+                dot: SOURCE_DOT[s.source] ?? "var(--color-border-strong)",
+              })),
+            }]
+          : []),
       ]}
     />
   );

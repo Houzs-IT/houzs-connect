@@ -1,0 +1,205 @@
+// A screen's rule holds for its actions, its search and its files too: module
+// ticks, whose chat it is, which company. The app's own server actions, pages
+// and route handlers, real Postgres. Nothing is sent.
+//
+//   DATABASE_URL='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' node scripts/smoke-own-records.mjs
+
+import { harness, counter } from "./lib/db-harness.mjs";
+
+const h = await harness({
+  env: { FILES: { get: async () => ({ body: new Response("x").body, httpMetadata: { contentType: "image/png" } }) } },
+});
+// The pages are compiled with the classic JSX runtime here.
+globalThis.React = h.require("react");
+const { check, done } = counter();
+const { client, id, mail } = h;
+const form = (o) => {
+  const f = new FormData();
+  for (const [k, v] of Object.entries(o)) f.set(k, v);
+  return f;
+};
+/** Every string in a server component's returned tree (its own elements, not what child components would draw). */
+const textOf = (node, seen = []) => {
+  if (typeof node === "string" || typeof node === "number") seen.push(String(node));
+  else if (Array.isArray(node)) for (const n of node) textOf(n, seen);
+  else if (node && typeof node === "object" && node.props) {
+    for (const [k, v] of Object.entries(node.props)) {
+      if (k === "data-testid") seen.push(`testid:${v}`);
+      else textOf(v, seen);
+    }
+  }
+  return seen.join("\n");
+};
+
+const media = h.app("src/app/(app)/inbox/media-actions.ts");
+const inbox = h.app("src/app/(app)/inbox/actions.ts");
+const root = h.app("src/app/actions.ts");
+const { startConversation } = h.app("src/app/(app)/inbox/conversation-actions.ts");
+const internal = h.app("src/app/(app)/internal/actions.ts");
+const pay = h.app("src/app/(app)/payments/actions.ts");
+const camps = h.app("src/app/(app)/campaigns/actions.ts");
+const drips = h.app("src/app/(app)/drip-campaigns/actions.ts");
+const autos = h.app("src/app/(app)/automations/actions.ts");
+const dev = h.app("src/app/(app)/settings/(center)/developers/actions.ts");
+const settings = h.app("src/app/(app)/settings/(center)/actions.ts");
+const tags = h.app("src/app/(app)/contacts/tag-actions.ts");
+const chatMedia = h.app("src/app/(app)/inbox/[id]/media/[messageId]/route.ts");
+const ThreadPage = h.app("src/app/(app)/inbox/[id]/page.tsx").default;
+const WebhooksPage = h.app("src/app/(app)/logs/webhooks/page.tsx").default;
+
+try {
+  await h.company("a");
+  await h.company("b");
+  for (const [key, role, co] of [
+    ["agent", "AGENT", "a"],
+    ["colleague", "AGENT", "a"],
+    ["seller", "SALES", "a"],
+    ["friend", "DRIVER", "a"],
+    ["admin", "ADMIN", "a"],
+    ["ticked", "ADMIN", "a"],
+    ["super", "SUPER_ADMIN", "a"],
+    ["outsider", "ADMIN", "b"],
+  ])
+    await h.member(key, co, role);
+  const tick = (who, module, allowed, co = "a") =>
+    client`insert into connect.module_access (company_id, email, module, allowed) values (${id(co)}, ${mail(who)}, ${module}, ${allowed})`;
+  for (const m of ["campaigns", "broadcast", "drip", "automations", "payments", "settings", "logs"]) await tick("ticked", m, true);
+  await tick("admin", "logs", true);
+  await tick("seller", "payments", true); // the page, without the Roles page's "Confirm payments"
+
+  await client`insert into connect.channel (id, company_id, display_name, phone) values (${id("ch")}, ${id("a")}, 'ZZTEST', '60000000001')`;
+  for (const [k, phone] of [["mine", "60000001001"], ["theirs", "60000001002"], ["sold", "60000001003"]]) {
+    await client`insert into connect.contact (id, company_id, name, phone, email, attributes) values (${id(k)}, ${id("a")}, ${`Zzcust ${k}`}, ${phone}, 'zz@example.test',
+      ${JSON.stringify(k === "sold" ? { sales_person: "zztest seller" } : {})}::jsonb)`;
+  }
+  for (const [cv, contact, holder] of [["cv-mine", "mine", "agent"], ["cv-theirs", "theirs", "colleague"], ["cv-sold", "sold", "colleague"]])
+    await client`insert into connect.conversation (id, channel_id, contact_id, assigned_agent_id) values (${id(cv)}, ${id("ch")}, ${id(contact)}, ${id(holder)})`;
+  await client`insert into connect.message (id, conversation_id, direction, type, body, interactive_payload)
+    values (${id("pic")}, ${id("cv-theirs")}, 'IN', 'DOCUMENT', 'zz', ${JSON.stringify({ r2Key: "k" })}::jsonb)`;
+  await client`insert into connect.payment (id, contact_id, amount) values (${id("pay")}, ${id("theirs")}, 1)`;
+  await client`insert into connect.tag (id, company_id, name, color) values (${id("tag")}, ${id("a")}, 'zz', '#000000')`;
+
+  const as = (who) => h.as(who);
+
+  // ── System Logs: the webhook tab holds every company's raw messages ──
+  await client`insert into connect.webhook_event (id, source, event_type, payload) values (${id("wh")}, 'zztest', 'zz', ${JSON.stringify({ note: id("raw") })}::jsonb)`;
+  const hooks = async (who) => {
+    await as(who);
+    return textOf(await WebhooksPage({ searchParams: Promise.resolve({ source: "zztest" }) }));
+  };
+  let page = await hooks("admin");
+  check(page.includes("testid:webhooks-refused") && !page.includes(id("raw")), "System Logs alone does not show webhook deliveries, and it says why");
+  page = await hooks("super");
+  check(!page.includes("testid:webhooks-refused") && page.includes(id("raw")), "a Super Admin still reads them");
+
+  // ── campaigns, broadcast, drip, automations follow the module tick ──
+  await as("admin"); // has "Send campaigns" and "Automations" by role, but none of the modules
+  check((await camps.listBroadcastContacts()).contacts.length === 0, "no Broadcast module, no contact list");
+  let r = await camps.sendBroadcast({ contactIds: [id("mine")], templateName: "hello", templateLang: "en", templateBody: "Hi", bindings: [], confirm: "SEND" });
+  check(!r.ok && /not turned on/.test(r.error), "and no broadcast, said plainly");
+  r = await camps.saveCampaign({ name: "zz", channelId: "", spec: {} }).catch((e) => ({ ok: true, error: String(e) }));
+  check(!r.ok && /not turned on/.test(r.error), "or campaign");
+  await drips.createDrip(form({ name: "zz drip" })).catch(() => {});
+  await autos.createAutomation(form({ name: "zz flow" })).catch(() => {});
+  const made = async (table) => Number((await client.unsafe(`select count(*)::int as n from connect.${table} where company_id = $1`, [id("a")]))[0].n);
+  check((await made("drip_campaign")) === 0 && (await made("automation")) === 0, "or drip, or automation");
+  check((await autos.listStepTemplates()).ok === false, "or the flow builder's template list");
+  await as("ticked");
+  check((await camps.listBroadcastContacts()).contacts.length === 3, "with the Broadcast module the list is there");
+  await drips.createDrip(form({ name: "zz drip" })).catch(() => {});
+  await autos.createAutomation(form({ name: "zz flow" })).catch(() => {});
+  check((await made("drip_campaign")) === 1 && (await made("automation")) === 1, "and drips and automations are made");
+
+  // ── payments ──
+  const search = async (who) => (await as(who), (await pay.findPaymentContacts("Zzcust")).length);
+  check((await search("agent")) === 0 && (await search("admin")) === 0, "the Record payment picker needs the Payments module");
+  check((await search("seller")) === 0, "and Confirm payments");
+  check((await search("ticked")) === 3, "with both it finds customers");
+  const status = async () => (await client`select status from connect.payment where id = ${id("pay")}`)[0].status;
+  await as("admin");
+  check(!(await pay.reviewPayment(id("pay"), "REJECTED")).ok, "no Payments module, no review");
+  await root.setPaymentStatus(form({ paymentId: id("pay"), status: "REJECTED" }));
+  check(!(await pay.recordPayment({ contactId: id("mine"), amount: "1", method: "", referenceNo: "", orderRef: "", confirmed: false })).ok, "or recording");
+  check((await status()) === "PENDING", "and the payment is untouched");
+  await as("ticked");
+  check((await pay.reviewPayment(id("pay"), "REJECTED")).ok && (await status()) === "REJECTED", "with the module it is reviewed");
+
+  // ── API keys and the Settings library ──
+  await as("admin");
+  check(!(await dev.newApiKey("zz")).ok, "no Settings module, no API key");
+  await settings.addTag(form({ name: "zz-new", color: "#111111" }));
+  check((await client`select 1 from connect.tag where company_id = ${id("a")} and name = 'zz-new'`).length === 0, "and no tag from the Settings library");
+  await as("ticked");
+  check((await dev.newApiKey("zz")).ok === true, "with it, the key is made");
+
+  // ── one contact's tag ──
+  await as("agent");
+  check((await tags.setContactTag(id("theirs"), id("tag"), true)).ok === false, "a tag is not put on a colleague's customer");
+  check((await tags.setContactTag(id("mine"), id("tag"), true)).ok === true, "one's own still works");
+  check((await tags.setContactTag(id("sold"), id("tag"), true)).ok === false, "a Sales person field naming someone else gives nothing");
+  await as("seller");
+  check((await tags.setContactTag(id("sold"), id("tag"), true)).ok === true, "the Sales person tags their customer");
+  await as("friend");
+  check((await tags.setContactTag(id("mine"), id("tag"), true)).ok === false, "no Contacts module, no tag");
+
+  // ── linking a chat in Internal, and opening it ──
+  await h.app("src/db/ensure-internal.ts").ensureInternalTables(h.db);
+  const linkable = async (who) => (await as(who), (await internal.findConversations("Zzcust")).map((c) => c.name.split(" ")[1]).sort().join(","));
+  check((await linkable("agent")) === "mine", "the link search finds only chats the person may open");
+  check((await linkable("seller")) === "sold", "a Sales person's own customer is one");
+  check((await linkable("friend")) === "", "a driver with no job finds none");
+  check((await linkable("admin")) === "mine,sold,theirs", "an admin finds all");
+  check((await linkable("outsider")) === "", "another company finds none");
+
+  const thread = async (who, cv) => {
+    await as(who);
+    return textOf(await ThreadPage({ params: Promise.resolve({ id: id(cv) }) }));
+  };
+  const opens = async (who, cv) => !(await thread(who, cv)).includes("testid:chat-not-yours");
+  const picture = async (who) => (await as(who), (await chatMedia.GET(new Request("http://zz.localhost/x"), { params: Promise.resolve({ id: id("cv-theirs"), messageId: id("pic") }) })).status);
+  check(!(await opens("agent", "cv-theirs")), "a colleague's chat does not open by its address, and it says why");
+  check((await picture("agent")) === 403, "nor do its pictures");
+  check(await opens("colleague", "cv-theirs"), "its holder opens it");
+  check(await opens("admin", "cv-theirs"), "and an admin");
+  check(await opens("seller", "cv-sold"), "and the customer's Sales person");
+  check((await picture("colleague")) !== 403, "with its pictures");
+
+  await client`insert into connect.internal_channel (id, company_id, name, kind) values (${id("room")}, ${id("a")}, 'zz', 'channel')`;
+  await client`insert into connect.internal_channel_member (channel_id, member_id, state) values (${id("room")}, ${id("agent")}, 'member'), (${id("room")}, ${id("colleague")}, 'member'), (${id("room")}, ${id("friend")}, 'member')`;
+  await as("agent");
+  r = await internal.postMessage({ channelId: id("room"), body: "look", conversationId: id("cv-theirs") });
+  check(!r.ok && /not one you can see/.test(r.error), "a chat one may not open cannot be shared, which would open it");
+  await as("colleague");
+  r = await internal.postMessage({ channelId: id("room"), body: "can you help", conversationId: id("cv-theirs") });
+  check(r.ok, `its holder shares it (${r.error ?? ""})`);
+  check((await opens("agent", "cv-theirs")) && (await opens("friend", "cv-theirs")), "and those it was shared with open it");
+  check((await picture("friend")) !== 403, "with its pictures");
+  check(!(await opens("seller", "cv-theirs")), "someone outside that channel still does not");
+
+  // ── the Service module switched off ──
+  await tick("colleague", "inbox", false);
+  await as("colleague");
+  check((await inbox.fetchConversations(0)).items.length === 0, "no Service module, no chat list");
+  check((await inbox.searchConversations("Zzcust")).items.length === 0, "or search");
+  check((await inbox.fetchOverdueChats({ view: null, status: null, tag: null, starred: false, unread: false, bot: false, tagIds: [], agentId: "", deptId: "", msgType: "" }, 50)).items.length === 0, "or Overdue");
+  check((await inbox.markConversationUnread(form({ conversationId: id("cv-theirs") }))) === false, "or change to a chat");
+  check((await media.listInboxContacts("Zzcust")).length === 0, "or contact picker");
+  r = await startConversation(form({ contactId: id("theirs"), templateName: "hello" }));
+  check(!r.ok && /not turned on/.test(r.error), "or new conversation, said plainly");
+  await as("agent");
+  check((await inbox.fetchConversations(0)).items.length === 1, "with it, one's own chats are listed");
+  check((await inbox.markConversationUnread(form({ conversationId: id("cv-mine") }))) === true, "and changed");
+
+  // ── the contact picker lists nobody until something is typed ──
+  const picked = async (q) => media.listInboxContacts(q);
+  check((await picked("")).length === 0 && (await picked("Zz")).length === 0 && (await picked("%%%")).length === 0, "nothing under 3 characters");
+  const hits = await picked("Zzc");
+  check(hits.length === 3 && hits.every((c) => !("email" in c)), "3 characters find them, without email");
+} finally {
+  for (const q of ["internal_message", "internal_channel_member", "internal_channel"])
+    await client.unsafe(`delete from connect.${q} where ${q === "internal_channel" ? "id" : "channel_id"} like $1`, [`${h.T}%`]).catch(() => {});
+  await client`delete from connect.webhook_event where id like ${h.T + "%"}`.catch(() => {});
+  for (const q of ["api_key", "tag", "drip_campaign", "automation", "activity_log"]) await client.unsafe(`delete from connect.${q} where company_id like $1`, [`${h.T}%`]).catch(() => {});
+  await h.cleanup();
+}
+done("smoke-own-records");

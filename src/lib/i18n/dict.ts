@@ -399,6 +399,7 @@ const en = {
     closedBanner:
       "The 24-hour reply window is closed. WhatsApp will refuse a typed message to this customer. Send a template, or wait for them to write, which reopens the window for 24 hours.",
     viewerOnly: "You can read this chat but not reply to it or change it. Ask an admin if you need more.",
+    notYourChat: "This chat is not one of yours, so it is not shown. Ask whoever looks after the customer, or an admin, to add you to it.",
     noReplyBanner:
       'Your role may not reply to customers (Settings → Roles & permissions: "Reply to customers"). You can still add internal notes.',
     overview: "Overview",
@@ -1340,6 +1341,7 @@ const en = {
     noEvents: "Nothing has arrived yet. If you just messaged the WhatsApp number and nothing shows here, WhatsApp never called us — check the number is subscribed to message updates.",
     rawJson: "Details as received (for IT)",
     secretOff: "Connect cannot check that incoming WhatsApp messages really come from Meta, so on the live system they are all turned away. Ask IT to set WHATSAPP_APP_SECRET.",
+    webhooksSuperOnly: "Webhook deliveries hold the raw messages of every company, so only a Super Admin can open them.",
     secretArming: "No WhatsApp message has passed Meta’s check in the last 30 days, and one that does not pass is turned away. If customers are writing in, ask IT to check the WhatsApp app secret.",
     ok: "Handled",
     warn: "Worth a look",
@@ -2745,6 +2747,7 @@ const zh: Dict = {
     closedBanner:
       "24 小时回复窗口已关闭，WhatsApp 会拒收打字消息。请发送模板，或等客户发消息，重新打开 24 小时窗口。",
     viewerOnly: "你只能查看这个会话，不能回复或更改。需要的话请找管理员。",
+    notYourChat: "这个会话不在你负责的范围，所以不显示。请找负责这位客户的同事或管理员把你加入。",
     noReplyBanner: "你的角色不能回复客户（设置 → 角色与权限：“回复客户”）。你仍可添加内部备注。",
     overview: "概览",
     order: "订单",
@@ -3680,6 +3683,7 @@ const zh: Dict = {
     noEvents: "还没有收到任何 webhook。如果刚发了消息但这里没有，表示 WhatsApp 没有通知我们，请检查号码是否订阅了消息更新。",
     rawJson: "收到的原始内容（给 IT 看）",
     secretOff: "系统无法核对收到的 WhatsApp 消息是不是真的来自 Meta，所以正式系统会全部拒收。请叫 IT 设置 WHATSAPP_APP_SECRET。",
+    webhooksSuperOnly: "Webhook 记录里有所有公司的原始消息，只有 Super Admin 能打开。",
     secretArming: "最近 30 天没有任何 WhatsApp 消息通过 Meta 的核对，没通过的会被拒收。如果顾客有发消息，请叫 IT 检查 WhatsApp 的 App Secret。",
     ok: "已处理",
     warn: "需留意",

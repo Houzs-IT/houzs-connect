@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { Dict } from "@/lib/i18n/dict";
 
 /** Message history | Activity | Change history | Webhook deliveries — the centred Logs tabs. */
-export function LogsTabs({ L, on }: { L: Dict["logs"]; on: "messages" | "activity" | "changes" | "webhooks" }) {
+export function LogsTabs({ L, on, webhooks }: { L: Dict["logs"]; on: "messages" | "activity" | "changes" | "webhooks"; webhooks: boolean }) {
   const tab = (href: string, label: string, active: boolean) => (
     <Link
       href={href}
@@ -20,7 +20,7 @@ export function LogsTabs({ L, on }: { L: Dict["logs"]; on: "messages" | "activit
       {tab("/logs", L.messageHistory, on === "messages")}
       {tab("/logs/activity", L.activity, on === "activity")}
       {tab("/logs/changes", L.changes, on === "changes")}
-      {tab("/logs/webhooks", L.webhooks, on === "webhooks")}
+      {webhooks && tab("/logs/webhooks", L.webhooks, on === "webhooks")}
     </div>
   );
 }

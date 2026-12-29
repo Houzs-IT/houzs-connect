@@ -7,6 +7,8 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { ensureInternalTables } from "@/db/ensure-internal";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
+import { mayReadChat, readableChatIds } from "@/lib/chat-read";
+import { NOT_VISIBLE } from "@/lib/inbox-guard";
 import { conversationLinkAllowed, dmHome, dmKey } from "@/lib/internal-dm";
 import { myModules } from "@/lib/full-access";
 import { isAdminRole } from "@/lib/permissions";
@@ -86,6 +88,8 @@ export async function postMessage(input: {
       where cv.id = ${input.conversationId} and ct.company_id = ${me.companyId}
     `);
     if (!c[0]) return { ok: false, error: "That conversation is not in this company." };
+    // Sharing lets the channel open the chat, so only someone who may open it shares it.
+    if (!(await mayReadChat(getDb(), me, c[0].id))) return { ok: false, error: NOT_VISIBLE };
     if (!(await linkAllowed(ch, me.companyId))) return { ok: false, error: "A customer conversation cannot be shared with someone from another company." };
     conversationId = c[0].id;
   }
@@ -160,6 +164,8 @@ export async function postAttachmentMessage(
       where cv.id = ${conversationIdIn} and ct.company_id = ${me.companyId}
     `);
     if (!c[0]) return { ok: false, error: "That conversation is not in this company." };
+    // Sharing lets the channel open the chat, so only someone who may open it shares it.
+    if (!(await mayReadChat(getDb(), me, c[0].id))) return { ok: false, error: NOT_VISIBLE };
     if (!(await linkAllowed(ch, me.companyId))) return { ok: false, error: "A customer conversation cannot be shared with someone from another company." };
     conversationId = c[0].id;
   }
@@ -604,10 +610,10 @@ export async function searchPeople(text: string): Promise<DirectoryPerson[]> {
   return r.map((x) => ({ id: x.id, name: x.name, phone: x.phone, title: x.title, dept: x.dept, company: x.company, sameCompany: x.company_id === me.companyId }));
 }
 
-/** Customer conversations to link into a message, by name, phone or order ref. */
+/** Customer conversations to link into a message, by name, phone or order ref: only chats the person may open. */
 export async function findConversations(text: string): Promise<{ id: string; name: string; phone: string; orderRef: string | null }[]> {
   const me = await getCurrentMember();
-  if (!me) return [];
+  if (!me || !(await myModules()).includes("internal")) return [];
   const t = text.trim();
   if (t.length < 2) return [];
   const like = `%${t}%`;
@@ -616,6 +622,7 @@ export async function findConversations(text: string): Promise<{ id: string; nam
     select distinct on (ct.id) cv.id, ct.name, ct.phone, ct.attributes->>'ref_1' as ref
     from connect.conversation cv join connect.contact ct on ct.id = cv.contact_id
     where ct.company_id = ${me.companyId}
+      and cv.id in ${await readableChatIds(getDb(), me)}
       and (ct.name ilike ${like} or ct.attributes->>'ref_1' ilike ${like} ${digits.length >= 3 ? sql`or ct.phone like ${`%${digits}%`}` : sql``})
     order by ct.id, cv.last_message_at desc nulls last
     limit 8

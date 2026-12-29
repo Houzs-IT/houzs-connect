@@ -68,6 +68,8 @@ try {
   check((await hits("colleague")) === 0, "and not for someone without it");
   await h.as("driver");
   check((await listInboxContacts("Zzcust")).length === 3, "whoever may reply can still pick a contact to send to");
+  check((await listInboxContacts("")).length === 0 && (await listInboxContacts("Zz")).length === 0, "nobody is listed until 3 characters are typed");
+  check((await listInboxContacts("Zzcust")).every((c) => !("email" in c)), "and no email comes with them");
   await h.as("viewer");
   check((await listInboxContacts("Zzcust")).length === 0, "someone who may not send gets no picker list");
 

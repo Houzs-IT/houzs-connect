@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { PageChrome } from "@/components/PageChrome";
 import { getCurrentMember } from "@/lib/current-member";
+import { isSuperAdmin } from "@/lib/companies";
 import { getDb } from "@/db/client";
 import { getDict } from "@/lib/i18n/server";
 import { fmt } from "@/lib/i18n/dict";
@@ -28,7 +29,7 @@ export default async function ActivityLogPage() {
   const rows = await recentActivity(getDb(), { companyId: me.companyId, limit: 150 });
 
   return (
-    <PageChrome section="logs" page="activity" center={<LogsTabs L={L} on="activity" />} actions={<LiveChip live={isLive()} L={L} />}>
+    <PageChrome section="logs" page="activity" center={<LogsTabs L={L} on="activity" webhooks={isSuperAdmin(me.role)} />} actions={<LiveChip live={isLive()} L={L} />}>
       <div className="p-4">
         {rows.length === 0 ? (
           <p className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-6 text-center text-[13px] text-[var(--color-faint)]">

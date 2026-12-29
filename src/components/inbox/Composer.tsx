@@ -13,6 +13,7 @@ import {
   sendContactCard,
   sendVoiceNote,
 } from "@/app/(app)/inbox/media-actions";
+import { PICKER_HINT, pickerTerm } from "@/lib/contact-picker";
 import { IconBolt, IconContacts, IconForm, IconPaperclip, IconSend } from "@/components/icons";
 import { useShell } from "@/components/shell/ShellProvider";
 import { EmojiPicker } from "@/components/inbox/EmojiPicker";
@@ -59,7 +60,6 @@ interface ContactOption {
   id: string;
   name: string | null;
   phone: string;
-  email: string | null;
 }
 
 // Same tones as the Templates page, so a template reads the same in both places.
@@ -697,7 +697,6 @@ export function Composer({
   async function openContacts() {
     setPanel("contact");
     setError(null);
-    if (contacts.length === 0 && !contactQuery) await loadContacts("");
   }
 
   /** Debounced so a typed name is one query, not one per keystroke. */
@@ -1174,7 +1173,7 @@ export function Composer({
           {loading && <Empty>Loading contacts…</Empty>}
           {!loading && contacts.length === 0 && (
             <Empty>
-              {contactQuery ? "No contact matches that." : "No contacts in this company yet."}
+              {pickerTerm(contactQuery) ? "No contact matches that." : PICKER_HINT.en}
             </Empty>
           )}
           {!loading &&

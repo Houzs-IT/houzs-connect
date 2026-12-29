@@ -1,5 +1,7 @@
 "use server";
 
+import { myModules } from "@/lib/full-access";
+import { contactInScope } from "@/lib/contact-access";
 import { revalidatePath } from "next/cache";
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db/client";
@@ -90,6 +92,8 @@ export async function setContactTag(contactId: string, tagId: string, on: boolea
     db.query.tag.findFirst({ where: and(eq(tag.id, tagId), eq(tag.companyId, await tagCompanyId(db, me.companyId))), columns: { id: true } }),
   ]);
   if (!c || !tg) return { ok: false, error: "That contact or tag is not in this company." };
+  // The Contacts page and the person's own customers, as bulkTagContacts has it.
+  if (!(await myModules()).includes("contacts") || !(await contactInScope(db, me, contactId))) return { ok: false, error: "That contact is not one of your customers." };
   if (on) await db.insert(contactTag).values({ contactId, tagId }).onConflictDoNothing();
   else await db.delete(contactTag).where(and(eq(contactTag.contactId, contactId), inArray(contactTag.tagId, [tagId])));
   revalidatePath("/contacts", "layout");

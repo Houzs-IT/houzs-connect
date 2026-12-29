@@ -4,6 +4,7 @@ import { getDb } from "@/db/client";
 import { payment } from "@/db/schema";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { fileRefusal, mayOpenChatPage } from "@/lib/file-access";
+import { mayReadChat } from "@/lib/chat-read";
 import { loadReceipt } from "@/lib/chat-files";
 import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
 import { NOT_FOUND, SIGNED_OUT } from "@/lib/plain-answers";
@@ -19,7 +20,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   const { id } = await params;
   const row = await getDb().query.payment.findFirst({ where: eq(payment.id, id), with: { contact: true } });
   if (!row || row.contact.companyId !== me.companyId) return new Response(NOT_FOUND, { status: 404 });
-  const refused = await fileRefusal((mods) => mods.includes("payments") || mods.includes("settings") || mayOpenChatPage(me, mods, row.contact.companyId));
+  const refused = await fileRefusal(async (mods) => mods.includes("payments") || mods.includes("settings") || (mayOpenChatPage(me, mods, row.contact.companyId) && !!row.conversationId && (await mayReadChat(getDb(), me, row.conversationId))));
   if (refused) return refused;
   // lib/chat-files.ts — the AI Connector's get_file serves through the same loader.
   const file = await loadReceipt(getDb(), row, getCloudflareContext().env.FILES);

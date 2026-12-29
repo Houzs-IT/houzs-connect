@@ -25,6 +25,7 @@ export type InboxWrite = "reply" | "assign" | "other" | "read";
 export type InboxCaps = { reply: boolean; assign: boolean };
 
 export const NOT_VISIBLE = "Conversation not found, or not one you can see in Service.";
+export const NO_INBOX = "Service is not turned on for this account in Houzs Connect.";
 export const NO_REPLY = 'Your role may not reply to customers (Settings → Roles & permissions: "Reply to customers").';
 export const NO_ASSIGN = 'Your role may not assign chats (Settings → Roles & permissions: "Assign chats").';
 export const VIEWER_READ_ONLY = "Viewers can read chats but not change them. Ask an admin if you need more.";

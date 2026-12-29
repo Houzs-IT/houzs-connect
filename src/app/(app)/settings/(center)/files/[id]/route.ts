@@ -1,6 +1,7 @@
 import { getDb } from "@/db/client";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { fileRefusal, mayOpenChatPage } from "@/lib/file-access";
+import { mayReadChat } from "@/lib/chat-read";
 import { downloadMedia, mediaIdOf } from "@/lib/whatsapp/download";
 import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
 import { NOT_FOUND, NO_FILE, SIGNED_OUT } from "@/lib/plain-answers";
@@ -18,7 +19,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     with: { conversation: { with: { contact: true } } },
   });
   if (!row || row.conversation.contact.companyId !== me.companyId) return new Response(NOT_FOUND, { status: 404 });
-  const refused = await fileRefusal((mods) => mods.includes("settings") || mayOpenChatPage(me, mods, row.conversation.contact.companyId));
+  const refused = await fileRefusal(async (mods) => mods.includes("settings") || (mayOpenChatPage(me, mods, row.conversation.contact.companyId) && (await mayReadChat(getDb(), me, row.conversationId))));
   if (refused) return refused;
   const mediaId = mediaIdOf(row.mediaUrl);
   if (!mediaId) return new Response(NO_FILE, { status: 404 });

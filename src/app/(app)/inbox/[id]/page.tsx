@@ -22,6 +22,7 @@ import { WindowTimer } from "@/components/inbox/WindowTimer";
 import { getCurrentMember } from "@/lib/current-member";
 import { isReviewCompany } from "@/lib/store-review";
 import { chatIsOfCompany } from "@/lib/file-access";
+import { mayReadChat } from "@/lib/chat-read";
 import { can } from "@/lib/permissions";
 import { viewerReadOnly } from "@/lib/inbox-guard";
 import { photoSrcs } from "@/lib/member-photo";
@@ -96,6 +97,18 @@ export default async function ConversationPage({
     // Anything else is another tenant's thread and stays a 404.
     if (scopes.some((sc) => sc.companyId === convo.contact.companyId)) redirect(`/inbox/open/${convo.id}`);
     notFound();
+  }
+  // The same people who see it in Service, plus those it was shared with (lib/chat-read.ts).
+  if (!(await mayReadChat(db, me, convo.id))) {
+    const words = (await getDict()).service;
+    return (
+      <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 p-8 text-center" data-testid="chat-not-yours">
+        <p className="max-w-[360px] text-[13px] text-[var(--color-muted)]">{words.notYourChat}</p>
+        <Link href="/inbox" className="text-[13px] font-semibold underline">
+          {words.back}
+        </Link>
+      </div>
+    );
   }
   // "HOUZS · 011-6155 6133" when the inbox spans companies; just the number when
   // the company alone has several (8822 delivery, 6133 after-sales service); nothing when

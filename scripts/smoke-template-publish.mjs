@@ -52,6 +52,8 @@ try {
   await h.company("b");
   await client`update connect.company set code = 'HOUZS' where id = ${id("a")}`;
   for (const [key, co, role] of [["boss", "a", "ADMIN"], ["agent", "a", "AGENT"], ["foreign", "b", "ADMIN"]]) await h.member(key, co, role);
+  // Automations is granted per person (lib/module-access.ts), not by role.
+  await client`insert into connect.module_access (company_id, email, module, allowed) values (${id("a")}, ${h.mail("boss")}, 'automations', true)`;
   await client`insert into connect.channel (id, company_id, display_name, phone, is_default) values (${id("ch")}, ${id("a")}, 'ZZTEST', '60000000001', true)`;
 
   const make = async (key, graph, enabled = false, trigger = "WEBHOOK") => {
