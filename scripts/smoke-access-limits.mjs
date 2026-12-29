@@ -33,6 +33,8 @@ try {
   await client`insert into connect.company (id, name, slug, code) values (${h.id("hk")}, ${`ZZTEST Hookka ${h.T}`}, ${h.id("hk")}, 'HOOKKA') on conflict do nothing`;
   await h.member("super", "a", "SUPER_ADMIN");
   await h.member("admin", "a", "ADMIN");
+  // Removing a person and editing roles sit behind the Settings pages.
+  await client`insert into connect.module_access (company_id, email, module, allowed) values (${h.id("a")}, ${h.mail("admin")}, 'settings', true)`;
   await h.member("sales", "a", "SALES");
 
   // ── password tries ──

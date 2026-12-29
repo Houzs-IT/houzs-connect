@@ -29,6 +29,7 @@ import { readerCompanyIds } from "@/lib/companies";
 import { knownErpRole, roleFromErp } from "@/lib/erp-auth";
 import { photoSrcs } from "@/lib/member-photo";
 import { isAdminRole } from "@/lib/permissions";
+import { myModules } from "@/lib/full-access";
 import { removeAccessRefusal, restoreAccessRefusal } from "@/lib/team-scope";
 import { companyErp, type LoginSystem } from "@/lib/login-erp";
 import { DONE, refused, type Said } from "@/lib/said";
@@ -42,7 +43,7 @@ function cleanRole(v: string): Grantable {
 
 async function manager() {
   const me = await getCurrentMember();
-  if (!me || !isAdminRole(me.role)) return null;
+  if (!me || !isAdminRole(me.role) || !(await myModules()).includes("settings")) return null;
   return me;
 }
 

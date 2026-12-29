@@ -1,14 +1,15 @@
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { isAdminRole } from "@/lib/permissions";
+import { myModules } from "@/lib/full-access";
 import { loadBilling, pickMonth } from "@/lib/billing";
 import { recordExport } from "@/lib/export-log";
 import { NOT_ALLOWED, SIGNED_OUT } from "@/lib/plain-answers";
 
-/** Billing → Export: the month's Meta charges per company, number and category. Admins only: it shows every company. */
+/** Billing → Export: the month's Meta charges per company, number and category. Admins with the Settings module only: it shows every company. */
 export async function GET(req: Request) {
   const me = await getCurrentMember();
   if (!me) return new Response(SIGNED_OUT, { status: 401 });
-  if (!isAdminRole(me.role)) return new Response(NOT_ALLOWED, { status: 403 });
+  if (!isAdminRole(me.role) || !(await myModules()).includes("settings")) return new Response(NOT_ALLOWED, { status: 403 });
   const { month } = pickMonth(new URL(req.url).searchParams.get("month") ?? undefined);
   const { bill, companies } = await loadBilling(month);
   // A refusal must not download as an empty bill that looks like nothing was charged.

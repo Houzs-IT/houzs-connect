@@ -9,6 +9,7 @@ import { inReadersCompanies } from "@/lib/companies";
 import { deletePhoto, photoKey, savePhoto } from "@/lib/member-photo";
 import type { PhotoResult } from "@/lib/member-photo-limits";
 import { isAdminRole } from "@/lib/permissions";
+import { myModules } from "@/lib/full-access";
 
 /*
   An owner or admin setting someone else's profile photo from Settings → Team
@@ -20,7 +21,7 @@ import { isAdminRole } from "@/lib/permissions";
 async function target(email: string): Promise<{ key: string; byId: string } | PhotoResult> {
   const me = await getCurrentMember();
   if (!me) return { ok: false, error: "signin" };
-  if (!isAdminRole(me.role)) return { ok: false, error: "forbidden" };
+  if (!isAdminRole(me.role) || !(await myModules()).includes("settings")) return { ok: false, error: "forbidden" };
   const key = photoKey(email);
   if (!key) return { ok: false, error: "forbidden" };
   const who = await getDb().query.member.findFirst({

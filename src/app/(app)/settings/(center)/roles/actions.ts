@@ -6,11 +6,12 @@ import { getDb } from "@/db/client";
 import { ensureAccessTables } from "@/db/ensure-access";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { CAPABILITIES, MATRIX_ROLES, can } from "@/lib/permissions";
+import { myModules } from "@/lib/full-access";
 
 /** Turn one cell of this company's matrix on or off. Super Admins only. */
 export async function setPermission(role: string, capability: string, allowed: boolean): Promise<{ ok: boolean; error?: string }> {
   const me = await getCurrentMember();
-  if (!me || !(await can(me, "manageSys"))) return { ok: false, error: "Only a Super Admin can change roles." };
+  if (!me || !(await can(me, "manageSys")) || !(await myModules()).includes("settings")) return { ok: false, error: "Only a Super Admin can change roles." };
   if (role === "SUPER_ADMIN") return { ok: false, error: "SUPER ADMIN always has every permission." };
   if (!(MATRIX_ROLES as readonly string[]).includes(role) || !(CAPABILITIES as readonly string[]).includes(capability)) {
     return { ok: false, error: "Unknown role or permission." };
