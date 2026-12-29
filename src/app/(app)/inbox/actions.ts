@@ -4,6 +4,7 @@ import { isReviewChannel } from "@/lib/store-review";
 import { revalidatePath } from "next/cache";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
+import { myModules } from "@/lib/full-access";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
 import type { InboxWrite } from "@/lib/inbox-guard";
 import { getDb, type DB } from "@/db/client";
@@ -81,6 +82,8 @@ async function authorizeConversation(conversationId: string, write: InboxWrite =
   // Thrown, not null: null reads as "refused", and the composer puts back what was typed only on an error.
   if (!r.ok && r.unread) throw new Error(r.error);
   if (!r.ok) return null;
+  // Service switched off on Settings → Access: no changes to chats either.
+  if (!(await myModules()).includes("inbox")) return null;
   return { me, db, convo: r.convo };
 }
 
@@ -246,8 +249,10 @@ async function toListItems(db: DB, page: ConvoRow[], ctx: RailContext): Promise<
  */
 async function conversationScope(db: DB): Promise<{ where: SQL | undefined; ctx: RailContext }> {
   const scopes: InboxScope[] = await getInboxScopes();
+  // The Service module switched off: no chats, from the list, Overdue, search or the top bar.
+  const service = (await myModules()).includes("inbox");
   return {
-    where: await unifiedConversationWhere(db, scopes),
+    where: service ? await unifiedConversationWhere(db, scopes) : sql`false`,
     ctx: {
       labels: scopes.length > 1 ? new Map(scopes.map((s) => [s.companyId, scopeLabel(s)])) : null,
     },

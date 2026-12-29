@@ -33,9 +33,15 @@ import { startRun } from "@/lib/automation/engine";
 import { getOrCreateConversation } from "@/lib/whatsapp/transport";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { can } from "@/lib/permissions";
+import { myModules } from "@/lib/full-access";
 import { loadTemplateStepOptions, type TemplateStepOptions } from "./template-options";
 
 const MAX_VERSIONS = 10;
+
+/** The Automations module (Settings → Access) and the Roles page's "Automations". */
+async function mayAutomate(me: { companyId: string; role: string }) {
+  return (await myModules()).includes("automations") && (await can(me, "automations"));
+}
 
 /**
  * A signed-in member, and the automation must belong to their company.
@@ -48,7 +54,7 @@ const MAX_VERSIONS = 10;
 async function authorizeAutomation(automationId: string) {
   if (!automationId) return null;
   const me = await getCurrentMember();
-  if (!me || !(await can(me, "automations"))) return null;
+  if (!me || !(await mayAutomate(me))) return null;
   const db = getDb();
   const row = await db.query.automation.findFirst({
     where: eq(automation.id, automationId),
@@ -221,7 +227,7 @@ const CREATABLE_TRIGGER_TYPES = new Set([
  */
 export async function createAutomation(formData: FormData) {
   const me = await getCurrentMember();
-  if (!me || !(await can(me, "automations"))) return;
+  if (!me || !(await mayAutomate(me))) return;
 
   const name = String(formData.get("name") ?? "").trim();
   if (!name) return;
@@ -403,7 +409,7 @@ export async function setAutomationEnabled(automationId: string, enabled: boolea
  */
 export async function listStepTemplates(): Promise<TemplateStepOptions> {
   const me = await getCurrentMember();
-  if (!me || !(await can(me, "automations"))) return { ok: false };
+  if (!me || !(await mayAutomate(me))) return { ok: false };
   return loadTemplateStepOptions(me.companyId);
 }
 

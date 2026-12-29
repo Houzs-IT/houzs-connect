@@ -8,17 +8,20 @@ import { DeleteContactButton } from "./DeleteContactButton";
 import { EditContactButton } from "./EditContactButton";
 import { ContactTags } from "./ContactTags";
 import { contactDetail, shortWhen } from "./queries";
+import { getDb } from "@/db/client";
+import { readableAmong } from "@/lib/chat-read";
 
 const EYEBROW = "text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[var(--color-faint)]";
 
 /**
  * The contact panel beside the list: who they are, their orders (the ERP order
  * event's `ref_N` attributes — Connect does not call the ERP), recent
- * conversations, the first fields, remarks. "Message" opens their newest
- * conversation in Service.
+ * conversations, the first fields, remarks. "Message" opens the newest
+ * conversation this person may open; one they may not shows no words and no link,
+ * as the AI Connector's /contacts/:id has it.
  */
 export async function ContactDetail({
-  companyId,
+  me,
   id,
   closeHref,
   s,
@@ -28,7 +31,7 @@ export async function ContactDetail({
   readOnly = false,
   scope,
 }: {
-  companyId: string;
+  me: Parameters<typeof readableAmong>[1];
   id: string;
   /** lib/contact-scope.ts: undefined = every contact. */
   scope: SQL | undefined;
@@ -41,7 +44,7 @@ export async function ContactDetail({
   /** A viewer: no Edit, and the tags only show. */
   readOnly?: boolean;
 }) {
-  const d = await contactDetail(companyId, id, scope);
+  const d = await contactDetail(me.companyId, id, scope);
   if (!d) return null;
   const { c, convos, fields, allTags } = d;
   const a = attrs(c.attributes);
@@ -74,7 +77,8 @@ export async function ContactDetail({
     /amount|price|balance|total|deposit/i.test(key) && /^\d+(\.\d+)?$/.test(v)
       ? `RM ${Number(v).toLocaleString("en-MY", { maximumFractionDigits: 2 })}`
       : v;
-  const latest = convos[0];
+  const readable = await readableAmong(getDb(), me, convos.map((cv) => cv.id));
+  const latest = convos.find((cv) => readable.has(cv.id));
 
   return (
     <aside className="scroll-thin hidden w-[340px] shrink-0 overflow-y-auto border-l border-[var(--color-border)] bg-[var(--color-surface)] lg:block">
@@ -180,21 +184,29 @@ export async function ContactDetail({
             <ul className="flex flex-col gap-2">
               {convos.map((cv) => {
                 const m = cv.messages[0];
-                return (
-                  <li key={cv.id}>
-                    <Link href={`/inbox/${cv.id}`} className="flex gap-2 rounded-[6px] py-1 hover:bg-[var(--color-surface-2)]">
+                const open = readable.has(cv.id);
+                const row = (
+                  <>
                       <span
                         className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
                           cv.status === "CLOSED" ? "bg-[var(--color-border-strong)]" : "bg-[var(--color-success)]"
                         }`}
                       />
                       <span className="min-w-0">
-                        <span className="block truncate text-[12.5px] text-[var(--color-ink)]">{m?.body || "—"}</span>
+                        <span className="block truncate text-[12.5px] text-[var(--color-ink)]">{(open && m?.body) || "—"}</span>
                         <span className="block text-[11px] text-[var(--color-faint)]">
                           {[statusLabel[cv.status] ?? cv.status, cv.assignedDepartment?.name, cv.lastMessageAt ? shortWhen(cv.lastMessageAt, yesterday) : null].filter(Boolean).join(" · ")}
                         </span>
                       </span>
-                    </Link>
+                  </>
+                );
+                return (
+                  <li key={cv.id}>
+                    {open ? (
+                      <Link href={`/inbox/${cv.id}`} className="flex gap-2 rounded-[6px] py-1 hover:bg-[var(--color-surface-2)]">{row}</Link>
+                    ) : (
+                      <div className="flex gap-2 py-1">{row}</div>
+                    )}
                   </li>
                 );
               })}

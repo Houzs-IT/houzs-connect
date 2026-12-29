@@ -41,8 +41,12 @@ that fails on the old code. **No data was changed**; nothing was deployed.
   `assign: S, A, M, G, SL`, so nobody loses reassigning on deploy. Defaults live in code; a
   company's saved choice on Settings → Roles (`connect.role_permission`, per cell) overrides them,
   so an admin's earlier edit is never overwritten. The owner can untick it per role later.
-- The thread page itself still OPENS for a chat outside your visibility (read was not in
-  scope); every write on it is refused.
+- The thread page, its files and Internal's "link a conversation" search follow the Service
+  visibility rule (`lib/chat-read.ts`), plus: a chat shared with you in Internal opens, and so does
+  a chat of a customer whose Sales person is you (with the Contacts page), and for 3 days a chat where
+  something you sent failed (the bell links to it). The Contacts panel shows words and a link only for
+  chats you may open. Module ticks now count
+  on server actions too (`scripts/smoke-own-records.mjs`). System Logs → Webhooks is Super Admin only.
 - The inbox `setPaymentStatus` action (no UI uses it) now needs "Confirm payments" too.
 - **X5 contact list is not capped/paged:** the picker filters in the browser, so a cap would
   silently hide older contacts. Server-side search is the real fix — deferred.

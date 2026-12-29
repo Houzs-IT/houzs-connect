@@ -2,7 +2,7 @@
 
 // Drip campaign mutations: create, save (name + steps), go live / pause, delete.
 // Every export is a public POST endpoint, so each starts from getCurrentMember()
-// + can(me, "campaigns") and matches the drip's companyId. The runtime (enrol,
+// + the Drip module + can(me, "campaigns") and matches the drip's companyId. The runtime (enrol,
 // send, advance) lives in src/lib/drip.ts.
 
 import { revalidatePath } from "next/cache";
@@ -12,12 +12,13 @@ import { getDb } from "@/db/client";
 import { channel as channelTable, dripCampaign, dripEnrollment, dripStep } from "@/db/schema";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { can } from "@/lib/permissions";
+import { myModules } from "@/lib/full-access";
 import { ensureDripTables } from "@/db/ensure-drip";
 import type { DripStepInput } from "./spec";
 
 async function ctx() {
   const me = await getCurrentMember();
-  if (!me || !(await can(me, "campaigns"))) return null;
+  if (!me || !(await myModules()).includes("drip") || !(await can(me, "campaigns"))) return null;
   return { db: getDb(), companyId: me.companyId };
 }
 

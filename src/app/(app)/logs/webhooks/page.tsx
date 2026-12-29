@@ -4,6 +4,7 @@ import { webhookEvent } from "@/db/schema";
 import { PageChrome } from "@/components/PageChrome";
 import { FilterPill } from "@/components/shell/FilterPill";
 import { getCurrentMember } from "@/lib/current-member";
+import { isSuperAdmin } from "@/lib/companies";
 import { getDict, getLang } from "@/lib/i18n/server";
 import { isLive } from "@/lib/whatsapp/cloud-api";
 import { shortWhen } from "@/app/(app)/contacts/queries";
@@ -30,6 +31,17 @@ export default async function WebhookDeliveriesPage({ searchParams }: { searchPa
   const lang = await getLang();
   const L = t.logs;
   const sp = await searchParams;
+  // The deliveries are stored before anyone knows whose they are: every company's
+  // raw messages. So this tab is the Super Admin's, whatever else is ticked.
+  if (!isSuperAdmin(me.role)) {
+    return (
+      <PageChrome section="logs" page="webhooks" center={<LogsTabs L={L} on="webhooks" webhooks={false} />}>
+        <p className="p-8 text-center text-[13px] text-[var(--color-muted)]" data-testid="webhooks-refused">
+          {L.webhooksSuperOnly}
+        </p>
+      </PageChrome>
+    );
+  }
   const source = one(sp.source);
   const toneFilter = one(sp.result);
 
@@ -59,7 +71,7 @@ export default async function WebhookDeliveriesPage({ searchParams }: { searchPa
     .filter((x) => !toneFilter || x.s.tone === toneFilter);
 
   return (
-    <PageChrome section="logs" page="webhooks" center={<LogsTabs L={L} on="webhooks" />} actions={<LiveChip live={isLive()} L={L} />}>
+    <PageChrome section="logs" page="webhooks" center={<LogsTabs L={L} on="webhooks" webhooks />} actions={<LiveChip live={isLive()} L={L} />}>
       <div className="flex flex-col gap-3.5 p-4">
         {!process.env.WHATSAPP_APP_SECRET ? (
           <p className="rounded-[12px] border border-[#f0c9c9] bg-[#fbeeee] px-4 py-3 text-[12.5px] text-[var(--color-danger)]">{L.secretOff}</p>

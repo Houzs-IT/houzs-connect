@@ -244,7 +244,7 @@ export const SCREENS: Screen[] = [
     title: "System Logs",
     sidebar: "System Logs",
     keywords: ["system logs", "delivery status", "failed message", "日志"],
-    purpose: "What happened to each WhatsApp message (sent, delivered, read, failed), with webhook deliveries, activity and change history.",
+    purpose: "What happened to each WhatsApp message (sent, delivered, read, failed), with activity, change history and, for a Super Admin only, webhook deliveries.",
     tabs: ["Message history", "Webhook deliveries", "Activity", "Change history"],
     actions: [
       { label: "Send again", what: "Retry a message that failed.", keywords: ["resend", "failed message"] },

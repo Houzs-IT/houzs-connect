@@ -36,7 +36,8 @@ import {
 } from "@/lib/automation/dispatch";
 import { isLive } from "@/lib/whatsapp/cloud-api";
 import { onPaymentVerified, paymentErpLock } from "@/lib/sync/erp-payments";
-import { can } from "@/lib/permissions";
+import { mayConfirmPayments } from "@/lib/payment-access";
+import { myModules } from "@/lib/full-access";
 
 /**
  * A signed-in member, and the conversation must be in THEIR company.
@@ -59,6 +60,8 @@ async function authorizeConversation(conversationId: string, write: InboxWrite =
   // Thrown, not null: null reads as "refused", and the composer puts back what was typed only on an error.
   if (!r.ok && r.unread) throw new Error(r.error);
   if (!r.ok) return null;
+  // Service switched off on Settings → Access: no changes to chats either.
+  if (!(await myModules()).includes("inbox")) return null;
   return { me, db, convo: r.convo };
 }
 
@@ -313,7 +316,7 @@ export async function setPaymentStatus(formData: FormData) {
   // Same bar as the Payments page (payments/actions.ts authorize): the
   // "Confirm payments" switch, not just a session.
   const me = await getCurrentMember();
-  if (!me || !(await can(me, "payments"))) return;
+  if (!me || !(await mayConfirmPayments(me))) return;
   const db = getDb();
   const row = await db.query.payment.findFirst({
     where: eq(payment.id, paymentId),

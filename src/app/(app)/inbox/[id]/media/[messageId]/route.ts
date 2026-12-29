@@ -4,6 +4,7 @@ import { getDb } from "@/db/client";
 import { message } from "@/db/schema";
 import { getCurrentMember } from "@/lib/current-member";
 import { chatIsOfCompany, fileRefusal, mayOpenChatPage } from "@/lib/file-access";
+import { mayReadChat } from "@/lib/chat-read";
 import { loadMessageMedia, mediaPayloadOf, payloadFileName } from "@/lib/chat-files";
 import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
 import { NOT_FOUND, SIGNED_OUT } from "@/lib/plain-answers";
@@ -29,7 +30,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     with: { conversation: { with: { contact: true } } },
   });
   if (!row || !chatIsOfCompany(me, row.conversation.contact.companyId)) return new Response(NOT_FOUND, { status: 404 });
-  const refused = await fileRefusal((mods) => mayOpenChatPage(me, mods, row.conversation.contact.companyId));
+  const refused = await fileRefusal(async (mods) => mayOpenChatPage(me, mods, row.conversation.contact.companyId) && (await mayReadChat(getDb(), me, id)));
   if (refused) return refused;
 
   const fileName = payloadFileName(mediaPayloadOf(row.interactivePayload));

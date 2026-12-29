@@ -4,7 +4,7 @@ import { requestScope } from "@/lib/access-requests";
 import { ensureSettingsExtras } from "@/db/ensure-settings-extras";
 import { mayOpenOthers, nobodysChatForMe, stillActive, type ChatViewer } from "@/lib/chat-recipients";
 import { failedCalls } from "@/lib/automation/sync-failures";
-import { REMIND_AFTER_DAYS, SLA_MINUTES } from "@/lib/sla";
+import { REMIND_AFTER_DAYS, SLA_MINUTES, SYNC_FAILED_DAYS } from "@/lib/sla";
 import { notAutoReply } from "@/lib/waiting";
 
 /*
@@ -103,10 +103,6 @@ type SyncFailedRow = {
   at: string;
   erp: boolean;
 };
-
-// How far back the bell looks for them. They have no "done", so they cannot stay
-// long, but one from Friday evening must still be there on Monday morning.
-const SYNC_FAILED_DAYS = 3;
 
 // The bell's copy of them, kept the same way: plain rows, a minute, this isolate.
 // `from` is where the kept read starts; a reader who looks further back reads again.

@@ -12,3 +12,11 @@ export const SLA_MINUTES = 30;
  * count).
  */
 export const REMIND_AFTER_DAYS = 1;
+
+/**
+ * How far back the bell looks for a customer's answer that did not reach the ERP.
+ * They have no "done", so they cannot stay long, but one from Friday evening must
+ * still be there on Monday morning. The sender may open the chat as long
+ * (lib/chat-read.ts).
+ */
+export const SYNC_FAILED_DAYS = 3;

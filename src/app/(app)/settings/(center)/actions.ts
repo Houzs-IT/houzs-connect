@@ -6,13 +6,14 @@ import { getDb } from "@/db/client";
 import { contactField, contactTag, conversationTag, quickReply, tag } from "@/db/schema";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { can } from "@/lib/permissions";
+import { myModules } from "@/lib/full-access";
 import { tagCompanyId } from "@/lib/tag-scope";
 
-/** Auth + company scope for every settings mutation: the Roles page's "Manage settings",
- *  the same bar as contacts/tag-actions.ts. Null otherwise. */
+/** Auth + company scope for every settings mutation: the Settings module and the Roles
+ *  page's "Manage settings". Null otherwise. */
 async function ctx() {
   const me = await getCurrentMember();
-  if (!me || !(await can(me, "settings"))) return null;
+  if (!me || !(await can(me, "settings")) || !(await myModules()).includes("settings")) return null;
   return { db: getDb(), companyId: me.companyId };
 }
 

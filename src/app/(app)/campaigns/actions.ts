@@ -59,6 +59,8 @@ import {
   readSchedule,
 } from "./spec";
 import { can } from "@/lib/permissions";
+import { myModules } from "@/lib/full-access";
+import type { Module } from "@/lib/module-access";
 import { APPROVERS, noChannel, pickChannel, readyBindings, varContext, type Ready } from "./review";
 import {
   EDITABLE,
@@ -67,10 +69,14 @@ import {
 } from "./send";
 import { tagCompanyId } from "@/lib/tag-scope";
 
-/** Auth + company scope for every mutation below. Null when not signed in. */
-async function ctx() {
+const NO_CAMPAIGNS = "Campaigns or Broadcast is not turned on for this account in Houzs Connect.";
+
+/** Auth, module + company scope for every action below: a module in `modules` (Settings → Access) and "Send campaigns". */
+async function ctx(...modules: Module[]) {
   const me = await getCurrentMember();
-  if (!me || !(await can(me, "campaigns"))) return null;
+  if (!me) return { refused: "Not signed in." };
+  const mine = await myModules();
+  if (!modules.some((m) => mine.includes(m)) || !(await can(me, "campaigns"))) return { refused: NO_CAMPAIGNS };
   return { db: getDb(), companyId: me.companyId, memberId: me.id, role: me.role };
 }
 
@@ -121,8 +127,8 @@ function futureDate(raw: string | null | undefined): Date | null {
  * pre-filled instead of pointing four dropdowns at the same fields again.
  */
 export async function listCampaignTemplates(): Promise<CampaignTemplate[]> {
-  const c = await ctx();
-  if (!c) return [];
+  const c = await ctx("campaigns", "broadcast");
+  if ("refused" in c) return [];
   const [templates, saved] = await Promise.all([
     listSendableTemplates().then((r) => r ?? []),
     loadTemplateBindings(c.companyId),
@@ -148,8 +154,8 @@ export async function listCampaignTemplates(): Promise<CampaignTemplate[]> {
  * column is only now telling the truth about who agreed to hear from us.
  */
 export async function countAudience(aud: AudienceSpec): Promise<AudienceCount> {
-  const c = await ctx();
-  if (!c) {
+  const c = await ctx("campaigns");
+  if ("refused" in c) {
     return { matched: 0, blocked: 0, optedOut: 0, recipients: 0, sample: [], sampleContact: null };
   }
   const r = await resolveAudience(c.db, c.companyId, aud);
@@ -181,9 +187,13 @@ export async function countAudience(aud: AudienceSpec): Promise<AudienceCount> {
  * rewrite history. The UI offers Duplicate for that.
  */
 export async function saveCampaign(input: CampaignInput): Promise<SaveResult> {
-  const c = await ctx();
-  if (!c) return { ok: false, error: "Not signed in." };
+  const c = await ctx("campaigns");
+  if ("refused" in c) return { ok: false, error: c.refused };
+  return saveInto(c, input);
+}
 
+/** saveCampaign's work, for a caller that has already checked who is asking (Broadcast has its own module). */
+async function saveInto(c: Extract<Awaited<ReturnType<typeof ctx>>, { db: unknown }>, input: CampaignInput): Promise<SaveResult> {
   const name = input.name.trim().slice(0, NAME_MAX);
   if (!name) return { ok: false, error: "Give the campaign a name." };
 
@@ -243,8 +253,8 @@ export async function saveCampaign(input: CampaignInput): Promise<SaveResult> {
 
 /** Remove a campaign. Scoped to the member's company. */
 export async function deleteCampaign(formData: FormData): Promise<void> {
-  const c = await ctx();
-  if (!c) return;
+  const c = await ctx("campaigns");
+  if ("refused" in c) return;
   const id = String(formData.get("id") ?? "");
   if (!id) return;
   await c.db
@@ -258,8 +268,8 @@ export async function deleteCampaign(formData: FormData): Promise<void> {
  * went out, and the way to build a variant without rebuilding the bindings.
  */
 export async function duplicateCampaign(formData: FormData): Promise<void> {
-  const c = await ctx();
-  if (!c) return;
+  const c = await ctx("campaigns");
+  if ("refused" in c) return;
   const id = String(formData.get("id") ?? "");
   if (!id) return;
   const row = await c.db.query.campaign.findFirst({
@@ -284,8 +294,8 @@ export async function duplicateCampaign(formData: FormData): Promise<void> {
 
 /** Approve a draft or scheduled campaign that requires it. Managers and up. */
 export async function approveCampaign(formData: FormData): Promise<void> {
-  const c = await ctx();
-  if (!c || !APPROVERS.has(c.role)) return;
+  const c = await ctx("campaigns");
+  if ("refused" in c || !APPROVERS.has(c.role)) return;
   const id = String(formData.get("id") ?? "");
   if (!id) return;
   await c.db
@@ -304,8 +314,8 @@ export async function approveCampaign(formData: FormData): Promise<void> {
 
 /** Take a scheduled campaign off the schedule, back to an editable draft. */
 export async function unscheduleCampaign(formData: FormData): Promise<void> {
-  const c = await ctx();
-  if (!c) return;
+  const c = await ctx("campaigns");
+  if ("refused" in c) return;
   const id = String(formData.get("id") ?? "");
   if (!id) return;
   await c.db
@@ -342,8 +352,8 @@ export async function sendTestMessage(input: {
   channelId: string;
   phone: string;
 }): Promise<TestSendResult> {
-  const c = await ctx();
-  if (!c) return { ok: false, error: "Not signed in." };
+  const c = await ctx("campaigns");
+  if ("refused" in c) return { ok: false, error: c.refused };
 
   const blocker = sendBlocker(input.spec);
   if (blocker) return { ok: false, error: blocker };
@@ -440,8 +450,8 @@ async function buildPreview(
  * body off the wire, so what goes out is what was reviewed and what is on record.
  */
 export async function prepareSend(input: CampaignInput): Promise<PrepareResult> {
-  const c = await ctx();
-  if (!c) return { ok: false, error: "Not signed in." };
+  const c = await ctx("campaigns");
+  if ("refused" in c) return { ok: false, error: c.refused };
 
   const blocker = sendBlocker(input.spec);
   if (blocker) return { ok: false, error: blocker };
@@ -477,8 +487,8 @@ export async function prepareSend(input: CampaignInput): Promise<PrepareResult> 
  * confirm as a fresh broadcast.
  */
 export async function prepareSavedSend(campaignId: string): Promise<PrepareResult> {
-  const c = await ctx();
-  if (!c) return { ok: false, error: "Not signed in." };
+  const c = await ctx("campaigns");
+  if ("refused" in c) return { ok: false, error: c.refused };
   const row = await c.db.query.campaign.findFirst({
     where: and(eq(campaignTable.id, campaignId), eq(campaignTable.companyId, c.companyId)),
   });
@@ -526,8 +536,8 @@ export async function sendCampaignNow(input: {
   campaignId: string;
   confirm: string;
 }): Promise<SendResult> {
-  const c = await ctx();
-  if (!c) return { ok: false, error: "Not signed in." };
+  const c = await ctx("campaigns");
+  if ("refused" in c) return { ok: false, error: c.refused };
   if (input.confirm !== "SEND") {
     return { ok: false, error: "This send was not confirmed." };
   }
@@ -562,8 +572,8 @@ export async function listBroadcastContacts(): Promise<{
   contacts: BroadcastContact[];
   tags: string[];
 }> {
-  const c = await ctx();
-  if (!c) return { contacts: [], tags: [] };
+  const c = await ctx("broadcast");
+  if ("refused" in c) return { contacts: [], tags: [] };
   const tagCo = await tagCompanyId(c.db, c.companyId);
   const [rows, tags, links] = await Promise.all([
     c.db.query.contact.findMany({
@@ -620,8 +630,8 @@ export async function sendBroadcast(input: {
   confirm: string;
 }): Promise<SendResult> {
   if (input.confirm !== "SEND") return { ok: false, error: "This send was not confirmed." };
-  const c = await ctx();
-  if (!c) return { ok: false, error: "Not signed in." };
+  const c = await ctx("broadcast");
+  if ("refused" in c) return { ok: false, error: c.refused };
   const ids = [...new Set(input.contactIds.filter(Boolean))];
   if (ids.length === 0) return { ok: false, error: "Pick at least one contact to broadcast to." };
   if (!input.templateName) return { ok: false, error: "Pick an approved template first." };
@@ -641,7 +651,7 @@ export async function sendBroadcast(input: {
     hour: "2-digit",
     minute: "2-digit",
   });
-  const saved = await saveCampaign({ name: `Broadcast ${stamp}`, channelId: "", spec });
+  const saved = await saveInto(c, { name: `Broadcast ${stamp}`, channelId: "", spec });
   if (!saved.ok || !saved.id) {
     return { ok: false, error: saved.error ?? "Could not create the broadcast." };
   }
@@ -652,7 +662,7 @@ export async function sendBroadcast(input: {
   for (let i = 0; i < 1000; i++) {
     let next: SendResult;
     try {
-      next = await sendCampaignNow({ campaignId: saved.id, confirm: "SEND" });
+      next = await sendCampaignChunk(c.db, c.companyId, saved.id);
     } catch (err) {
       // Some of this chunk may be out: no figure is claimed, and nobody is told to try again.
       // The database's own error quotes the message and the customer: only its kind is logged.

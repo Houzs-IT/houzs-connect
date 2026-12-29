@@ -8,6 +8,7 @@ import { listInboxContacts } from "@/app/(app)/inbox/media-actions";
 import { startConversation } from "@/app/(app)/inbox/conversation-actions";
 import { fmt } from "@/lib/i18n/dict";
 import { useShell } from "@/components/shell/ShellProvider";
+import { PICKER_HINT, pickerTerm } from "@/lib/contact-picker";
 import { IconClose, IconSearch } from "@/components/icons";
 import { SearchableSelect } from "@/components/SearchableSelect";
 
@@ -28,7 +29,7 @@ function fill(body: string, params: string[]) {
  * (conversation-actions.ts), then this opens it.
  */
 export function NewConversation() {
-  const { t } = useShell();
+  const { t, lang } = useShell();
   const s = t.service;
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -60,7 +61,6 @@ export function NewConversation() {
         if (list) setTemplates(list);
         else setLoadFailed(true);
       }
-      if (contacts.length === 0) setContacts(await listInboxContacts(""));
     } catch (e) {
       unstable_rethrow(e);
       setLoadFailed(true);
@@ -162,6 +162,7 @@ export function NewConversation() {
                       />
                     </label>
                     <div className="scroll-thin max-h-48 overflow-y-auto rounded-[8px] border border-[var(--color-border-subtle)]">
+                      {!pickerTerm(q) && <p className="px-3 py-2 text-[12.5px] text-[var(--color-faint)]">{PICKER_HINT[lang]}</p>}
                       {contacts.map((c) => (
                         <button
                           key={c.id}

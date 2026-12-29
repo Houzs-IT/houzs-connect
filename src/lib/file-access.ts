@@ -1,5 +1,6 @@
 // Who may open a file: the same people who may open the screen it is on.
-//   - a chat's photo, video, voice note or document: the chat page;
+//   - a chat's photo, video, voice note or document: the chat page (and who may
+//     open that chat, lib/chat-read.ts);
 //   - a payment receipt: the Payments page, Settings → Files, or the chat page;
 //   - a file on Settings → Files: that page, or the chat page;
 //   - a template's header file: the Settings → Templates page;
@@ -23,14 +24,14 @@ export function mayOpenChatPage(me: { companyId: string }, modules: Module[], ch
 export const NO_FILE_ACCESS = "You do not have access to this file. Ask an admin if you need it.";
 
 /** The answer to send instead of the file, or null when this person may have it. */
-export async function fileRefusal(allows: (modules: Module[]) => boolean): Promise<Response | null> {
+export async function fileRefusal(allows: (modules: Module[]) => boolean | Promise<boolean>): Promise<Response | null> {
   const headers = { "content-type": "text/plain; charset=utf-8", "cache-control": "private, no-store" };
-  let modules: Module[];
+  let allowed: boolean;
   try {
-    modules = await myModules();
+    allowed = await allows(await myModules());
   } catch (e) {
     if (e instanceof AccessUnreadError) return new Response(ACCESS_UNREAD, { status: 503, headers });
     throw e;
   }
-  return allows(modules) ? null : new Response(NO_FILE_ACCESS, { status: 403, headers });
+  return allowed ? null : new Response(NO_FILE_ACCESS, { status: 403, headers });
 }

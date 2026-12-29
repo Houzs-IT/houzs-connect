@@ -35,15 +35,17 @@ try {
       values (${id(key)}, ${id("cv")}, 'IN', 'DOCUMENT', ${JSON.stringify({ r2Key: `k|${type}` })}::jsonb)`;
   }
   await client`insert into connect.payment (id, contact_id, amount, receipt_media_url) values (${id("pay")}, ${id("cust")}, 1, 'whatsapp-media:1')`;
+  await client`update connect.payment set conversation_id = ${id("cv")} where id = ${id("pay")}`;
   const open = (who, msg) => h.as(who).then(() => chatMedia.GET(req, params({ id: id("cv"), messageId: id(msg) })));
 
-  let res = await open("agent", "pic");
-  check(res.status === 200, "someone who may open the chat page sees its pictures, assigned to them or not");
+  check((await open("agent", "pic")).status === 403, "a colleague's chat keeps its pictures to who may open the chat");
+  let res = await open("colleague", "pic");
+  check(res.status === 200, "whoever holds the chat sees its pictures");
   check(res.headers.get("content-type") === "image/jpeg" && res.headers.get("x-content-type-options") === "nosniff", "with its type, nosniff");
   check(/^sandbox/.test(res.headers.get("content-security-policy") ?? ""), "a chat file is served sandboxed");
-  res = await open("agent", "pdf");
+  res = await open("colleague", "pdf");
   check(res.status === 200 && res.headers.get("content-type") === "application/pdf" && !res.headers.get("content-security-policy").includes("sandbox"), "a PDF still opens in the browser's viewer");
-  res = await open("agent", "page");
+  res = await open("colleague", "page");
   check(res.headers.get("content-type") === "application/octet-stream" && /^attachment/.test(res.headers.get("content-disposition") ?? "") && /^sandbox/.test(res.headers.get("content-security-policy") ?? ""), "any other type downloads, sandboxed");
   res = await open("noinbox", "pic");
   check(res.status === 403 && /do not have access/.test(await res.text()), "without the Inbox module the chat's files do not open, and it says so");
@@ -62,7 +64,8 @@ try {
   const files = route("(app)/settings/(center)/files/[id]");
   const slip = (who) => h.as(who).then(() => receipt.GET(req, params({ id: id("pay") })));
   check((await slip("noinbox")).status === 403, "a receipt needs the Payments page, Settings or the chat");
-  check((await slip("agent")).status !== 403, "someone who may open the chat still opens its receipt");
+  check((await slip("agent")).status === 403, "not from a colleague's chat");
+  check((await slip("colleague")).status !== 403, "someone who may open the chat still opens its receipt");
   await client`insert into connect.module_access (company_id, email, module, allowed) values (${id("a")}, ${mail("noinbox")}, 'payments', true)`;
   check((await slip("noinbox")).status !== 403, "the receipt check screen keeps its images without the Inbox module");
   await h.as("noinbox");

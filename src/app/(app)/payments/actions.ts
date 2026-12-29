@@ -6,14 +6,14 @@ import { getDb } from "@/db/client";
 import { contact, conversation, payment } from "@/db/schema";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { parseAmount } from "@/lib/amount";
-import { can } from "@/lib/permissions";
+import { mayConfirmPayments } from "@/lib/payment-access";
 import { onPaymentVerified, paymentErpLock } from "@/lib/sync/erp-payments";
 
 /** The member, and the payment must belong to a contact in their company. */
 async function authorize(paymentId: string) {
   if (!paymentId) return null;
   const me = await getCurrentMember();
-  if (!me || !(await can(me, "payments"))) return null;
+  if (!me || !(await mayConfirmPayments(me))) return null;
   const db = getDb();
   const row = await db.query.payment.findFirst({ where: eq(payment.id, paymentId), with: { contact: true } });
   if (!row || row.contact.companyId !== me.companyId) return null;
@@ -77,7 +77,7 @@ export async function reviewPayment(
 /** Contacts for the Record payment picker: by name or phone digits, this company only. */
 export async function findPaymentContacts(q: string): Promise<{ id: string; name: string | null; phone: string }[]> {
   const me = await getCurrentMember();
-  if (!me) return [];
+  if (!me || !(await mayConfirmPayments(me))) return [];
   const text = q.trim();
   if (text.length < 2) return [];
   const digits = text.replace(/\D/g, "");
@@ -107,7 +107,7 @@ export async function recordPayment(input: {
 }): Promise<{ ok: boolean; id?: string; error?: string }> {
   const me = await getCurrentMember();
   if (!me) return { ok: false, error: "Not signed in." };
-  if (!(await can(me, "payments"))) return { ok: false, error: "Your role cannot record payments." };
+  if (!(await mayConfirmPayments(me))) return { ok: false, error: "Your role cannot record payments." };
   const db = getDb();
   const who = await db.query.contact.findFirst({
     where: and(eq(contact.id, input.contactId), eq(contact.companyId, me.companyId)),
