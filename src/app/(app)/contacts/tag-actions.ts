@@ -10,11 +10,15 @@ import { getCurrentMember, getStaffMember } from "@/lib/current-member";
 import { can } from "@/lib/permissions";
 import { readOnlyRefusal } from "@/lib/contact-edit-guard";
 import { tagCompanyId } from "@/lib/tag-scope";
+import { reviewer } from "@/lib/review-writes";
 
 type Result = { ok: boolean; error?: string };
 
 /** Tags are company-wide: changing or deleting one is a Settings permission. */
 async function manager() {
+  // The store review account: its demo company's own tags (never a list another company owns).
+  const demo = await reviewer();
+  if (demo) return (await tagCompanyId(getDb(), demo.companyId)) === demo.companyId ? demo : null;
   const me = await getStaffMember(); // not the store review account
   if (!me || !(await can(me, "settings"))) return null;
   return me;

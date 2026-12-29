@@ -1,8 +1,8 @@
 // The screens the store review account looks at (src/lib/review-screens.ts), one
 // by one: each is rendered through its real page and layout guard as the review
 // account, with a second company's rows planted in the same database, and must
-// show the demo company's invented rows and none of the other's. Its actions stay
-// shut, and nothing is fetched. Throwaway localhost Postgres, ZZ rows only.
+// show the demo company's invented rows and none of the other's, and nothing is
+// fetched (its actions: smoke-review-writes.mjs). Throwaway localhost Postgres, ZZ rows only.
 
 import { spawnSync } from "node:child_process";
 import { harness, counter } from "./lib/db-harness.mjs";
@@ -129,7 +129,7 @@ const SCREENS = [
   ["drip", `${A}/drip-campaigns/page.tsx`, `${A}/drip-campaigns/layout.tsx`, {}, "After delivery (demo)"],
   ["payments", `${A}/payments/page.tsx`, `${A}/payments/layout.tsx`, {}, "Demo Customer"],
   ["logs", `${A}/logs/page.tsx`, `${A}/logs/layout.tsx`, {}, "Demo Customer"],
-  ["activity log", `${A}/logs/activity/page.tsx`, null, {}, ""],
+  ["activity log", `${A}/logs/activity/page.tsx`, null, {}, "/inbox/storereview_chat_0"],
   ["change log", `${A}/logs/changes/page.tsx`, null, {}, ""],
   ["templates", "src/app/(app)/settings/templates/(list)/page.tsx", "src/app/(app)/settings/templates/layout.tsx", {}, "showroom_promo"],
   ["templates menu", "src/app/(app)/settings/templates/(list)/layout.tsx", null, {}, ""],
@@ -144,11 +144,11 @@ const SCREENS = [
   ["library", `${S}/library/page.tsx`, `${S}/library/layout.tsx`, {}, "thanks-demo"],
   ["roles", `${S}/roles/page.tsx`, `${S}/roles/layout.tsx`, {}, ""],
   ["access", `${S}/access/page.tsx`, null, {}, "Demo Colleague One (demo)"],
-  ["files", `${S}/files/page.tsx`, `${S}/files/layout.tsx`, {}, ""],
+  ["files", `${S}/files/page.tsx`, `${S}/files/layout.tsx`, {}, "Sofa photo (demo).jpg"],
   ["integrations", `${S}/integrations/page.tsx`, `${S}/integrations/layout.tsx`, {}, "Not connected"],
   ["developers", `${S}/developers/page.tsx`, `${S}/developers/layout.tsx`, {}, "Example key (demo)"],
   ["reports", `${S}/reports/page.tsx`, null, {}, "An invented report (demo)."],
-  ["requests", `${S}/requests/page.tsx`, null, {}, ""],
+  ["requests", `${S}/requests/page.tsx`, null, {}, "Demo Colleague Four (demo)"],
   ["AI Connector", `${S}/ai-connector/page.tsx`, null, {}, "Demo assistant (demo)"],
   ["AI drafts", `${A}/ai-actions/page.tsx`, null, {}, "Demo Customer One (demo)"],
   ["IT Support", `${A}/it-support/page.tsx`, null, {}, ""],
@@ -166,6 +166,27 @@ const signIn = async () => {
   h.jar.set(auth.SESSION_COOKIE, await auth.signSession(reviewer, "zztest-session-secret"));
 };
 await signIn();
+// Real people who got into the demo company some other way, one switched off since, and a
+// Super Admin of another company who changed demo rows: none may be shown, on any screen or log.
+const REAL = [`ZZREAL active ${T}`, `ZZREAL gone ${T}`, `ZZREAL boss ${T}`];
+const realIds = [h.id("real_on"), h.id("real_off")];
+for (const [i, rid] of realIds.entries()) {
+  await client`insert into connect.member (id, company_id, name, email, phone, role, active, last_seen_at) values (${rid}, ${demo}, ${REAL[i]}, ${h.mail(`zzreal${i}`)}, ${`6019900${i}`}, 'ADMIN', ${i === 0}, now())`;
+  await client`insert into connect.activity_log (id, company_id, actor_member_id, entity_type, entity_id, action, detail) values (${h.id(`ract${i}`)}, ${demo}, ${rid}, 'conversation', ${mine("chat_0")}, 'status', '{"status":"open"}')`;
+}
+await client`update connect.conversation set assigned_agent_id = ${realIds[1]} where id = ${mine("chat_1")}`;
+await client`update connect.message set sent_by_member_id = ${realIds[1]} where id = ${mine("message_1_1")}`;
+for (const [rid, name, email] of [[boss, REAL[2], h.mail("zzrealboss")], [realIds[1], REAL[1], h.mail("zzreal1")]]) {
+  await client`insert into connect.audit_trail (company_id, actor_kind, actor_member_id, actor_name, actor_email, via, table_name, record_id, action, before, after)
+    values (${demo}, 'member', ${rid}, ${name}, ${email}, 'web', 'member', ${realIds[1]}, 'update', ${JSON.stringify({ name: REAL[1], active: true })}::jsonb, ${JSON.stringify({ name: REAL[1], active: false })}::jsonb),
+           (${demo}, 'member', ${rid}, ${name}, ${email}, 'web', 'tag', ${mine("tag_0")}, 'update', ${JSON.stringify({ color: "#000000" })}::jsonb, ${JSON.stringify({ color: "#111111" })}::jsonb)`;
+}
+await client`insert into connect.audit_trail (company_id, actor_kind, actor_member_id, actor_name, actor_email, via, table_name, record_id, action, after)
+  values (${demo}, 'member', ${reviewer}, 'Store Reviewer', ${EMAIL}, 'web', 'quick_reply', ${mine("quick_reply")}, 'create', ${JSON.stringify({ body: "kept line" })}::jsonb)`;
+const realSeen = (shown) => ["ZZREAL", "zzreal", "6019900"].find((w) => shown.includes(w));
+const changes = await show(`${A}/logs/changes/page.tsx`);
+check(changes.includes("kept line"), "change history keeps the reviewer's own change");
+
 for (const [name, page, layout, props, needle] of SCREENS) {
   calls.length = 0;
   try {
@@ -173,6 +194,7 @@ for (const [name, page, layout, props, needle] of SCREENS) {
     const shown = name === "app shell" ? await show(page, { children: "child" }) : await show(page, props);
     check(!shown.includes(MARK) && !shown.includes(other), `${name}: nothing of another company (${shown.match(new RegExp(`.{0,80}${MARK}.{0,40}`, "s"))?.[0] ?? "id"})`);
     check(shown.includes(needle), `${name}: shows the demo company's "${needle}"`);
+    check(!realSeen(shown), `${name}: no real person (${shown.match(/.{0,80}(ZZREAL|zzreal|6019900).{0,40}/s)?.[0]})`);
   } catch (e) {
     check(false, `${name}: opens (${e.message} ${e.to ?? ""} ${e.stack?.split("\n")[1] ?? ""})`);
   }
@@ -197,31 +219,7 @@ check(me.role === "AGENT" && (await app("src/lib/current-member.ts").getCurrentM
 await client`update connect.member set role = 'AGENT' where id = ${reviewer}`;
 check(JSON.stringify(await myModules()) === JSON.stringify(["inbox", "internal", "contacts"]), "the actions' module list is unchanged");
 
-// ── actions stay shut and write nothing ──
-const rows = async () => JSON.stringify(await client.unsafe(`select ${[
-  "quick_reply", "tag", "contact_field", "automation", "campaign", "drip_campaign", "form", "payment", "department", "api_key", "auto_reply", "auto_assign", "member", "company", "channel", "role_permission", "module_access",
-].map((t) => `(select md5(coalesce(string_agg(x::text, ',' order by x::text), '')) from connect.${t} x) as ${t}`).join(", ")}`));
 const form = (o) => { const f = new FormData(); for (const [k, v] of Object.entries(o)) f.set(k, v); return f; };
-const before = await rows();
-calls.length = 0;
-const settings = app(`${S}/actions.ts`);
-const tries = [
-  () => settings.addQuickReply(form({ shortcut: "zz", body: "zz" })),
-  () => settings.deleteTag(form({ id: mine("tag_0") })),
-  () => app(`${S}/developers/actions.ts`).createKey?.("zz"),
-  () => app(`${S}/numbers/actions.ts`).addPhoneNumber({ cc: "60", phoneNumber: "000", verifiedName: "zz" }),
-  () => app(`${S}/integrations/actions.ts`).probeReceiptAi?.(),
-  () => app(`${S}/roles/actions.ts`).saveRole?.("AGENT", "reply", false),
-  () => app(`${A}/payments/actions.ts`).verifyPayment?.(mine("payment_0")),
-  () => app(`${A}/automations/actions.ts`).toggleAutomation?.(mine("automation")),
-  () => app(`${A}/campaigns/actions.ts`).saveCampaign({ name: "zz", audience: { kind: "ids", ids: [] } }),
-  () => app(`${A}/forms/actions.ts`).createForm(form({ name: "zz" })),
-  () => app(`${A}/templates/actions.ts`).syncTemplates?.(),
-  () => app(`${A}/drip-campaigns/actions.ts`).createDrip?.(form({ name: "zz" })),
-];
-for (const t of tries) await Promise.resolve().then(t).catch(() => {});
-check((await rows()) === before, "no action writes anything");
-check(calls.length === 0, `nor sends anything (${calls})`);
 
 // ── IT Support: answered in the app ──
 const itGet = async (file, params) => app(file).GET(new Request("http://zz.localhost/"), { params: Promise.resolve(params ?? {}) });
@@ -242,6 +240,7 @@ for (const [name, file, params, needle] of [
   const res = await app(file).GET(new Request("http://zz.localhost/"), { params: Promise.resolve(params) });
   const csv = await res.text();
   check(res.status === 200 && csv.includes(needle) && !csv.includes(MARK), `${name}: the demo company's rows only (${res.status})`);
+  check(!/ZZREAL|zzreal|6019900/.test(csv), `${name}: no real person`);
 }
 const foreign = await app(`${A}/campaigns/[id]/export/route.ts`).GET(new Request("http://zz.localhost/"), { params: Promise.resolve({ id: h.id("camp") }) });
 check(foreign.status === 404, "another company's campaign cannot be downloaded");
@@ -255,7 +254,7 @@ check(await turnedAway(`${A}/dashboard/layout.tsx`, { children: "x" }), "setting
 check((await app("src/lib/current-member.ts").getCurrentMember()).role === "AGENT", "setting absent: the row's own role");
 
 // ── tidy ──
-for (const t of ["staff_report", "access_request", "api_key", "auto_reply", "auto_assign", "contact_field", "quick_reply", "form", "drip_campaign", "campaign", "automation", "department", "tag"]) {
+for (const t of ["activity_log", "staff_report", "access_request", "api_key", "auto_reply", "auto_assign", "contact_field", "quick_reply", "form", "drip_campaign", "campaign", "automation", "department", "tag"]) {
   await client.unsafe(`delete from connect.${t} where company_id in ($1, $2)`, [other, demo]).catch(() => {});
 }
 for (const t of ["payment", "form_response", "drip_step"]) await client.unsafe(`delete from connect.${t} where id like 'storereview\\_%' or id like $1`, [`${T}%`]);

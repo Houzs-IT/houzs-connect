@@ -12,6 +12,7 @@ import { listDrafts } from "@/lib/ai-drafts";
 import { mayReadChat } from "@/lib/chat-read";
 import { getCurrentMember, getStaffMember } from "@/lib/current-member";
 import { myModules } from "@/lib/full-access";
+import { reviewer } from "@/lib/review-writes";
 import { isAdminRole } from "@/lib/permissions";
 import { agreeRules, closeReport, REPORT_REASONS, saveReport, setDmBlock, teamTarget, type ReportReason, type ReportTarget } from "@/lib/staff-safety";
 
@@ -91,9 +92,11 @@ export async function setBlocked(channelId: string, blocked: boolean): Promise<{
 
 /** Mark a report as dealt with. Only for someone who manages users. */
 export async function markReportDone(formData: FormData): Promise<void> {
-  const me = await getStaffMember(); // not the store review account
+  // The store review account: its demo company's reports only (staff-safety.ts forManager).
+  const demo = await reviewer();
+  const me = demo ?? (await getStaffMember());
   if (me) await ensureInternalTables(getDb());
-  if (!me || !isAdminRole(me.role) || !(await myModules()).includes("settings")) return;
+  if (!me || (!demo && (!isAdminRole(me.role) || !(await myModules()).includes("settings")))) return;
   await closeReport(getDb(), me, String(formData.get("id") ?? ""));
   revalidatePath("/settings/reports");
 }

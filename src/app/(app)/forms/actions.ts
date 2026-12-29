@@ -10,11 +10,15 @@ import { normaliseFields, parseFieldLines, type FormField } from "./fields";
 import { isFlowsConfigured, publishFlow } from "@/lib/whatsapp/flows";
 import { myModules } from "@/lib/full-access";
 import { can } from "@/lib/permissions";
+import { nothingSent, reviewer } from "@/lib/review-writes";
+import { isReviewEmail } from "@/lib/store-review";
 
 const REFUSED = "That form was not found, or you may not change it (it needs \"Manage settings\").";
 
 /** Who may change forms: the Settings module (the page's gate) and "Manage settings", as for templates. */
 async function formEditor() {
+  const demo = await reviewer();
+  if (demo) return demo;
   const me = await getCurrentMember();
   if (!me || !(await myModules()).includes("settings") || !(await can(me, "settings"))) return null;
   return me;
@@ -94,6 +98,8 @@ export async function updateForm(
 export async function setFormStatus(formId: string, published: boolean) {
   const auth = await authorizeForm(formId);
   if (!auth) return { ok: false as const, error: REFUSED };
+  // The demo company: a form is never published (Meta is not asked).
+  if (published && isReviewEmail(auth.me.email)) return nothingSent;
 
   // Publishing: when Flows is configured (LIVE + a WABA id), create + publish a
   // Meta WhatsApp Flow from the form's fields and store its id, so the send_form

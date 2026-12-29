@@ -68,16 +68,22 @@ import {
   type Db,
 } from "./send";
 import { tagCompanyId } from "@/lib/tag-scope";
+import { nothingSent, reviewer } from "@/lib/review-writes";
+import { DEMO_NOTHING_SENT } from "@/lib/review-screens";
+import { reviewBook, reviewCampaignTemplates } from "@/lib/review-standins";
 
 const NO_CAMPAIGNS = "Campaigns or Broadcast is not turned on for this account in Houzs Connect.";
 
 /** Auth, module + company scope for every action below: a module in `modules` (Settings → Access) and "Send campaigns". */
 async function ctx(...modules: Module[]) {
+  // The store review account: its own demo company's drafts; every send below answers instead.
+  const demo = await reviewer();
+  if (demo) return { db: getDb(), companyId: demo.companyId, memberId: demo.id, role: demo.role, demo: true };
   const me = await getCurrentMember();
   if (!me) return { refused: "Not signed in." };
   const mine = await myModules();
   if (!modules.some((m) => mine.includes(m)) || !(await can(me, "campaigns"))) return { refused: NO_CAMPAIGNS };
-  return { db: getDb(), companyId: me.companyId, memberId: me.id, role: me.role };
+  return { db: getDb(), companyId: me.companyId, memberId: me.id, role: me.role, demo: false };
 }
 
 /**
@@ -129,6 +135,7 @@ function futureDate(raw: string | null | undefined): Date | null {
 export async function listCampaignTemplates(): Promise<CampaignTemplate[]> {
   const c = await ctx("campaigns", "broadcast");
   if ("refused" in c) return [];
+  if (c.demo) return reviewCampaignTemplates(); // Meta is not asked
   const [templates, saved] = await Promise.all([
     listSendableTemplates().then((r) => r ?? []),
     loadTemplateBindings(c.companyId),
@@ -201,7 +208,13 @@ async function saveInto(c: Extract<Awaited<ReturnType<typeof ctx>>, { db: unknow
   if (!ch) return { ok: false, error: noChannel(input.channelId) };
 
   const spec: CampaignSpec = input.spec;
-  const scheduleAt = futureDate(input.scheduleAt);
+  // The demo company keeps drafts only: a scheduled time is answered, not kept.
+  const scheduleAt = c.demo ? null : futureDate(input.scheduleAt);
+  if (c.demo && spec.audience.kind === "ids" && !(await allOwnContacts(c.db, c.companyId, spec.audience.contactIds ?? []))) {
+    return { ok: false, error: "That contact is not in this company." };
+  }
+  const answer = (id: string): SaveResult =>
+    c.demo && futureDate(input.scheduleAt) ? { ok: false, id, status: "draft", error: DEMO_NOTHING_SENT } : { ok: true, id, status };
   const status: SavedStatus = scheduleAt ? "scheduled" : "draft";
 
   if (input.id) {
@@ -230,7 +243,7 @@ async function saveInto(c: Extract<Awaited<ReturnType<typeof ctx>>, { db: unknow
       return { ok: false, error: "That campaign has already been sent — duplicate it instead." };
     }
     revalidatePath("/campaigns");
-    return { ok: true, id: updated.id, status };
+    return answer(updated.id);
   }
 
   const [created] = await c.db
@@ -248,7 +261,14 @@ async function saveInto(c: Extract<Awaited<ReturnType<typeof ctx>>, { db: unknow
     })
     .returning();
   revalidatePath("/campaigns");
-  return { ok: true, id: created.id, status };
+  return answer(created.id);
+}
+
+async function allOwnContacts(db: Db, companyId: string, ids: string[]): Promise<boolean> {
+  const wanted = [...new Set(ids.filter(Boolean))];
+  if (!wanted.length) return true;
+  const own = await db.select({ id: contactTable.id }).from(contactTable).where(and(eq(contactTable.companyId, companyId), inArray(contactTable.id, wanted)));
+  return own.length === wanted.length;
 }
 
 /** Remove a campaign. Scoped to the member's company. */
@@ -354,6 +374,7 @@ export async function sendTestMessage(input: {
 }): Promise<TestSendResult> {
   const c = await ctx("campaigns");
   if ("refused" in c) return { ok: false, error: c.refused };
+  if (c.demo) return nothingSent;
 
   const blocker = sendBlocker(input.spec);
   if (blocker) return { ok: false, error: blocker };
@@ -453,6 +474,12 @@ export async function prepareSend(input: CampaignInput): Promise<PrepareResult> 
   const c = await ctx("campaigns");
   if ("refused" in c) return { ok: false, error: c.refused };
 
+  // The demo company: the draft is kept and nothing is prepared for sending.
+  if (c.demo) {
+    const kept = await saveCampaign({ ...input, scheduleAt: null });
+    return { ok: false, id: kept.id, status: kept.status, error: kept.ok ? DEMO_NOTHING_SENT : kept.error };
+  }
+
   const blocker = sendBlocker(input.spec);
   if (blocker) return { ok: false, error: blocker };
   const ready = await readyBindings(c.companyId, input.spec);
@@ -493,6 +520,7 @@ export async function prepareSavedSend(campaignId: string): Promise<PrepareResul
     where: and(eq(campaignTable.id, campaignId), eq(campaignTable.companyId, c.companyId)),
   });
   if (!row) return { ok: false, error: "Campaign not found." };
+  if (c.demo) return nothingSent;
   const spec = unpackSpec(row.audience);
   if (!spec) {
     return { ok: false, error: "This campaign has no stored message — rebuild it in the wizard." };
@@ -545,6 +573,10 @@ export async function sendCampaignNow(input: {
   // draft/scheduled→sending claim, the chunk loop and stats — lives in ./send so
   // the cron scheduler (which has no session) sends due scheduled campaigns with
   // the exact same logic.
+  if (c.demo) {
+    const own = await c.db.query.campaign.findFirst({ columns: { id: true }, where: and(eq(campaignTable.id, input.campaignId), eq(campaignTable.companyId, c.companyId)) });
+    return own ? nothingSent : { ok: false, error: "Campaign not found." };
+  }
   return sendCampaignChunk(c.db, c.companyId, input.campaignId);
 }
 
@@ -574,6 +606,7 @@ export async function listBroadcastContacts(): Promise<{
 }> {
   const c = await ctx("broadcast");
   if ("refused" in c) return { contacts: [], tags: [] };
+  if (c.demo) return reviewBook(c);
   const tagCo = await tagCompanyId(c.db, c.companyId);
   const [rows, tags, links] = await Promise.all([
     c.db.query.contact.findMany({
@@ -655,6 +688,8 @@ export async function sendBroadcast(input: {
   if (!saved.ok || !saved.id) {
     return { ok: false, error: saved.error ?? "Could not create the broadcast." };
   }
+  // The demo result is the draft on the Campaigns page.
+  if (c.demo) return nothingSent;
 
   // Drive the chunked send to the end. Each call sends SEND_CHUNK and reports
   // how many remain; the cap is a safety belt, not an expected limit.

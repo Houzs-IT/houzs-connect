@@ -8,6 +8,7 @@ import { getContactsColsRaw, getDict } from "@/lib/i18n/server";
 import { getMemberContactCols } from "@/lib/member-prefs";
 import { ensureContactColumns, normalisePhone } from "./actions";
 import { mayDeleteContacts } from "@/lib/contact-access";
+import { isReviewEmail } from "@/lib/store-review";
 import { contactScope } from "@/lib/contact-scope";
 import { readOnlyRefusal } from "@/lib/contact-edit-guard";
 import { can } from "@/lib/permissions";
@@ -40,7 +41,7 @@ const one = (v: string | string[] | undefined) => ((Array.isArray(v) ? v[0] : v)
 export default async function ContactsPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const me = await getCurrentMember();
   if (!me) return null;
-  const canDelete = await mayDeleteContacts(me);
+  const canDelete = isReviewEmail(me.email) || (await mayDeleteContacts(me));
   const readOnly = !!readOnlyRefusal(me.role, await can(me, "settings"));
   const db = getDb();
   const scope = await contactScope(db, me);

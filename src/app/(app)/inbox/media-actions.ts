@@ -40,6 +40,7 @@ import { checkVoiceNote, formatDuration, voiceFormatOf } from "@/lib/whatsapp/vo
 import { sendOutboundContacts, sendOutboundMedia } from "@/lib/whatsapp/transport";
 import { senderForChannel, UNASSIGNED_SENDER } from "@/lib/whatsapp/channels";
 import { isReviewChannel } from "@/lib/store-review";
+import { demoNotice, reviewer } from "@/lib/review-writes";
 import { storeDemoMedia } from "@/lib/whatsapp/store-review-media";
 
 /**
@@ -104,6 +105,7 @@ export async function sendAttachment(
 
   // The store review demo company keeps the file itself; nothing goes to Meta.
   if (await isReviewChannel(auth.db, auth.convo.channelId)) {
+    if (await reviewer()) await demoNotice();
     const name = safeFileName(originalName);
     const kept = await storeDemoMedia(auth.db, getCloudflareContext().env.FILES, {
       companyId: auth.me.companyId,
@@ -200,6 +202,7 @@ export async function sendVoiceNote(
 
   // The store review demo company keeps the recording itself; nothing goes to Meta.
   if (await isReviewChannel(auth.db, auth.convo.channelId)) {
+    if (await reviewer()) await demoNotice();
     const kept = await storeDemoMedia(auth.db, getCloudflareContext().env.FILES, {
       companyId: auth.me.companyId,
       conversationId,
@@ -337,6 +340,7 @@ export async function sendContactCard(
 
   const card = buildContactCard({ name: row.name, phone: row.phone, email: row.email });
   const label = card.name.formatted_name;
+  if (await reviewer()) await demoNotice();
   const sent = await sendOutboundContacts(conversationId, [card], {
     body: `[contact] ${label} · ${card.phones?.[0]?.phone ?? row.phone}`,
     sentByMemberId: auth.me.id,

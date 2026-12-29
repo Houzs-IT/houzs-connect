@@ -2,7 +2,7 @@
 // reach past its company, or out of the app (lib/store-review.ts). Each is built
 // from the demo company's rows only, or is made up here. Nothing is sent.
 
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, not } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { channel, company, contact, contactTag, department, member, tag } from "@/db/schema";
 import type { AccessView } from "@/app/(app)/settings/(center)/access/actions";
@@ -12,13 +12,15 @@ import type { CampaignTemplate } from "@/app/(app)/campaigns/spec";
 import type { DripTemplate } from "@/app/(app)/drip-campaigns/spec";
 import type { ItDetail, ItRequestRow } from "@/lib/it-support/shared";
 import { resolveModules } from "@/lib/module-access";
-import { shownPerson } from "@/lib/store-review";
+import { DEMO_NOTHING_SENT } from "@/lib/review-screens";
+import { REVIEW_COLLEAGUES, reviewColleagueId, shownPerson, storeReview } from "@/lib/store-review";
+import type { TrailRow } from "@/lib/audit-trail";
 import { tagCompanyId } from "@/lib/tag-scope";
 import { demoTemplates } from "@/lib/whatsapp/demo-templates";
 
 type Me = { companyId: string };
 
-export const DEMO_NOTHING_SENT = "Demo company: nothing was sent.";
+export { DEMO_NOTHING_SENT };
 
 /** The demo company's people the reviewer may be shown: itself and the invented colleagues. */
 const demoPeople = (companyId: string) =>
@@ -27,6 +29,35 @@ const demoPeople = (companyId: string) =>
     .from(member)
     .leftJoin(department, and(eq(department.id, member.departmentId), eq(department.companyId, companyId)))
     .where(and(eq(member.companyId, companyId), eq(member.active, true), shownPerson({ id: member.id, email: member.email, companyId: member.companyId })));
+
+/** Tables of the demo company's own working rows. People, sign-ins, access and companies are never listed. */
+const TRAIL_TABLES = new Set([
+  "activity_log", "auto_assign", "auto_reply", "automation", "campaign", "contact", "contact_field", "contact_tag", "conversation", "conversation_tag",
+  "department", "drip_campaign", "drip_step", "form", "form_response", "message", "note", "payment", "quick_reply", "tag",
+]);
+
+/**
+ * Change history for the store review account. A row is kept only when it was
+ * made by that account, an invented colleague or the system, on one of the
+ * tables above, and names nobody else: a positive list, so a row that got there
+ * any other way is left out.
+ */
+export async function reviewTrail(me: Me & { id: string }, rows: TrailRow[]): Promise<TrailRow[]> {
+  const invented = new Set([me.id, ...Array.from({ length: REVIEW_COLLEAGUES }, (_, n) => reviewColleagueId(n, me.companyId))]);
+  const hidden = await getDb()
+    .select({ id: member.id, email: member.email, name: member.name, phone: member.phone })
+    .from(member)
+    .where(and(eq(member.companyId, me.companyId), not(shownPerson({ id: member.id, email: member.email, companyId: member.companyId }))));
+  const words = hidden.flatMap((h) => [h.id, h.email, h.name, h.phone]).filter((w): w is string => !!w && w.length > 2);
+  const review = storeReview().email;
+  return rows.filter((r) => {
+    const system = r.actorKind === "system" && !r.actorName && !r.actorEmail;
+    if (!(system || (r.actorMemberId && invented.has(r.actorMemberId))) || r.onBehalfOf || !TRAIL_TABLES.has(r.table)) return false;
+    const said = JSON.stringify([r.before, r.after, r.detail]).toLowerCase();
+    const addresses = said.match(/[^\s"<>]+@[^\s"<>]+\.[a-z]+/g) ?? [];
+    return addresses.every((a) => a === review || a.endsWith("@example.invalid")) && !words.some((w) => said.includes(w.toLowerCase()));
+  });
+}
 
 export async function reviewTeam(me: Me): Promise<TeamView> {
   const [co, rows] = await Promise.all([

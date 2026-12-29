@@ -16,6 +16,7 @@ import { bypassReadCache } from "@/db/fresh";
 import { getDict } from "@/lib/i18n/server";
 import { SettingsHead } from "../ui";
 import { isAdminRole } from "@/lib/permissions";
+import { isReviewEmail } from "@/lib/store-review";
 
 export const dynamic = "force-dynamic";
 
@@ -49,7 +50,7 @@ export default async function AutoRepliesPage() {
     : null;
   const settings = saved ?? defaultAutoReplies(companyName);
   const openNow = settings.hours ? isOpen(new Date(), settings.hours, settings.timezone) : true;
-  const canEdit = isAdminRole(me.role);
+  const canEdit = isAdminRole(me.role) || isReviewEmail(me.email);
 
   return (
     <PageChrome section="settings" page="autoReplies">

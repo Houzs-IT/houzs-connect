@@ -53,7 +53,7 @@ export async function myModules(): Promise<Module[]> {
 
 /**
  * The modules a menu lists. The same as myModules() for everyone but the store
- * review account, which also sees the screens it may only look at
+ * review account, which also sees the screens opened to it
  * (lib/review-screens.ts). For menus and pages, never for an action's guard.
  */
 export async function shownModules(): Promise<Module[]> {

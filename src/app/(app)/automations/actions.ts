@@ -34,12 +34,16 @@ import { getOrCreateConversation } from "@/lib/whatsapp/transport";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { can } from "@/lib/permissions";
 import { myModules } from "@/lib/full-access";
+import { demoNotice, nothingSent, reviewer } from "@/lib/review-writes";
+import { isReviewEmail } from "@/lib/store-review";
 import { loadTemplateStepOptions, type TemplateStepOptions } from "./template-options";
 
 const MAX_VERSIONS = 10;
 
 /** The Automations module (Settings → Access) and the Roles page's "Automations". */
-async function mayAutomate(me: { companyId: string; role: string }) {
+async function mayAutomate(me: { companyId: string; role: string; email: string }) {
+  // The store review account: its demo company's drafts; nothing is ever switched on or run.
+  if (isReviewEmail(me.email)) return true;
   return (await myModules()).includes("automations") && (await can(me, "automations"));
 }
 
@@ -53,7 +57,7 @@ async function mayAutomate(me: { companyId: string; role: string }) {
  */
 async function authorizeAutomation(automationId: string) {
   if (!automationId) return null;
-  const me = await getCurrentMember();
+  const me = (await reviewer()) ?? (await getCurrentMember());
   if (!me || !(await mayAutomate(me))) return null;
   const db = getDb();
   const row = await db.query.automation.findFirst({
@@ -159,6 +163,9 @@ export async function saveAutomationGraph(
   const auth = await authorizeAutomation(automationId);
   if (!auth) return { ok: false, version: null };
   const { db } = auth;
+  // The demo company: Publish saves the draft and answers; it is never switched on.
+  const held = isReviewEmail(auth.me.email) && !!opts.publish;
+  if (isReviewEmail(auth.me.email)) opts = { ...opts, publish: false };
   const refusal = (opts.publish ?? auth.automation.enabled) ? await templateRefusal(asGraph(graph)) : null;
   if (refusal) return { ...refusal, version: null };
 
@@ -201,6 +208,7 @@ export async function saveAutomationGraph(
 
   revalidatePath(`/automations/${automationId}`);
   revalidatePath("/automations");
+  if (held) return { ...nothingSent, steps: [] as string[], version: null };
   return { ok: true, version: row?.version ?? null };
 }
 
@@ -226,7 +234,7 @@ const CREATABLE_TRIGGER_TYPES = new Set([
  * with an empty graph could never run at all.
  */
 export async function createAutomation(formData: FormData) {
-  const me = await getCurrentMember();
+  const me = (await reviewer()) ?? (await getCurrentMember());
   if (!me || !(await mayAutomate(me))) return;
 
   const name = String(formData.get("name") ?? "").trim();
@@ -392,6 +400,7 @@ export async function setAutomationEnabled(automationId: string, enabled: boolea
   const auth = await authorizeAutomation(automationId);
   if (!auth) return { ok: false as const, error: "not found" };
   const { db } = auth;
+  if (enabled && isReviewEmail(auth.me.email)) return { ...nothingSent, steps: [] as string[] };
   const refusal = enabled ? await templateRefusal(asGraph(auth.automation.graph)) : null;
   if (refusal) return refusal;
   await db
@@ -408,7 +417,7 @@ export async function setAutomationEnabled(automationId: string, enabled: boolea
  * with, and the contact fields their blanks can be filled from. Changes nothing.
  */
 export async function listStepTemplates(): Promise<TemplateStepOptions> {
-  const me = await getCurrentMember();
+  const me = await getCurrentMember(); // not the store review account: the list is Meta's
   if (!me || !(await mayAutomate(me))) return { ok: false };
   return loadTemplateStepOptions(me.companyId);
 }
@@ -517,6 +526,7 @@ const TEST_CONTACT_ATTRS: Record<string, string> = {
 export async function testRunAutomation(automationId: string) {
   const authed = await authorizeAutomation(automationId);
   if (!authed) return;
+  if (isReviewEmail(authed.me.email)) return demoNotice();
   const db = getDb();
   const auto = authed.automation;
   const company = await db.query.company.findFirst({

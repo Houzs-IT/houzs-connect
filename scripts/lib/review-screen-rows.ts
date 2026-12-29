@@ -6,6 +6,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import type { DB } from "../../src/db/client";
+import { ensureActivityLogTable } from "../../src/db/ensure-activity-log";
 import { ensureAutoAssignTable } from "../../src/db/ensure-auto-assign";
 import { ensureAutoReplyTable } from "../../src/db/ensure-auto-reply";
 import { ensureDripTables } from "../../src/db/ensure-drip";
@@ -13,7 +14,7 @@ import { ensureInternalTables } from "../../src/db/ensure-internal";
 import { ensureSettingsExtras } from "../../src/db/ensure-settings-extras";
 import {
   autoAssign, autoReply, automation, campaign, contactField, department, dripCampaign, dripStep,
-  form, formResponse, member, payment, quickReply,
+  activityLog, form, formResponse, member, payment, quickReply,
 } from "../../src/db/schema";
 import { sql } from "drizzle-orm";
 
@@ -23,6 +24,7 @@ export async function ensureReviewTables(db: DB) {
   await ensureDripTables(db);
   await ensureInternalTables(db);
   await ensureSettingsExtras(db);
+  await ensureActivityLogTable(db);
 }
 
 export async function writeReviewScreenRows(db: DB, at: { companyId: string; channelId: string; reviewerId: string; colleagueIds: string[] }) {
@@ -42,6 +44,12 @@ export async function writeReviewScreenRows(db: DB, at: { companyId: string; cha
       .insert(payment)
       .values({ id: id(`payment_${i}`), contactId: id(`contact_${i}`), conversationId: id(`chat_${i}`), amount: 100 + i * 50, method: "Bank transfer (demo)", referenceNo: `DEMO-000${i}`, status })
       .onConflictDoNothing();
+  }
+  for (const [i, a] of ([
+    { actorMemberId: colleagueIds[0], action: "assigned", detail: { to: "Store Reviewer" } },
+    { actorMemberId: reviewerId, action: "status", detail: { status: "open" } },
+  ] as const).entries()) {
+    await db.insert(activityLog).values({ id: id(`activity_${i}`), companyId, entityType: "conversation", entityId: id(`chat_${i}`), ...a }).onConflictDoNothing();
   }
   await db
     .insert(automation)
@@ -67,7 +75,7 @@ export async function writeReviewScreenRows(db: DB, at: { companyId: string; cha
 
 /** How many of those rows are there now, by table: the read-back's check. */
 export async function countReviewScreenRows(db: DB, companyId: string): Promise<number> {
-  const tables = ["department", "auto_reply", "auto_assign", "quick_reply", "contact_field", "payment", "automation", "campaign", "drip_campaign", "drip_step", "form", "form_response", "api_key", "staff_report"];
+  const tables = ["activity_log", "department", "auto_reply", "auto_assign", "quick_reply", "contact_field", "payment", "automation", "campaign", "drip_campaign", "drip_step", "form", "form_response", "api_key", "staff_report"];
   let n = 0;
   for (const t of tables) {
     const rows = (await db.execute(sql`select count(*)::int as n from ${sql.raw(`connect.${t}`)} where id like ${"storereview_%_" + companyId}`)) as unknown as { n: number }[];
@@ -76,5 +84,5 @@ export async function countReviewScreenRows(db: DB, companyId: string): Promise<
   return n;
 }
 
-/** One department pair, three payments, one of everything else. */
-export const REVIEW_SCREEN_ROWS = 17;
+/** One department pair, three payments, two activity lines, one of everything else. */
+export const REVIEW_SCREEN_ROWS = 19;

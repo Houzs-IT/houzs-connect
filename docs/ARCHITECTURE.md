@@ -195,18 +195,26 @@ does anything. Test `scripts/smoke-store-review.mjs`.
   invented colleagues, by their set-up ids (`shownPerson()`). A new read of people the account
   can reach must use it: nothing enforces that.
 - Sign-in and every request keep it in the demo company; with no company set it opens nothing.
-- It works in Service, Team chat, Contacts and its own settings. Adding to a campaign, tag
-  management, company switching and admin actions treat it as nobody (`getStaffMember()`). A new
-  action that the account has no use for must use `getStaffMember()`: nothing enforces that.
-- It may look at more screens, and only at those listed in `src/lib/review-screens.ts` (a new
-  screen is closed until it is added there): view only, with a demo label. A layout or page
+- It works in Service, Team chat, Contacts and its own settings. Company switching and admin
+  actions treat it as nobody (`getStaffMember()`). A new action that the account has no use for
+  must use `getStaffMember()`: nothing enforces that.
+- It may open more screens, and only those listed in `src/lib/review-screens.ts` (a new screen is
+  closed until it is added there), with a demo label. A layout or page
   names its entry to `requireModule()` / `requireAdmin()`; the actions' module list
-  (`myModules()`) is unchanged, so their actions stay shut. Its role is read as agent, whatever
+  (`myModules()`) is unchanged, so an action opens to it only through its own review branch
+  (`src/lib/review-writes.ts`). Its role is read as agent, whatever
   the row says, so pages shared by every company stay closed. Screens that would read beyond
   the demo company or ask an outside service show invented stand-ins
   (`src/lib/review-standins.ts`); nothing is fetched and the real hub, Meta and AI connector are
   never reached. A new screen on the list needs a row in `scripts/smoke-review-screens.mjs`,
   which plants another company's rows and checks they do not appear.
+- On those screens it creates, changes and deletes the demo company's own rows where the write
+  stays in the database and the company. Every other company's row id is refused. Anything that
+  would send, cost money, switch something on or change something shared answers
+  "Demo company: nothing was sent." and keeps a draft where that makes sense. Test
+  `scripts/smoke-review-writes.mjs`; a new action opened to the account needs a case there.
+- Change history, the activity log and the dashboard name only the account, the invented
+  colleagues and the system to it.
 - The set-up also writes invented, switched-off rows for those screens
   (`scripts/lib/review-screen-rows.ts`), so run it again after a screen is added.
 - Where a list or count would span companies, the account gets its own company only

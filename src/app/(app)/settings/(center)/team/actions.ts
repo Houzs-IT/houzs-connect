@@ -27,6 +27,7 @@ import { company, department, member } from "@/db/schema";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { readerCompanyIds } from "@/lib/companies";
 import { isReviewCompany, isReviewEmail, shownPerson } from "@/lib/store-review";
+import { nothingSent, reviewer } from "@/lib/review-writes";
 import { knownErpRole, roleFromErp } from "@/lib/erp-auth";
 import { photoSrcs } from "@/lib/member-photo";
 import { isAdminRole } from "@/lib/permissions";
@@ -406,6 +407,7 @@ async function forgetOverride(email: string, erpUserId: number | null) {
  * Service) and Restore puts back the rows that were active.
  */
 export async function removeAccess(email: string): Promise<{ ok: boolean; error?: string }> {
+  if (await reviewer()) return nothingSent;
   const me = await manager();
   if (!me) return { ok: false, error: "Only an admin can do this." };
   const target = email.trim().toLowerCase();

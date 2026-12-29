@@ -13,6 +13,7 @@ import { shortWhen } from "@/app/(app)/contacts/queries";
 import { PaymentReview } from "./PaymentReview";
 import { RecordPayment } from "./RecordPayment";
 import { mayConfirmPayments } from "@/lib/payment-access";
+import { isReviewEmail } from "@/lib/store-review";
 import { money, monthStart } from "./util";
 import { mediaIdOf } from "@/lib/whatsapp/download";
 import { ensurePaymentErpColumns, type ErpSyncState } from "@/lib/sync/erp-payments";
@@ -41,7 +42,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
   const me = await getCurrentMember();
   if (!me) return null;
   const canExport = await mayExport(me, "payments");
-  const mayRecord = await mayConfirmPayments(me);
+  const mayRecord = isReviewEmail(me.email) || (await mayConfirmPayments(me));
   const db = getDb();
   const t = await getDict();
   const L = t.pay;

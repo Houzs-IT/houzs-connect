@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { company, channel, department, member } from "@/db/schema";
 import { fmt } from "@/lib/i18n/dict";
 import { actionWords, fieldWords, recordWords, shown, tableWords, when, type Names, type TrailWords } from "@/lib/trail-words";
@@ -7,7 +7,8 @@ import { PageChrome } from "@/components/PageChrome";
 import { getCurrentMember } from "@/lib/current-member";
 import { isSuperAdmin } from "@/lib/companies";
 import { getDb } from "@/db/client";
-import { reviewOnly } from "@/lib/store-review";
+import { reviewOnly, shownPerson } from "@/lib/store-review";
+import { reviewTrail } from "@/lib/review-standins";
 import { getDict, getLang } from "@/lib/i18n/server";
 import { isLive } from "@/lib/whatsapp/cloud-api";
 import { actorLabel, readTrail, type TrailRow } from "@/lib/audit-trail";
@@ -64,10 +65,12 @@ export default async function ChangeHistoryPage({ searchParams }: { searchParams
   const sp = await searchParams;
   const record = one(sp.record).trim().slice(0, 80);
   const table = one(sp.table).trim().slice(0, 40);
-  const rows = await readTrail(getDb(), { scope: { kind: "company" }, companyId: me.companyId, recordId: record || null, table: table || null, limit: 200 });
+  const trail = await readTrail(getDb(), { scope: { kind: "company" }, companyId: me.companyId, recordId: record || null, table: table || null, limit: 200 });
+  // The store review account sees only what itself, the invented colleagues or the system did to demo rows (lib/review-standins.ts).
+  const rows = reviewOnly(me) ? await reviewTrail(me, trail) : trail;
   const db = getDb();
   const [people, teams, places, numbers] = await Promise.all([
-    db.query.member.findMany({ columns: { id: true, name: true }, where: eq(member.companyId, me.companyId) }),
+    db.query.member.findMany({ columns: { id: true, name: true }, where: and(eq(member.companyId, me.companyId), shownPerson({ id: member.id, email: member.email, companyId: member.companyId })) }),
     db.query.department.findMany({ columns: { id: true, name: true }, where: eq(department.companyId, me.companyId) }),
     db.query.company.findMany({ columns: { id: true, name: true }, where: reviewOnly(me) ? eq(company.id, me.companyId) : undefined }),
     db.query.channel.findMany({ columns: { id: true, displayName: true }, where: eq(channel.companyId, me.companyId) }),

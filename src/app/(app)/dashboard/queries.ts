@@ -1,4 +1,5 @@
 import { cache } from "react";
+import { shownPerson } from "@/lib/store-review";
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, lt, ne, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import {
@@ -415,7 +416,8 @@ export async function agentsReport(companyId: string, w: Pick<PeriodWindow, "sin
       where: and(
         eq(member.companyId, companyId),
         eq(member.active, true),
-        deptId ? eq(member.departmentId, deptId) : undefined
+        deptId ? eq(member.departmentId, deptId) : undefined,
+        shownPerson({ id: member.id, email: member.email, companyId: member.companyId })
       ),
       columns: { id: true, name: true, departmentId: true },
       orderBy: asc(member.name),
@@ -780,7 +782,7 @@ export async function liveNow(companyId: string) {
 async function memberNames(companyId: string) {
   const db = getDb();
   const rows = await db.query.member.findMany({
-    where: eq(member.companyId, companyId),
+    where: and(eq(member.companyId, companyId), shownPerson({ id: member.id, email: member.email, companyId: member.companyId })),
     columns: { id: true, name: true },
   });
   return new Map(rows.map((m) => [m.id, m.name]));

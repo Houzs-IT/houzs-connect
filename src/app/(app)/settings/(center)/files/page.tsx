@@ -10,6 +10,8 @@ import { clockTime, formatPhone } from "@/lib/format";
 import { fmt } from "@/lib/i18n/dict";
 import { getDict } from "@/lib/i18n/server";
 import { SettingsHead } from "../ui";
+import { DemoCards } from "@/components/DemoCards";
+import { isReviewEmail } from "@/lib/store-review";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +32,18 @@ export default async function FilesPage({ searchParams }: { searchParams: Promis
   if (!me) notFound();
   const t = await getDict();
   const L = t.set;
+  // The store review account: invented examples. A file would live outside the database.
+  if (isReviewEmail(me.email)) {
+    const d = t.demo;
+    return (
+      <PageChrome section="settings" crumbs={[L.files]}>
+        <div className="p-4 md:p-6">
+          <SettingsHead title={L.files} sub={L.filesSub} />
+          <DemoCards items={d.files.map(([name, body]) => ({ name, state: d.state, body }))} />
+        </div>
+      </PageChrome>
+    );
+  }
   const sp = await searchParams;
   const type = (TABS as readonly string[]).includes(sp.type ?? "") ? (sp.type as (typeof TABS)[number]) : "all";
   const q = (sp.q ?? "").trim();

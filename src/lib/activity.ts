@@ -2,6 +2,7 @@ import { and, desc, eq } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { activityLog, member } from "@/db/schema";
 import { ensureActivityLogTable } from "@/db/ensure-activity-log";
+import { shownPerson } from "@/lib/store-review";
 
 export type ActivityAction =
   | "assigned"
@@ -94,7 +95,7 @@ export async function recentActivity(
       createdAt: activityLog.createdAt,
     })
     .from(activityLog)
-    .leftJoin(member, eq(member.id, activityLog.actorMemberId))
+    .leftJoin(member, and(eq(member.id, activityLog.actorMemberId), shownPerson({ id: member.id, email: member.email, companyId: member.companyId })))
     .where(where)
     .orderBy(desc(activityLog.createdAt))
     .limit(opts.limit ?? 100);

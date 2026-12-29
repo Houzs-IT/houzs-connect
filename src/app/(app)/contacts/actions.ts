@@ -1,5 +1,6 @@
 "use server";
 
+import { reviewer } from "@/lib/review-writes";
 import { revalidatePath } from "next/cache";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
@@ -209,7 +210,8 @@ export async function deleteContact(formData: FormData) {
   // undo, so it needs more than a sign-in (before the 2026-11-28 audit fix any
   // member could do it by calling this action): see mayDeleteContacts.
   const me = await getCurrentMember();
-  if (!(await mayDeleteContacts(me))) return;
+  // The store review account may delete its demo company's own customers.
+  if (!(await reviewer()) && !(await mayDeleteContacts(me))) return;
   const c = await ctx();
   if (!c) return;
   const id = String(formData.get("id") ?? "");

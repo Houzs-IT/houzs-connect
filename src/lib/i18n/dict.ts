@@ -2127,7 +2127,11 @@ const en = {
   },
   demo: {
     label: "Demo company: invented data. Nothing is sent outside the app.",
-    viewOnly: "This screen is view only: changes here are not saved.",
+    files: [
+      ["Sofa photo (demo).jpg", "An invented photo from a demo chat. No file is kept."],
+      ["Delivery order (demo).pdf", "An invented document from a demo chat. No file is kept."],
+    ] as [string, string][],
+    requests: [["Demo Colleague Four (demo)", "An invented request to join, waiting for a manager. There is nothing to approve."]] as [string, string][],
     state: "Demo",
     notConnected: "Demo only. Not connected, and nothing is sent or received.",
     aiSub: "Ask an AI assistant about Houzs Connect with your own sign-in. In the demo company nothing can be connected.",
@@ -4501,7 +4505,11 @@ const zh: Dict = {
   },
   demo: {
     label: "示范公司：资料都是虚构的。不会向系统外发送任何东西。",
-    viewOnly: "此页面只供查看，修改不会保存。",
+    files: [
+      ["沙发照片（演示）.jpg", "演示聊天里的虚构照片，没有真实文件。"],
+      ["送货单（演示）.pdf", "演示聊天里的虚构文件，没有真实文件。"],
+    ] as [string, string][],
+    requests: [["演示同事四（演示）", "虚构的加入申请，等待经理处理。这里没有可批准的内容。"]] as [string, string][],
     state: "示范",
     notConnected: "仅供示范。没有连接，不会发送或接收任何东西。",
     aiSub: "用自己的账号向 AI 助手询问 Houzs Connect。示范公司无法连接任何应用。",
