@@ -27,10 +27,12 @@ import {
   type WabaNumber,
 } from "@/lib/whatsapp/numbers";
 import { isAdminRole } from "@/lib/permissions";
+import { myModules } from "@/lib/full-access";
 import { mayManageWaba, numberRefusal, WABA_SUPER_ONLY } from "@/lib/whatsapp/number-scope";
 
 /**
- * Only OWNER and ADMIN.
+ * Only OWNER and ADMIN, with the Settings module: the page's layout asks for it,
+ * and a layout does not protect the actions behind the page.
  *
  * A higher bar than templates deliberately: everything in this file changes the
  * identity the company messages customers from, and `deregister` can take the
@@ -38,12 +40,13 @@ import { mayManageWaba, numberRefusal, WABA_SUPER_ONLY } from "@/lib/whatsapp/nu
  */
 async function requireAdmin(): Promise<boolean> {
   const me = await getCurrentMember();
-  return !!me && isAdminRole(me.role);
+  return !!me && isAdminRole(me.role) && (await myModules()).includes("settings");
 }
 
 /**
  * The gate for a change to ONE number (security audit 2026-12-15, CN-04): a
- * Super Admin, or an owner / admin of the company the number is assigned to.
+ * Super Admin, or an owner / admin (with the Settings module) of the company the
+ * number is assigned to.
  * Every company's numbers share one WABA, so an admin gate alone let any
  * company's admin deregister or re-verify another company's number.
  */
@@ -51,6 +54,7 @@ async function numberGate(phoneId: string): Promise<ActionResult | null> {
   if (!isPhoneNumberId(phoneId)) return { ok: false, error: BAD_PHONE_ID };
   const me = await getCurrentMember();
   if (me?.role === "SUPER_ADMIN") return null;
+  if (!(await myModules()).includes("settings")) return DENIED;
   const owner = me && isAdminRole(me.role) ? channelForNumber(await loadRoutingTable(getDb()), phoneId)?.channel.companyId ?? null : null;
   const refused = numberRefusal(me, owner);
   return refused ? { ok: false, error: refused } : null;

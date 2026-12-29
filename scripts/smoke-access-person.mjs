@@ -123,6 +123,8 @@ const start = async (...people) => {
   await client`insert into connect.member (id, company_id, name, email, role) values (${BOSS}, ${X}, 'ZZ Boss', ${at("boss")}, 'SUPER_ADMIN')`;
   jar.set("hc_session", await auth.signSession(BOSS, SECRET));
   await sync(...people);
+  // The admins below work the Team page, which needs the Settings module.
+  for (const k of ["boss", "adm"]) await client`insert into connect.module_access (company_id, email, module, allowed) values (${X}, ${at(k)}, 'settings', true), (${Y}, ${at(k)}, 'settings', true)`;
 };
 
 const quiet = [console.error, console.warn];

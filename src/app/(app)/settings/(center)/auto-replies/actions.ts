@@ -8,6 +8,7 @@ import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // no
 import { DAYS, parseClock, type AutoReplySettings, type WeekHours } from "@/lib/auto-reply/decide";
 import { MAX_REPLY_CHARS } from "@/lib/auto-reply/defaults";
 import { isAdminRole } from "@/lib/permissions";
+import { myModules } from "@/lib/full-access";
 
 export interface SaveResult {
   ok: boolean;
@@ -42,10 +43,10 @@ function problem(s: AutoReplySettings): string | null {
   return null;
 }
 
-/** Save the session company's auto replies (owner/admin only). */
+/** Save the session company's auto replies (owner/admin with the Settings module only). */
 export async function saveAutoReplies(input: AutoReplySettings): Promise<SaveResult> {
   const me = await getCurrentMember();
-  if (!me || !isAdminRole(me.role)) {
+  if (!me || !isAdminRole(me.role) || !(await myModules()).includes("settings")) {
     return { ok: false, error: "Only an owner or admin can change the automatic replies." };
   }
   const clean: AutoReplySettings = {

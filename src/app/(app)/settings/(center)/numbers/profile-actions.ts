@@ -31,12 +31,13 @@ import {
   type ProfileInput,
 } from "@/lib/whatsapp/profile-limits";
 import { isAdminRole } from "@/lib/permissions";
+import { myModules } from "@/lib/full-access";
 import { getDb } from "@/db/client";
 import { channelForNumber, loadRoutingTable } from "@/lib/whatsapp/channels";
-import { numberRefusal } from "@/lib/whatsapp/number-scope";
+import { NUMBERS_DENIED, numberRefusal } from "@/lib/whatsapp/number-scope";
 
 /**
- * A Super Admin, or an owner / admin of the company the number is assigned to
+ * A Super Admin, or an owner / admin (with the Settings module) of the company the number is assigned to
  * (security audit 2026-12-15, CN-04): every company's numbers share one WABA,
  * so an admin gate alone let any company rewrite another company's public
  * profile, photo or display name. Returns the refusal, or null.
@@ -46,6 +47,7 @@ async function numberGate(phoneId: string): Promise<string | null> {
   if (phoneId && !isPhoneNumberId(phoneId)) return BAD_PHONE_ID;
   const me = await getCurrentMember();
   if (me?.role === "SUPER_ADMIN") return null;
+  if (!(await myModules()).includes("settings")) return NUMBERS_DENIED;
   const owner = me && isAdminRole(me.role) ? channelForNumber(await loadRoutingTable(getDb()), phoneId)?.channel.companyId ?? null : null;
   return numberRefusal(me, owner);
 }

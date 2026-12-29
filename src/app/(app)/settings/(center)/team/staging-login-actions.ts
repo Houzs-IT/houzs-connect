@@ -8,6 +8,7 @@ import { getDb } from "@/db/client";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { recordAuditEvent } from "@/lib/audit-trail";
 import { isAdminRole } from "@/lib/permissions";
+import { myModules } from "@/lib/full-access";
 import {
   STAFF_TABLES_DDL,
   STAGING_ROLE_NAMES,
@@ -34,7 +35,7 @@ export async function createStagingLogin(input: {
     return { ok: false, error: "Staging logins can only be made on staging." };
   }
   const me = await getCurrentMember();
-  if (!me || !isAdminRole(me.role)) return { ok: false, error: "Only an owner or admin can do this." };
+  if (!me || !isAdminRole(me.role) || !(await myModules()).includes("settings")) return { ok: false, error: "Only an owner or admin can do this." };
 
   const email = input.email.trim().toLowerCase();
   const name = input.name.trim() || email;

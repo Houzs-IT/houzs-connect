@@ -6,6 +6,7 @@ import { ensureAutoAssignTable } from "@/db/ensure-auto-assign";
 import { autoAssign } from "@/db/schema";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { isAdminRole } from "@/lib/permissions";
+import { myModules } from "@/lib/full-access";
 
 export interface SaveResult {
   ok: boolean;
@@ -14,11 +15,11 @@ export interface SaveResult {
 
 /**
  * Turn the session company's auto-assignment on or off, and optionally scope it
- * to one department (null = all departments). Owner/admin only.
+ * to one department (null = all departments). Owner/admin with the Settings module only.
  */
 export async function saveAutoAssign(enabled: boolean, departmentId: string | null): Promise<SaveResult> {
   const me = await getCurrentMember();
-  if (!me || !isAdminRole(me.role)) {
+  if (!me || !isAdminRole(me.role) || !(await myModules()).includes("settings")) {
     return { ok: false, error: "Only an owner or admin can change auto-assignment." };
   }
   const db = getDb();

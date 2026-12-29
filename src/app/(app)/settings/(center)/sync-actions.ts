@@ -14,6 +14,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { DEFAULT_ERP_BASE, runErpOrg } from "@/lib/sync/erp-org-run";
 import { isAdminRole } from "@/lib/permissions";
+import { myModules } from "@/lib/full-access";
 
 export type SyncResult =
   | { kind: "done"; added: number; changed: number; switchedOff: number }
@@ -25,7 +26,7 @@ export type SyncResult =
 
 export async function syncFromErp(): Promise<SyncResult> {
   const me = await getCurrentMember();
-  if (!me || !isAdminRole(me.role)) return { kind: "notAllowed" };
+  if (!me || !isAdminRole(me.role) || !(await myModules()).includes("settings")) return { kind: "notAllowed" };
 
   const { env } = getCloudflareContext();
   const token = env.ERP_SERVICE_TOKEN;

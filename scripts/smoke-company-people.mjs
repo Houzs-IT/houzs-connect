@@ -18,6 +18,7 @@ try {
   await h.company("a");
   await h.company("b");
   await h.member("admin", "a", "ADMIN");
+  await client`insert into connect.module_access (company_id, email, module, allowed) values (${id("a")}, ${mail("admin")}, 'settings', true)`;
   await h.member("mate", "a", "AGENT");
   await h.member("stranger", "b", "AGENT");
   await h.member("boss", "b", "SUPER_ADMIN");
