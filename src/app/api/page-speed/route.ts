@@ -3,7 +3,7 @@
 
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getCurrentMember } from "@/lib/current-member";
-import { pageSpeedRows, sendPageSpeedToHub } from "@/lib/page-speed-hub";
+import { pageSpeedRequests, pageSpeedRows, sendPageSpeedToHub } from "@/lib/page-speed-hub";
 
 export const dynamic = "force-dynamic";
 
@@ -15,10 +15,11 @@ export async function POST(request: Request) {
     const me = await getCurrentMember();
     if (!me) return new Response("Unauthorized", { status: 401 });
     if (Number(request.headers.get("content-length")) > MAX_BYTES) return new Response("Bad request", { status: 400 });
-    const rows = pageSpeedRows(await request.json().catch(() => null));
+    const body: unknown = await request.json().catch(() => null);
+    const rows = pageSpeedRows(body);
     if (!rows) return new Response("Bad request", { status: 400 });
     const { env, ctx } = getCloudflareContext();
-    ctx.waitUntil(sendPageSpeedToHub(env, me, rows));
+    ctx.waitUntil(sendPageSpeedToHub(env, me, rows, pageSpeedRequests(body)));
     return new Response(null, { status: 204 });
   } catch {
     return new Response("Unavailable", { status: 503 });

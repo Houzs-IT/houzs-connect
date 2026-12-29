@@ -33,7 +33,7 @@ export const LOOK_EVERY_MS = 100;
 type Move = { from: string; to: string; entry: unknown; since: number; timer: unknown };
 
 export function createMoves(deps: {
-  speed: Pick<ReturnType<typeof createPageSpeed>, "openPage" | "renamePage" | "requestStarted">;
+  speed: Pick<ReturnType<typeof createPageSpeed>, "openPage" | "renamePage" | "requestStarted" | "showPage">;
   /** The path of the page React is showing. */
   shown: () => string;
   /** Is a loading skeleton still on the page? */
@@ -57,6 +57,7 @@ export function createMoves(deps: {
   const drop = () => {
     forget();
     deps.speed.openPage(null);
+    deps.speed.showPage(pageOf(deps.shown()));
   };
 
   const begin = (from: string, to: string, startedAt: number) => {

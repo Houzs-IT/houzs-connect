@@ -18,7 +18,8 @@ const load = async (p) => {
 };
 const { afterPaintOrWait, createPageSpeed, FRAME_WAIT_MS } = await load("../src/lib/page-speed.ts");
 const { createMoves, pageOf, PAGES } = await load("../src/lib/page-speed-moves.ts");
-const { pageSpeedRows, sendPageSpeedToHub } = await load("../src/lib/page-speed-hub.ts");
+const { requestPattern } = await load("../src/lib/request-times.ts");
+const { pageSpeedRequests, pageSpeedRows, sendPageSpeedToHub } = await load("../src/lib/page-speed-hub.ts");
 
 function rig() {
   let clock = 0, id = 0;
@@ -26,12 +27,13 @@ function rig() {
   let phone = false;
   const set = (run, ms, every) => { timers.set(++id, { at: clock + ms, run, every }); return id; };
   const speed = createPageSpeed({
-    send: (rows, leaving) => sent.push({ rows, leaving }),
+    send: (rows, leaving, requests) => sent.push({ rows, leaving, requests }),
     isPhone: () => phone,
     now: () => clock,
     afterPaint: (run) => { set(run, 20); },
     setTimer: (run, ms) => set(run, ms),
     clearTimer: (t) => timers.delete(t),
+    ownOrigin: "https://connect.example",
   });
   const page = { shown: "/dashboard", loading: false, entry: {} };
   const moves = createMoves({
@@ -244,6 +246,34 @@ test("rows are checked, and only the known fields go on", () => {
   for (const body of bad) assert.equal(pageSpeedRows(body), null, JSON.stringify(body));
 });
 
+const asked = { n: 40, over_1500: 2, over_2000: 1, failed_n: 0, slow: [{ page: "/inbox/:id", device: "phone", path: "/api/inbox/:id", slow_n: 1, failed_n: 0, worst_ms: 4000 }] };
+
+test("a slow or failed request is named by the page it was asked from, as an address pattern", () => {
+  const r = rig();
+  const entry = (path, duration, changes = {}) => ({ name: `https://connect.example${path}`, initiatorType: "fetch", startTime: 100, duration, responseStatus: 200, ...changes });
+  r.moves.moveTo("/inbox/abc123"); r.pass(1000);
+  r.speed.noteRequest(entry("/inbox/ck9x2abcd?_rsc=1", 3000));
+  r.speed.noteRequest(entry("/api/labels", 30, { responseStatus: 500 }));
+  r.speed.noteRequest(entry("/api/labels", 1600));
+  r.speed.flush(false);
+  assert.deepEqual(r.sent[0].requests, { n: 3, over_1500: 2, over_2000: 1, failed_n: 1, slow: [
+    { page: "/inbox/:id", device: "desktop", path: "/inbox/:id", slow_n: 1, failed_n: 0, worst_ms: 3000 },
+    { page: "/inbox/:id", device: "desktop", path: "/api/labels", slow_n: 0, failed_n: 1, worst_ms: 30 },
+  ] });
+  r.page.shown = "/inbox/abc123"; r.moves.drop(); r.pass(60_000);
+  r.speed.noteRequest(entry("/api/labels", 10, { startTime: 50_000 }));
+  r.speed.flush(false);
+  assert.equal(r.sent[1].requests.n, 1, "a tab that was hidden goes on counting for the page it shows");
+  for (const address of ["https://maps.example/tiles/1", "/_next/static/chunks/a.js", "/api/page-speed"]) assert.equal(requestPattern(address, "https://connect.example"), null, address);
+});
+
+test("the requests are checked, and only the known fields go on", () => {
+  assert.deepEqual(pageSpeedRequests({ requests: { ...asked, extra: "x", slow: [{ ...asked.slow[0], query: "x" }] } }), asked);
+  for (const bad of [undefined, "x", { ...asked, n: -1 }, { ...asked, slow: "x" }, { ...asked, slow: [null] }, { ...asked, slow: [{ ...asked.slow[0], path: "x" }] }]) {
+    assert.equal(pageSpeedRequests({ requests: bad }), null, JSON.stringify(bad));
+  }
+});
+
 test("the hub gets the person and the rows; a preview, staging or a hub that is down passes quietly", async () => {
   const env = { IT_HUB_URL: "https://hub.invalid/", IT_HUB_API_KEY: "test-key" };
   const person = { id: "m1", name: "Test Person", email: "not-sent@example.com" };
@@ -256,6 +286,9 @@ test("the hub gets the person and the rows; a preview, staging or a hub that is 
     assert.equal(calls[0].url, "https://hub.invalid/api/v1/sys/page-speed");
     assert.equal(calls[0].init.headers.Authorization, "Bearer test-key");
     assert.deepEqual(JSON.parse(calls[0].init.body), { person: { key: "m1", name: "Test Person" }, rows: [row] });
+    await sendPageSpeedToHub(env, person, [], asked);
+    assert.deepEqual(JSON.parse(calls.pop().init.body), { person: { key: "m1", name: "Test Person" }, rows: [], requests: asked });
+    await sendPageSpeedToHub(env, person, []);
     await sendPageSpeedToHub({ ...env, CONNECT_PREVIEW: "1" }, person, [row]);
     await sendPageSpeedToHub({ ...env, CONNECT_STAGING: "1" }, person, [row]);
     await sendPageSpeedToHub({}, person, [row]);
