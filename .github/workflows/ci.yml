@@ -529,6 +529,10 @@ jobs:
       - name: Overdue longest wait smoke test (real Postgres)
         run: node scripts/smoke-overdue-longest.mjs
 
+      # The chat list reads only what it draws, and draws the same as before.
+      - name: Inbox list columns smoke test (real Postgres)
+        run: node scripts/smoke-inbox-list-columns.mjs
+
   # Beside `verify`, not after it: these two are the long ones.
   scenarios:
     runs-on: ubuntu-latest
