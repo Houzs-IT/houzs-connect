@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { SQL } from "drizzle-orm";
-import { attrs, formatPhone, initials, tint, waIdentifier } from "@/lib/format";
+import { formatPhone, initials, tint, waIdentifier } from "@/lib/format";
 import { fmt, type Dict } from "@/lib/i18n/dict";
 import { IconClose } from "@/components/icons";
 import { otherStatusOrder } from "@/lib/automation/delivery-status";
@@ -10,6 +10,7 @@ import { ContactTags } from "./ContactTags";
 import { contactDetail, shortWhen } from "./queries";
 import { getDb } from "@/db/client";
 import { readableAmong } from "@/lib/chat-read";
+import { shownAttrs } from "@/lib/review-standins";
 
 const EYEBROW = "text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[var(--color-faint)]";
 
@@ -47,7 +48,7 @@ export async function ContactDetail({
   const d = await contactDetail(me.companyId, id, scope);
   if (!d) return null;
   const { c, convos, fields, allTags } = d;
-  const a = attrs(c.attributes);
+  const a = (await shownAttrs())(c.attributes);
   const name = c.name ?? c.phone;
   const ident = waIdentifier(c.phone);
 

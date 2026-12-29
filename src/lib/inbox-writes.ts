@@ -14,13 +14,15 @@
 
 import { and, eq, type InferSelectModel } from "drizzle-orm";
 import type { DB } from "@/db/client";
-import { contact, conversation, conversationMember, member, note } from "@/db/schema";
+import { bypassReadCache } from "@/db/fresh";
+import { contact, conversation, conversationMember, department, member, note } from "@/db/schema";
 import { getVisibility } from "@/lib/access";
 import { conversationVisible, inboxWriteRefusal, type InboxWrite } from "@/lib/inbox-guard";
 import { can } from "@/lib/permissions";
 import { ACCESS_UNREAD, AccessUnreadError } from "@/lib/saved-access";
 import { logActivity } from "@/lib/activity";
 import { setConversationClosedAt } from "@/db/ensure-conversation-closed-at";
+import { shownPerson } from "@/lib/store-review";
 import { sendOutbound } from "@/lib/whatsapp/transport";
 
 export const CONVERSATION_STATUSES = ["OPEN", "CLOSED", "QUEUE", "PENDING"] as const;
@@ -116,29 +118,51 @@ export async function addConversationNoteCore(db: DB, conversationId: string, me
   await db.insert(note).values({ conversationId, memberId, body });
 }
 
-/** Assign a conversation to an agent and/or department (a key left out is not touched). */
+/**
+ * Assign a conversation to an agent and/or department (a key left out is not touched).
+ * False, and nothing is written, when the agent or the department is not the chat's
+ * company's: the ids come from the browser. Somebody who works in several companies has a
+ * member row in each, a Super Admin from the first time they open one
+ * (app/company-actions.ts), so whoever works there has a row there. In the store review
+ * demo company it must also be the review account or an invented colleague.
+ */
 export async function assignConversationCore(
   db: DB,
   actor: { id: string },
   convo: { id: string; contact: { companyId: string } },
   set: { assignedAgentId?: string | null; assignedDepartmentId?: string | null },
   via?: Via
-): Promise<void> {
-  if (!Object.keys(set).length) return;
+): Promise<boolean> {
+  if (!Object.keys(set).length) return false;
+  const { companyId } = convo.contact;
+  // Fresh (db/fresh.ts): a colleague or department added a moment ago may be given the chat now.
+  const [to, team] = await Promise.all([
+    set.assignedAgentId
+      ? db.query.member.findFirst({
+          where: and(eq(member.id, set.assignedAgentId), eq(member.companyId, companyId), shownPerson(member, companyId), bypassReadCache()),
+          columns: { name: true },
+        })
+      : null,
+    set.assignedDepartmentId
+      ? db.query.department.findFirst({
+          where: and(eq(department.id, set.assignedDepartmentId), eq(department.companyId, companyId), bypassReadCache()),
+          columns: { id: true },
+        })
+      : null,
+  ]);
+  if ((set.assignedAgentId && !to) || (set.assignedDepartmentId && !team)) return false;
   await db.update(conversation).set(set).where(eq(conversation.id, convo.id));
   if ("assignedAgentId" in set) {
-    const toName = set.assignedAgentId
-      ? ((await db.query.member.findFirst({ where: eq(member.id, set.assignedAgentId), columns: { name: true } }))?.name ?? null)
-      : null;
     await logActivity(db, {
-      companyId: convo.contact.companyId,
+      companyId,
       actorMemberId: actor.id,
       entityType: "conversation",
       entityId: convo.id,
       action: set.assignedAgentId ? "assigned" : "unassigned",
-      detail: { to: toName, ...via },
+      detail: { to: to?.name ?? null, ...via },
     });
   }
+  return true;
 }
 
 /** Change a conversation's status (OPEN / CLOSED / QUEUE / PENDING); closing clears unread and stamps closed_at. */

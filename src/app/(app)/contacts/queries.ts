@@ -2,6 +2,7 @@ import { and, asc, count, desc, eq, ilike, inArray, or, sql, type SQL } from "dr
 import { getDb } from "@/db/client";
 import { contact, contactField, contactTag, conversation, message, tag } from "@/db/schema";
 import { readableAmong } from "@/lib/chat-read";
+import { shownAttrs } from "@/lib/review-standins";
 import { tagCompanyId } from "@/lib/tag-scope";
 import { waitingSince } from "@/lib/waiting";
 
@@ -133,7 +134,8 @@ export async function filterOptions(companyId: string, scope: SQL | undefined) {
       .orderBy(sql`1`)
       .limit(50),
   ]);
-  return { sales: sales.map((r) => r.v).filter(Boolean), states: states.map((r) => r.v).filter(Boolean) };
+  const shown = await shownAttrs();
+  return { sales: sales.map((r) => shown({ sales_person: r.v }).sales_person).filter(Boolean), states: states.map((r) => r.v).filter(Boolean) };
 }
 
 /**

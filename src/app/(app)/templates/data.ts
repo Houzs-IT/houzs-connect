@@ -2,11 +2,11 @@ import { cache } from "react";
 import { asc, count, desc, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { contact as contactTable, contactField, form } from "@/db/schema";
-import { attrs } from "@/lib/format";
 import { BUILT_IN_FIELDS, templateBindingGaps } from "@/lib/automation/vars";
 import { isLive } from "@/lib/whatsapp/cloud-api";
 import { getCurrentMember } from "@/lib/current-member";
 import { isReviewCompany } from "@/lib/store-review";
+import { shownAttrs } from "@/lib/review-standins";
 import { brandForCompanyId } from "@/lib/brand-company";
 import { DEFAULT_BRAND } from "@/lib/brand";
 import { demoTemplates } from "@/lib/whatsapp/demo-templates";
@@ -95,8 +95,9 @@ export const loadFieldsAndSample = cache(
         limit: 25,
       }),
     ]);
+    const shown = await shownAttrs();
     const ranked = contacts.map((r) => {
-      const a = attrs(r.attributes);
+      const a = shown(r.attributes);
       const s: SampleContact = {
         label: r.name?.trim() || r.phone,
         name: r.name,

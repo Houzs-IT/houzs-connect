@@ -193,7 +193,7 @@ export async function assignConversation(formData: FormData): Promise<boolean> {
 
   const auth = await authorizeConversation(conversationId, "assign");
   if (!auth) return false;
-  await assignConversationCore(auth.db, auth.me, auth.convo, set);
+  if (!(await assignConversationCore(auth.db, auth.me, auth.convo, set))) return false;
   revalidatePath(`/inbox/${conversationId}`);
   revalidatePath("/inbox");
   return true;

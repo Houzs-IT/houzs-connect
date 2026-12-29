@@ -120,6 +120,9 @@ const SCREENS = [
   ["dashboard support", `${A}/dashboard/page.tsx`, null, q({ tab: "support" }), ""],
   ["dashboard live", `${A}/dashboard/page.tsx`, null, q({ tab: "live" }), ""],
   ["contacts", `${A}/contacts/page.tsx`, `${A}/contacts/layout.tsx`, {}, "Demo Contact"],
+  ["contact with a real salesperson", `${A}/contacts/page.tsx`, null, q({ id: mine("contact_0") }), "Seller field (demo)"],
+  ["contact with an invented one", `${A}/contacts/page.tsx`, null, q({ id: mine("contact_3") }), "demo COLLEAGUE one (demo)"],
+  ["dashboard follow-up", `${A}/dashboard/overview.tsx#FollowUpCard`, null, { companyId: demo, w: { since: new Date(Date.now() - 30 * 864e5) }, s: app("src/lib/i18n/dict.ts").DICTS.en.dash }, "demo COLLEAGUE one (demo)"],
   ["automations", `${A}/automations/page.tsx`, `${A}/automations/layout.tsx`, {}, "Welcome flow (demo)"],
   ["automation builder", `${A}/automations/[id]/page.tsx`, null, id(mine("automation")), "Welcome flow (demo)"],
   ["campaigns", `${A}/campaigns/page.tsx`, `${A}/campaigns/layout.tsx`, {}, "Showroom weekend (demo)"],
@@ -133,6 +136,7 @@ const SCREENS = [
   ["change log", `${A}/logs/changes/page.tsx`, null, {}, ""],
   ["templates", "src/app/(app)/settings/templates/(list)/page.tsx", "src/app/(app)/settings/templates/layout.tsx", {}, "showroom_promo"],
   ["templates menu", "src/app/(app)/settings/templates/(list)/layout.tsx", null, {}, ""],
+  ["new template", "src/app/(app)/settings/templates/new/page.tsx", null, {}, ""],
   ["forms", "src/app/(app)/settings/forms/page.tsx", "src/app/(app)/settings/forms/layout.tsx", {}, "Delivery feedback (demo)"],
   ["general", `${S}/page.tsx`, `${S}/layout.tsx`, {}, "Demo channel (demo)"],
   ["numbers", `${S}/numbers/page.tsx`, `${S}/numbers/layout.tsx`, {}, "Demo channel (demo)"],
@@ -165,6 +169,8 @@ const SCREENS = [
 await h.as("boss");
 // The planted rows are real: their own company's Super Admin is shown them (not through the review guard).
 check((await show(`${A}/automations/page.tsx`)).includes(MARK), "the render sees a company's rows when they are its own");
+await client`update connect.contact set attributes = '{"sales_person":"ZZSELLER"}'::jsonb where id = ${ct}`;
+check((await show(`${A}/contacts/page.tsx`, q({}))).split("ZZSELLER").length === 3, "staff see their own company's salespeople, on the row and in the filter");
 
 const signIn = async () => {
   h.jar.clear();
@@ -213,9 +219,31 @@ for (const [i, author] of [realIds[0], boss].entries()) {
   await client`insert into connect.internal_channel_event (id, channel_id, actor_member_id, target_member_id, action) values (${h.id(`ev${i}`)}, ${mine("room_1")}, ${author}, ${reviewer}, 'added')`;
 }
 await client`update connect.internal_channel set created_by_member_id = ${boss} where id = ${mine("room_1")}`;
+// A customer's salesperson is a name kept as text: a real one is left out wherever a customer's
+// fields are printed, the account's own and an invented colleague's stay (any case or spacing).
+for (const [i, seller] of [REAL[0], REAL[1], REAL[0], " demo COLLEAGUE one (demo)", "Store Reviewer"].entries()) {
+  await client`update connect.contact set attributes = ${JSON.stringify({ sales_person: seller, ref_1: `DEMO-SO-${i}` })}::jsonb where id = ${mine(`contact_${i}`)}`;
+}
+await client`insert into connect.conversation (id, channel_id, contact_id, assigned_agent_id, last_message_at) select ${mine("chat_3")}, channel_id, ${mine("contact_3")}, ${reviewer}, now() from connect.conversation where id = ${mine("chat_0")}`;
+await client`insert into connect.contact_field (id, company_id, key, name) values (${h.id("cf_sales")}, ${demo}, 'sales_person', 'Seller field (demo)')`;
+await client`insert into connect.automation (id, company_id, channel_id, name, trigger_type) select ${h.id("order_flow")}, ${demo}, channel_id, 'Order flow (demo)', 'WEBHOOK' from connect.automation where id = ${mine("automation")}`;
+for (const i of [0, 3]) {
+  await client`insert into connect.automation_run (id, automation_id, contact_id, status, created_at, updated_at) values (${h.id(`run${i}`)}, ${h.id("order_flow")}, ${mine(`contact_${i}`)}, 'waiting', now() - interval '3 days', now() - interval '3 days')`;
+}
+for (const [name, seller] of [["zzhidden", REAL[1]], ["zzkept", "Demo Colleague One (demo)"]]) {
+  await client`insert into connect.audit_trail (company_id, actor_kind, actor_member_id, actor_name, actor_email, via, table_name, record_id, action, after)
+    values (${demo}, 'member', ${reviewer}, 'Store Reviewer', ${EMAIL}, 'web', 'contact', ${mine("contact_0")}, 'update', ${JSON.stringify({ name, attributes: { sales_person: seller } })}::jsonb),
+           (${demo}, 'member', ${reviewer}, 'Store Reviewer', ${EMAIL}, 'web', 'contact', ${mine("contact_0")}, 'update', ${JSON.stringify({ name: `${name}2`, attributes: JSON.stringify({ sales_person: seller }) })}::jsonb)`;
+}
 const realSeen = (shown) => ["ZZREAL", "zzreal", "6019900"].find((w) => shown.includes(w));
 const changes = await show(`${A}/logs/changes/page.tsx`);
 check(changes.includes("kept line"), "change history keeps the reviewer's own change");
+check(changes.includes("zzkept") && changes.includes("zzkept2") && !changes.includes("zzhidden"), "and a change of a customer's fields only when the salesperson in it is an invented one");
+const people = await show(`${A}/contacts/page.tsx`);
+check(people.split("demo COLLEAGUE one (demo)").length === 3, "contacts: an invented colleague is named as the salesperson, on the row and in the filter");
+check((await show(`${A}/inbox/[id]/page.tsx`, id(mine("chat_3")))).includes("demo COLLEAGUE one (demo)"), "and in the chat's customer panel");
+const samples = await app("src/app/(app)/templates/data.ts").loadFieldsAndSample(demo);
+check(!realSeen(JSON.stringify(samples)) && JSON.stringify(samples).includes("DEMO-SO-0"), "template samples: the customer's fields without a real salesperson");
 
 for (const [name, page, layout, props, needle] of SCREENS) {
   calls.length = 0;
@@ -296,6 +324,7 @@ check(await turnedAway(`${A}/dashboard/layout.tsx`, { children: "x" }), "setting
 check((await app("src/lib/current-member.ts").getCurrentMember()).role === "AGENT", "setting absent: the row's own role");
 
 // ── tidy ──
+await client`delete from connect.automation_run where automation_id = ${h.id("order_flow")}`;
 for (const t of ["activity_log", "staff_report", "access_request", "api_key", "auto_reply", "auto_assign", "contact_field", "quick_reply", "form", "drip_campaign", "campaign", "automation", "department", "tag"]) {
   await client.unsafe(`delete from connect.${t} where company_id in ($1, $2)`, [other, demo]).catch(() => {});
 }

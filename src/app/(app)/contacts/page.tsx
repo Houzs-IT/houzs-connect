@@ -3,12 +3,13 @@ import { getDb } from "@/db/client";
 import { contact, contactField, tag } from "@/db/schema";
 import { PageChrome } from "@/components/PageChrome";
 import { getCurrentMember } from "@/lib/current-member";
-import { attrs, formatPhone, previewText, waIdentifier } from "@/lib/format";
+import { formatPhone, previewText, waIdentifier } from "@/lib/format";
 import { getContactsColsRaw, getDict } from "@/lib/i18n/server";
 import { getMemberContactCols } from "@/lib/member-prefs";
 import { ensureContactColumns, normalisePhone } from "./actions";
 import { mayDeleteContacts } from "@/lib/contact-access";
 import { isReviewEmail } from "@/lib/store-review";
+import { shownAttrs } from "@/lib/review-standins";
 import { contactScope } from "@/lib/contact-scope";
 import { readOnlyRefusal } from "@/lib/contact-edit-guard";
 import { can } from "@/lib/permissions";
@@ -92,6 +93,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
     filterOptions(me.companyId, scope),
     findDuplicates(me.companyId, scope),
   ]);
+  const attrs = await shownAttrs();
   const last = await lastMessages(contacts.map((c) => c.id), scope ? me : null);
 
   const rows: ContactRow[] = contacts.map((c) => {

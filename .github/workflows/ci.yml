@@ -89,6 +89,9 @@ jobs:
       - name: Foldables and tablets smoke test (pure, no DB)
         run: node scripts/smoke-foldables.mjs
 
+      - name: Flow steps in words, for the phone list (pure, no DB)
+        run: node scripts/smoke-flow-steps.mjs
+
       # 2026-12-22: a link sent in a conversation is clickable.
       - name: Chat links smoke test (pure, no DB)
         run: node scripts/smoke-chat-links.mjs

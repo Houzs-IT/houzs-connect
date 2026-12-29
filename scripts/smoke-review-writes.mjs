@@ -188,6 +188,12 @@ await says("broadcast", () => camp.sendBroadcast({ spec, confirm: "SEND", contac
 check((await run(() => camp.sendCampaignNow({ campaignId: h.id("camp"), confirm: "SEND" })))?.error === "Campaign not found.", "send refuses another company's campaign");
 check((await run(() => camp.prepareSavedSend(h.id("camp"))))?.error === "Campaign not found.", "review refuses another company's campaign");
 check((await client`select count(*)::int as n from connect.campaign where company_id = ${demo} and status <> 'draft' and id <> ${mine("campaign")}`)[0].n === 0, "the demo company keeps drafts only");
+const sample = async (seller) => {
+  await client`update connect.contact set attributes = ${JSON.stringify({ sales_person: seller })}::jsonb where company_id = ${demo}`;
+  return JSON.stringify((await run(() => camp.countAudience({ kind: "all" })))?.sampleContact ?? null);
+};
+check((await sample("Demo Colleague One (demo)")).includes("Demo Colleague One (demo)") && !(await sample("ZZ real seller")).includes("ZZ real seller"), "the example customer of a campaign names an invented salesperson, never a real one");
+await client`update connect.contact set attributes = '{}'::jsonb where company_id = ${demo}`;
 const audience = await run(() => camp.countAudience({ kind: "all" }));
 check(audience?.matched >= 6 && audience?.recipients >= 5 && audience?.optedOut === 1, `New campaign has people to send to, and one who said no (${JSON.stringify(audience)})`);
 check((await run(() => camp.countAudience({ kind: "ids", contactIds: [ct] })))?.matched === 0, "and none of another company's");
@@ -331,6 +337,74 @@ await run(() => inbox.sendMessage(form({ conversationId: mine("chat_0"), body: "
 check(h.jar.has(NOTICE) && (await count("message", "body", "zz reply")) === 1, "chat reply: kept in the demo chat, said as not sent");
 await run(() => inbox.sendMessage(form({ conversationId: h.id("cv"), body: "zz cross", kind: "reply" })));
 check((await count("message", "body", "zz cross")) === 0, "no reply into another company's chat");
+
+// ── who a chat may be given to: somebody of the chat's own company ──
+const holder = async (chat) => (await client`select assigned_agent_id as agent, assigned_department_id as team from connect.conversation where id = ${chat}`)[0];
+const give = (chat, set) => run(() => inbox.assignConversation(form({ conversationId: chat, ...set })));
+const real = h.id("real");
+await client`insert into connect.member (id, company_id, name, email, role) values (${real}, ${demo}, 'ZZ real person', ${h.mail("real")}, 'ADMIN')`;
+const chat = mine("chat_0");
+// Its own chat again before each: an agent may give away only a chat that is theirs.
+const reset = () => client`update connect.conversation set assigned_agent_id = ${reviewer}, assigned_department_id = null where id = ${chat}`;
+await reset();
+const logged = await count("activity_log", "entity_id", chat);
+for (const [who, set] of [
+  ["another company's person", { assignedAgentId: boss }],
+  ["a real person of the demo company", { assignedAgentId: real }],
+  ["an id that is nobody's", { assignedAgentId: h.id("nobody") }],
+  ["another company's department", { assignedDepartmentId: dept }],
+  ["the reviewer with another company's department", { assignedAgentId: reviewer, assignedDepartmentId: dept }],
+]) {
+  check((await give(chat, set)) === false, `assign to ${who}: refused`);
+  const now = await holder(chat);
+  check(now.agent === reviewer && now.team === null && (await count("activity_log", "entity_id", chat)) === logged, `assign to ${who}: nothing written`);
+}
+const [mate] = await client`select id from connect.member where company_id = ${demo} and name = 'Demo Colleague One (demo)'`;
+const [team1] = await client`select id from connect.department where company_id = ${demo} limit 1`;
+for (const [who, set, agent, team] of [
+  ["an invented colleague", { assignedAgentId: mate.id }, mate.id, null],
+  ["a department of its own", { assignedDepartmentId: team1.id }, reviewer, team1.id],
+  ["the reviewer", { assignedAgentId: reviewer }, reviewer, null],
+  ["nobody", { assignedAgentId: "", assignedDepartmentId: "" }, null, null],
+]) {
+  await reset();
+  check((await give(chat, set)) === true, `assign to ${who}: done`);
+  const now = await holder(chat);
+  check(now.agent === agent && now.team === team, `assign to ${who}: written`);
+}
+await reset();
+check((await give(h.id("cv"), { assignedAgentId: reviewer })) === false && (await holder(h.id("cv"))).agent === boss, "another company's chat is not the reviewer's to give");
+
+// Ordinary staff: one row per company somebody works in, and the chat's company's row is the one that counts.
+const branch = h.id("branch");
+await client`insert into connect.company (id, name, slug) values (${branch}, 'ZZ branch', ${branch})`;
+const person = async (key, company, email, role, active = true) => {
+  await client`insert into connect.member (id, company_id, name, email, role, active) values (${h.id(key)}, ${company}, ${`ZZ ${key}`}, ${h.mail(email)}, ${role}, ${active})`;
+  return h.id(key);
+};
+const both = { here: await person("both_here", other, "both", "AGENT"), there: await person("both_there", branch, "both", "AGENT") };
+const owner = { here: await person("owner_here", other, "owner", "SUPER_ADMIN"), there: await person("owner_there", branch, "owner", "SUPER_ADMIN") };
+const off = await person("off", other, "off", "AGENT", false);
+h.jar.set(SESSION_COOKIE, await auth.signSession(boss, h.env.SESSION_SECRET));
+const cv = h.id("cv");
+for (const [who, set, agent] of [
+  ["somebody who works in two companies", { assignedAgentId: both.here }, both.here],
+  ["a Super Admin who works there too", { assignedAgentId: owner.here }, owner.here],
+  ["a person who no longer signs in, as before", { assignedAgentId: off }, off],
+  ["themselves", { assignedAgentId: boss, assignedDepartmentId: dept }, boss],
+]) {
+  check((await give(cv, set)) === true && (await holder(cv)).agent === agent, `staff assign to ${who}: done`);
+}
+for (const [who, set] of [
+  ["the same person's row in the other company", { assignedAgentId: both.there }],
+  ["the Super Admin's row in the other company", { assignedAgentId: owner.there }],
+  ["the demo company's department", { assignedDepartmentId: team1.id }],
+]) {
+  check((await give(cv, set)) === false && (await holder(cv)).agent === boss && (await holder(cv)).team === dept, `staff assign to ${who}: refused, unchanged`);
+}
+h.jar.set(SESSION_COOKIE, await auth.signSession(reviewer, h.env.SESSION_SECRET));
+await client`delete from connect.member where company_id = ${branch} or id in (${both.here}, ${owner.here}, ${off}, ${real})`;
+await client`delete from connect.company where id = ${branch}`;
 
 // A template by hand to a customer who said no: the only send that asked Meta for anything first.
 await client`update connect.contact set marketing_opt_in = false where id = ${mine("contact_0")}`;

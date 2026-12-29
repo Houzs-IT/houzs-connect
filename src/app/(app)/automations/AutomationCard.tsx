@@ -9,7 +9,7 @@ import { fmt } from "@/lib/i18n/dict";
 import { useShell } from "@/components/shell/ShellProvider";
 import { type FlowGap } from "./copy";
 import { FlowChecks } from "./FlowChecks";
-import { DesktopNotice, OpenBuilderLink } from "./OpenBuilderLink";
+import { OpenBuilderLink } from "./OpenBuilderLink";
 import { PublishControl } from "./PublishControl";
 import {
   deleteAutomation,
@@ -90,7 +90,6 @@ export function AutomationName({ a }: { a: AutomationCardData }) {
   const L = t.autos;
   // The "what needs checking" explainer opens from the yellow badge.
   const [showChecks, setShowChecks] = useState(false);
-  const [showNotice, setShowNotice] = useState(false);
   const { gapCount, blockCount } = gapTotals(a.gaps);
 
   return (
@@ -103,10 +102,9 @@ export function AutomationName({ a }: { a: AutomationCardData }) {
         <IconBolt width={17} height={17} />
       </span>
       <div className="min-w-0">
-        <OpenBuilderLink id={a.id} onBlocked={() => setShowNotice(true)} className="block truncate text-[13.5px] font-semibold text-[var(--color-ink)] hover:underline">
+        <OpenBuilderLink id={a.id} className="block truncate text-[13.5px] font-semibold text-[var(--color-ink)] hover:underline">
           {a.name}
         </OpenBuilderLink>
-        <DesktopNotice open={showNotice} onClose={() => setShowNotice(false)} />
         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--color-faint)]">
           {fmt(L.steps, { n: a.nodeCount })}
           {blockCount > 0 && (
@@ -168,7 +166,6 @@ type Mode = "none" | "delete" | "edit";
 export function AutomationActions({ a }: { a: AutomationCardData }) {
   const router = useRouter();
   const [mode, setMode] = useState<Mode>("none");
-  const [desktopNotice, setDesktopNotice] = useState(false);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
@@ -232,9 +229,7 @@ export function AutomationActions({ a }: { a: AutomationCardData }) {
       <RowMenu label={C.actions}>
         {(close) => (
           <>
-            <OpenBuilderLink id={a.id} onBlocked={() => { close(); setDesktopNotice(true); }} className="block px-3 py-2 text-[13px] text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]">
-              {L.open}
-            </OpenBuilderLink>
+            <OpenBuilderLink id={a.id} className="block px-3 py-2 text-[13px] text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]" />
             {[
               [L.rename, () => { close(); openEdit(); }],
               [L.duplicate, () => { close(); duplicate(); }],
@@ -276,7 +271,6 @@ export function AutomationActions({ a }: { a: AutomationCardData }) {
         </div>
       )}
 
-      <DesktopNotice open={desktopNotice} onClose={() => setDesktopNotice(false)} />
 
       {/* ── Delete ──────────────────────────────────────────────── */}
       <ActionConfirm

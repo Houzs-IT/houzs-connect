@@ -195,7 +195,8 @@ does anything. Test `scripts/smoke-store-review.mjs`.
   invented colleagues, by their set-up ids (`shownPerson()`, which takes the company being read;
   `reviewMaySee()` for an id already read, `shownBy()` for an address kept as text). A new read
   that names a person, on any screen the account can open, must use one of them: nothing
-  enforces that.
+  enforces that. A customer's salesperson is a name kept as text (`attributes.sales_person`):
+  read a customer's fields for a screen with `shownAttrs()`, not `attrs()`.
 - Sign-in and every request keep it in the demo company; with no company set it opens nothing.
 - It works in Service, Team chat, Contacts and its own settings. Company switching and admin
   actions treat it as nobody (`getStaffMember()`). A new action that the account has no use for

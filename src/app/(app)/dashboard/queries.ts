@@ -16,6 +16,7 @@ import {
   payment,
 } from "@/db/schema";
 import { attrs } from "@/lib/format";
+import { shownAttrs } from "@/lib/review-standins";
 import { SLA_MINUTES } from "@/lib/sla";
 import { notAutoReply } from "@/lib/waiting";
 import { companyPresence } from "@/lib/presence";
@@ -547,7 +548,8 @@ export async function deliveryFollowUp(companyId: string, w: PeriodWindow) {
         columns: { id: true, name: true, phone: true, attributes: true },
       })
     : [];
-  const byId = new Map(contacts.map((c) => [c.id, { ...c, a: attrs(c.attributes) }]));
+  const shown = await shownAttrs();
+  const byId = new Map(contacts.map((c) => [c.id, { ...c, a: shown(c.attributes) }]));
   const is = (v: string | undefined, re: RegExp) => !!v && re.test(v);
 
   let confirmed = 0;

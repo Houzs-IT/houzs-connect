@@ -22,7 +22,8 @@ import { runStats } from "@/lib/automation/run-stats";
 import { relTime } from "@/lib/format";
 import { getDict, getLang } from "@/lib/i18n/server";
 import { fmt } from "@/lib/i18n/dict";
-import { DesktopOnlyNotice } from "./DesktopOnlyNotice";
+import { stepList } from "@/lib/automation/step-words";
+import { FlowSteps } from "./FlowSteps";
 
 export default async function AutomationDetail({
   params,
@@ -91,13 +92,19 @@ export default async function AutomationDetail({
   // Server action bound to this automation for the header "Test run" button.
   const runTest = testRunAutomation.bind(null, automation.id);
 
-  const L = (await getDict()).autos;
+  const t = await getDict();
+  const L = t.autos;
+  const seedTrigger = {
+    event: builderTriggerEvent(automation.triggerType, triggerConfig),
+    callbackId: triggerConfig?.callbackId ?? "",
+    keywords: triggerConfig?.keywords ?? [],
+  };
 
   return (
     <>
     {/* The Builder is a desktop tool: on phones and small touch iPads (the same
-        cutoff as the Automations list) it is hidden and this notice shows instead. */}
-    <DesktopOnlyNotice message={L.desktopOnly} ok={L.ok} />
+        cutoff as the Automations list) it is hidden and the steps show as a list to read. */}
+    <FlowSteps name={automation.name} live={automation.enabled} when={sentence} steps={stepList(t.flow, graph, seedTrigger)} L={L} />
     <div className="flex min-w-0 flex-1 flex-col compact:hidden">
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4">
         <Link
@@ -162,9 +169,9 @@ export default async function AutomationDetail({
         automationName={automation.name}
         graph={graph}
         initialEnabled={automation.enabled}
-        initialTriggerEvent={builderTriggerEvent(automation.triggerType, triggerConfig)}
-        initialCallbackId={triggerConfig?.callbackId ?? ""}
-        initialKeywords={triggerConfig?.keywords ?? []}
+        initialTriggerEvent={seedTrigger.event}
+        initialCallbackId={seedTrigger.callbackId}
+        initialKeywords={seedTrigger.keywords}
         automations={otherAutomations}
         campaigns={campaigns}
         runStats={stats}

@@ -6,7 +6,7 @@ import { ActionConfirm, ActionDialog } from "@/components/ActionConfirm";
 import { useShell } from "@/components/shell/ShellProvider";
 import { fmt } from "@/lib/i18n/dict";
 import { setAutomationEnabled } from "./actions";
-import { DesktopNotice, OpenBuilderLink } from "./OpenBuilderLink";
+import { OpenBuilderLink } from "./OpenBuilderLink";
 
 /**
  * Draft → Live and back, behind a confirmation that says what will pull the
@@ -58,7 +58,7 @@ export function PublishControl({
   const router = useRouter();
   const { t } = useShell();
   const L = t.flow;
-  const [open, setOpen] = useState<"publish" | "unpublish" | "blocked" | "desktop" | null>(null);
+  const [open, setOpen] = useState<"publish" | "unpublish" | "blocked" | null>(null);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
@@ -166,13 +166,9 @@ export function PublishControl({
         <p className="text-[12.5px] leading-relaxed text-[var(--color-ink)]">{fmt(L.noTemplate, { n: facts.blockCount })}</p>
         <OpenBuilderLink
           id={facts.id}
-          onBlocked={() => setOpen("desktop")}
           className="mt-4 flex h-9 items-center justify-center rounded-lg bg-[var(--color-accent)] px-3 text-[12.5px] font-medium text-white hover:opacity-90 max-sm:min-h-11"
-        >
-          {t.autos.open}
-        </OpenBuilderLink>
+        />
       </ActionDialog>
-      <DesktopNotice open={open === "desktop"} onClose={() => setOpen(null)} />
     </>
   );
 }

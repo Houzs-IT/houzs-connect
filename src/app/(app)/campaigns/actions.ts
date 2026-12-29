@@ -24,7 +24,6 @@ import {
   tag as tagTable,
 } from "@/db/schema";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
-import { attrs } from "@/lib/format";
 import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport";
 import { listSendableTemplates } from "@/app/actions";
 import { normalisePhone } from "@/app/(app)/contacts/actions";
@@ -70,7 +69,7 @@ import {
 import { tagCompanyId } from "@/lib/tag-scope";
 import { nothingSent, reviewer } from "@/lib/review-writes";
 import { DEMO_NOTHING_SENT } from "@/lib/review-screens";
-import { reviewBook, reviewCampaignTemplates } from "@/lib/review-standins";
+import { reviewBook, reviewCampaignTemplates, shownAttrs } from "@/lib/review-standins";
 
 const NO_CAMPAIGNS = "Campaigns or Broadcast is not turned on for this account in Houzs Connect.";
 
@@ -95,13 +94,13 @@ async function ctx(...modules: Module[]) {
  * in the same order `buildLookup` uses (real attributes first, built-ins on
  * top), so the wizard's preview and the actual send agree slot for slot.
  */
-function sampleFor(c: ContactRow): SampleContact {
+async function sampleFor(c: ContactRow): Promise<SampleContact> {
   return {
     label: c.name ?? c.phone,
     name: c.name,
     phone: c.phone,
     attributes: {
-      ...attrs(c.attributes),
+      ...(await shownAttrs())(c.attributes),
       email: c.email ?? "",
       source_type: c.source ?? "",
       source_id: c.sourceId ?? "",
@@ -172,7 +171,7 @@ export async function countAudience(aud: AudienceSpec): Promise<AudienceCount> {
     blocked: r.blocked,
     optedOut: r.optedOut,
     recipients: r.recipients.length,
-    sampleContact: first ? sampleFor(first) : null,
+    sampleContact: first ? await sampleFor(first) : null,
     sample: r.sample.map((s) => ({
       id: s.id,
       name: s.name,

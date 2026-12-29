@@ -11,8 +11,10 @@ import type { BroadcastContact } from "@/app/(app)/campaigns/actions";
 import type { CampaignTemplate } from "@/app/(app)/campaigns/spec";
 import type { DripTemplate } from "@/app/(app)/drip-campaigns/spec";
 import type { ItDetail, ItRequestRow } from "@/lib/it-support/shared";
+import { attrs } from "@/lib/format";
 import { resolveModules } from "@/lib/module-access";
 import { DEMO_NOTHING_SENT } from "@/lib/review-screens";
+import { reviewer } from "@/lib/review-writes";
 import { REVIEW_COLLEAGUES, reviewColleagueId, reviewMaySee, shownPerson, storeReview } from "@/lib/store-review";
 import type { ActivityRow } from "@/lib/activity";
 import type { TrailRow } from "@/lib/audit-trail";
@@ -30,6 +32,24 @@ const demoPeople = (companyId: string) =>
     .from(member)
     .leftJoin(department, and(eq(department.id, member.departmentId), eq(department.companyId, companyId)))
     .where(and(eq(member.companyId, companyId), eq(member.active, true), shownPerson({ id: member.id, email: member.email, companyId: member.companyId }, companyId)));
+
+const plain = (name: unknown) => String(name ?? "").trim().toLowerCase();
+
+/**
+ * attrs() for a screen: a customer's saved fields as the signed-in person may be
+ * shown them. The salesperson is a name kept as text (attributes.sales_person),
+ * so to the store review account it is there only when it is the account's own or
+ * an invented colleague's. Everyone else gets every field, and nothing is read.
+ */
+export async function shownAttrs(): Promise<(a: unknown) => Record<string, string>> {
+  const me = await reviewer();
+  if (!me) return attrs;
+  const ours = new Set((await demoPeople(me.companyId)).map((p) => plain(p.name)));
+  return (a) => {
+    const { sales_person: sales, ...rest } = attrs(a);
+    return sales && ours.has(plain(sales)) ? { ...rest, sales_person: sales } : rest;
+  };
+}
 
 /** Tables of the demo company's own working rows. People, sign-ins, access and companies are never listed. */
 const TRAIL_TABLES = new Set([
@@ -51,12 +71,15 @@ export async function reviewTrail(me: Me & { id: string }, rows: TrailRow[]): Pr
     .where(and(eq(member.companyId, me.companyId), not(shownPerson({ id: member.id, email: member.email, companyId: member.companyId }, me.companyId))));
   const words = hidden.flatMap((h) => [h.id, h.email, h.name, h.phone]).filter((w): w is string => !!w && w.length > 2);
   const review = storeReview().email;
+  const ours = new Set((await demoPeople(me.companyId)).map((p) => plain(p.name)));
   return rows.filter((r) => {
     const system = r.actorKind === "system" && !r.actorName && !r.actorEmail;
     if (!(system || (r.actorMemberId && invented.has(r.actorMemberId))) || r.onBehalfOf || !TRAIL_TABLES.has(r.table)) return false;
     const said = JSON.stringify([r.before, r.after, r.detail]).toLowerCase();
     const addresses = said.match(/[^\s"<>]+@[^\s"<>]+\.[a-z]+/g) ?? [];
-    return addresses.every((a) => a === review || a.endsWith("@example.invalid")) && !words.some((w) => said.includes(w.toLowerCase()));
+    // A customer's salesperson, also where the fields were saved as JSON text.
+    const sales = [...said.matchAll(/sales_person\\*":\s*\\*"([^"\\]*)/g)].map((m) => plain(m[1]));
+    return addresses.every((a) => a === review || a.endsWith("@example.invalid")) && sales.every((s) => !s || ours.has(s)) && !words.some((w) => said.includes(w.toLowerCase()));
   });
 }
 
