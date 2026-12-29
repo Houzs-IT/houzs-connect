@@ -143,6 +143,8 @@ export async function addContact(
   await ensureContactColumns();
   // Someone who sees only their own customers cannot overwrite a customer they cannot see,
   // and the customer they add is theirs from the start (Sales person = their name).
+  // The store review account sees every demo contact, and those it adds are marked its own: the set-up script keeps them by that.
+  const reviewing = isReviewEmail(c.me.email);
   const scoped = (await contactScope(c.db, c.me)) !== undefined;
   if (scoped) {
     const existing = await c.db.query.contact.findFirst({ columns: { id: true }, where: and(eq(contact.companyId, c.companyId), eq(contact.phone, phone)) });
@@ -156,7 +158,7 @@ export async function addContact(
       name: name || null,
       email: email || null,
       source: "manual",
-      ...(scoped ? { attributes: { sales_person: c.me.name } } : {}),
+      ...(scoped || reviewing ? { attributes: { sales_person: c.me.name } } : {}),
     })
     // Adding a number that already exists should update the name, not fail.
     .onConflictDoUpdate({
@@ -665,9 +667,10 @@ export async function importContactsChunk(
   });
   const before = new Map(existing.map((e) => [e.phone, e]));
 
+  const mark: Record<string, string> = isReviewEmail(c.me.email) ? { sales_person: c.me.name } : {}; // as in addContact
   const values = pending.map((p) => {
     const prior = before.get(p.phone);
-    const merged = { ...attrs(prior?.attributes), ...p.attributes };
+    const merged = { ...attrs(prior?.attributes), ...p.attributes, ...mark };
     return {
       companyId: c.companyId,
       phone: p.phone,

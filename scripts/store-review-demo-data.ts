@@ -225,9 +225,9 @@ async function main() {
       .filter((m) => !isReviewEmail(m.email, review) && !colleagueIdsIn(demo.id).includes(m.id));
     if (others.length) refuse(`that company has ${others.length} other people in it, whose names the review account would see. Take them off it on Settings, Team, then run this again.`);
     const reviewer = held[0] ?? { id: `storereview_member_${demo.id}`, name: "Store Reviewer" };
-    // Contacts the review account added itself stay: added by hand, with itself as Sales person.
+    // Contacts the review account added itself stay: added by hand or from a file, with itself as Sales person.
     const own = (c: { source: string | null; attributes: unknown }) =>
-      c.source === "manual" && (c.attributes as { sales_person?: unknown } | null)?.sales_person === reviewer.name;
+      (c.source === "manual" || c.source === "csv") && (c.attributes as { sales_person?: unknown } | null)?.sales_person === reviewer.name;
     const foreign = (await db.select().from(contact).where(eq(contact.companyId, demo.id))).some((c) => c.source !== SOURCE && !own(c));
     if (foreign) refuse("that company holds contacts this script did not make.");
 

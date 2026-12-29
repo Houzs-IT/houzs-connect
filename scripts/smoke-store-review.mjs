@@ -482,9 +482,10 @@ const own = new FormData();
 own.set("phone", "600000000098");
 own.set("name", "ZZTEST own (demo)");
 check((await contacts.addContact({}, own)).ok === true, "the set-up account adds a contact");
+check((await contacts.importContactsChunk({ rows: [{ line: 2, phone: "600000000097", name: "ZZTEST listed (demo)", attributes: { sales_person: "zz someone" } }], final: true })).ok === true, "and one from a file");
 off();
 const again = setup(process.env.DATABASE_URL, SETUP_EMAIL, "CREATE");
-check(again.status === 0 && /Read back: .*6 invented contacts/.test(again.stdout) && (await teamRows()).contacts === 7, `the set-up runs again and keeps it ${again.stdout}${again.stderr}`);
+check(again.status === 0 && /Read back: .*6 invented contacts/.test(again.stdout) && (await teamRows()).contacts === 8, `the set-up runs again and keeps it ${again.stdout}${again.stderr}`);
 // A contact that account did not add still stops it.
 await client`insert into connect.contact (id, company_id, name, phone, source) values (${h.id("ct_stray")}, ${placedRow.company_id}, 'ZZTEST stray', ${`000stray${T}`}, 'manual')`;
 const strayed = setup(process.env.DATABASE_URL, SETUP_EMAIL, "CREATE");
