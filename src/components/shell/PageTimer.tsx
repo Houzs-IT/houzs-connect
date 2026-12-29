@@ -8,17 +8,18 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
 import { afterPaintOrWait, createPageSpeed, SEND_EVERY_MS, type PageSpeedRow } from "@/lib/page-speed";
 import { createMoves } from "@/lib/page-speed-moves";
+import { watchRequestTimes, type RequestTimes } from "@/lib/request-times";
 
 /** The page load itself is timed once. */
 let loadTimed = false;
 
 /** Raw fetch: a failure is silent, never retried. */
-function send(rows: PageSpeedRow[]) {
+function send(rows: PageSpeedRow[], _leaving: boolean, requests: RequestTimes | null) {
   try {
     fetch("/api/page-speed", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ rows }),
+      body: JSON.stringify({ rows, ...(requests && { requests }) }),
       keepalive: true,
     }).catch(() => {});
   } catch {}
@@ -51,6 +52,7 @@ export function PageTimer() {
       afterPaint: (run) => afterPaintOrWait((f) => requestAnimationFrame(f), (f, ms) => window.setTimeout(f, ms), run),
       setTimer: (run, ms) => window.setTimeout(run, ms),
       clearTimer: (timer) => window.clearTimeout(timer as number),
+      ownOrigin: location.origin,
     });
     const moves = createMoves({
       speed,
@@ -82,13 +84,20 @@ export function PageTimer() {
     document.addEventListener("visibilitychange", onVisibility);
     const sender = window.setInterval(() => speed.flush(false), SEND_EVERY_MS);
     if (!loadTimed && !document.hidden && loadedAt(shown.current)) moves.firstLoad(shown.current);
+    else moves.drop();
     loadTimed = true;
+    const stopWatching = watchRequestTimes((entry) => {
+      try {
+        speed.noteRequest(entry);
+      } catch {}
+    });
 
     return () => {
       window.removeEventListener("connect:move", onMove);
       window.removeEventListener("pagehide", leave);
       document.removeEventListener("visibilitychange", onVisibility);
       window.clearInterval(sender);
+      stopWatching();
       moves.drop();
       speed.flush(true);
     };
