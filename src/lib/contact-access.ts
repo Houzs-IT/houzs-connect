@@ -2,14 +2,15 @@
 // purpose: everything exported from a "use server" module is a public POST
 // endpoint, and this takes the member as an argument.
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, or, sql, type SQL } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { contact, conversation } from "@/db/schema";
 import { myModules } from "@/lib/full-access";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
 import { can } from "@/lib/permissions";
 import { contactScope } from "@/lib/contact-scope";
-import type { ContactEditFacts } from "@/lib/contact-edit-guard";
+import { PICKER_NOT_MINE } from "@/lib/contact-picker";
+import { waDigits, type ContactEditFacts } from "@/lib/contact-edit-guard";
 
 /**
  * Who may delete a contact: the Contacts module (Settings → Access, the page's
@@ -33,6 +34,48 @@ export async function contactInScope(db: DB, me: Scoped, contactId: string): Pro
   if (!scope) return true;
   const row = await db.query.contact.findFirst({ columns: { id: true }, where: and(eq(contact.id, contactId), eq(contact.companyId, me.companyId), scope) });
   return !!row;
+}
+
+/**
+ * The customers a person may pick to message: their own (contactScope), plus,
+ * for a driver, the customers whose delivery carries the driver's name
+ * (Drivers Name, set by the driver app). undefined = every contact.
+ */
+export async function messagingScope(db: DB, me: Scoped): Promise<SQL | undefined> {
+  const scope = await contactScope(db, me);
+  const name = me.name.trim().toLowerCase();
+  if (!scope || me.role !== "DRIVER" || !name) return scope;
+  return or(scope, sql`lower(${contact.attributes} ->> 'drivers_name') = ${name}`);
+}
+
+export async function mayMessageContact(db: DB, me: Scoped, contactId: string): Promise<boolean> {
+  const scope = await messagingScope(db, me);
+  if (!scope) return true;
+  const row = await db.query.contact.findFirst({ columns: { id: true }, where: and(eq(contact.id, contactId), eq(contact.companyId, me.companyId), scope) });
+  return !!row;
+}
+
+export type NotMine = keyof typeof PICKER_NOT_MINE.en;
+
+/** What a refused send says. */
+export const NOT_MINE: Record<NotMine, string> = PICKER_NOT_MINE.en;
+
+/** Which of the two to say about a customer who is not the person's. Names nobody. */
+export async function notMine(db: DB, contactId: string): Promise<NotMine> {
+  const row = await db.query.contact.findFirst({ columns: { attributes: true }, where: eq(contact.id, contactId) });
+  if (String((row?.attributes as Record<string, unknown> | null)?.sales_person ?? "").trim()) return "colleague";
+  const chats = await db.query.conversation.findMany({ columns: { assignedAgentId: true, assignedDepartmentId: true }, where: eq(conversation.contactId, contactId) });
+  return chats.some((c) => c.assignedAgentId || c.assignedDepartmentId) ? "colleague" : "unassigned";
+}
+
+/** A whole phone number typed into the picker that is a customer the person may not message; null otherwise. */
+export async function numberNotMine(db: DB, me: Scoped, typed: string): Promise<NotMine | null> {
+  if (!/^[\d\s+().-]+$/.test(typed.trim())) return null;
+  const phone = waDigits(typed);
+  if (phone.length < 9) return null;
+  const row = await db.query.contact.findFirst({ columns: { id: true }, where: and(eq(contact.companyId, me.companyId), eq(contact.phone, phone)) });
+  if (!row || (await mayMessageContact(db, me, row.id))) return null;
+  return notMine(db, row.id);
 }
 
 /**

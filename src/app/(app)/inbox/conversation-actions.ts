@@ -7,6 +7,7 @@ import { can } from "@/lib/permissions";
 import { NO_INBOX, NO_REPLY } from "@/lib/inbox-guard";
 import { myModules } from "@/lib/full-access";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
+import { mayMessageContact, NOT_MINE, notMine } from "@/lib/contact-access";
 import { getDb } from "@/db/client";
 import { channel, contact, conversation } from "@/db/schema";
 import { getOrCreateConversation, sendOutbound } from "@/lib/whatsapp/transport";
@@ -50,15 +51,17 @@ export async function startConversation(formData: FormData): Promise<{ ok: true;
   });
   if (!ch) return { ok: false, error: "no_channel" };
 
-  // An open chat somebody holds is a reply into it: the same rule as the composer.
+  // Theirs to message: a chat they may already reply in, or their own customer
+  // (lib/contact-access.ts). An open chat somebody else holds stays theirs.
   const open = await db.query.conversation.findFirst({
     where: and(eq(conversation.channelId, ch.id), eq(conversation.contactId, contactId), ne(conversation.status, "CLOSED")),
     orderBy: desc(conversation.createdAt),
     columns: { id: true, assignedAgentId: true, assignedDepartmentId: true },
   });
-  if (open && (open.assignedAgentId || open.assignedDepartmentId)) {
-    const auth = await authorizeInboxWrite(db, me, open.id, "reply");
-    if (!auth.ok) return { ok: false, error: auth.error };
+  const inChat = open ? await authorizeInboxWrite(db, me, open.id, "reply") : null;
+  if (!inChat?.ok) {
+    if (!(await mayMessageContact(db, me, contactId))) return { ok: false, error: NOT_MINE[await notMine(db, contactId)] };
+    if (inChat && (open?.assignedAgentId || open?.assignedDepartmentId)) return { ok: false, error: inChat.error };
   }
   const convo = await getOrCreateConversation(ch.id, contactId);
   // A new conversation started by an agent is theirs to follow up. Taking one a

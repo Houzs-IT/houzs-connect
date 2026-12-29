@@ -83,6 +83,11 @@ Campaigns. QuickReplies. DriverEvents. WebhookEvents (ERP/driver-app inbound).
 department, assigned to a team they're on, or owned by someone who reports up to them
 (transitive via `managerId`). OWNER/ADMIN see all. DRIVER sees only their delivery jobs.
 
+**Picking a customer to message** (New conversation, Send a contact): only the person's
+own customers (`lib/contact-access.ts messagingScope`: the Contacts rule, plus for a
+driver the customers whose Drivers Name is theirs). A new conversation is also allowed
+into a chat the person may already reply in. "See every chat" keeps the whole list.
+
 ## 6a. AI Connector (MCP) — where the code lives
 
 Claude / ChatGPT access with each person's own login — read-only, plus (round 4b) three

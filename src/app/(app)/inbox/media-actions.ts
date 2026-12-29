@@ -19,6 +19,7 @@ import { authorizeInboxWrite } from "@/lib/inbox-writes";
 import { myModules } from "@/lib/full-access";
 import { NO_INBOX } from "@/lib/inbox-guard";
 import { pickerTerm } from "@/lib/contact-picker";
+import { mayMessageContact, messagingScope, NOT_MINE, notMine, numberNotMine, type NotMine } from "@/lib/contact-access";
 import { can } from "@/lib/permissions";
 import { getDb } from "@/db/client";
 import { contact, conversation, message } from "@/db/schema";
@@ -277,27 +278,32 @@ export async function sendVoiceNote(
 const CONTACT_PAGE = 40;
 
 /**
- * The company's contacts, for the "Send Contact" picker. Scoped to the caller's
- * company — the picker must never be able to enumerate another tenant's people.
+ * The contact pickers ("Send a contact", "New conversation"): only customers
+ * the person may message (lib/contact-access.ts messagingScope), never another
+ * company's. `notMine` answers a whole phone number of someone else's customer.
  */
 export async function listInboxContacts(
   query = ""
-): Promise<{ id: string; name: string | null; phone: string }[]> {
+): Promise<{ contacts: { id: string; name: string | null; phone: string }[]; notMine: NotMine | null }> {
+  const none = { contacts: [], notMine: null };
   const me = await getCurrentMember();
   // Every use of the picker sends something to a customer.
-  if (!me || !(await myModules()).includes("inbox") || !(await can(me, "reply"))) return [];
+  if (!me || !(await myModules()).includes("inbox") || !(await can(me, "reply"))) return none;
   // Nobody is listed until enough is typed, and no email leaves the server.
   const q = pickerTerm(query);
-  if (!q) return [];
-  return getDb().query.contact.findMany({
+  if (!q) return none;
+  const db = getDb();
+  const contacts = await db.query.contact.findMany({
     columns: { id: true, name: true, phone: true },
     where: and(
       eq(contact.companyId, me.companyId),
-      or(ilike(contact.name, `%${q}%`), ilike(contact.phone, `%${q}%`))
+      or(ilike(contact.name, `%${q}%`), ilike(contact.phone, `%${q}%`)),
+      await messagingScope(db, me)
     ),
     orderBy: asc(contact.name),
     limit: CONTACT_PAGE,
   });
+  return { contacts, notMine: contacts.length ? null : await numberNotMine(db, me, query) };
 }
 
 /**
@@ -324,6 +330,9 @@ export async function sendContactCard(
   });
   if (!row || row.companyId !== auth.me.companyId) {
     return { ok: false, error: "That contact is not in your company." };
+  }
+  if (!(await mayMessageContact(auth.db, auth.me, row.id))) {
+    return { ok: false, error: NOT_MINE[await notMine(auth.db, row.id)] };
   }
 
   const card = buildContactCard({ name: row.name, phone: row.phone, email: row.email });

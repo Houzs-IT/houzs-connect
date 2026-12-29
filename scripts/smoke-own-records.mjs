@@ -214,18 +214,49 @@ try {
   check((await inbox.searchConversations("Zzcust")).items.length === 0, "or search");
   check((await inbox.fetchOverdueChats({ view: null, status: null, tag: null, starred: false, unread: false, bot: false, tagIds: [], agentId: "", deptId: "", msgType: "" }, 50)).items.length === 0, "or Overdue");
   check((await inbox.markConversationUnread(form({ conversationId: id("cv-theirs") }))) === false, "or change to a chat");
-  check((await media.listInboxContacts("Zzcust")).length === 0, "or contact picker");
+  check((await media.listInboxContacts("Zzcust")).contacts.length === 0, "or contact picker");
   r = await startConversation(form({ contactId: id("theirs"), templateName: "hello" }));
   check(!r.ok && /not turned on/.test(r.error), "or new conversation, said plainly");
   await as("agent");
   check((await inbox.fetchConversations(0)).items.length === 1, "with it, one's own chats are listed");
   check((await inbox.markConversationUnread(form({ conversationId: id("cv-mine") }))) === true, "and changed");
 
-  // ── the contact picker lists nobody until something is typed ──
-  const picked = async (q) => media.listInboxContacts(q);
+  // ── the contact pickers list and send only the person's own customers ──
+  const picked = async (q) => (await media.listInboxContacts(q)).contacts;
+  const names = async (who) => (await as(who), (await picked("Zzcust")).map((c) => c.name.split(" ")[1]).sort().join(","));
+  await as("agent");
   check((await picked("")).length === 0 && (await picked("Zz")).length === 0 && (await picked("%%%")).length === 0, "nothing under 3 characters");
-  const hits = await picked("Zzc");
-  check(hits.length === 3 && hits.every((c) => !("email" in c)), "3 characters find them, without email");
+  check((await picked("Zzc")).every((c) => !("email" in c)), "and no email");
+  check((await names("agent")) === "mine", "an agent picks their own customers only");
+  check((await names("seller")) === "sold", "a Sales person picks theirs");
+  check((await names("admin")) === "mine,sold,theirs", "an admin picks anyone");
+
+  await as("agent");
+  const theirs = await media.listInboxContacts("+60 0000 01002");
+  check(theirs.contacts.length === 0 && theirs.notMine === "colleague", "a colleague's number is answered plainly, with no name");
+  check((await media.listInboxContacts("60000009999")).notMine === null, "a number new to the company says nothing");
+
+  const card = (contact) => media.sendContactCard(form({ conversationId: id("cv-mine"), contactId: id(contact) }));
+  r = await card("theirs");
+  check(!r.ok && /colleague looks after/.test(r.error) && !r.error.includes("Zzcust"), "a colleague's customer is not sent as a card");
+  r = await card("mine");
+  check(!/colleague looks after|not assigned/.test(r.error ?? ""), `one's own customer is (${r.error ?? "sent"})`);
+  r = await startConversation(form({ contactId: id("theirs"), templateName: "hello" }));
+  check(!r.ok && /colleague looks after/.test(r.error) && !r.error.includes("Zzcust"), "nor is a conversation started with them");
+  await as("admin");
+  r = await card("theirs");
+  check(!/colleague looks after|not assigned/.test(r.error ?? ""), "someone who sees every chat still sends any card");
+
+  // A driver: the customers of their own jobs, by assigned chat or by Drivers Name.
+  check((await names("friend")) === "", "a driver with no job picks nobody");
+  await client`update connect.contact set attributes = ${JSON.stringify({ drivers_name: "ZZTEST friend" })}::jsonb where id = ${id("theirs")}`;
+  check((await names("friend")) === "theirs", "a delivery in their name lists that customer");
+  await client`update connect.conversation set assigned_agent_id = ${id("friend")} where id = ${id("cv-mine")}`;
+  check((await names("friend")) === "mine,theirs", "and so does a chat given to them");
+  r = await startConversation(form({ contactId: id("mine"), templateName: "hello" }));
+  check(r.ok, `the driver messages the customer of their job (${r.error ?? ""})`);
+  r = await startConversation(form({ contactId: id("sold"), templateName: "hello" }));
+  check(!r.ok && /colleague looks after/.test(r.error), "and not another one");
 } finally {
   for (const q of ["internal_message", "internal_channel_member", "internal_channel"])
     await client.unsafe(`delete from connect.${q} where ${q === "internal_channel" ? "id" : "channel_id"} like $1`, [`${h.T}%`]).catch(() => {});
