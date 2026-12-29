@@ -9,7 +9,6 @@ import { isAdminRole } from "@/lib/permissions";
 import { receiptAiState } from "@/lib/receipt-vision";
 import { isLive, phoneNumberInfo } from "@/lib/whatsapp/cloud-api";
 import { SettingsHead } from "../ui";
-import { DemoCards } from "@/components/DemoCards";
 import { isReviewEmail } from "@/lib/store-review";
 import { ReceiptAiTest } from "./ReceiptAiTest";
 
@@ -25,23 +24,14 @@ export default async function IntegrationsPage() {
   const t = await getDict();
   const L = t.set;
   // The store review account: nothing is asked of Meta or read from what every company shares.
-  if (isReviewEmail(me.email)) {
-    return (
-      <PageChrome section="settings" crumbs={[L.integrations]}>
-        <div className="max-w-[1000px] p-4 md:p-6">
-          <SettingsHead title={L.integrations} sub={L.iTitle} />
-          <DemoCards items={[L.iErp, L.iWa, L.iErpHook, L.iDriver, L.iAi].map((name) => ({ name, state: L.iDemo, body: t.demo.notConnected }))} />
-        </div>
-      </PageChrome>
-    );
-  }
+  const demo = isReviewEmail(me.email);
   const db = getDb();
   const last = async (q: ReturnType<typeof sql>) => {
     const r = (await db.execute(q).catch(() => null)) as unknown as { at: string | null }[] | null;
     if (!r) return "unread" as const;
     return r[0]?.at ? new Date(r[0].at) : null;
   };
-  const [wa, erpAt, driverAt] = await Promise.all([
+  const [wa, erpAt, driverAt] = demo ? [null, null, null] : await Promise.all([
     phoneNumberInfo().catch(() => null),
     last(sql`select max(created_at) as at from connect.webhook_event where source = 'erp'`),
     last(sql`
@@ -58,7 +48,8 @@ export default async function IntegrationsPage() {
     at === "unread"
       ? { state: L.iUnknown, good: null, body: L.notRead }
       : { state: at ? L.iConnected : L.iNotSet, good: !!at, body: at ? fmt(L.iLast, { when: when(at) }) : L.iNever };
-  const cards: { name: string; icon: string; tone: string; state: string; good: boolean | null; body: string; extra?: React.ReactNode }[] = [
+  const test = <ReceiptAiTest labels={{ test: L.iTest, testing: L.iTesting, ok: L.iTestOk, fail: L.iTestFail }} />;
+  const real: { name: string; icon: string; tone: string; state: string; good: boolean | null; body: string; extra?: React.ReactNode }[] = [
     { name: L.iErp, icon: "H", tone: "orange", state: L.iPaused, good: null, body: L.iErpBody },
     {
       name: L.iWa,
@@ -78,11 +69,12 @@ export default async function IntegrationsPage() {
       good: ai === "on" ? true : ai === "off" ? null : false,
       body: L.iAiBody,
       extra:
-        ai !== "no-key" && isAdminRole(me.role) ? (
-          <ReceiptAiTest labels={{ test: L.iTest, testing: L.iTesting, ok: L.iTestOk, fail: L.iTestFail }} />
-        ) : null,
+        ai !== "no-key" && isAdminRole(me.role) ? test : null,
     },
   ];
+  const cards = demo
+    ? real.map((c) => ({ ...c, state: L.iDemo, good: null, body: t.demo.notConnected, extra: c.name === L.iAi ? test : null }))
+    : real;
 
   return (
     <PageChrome section="settings" crumbs={[L.integrations]}>

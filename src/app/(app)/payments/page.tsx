@@ -391,7 +391,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
                     orderRef: selected.orderRef,
                     status: selected.status,
                     ocrRawText: selected.ocrRawText,
-                    hasImage: !!mediaIdOf(selected.receiptMediaUrl),
+                    hasImage: isReviewEmail(me.email) || !!mediaIdOf(selected.receiptMediaUrl),
                     conversationId: selected.conversationId,
                     when: shortWhen(selected.createdAt, L.yesterday),
                     date: selected.createdAt.toLocaleString("en-GB", {

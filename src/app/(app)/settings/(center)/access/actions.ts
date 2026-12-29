@@ -18,6 +18,7 @@ import { DONE, refused, type Said } from "@/lib/said";
 import { myModules } from "@/lib/full-access";
 import { aboutThem, erpIdOfEmail, isAboutPerson, keepForFormerHolder, ticksOf } from "@/lib/team-access";
 import { isModule, resolveModules, roleModules, type Module } from "@/lib/module-access";
+import { reviewer } from "@/lib/review-writes";
 
 export interface AccessPerson {
   email: string;
@@ -85,6 +86,7 @@ async function editor() {
  * fail if only one side moves.
  */
 export async function toggleModule(formData: FormData): Promise<Said> {
+  if (await reviewer()) return refused("demo");
   const me = await editor();
   if (!me) return refused("superOnly");
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
@@ -119,6 +121,7 @@ export async function toggleModule(formData: FormData): Promise<Said> {
 
 /** "Use role": forget this person's ticks in this company. */
 export async function resetAccess(formData: FormData): Promise<Said> {
+  if (await reviewer()) return refused("demo");
   const me = await editor();
   if (!me) return refused("superOnly");
   const email = String(formData.get("email") ?? "").trim().toLowerCase();

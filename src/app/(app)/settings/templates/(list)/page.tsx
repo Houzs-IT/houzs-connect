@@ -3,7 +3,7 @@ import { DEMO_NOTHING_SENT } from "@/lib/review-screens";
 import { templateWriteRefusal } from "@/lib/whatsapp/template-scope";
 import { asc, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { reviewOnly } from "@/lib/store-review";
+import { reviewOnly, isReviewEmail } from "@/lib/store-review";
 import { company as companyTable } from "@/db/schema";
 import { headerKey, storedHeaders } from "@/lib/whatsapp/templateMedia";
 import Link from "next/link";
@@ -163,7 +163,7 @@ export default async function TemplatesPage({ searchParams }: { searchParams: Pr
   const selectedOverride = selected ? (ownerOverrides.get(selected.name) ?? null) : null;
   // Edit / delete / re-pin / header file: "Manage settings" and the template is this company's (CN-05).
   const selectedCanChange =
-    !!selected && (await can(me, "settings")) && !templateWriteRefusal(me, myCode, ownerOf.get(selected.id) ?? SHARED_OWNER);
+    !!selected && (isReviewEmail(me.email) || ((await can(me, "settings")) && !templateWriteRefusal(me, myCode, ownerOf.get(selected.id) ?? SHARED_OWNER)));
   const selectedDetectedLabel = selected ? ownerLabel(templateOwner(selected)) : "";
 
   // The rows the server filters above (pills, mapping, `q`) let through; the

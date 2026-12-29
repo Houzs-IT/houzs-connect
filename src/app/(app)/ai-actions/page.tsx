@@ -1,7 +1,6 @@
 import Link from "next/link";
 import { isReviewEmail } from "@/lib/store-review";
 import { notFound } from "next/navigation";
-import { DemoCards } from "@/components/DemoCards";
 import { PageChrome } from "@/components/PageChrome";
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
@@ -10,6 +9,7 @@ import { listMyActions } from "@/lib/ai-drafts";
 import { errorForLog } from "@/lib/safe-error";
 import { AiActionsList } from "./AiActionsList";
 import { aiActionViews, changedAudiences } from "./views";
+import { reviewAiActions } from "@/lib/review-examples";
 
 export const dynamic = "force-dynamic";
 
@@ -23,23 +23,13 @@ export const dynamic = "force-dynamic";
 export default async function AiActionsPage() {
   const me = await getCurrentMember();
   if (!me) notFound();
-  // The store review account: an invented draft to look at, with nothing to approve.
-  if (isReviewEmail(me.email)) {
-    const t = await getDict();
-    return (
-      <PageChrome section="settings" crumbs={[t.aiPage.crumb]}>
-        <div className="max-w-[1000px] p-4 md:p-6">
-          <h1 className="mb-3 text-[20px] font-semibold text-[var(--color-ink)]">{t.aiPage.title}</h1>
-          <DemoCards items={[{ name: t.demo.aiDraft, state: t.demo.state, body: t.demo.aiDraftBody }]} />
-        </div>
-      </PageChrome>
-    );
-  }
-  const items = await listMyActions(getDb(), me).catch((e) => {
+  // The store review account: an invented one, and the connector's tables are not read.
+  const demo = isReviewEmail(me.email);
+  const items = demo ? [] : await listMyActions(getDb(), me).catch((e) => {
     console.error("[ai-actions] the list could not be read", errorForLog(e));
     return null;
   });
-  const views = items && aiActionViews(items, await changedAudiences(getDb(), me, items));
+  const views = demo ? reviewAiActions() : items && aiActionViews(items, await changedAudiences(getDb(), me, items));
   const L = (await getDict()).aiPage;
   return (
     <PageChrome section="settings" crumbs={[L.crumb]}>

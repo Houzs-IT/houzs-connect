@@ -10,6 +10,8 @@ import { isLive } from "@/lib/whatsapp/cloud-api";
 import { shortWhen } from "@/app/(app)/contacts/queries";
 import { summarise } from "../humanise";
 import { LiveChip, LogsTabs } from "../LogsTabs";
+import { reviewWebhooks } from "@/lib/review-examples";
+import { isReviewEmail } from "@/lib/store-review";
 
 // Always fresh — this page exists to answer "did that just arrive?".
 export const dynamic = "force-dynamic";
@@ -33,7 +35,8 @@ export default async function WebhookDeliveriesPage({ searchParams }: { searchPa
   const sp = await searchParams;
   // The deliveries are stored before anyone knows whose they are: every company's
   // raw messages. So this tab is the Super Admin's, whatever else is ticked.
-  if (!isSuperAdmin(me.role)) {
+  const demo = isReviewEmail(me.email); // invented deliveries, and the table is not read (lib/review-examples.ts)
+  if (!demo && !isSuperAdmin(me.role)) {
     return (
       <PageChrome section="logs" page="webhooks" center={<LogsTabs L={L} on="webhooks" webhooks={false} />}>
         <p className="p-8 text-center text-[13px] text-[var(--color-muted)]" data-testid="webhooks-refused">
@@ -46,7 +49,10 @@ export default async function WebhookDeliveriesPage({ searchParams }: { searchPa
   const toneFilter = one(sp.result);
 
   const db = getDb();
-  const [events, verified, sources] = await Promise.all([
+  const invented = reviewWebhooks();
+  const [events, verified, sources] = demo
+    ? [invented.filter((e) => !source || e.source === source), null, [...new Set(invented.map((e) => e.source))].map((s) => ({ source: s }))]
+    : await Promise.all([
     db.query.webhookEvent.findMany({
       where: source ? eq(webhookEvent.source, source) : undefined,
       orderBy: desc(webhookEvent.createdAt),
@@ -73,7 +79,7 @@ export default async function WebhookDeliveriesPage({ searchParams }: { searchPa
   return (
     <PageChrome section="logs" page="webhooks" center={<LogsTabs L={L} on="webhooks" webhooks />} actions={<LiveChip live={isLive()} L={L} />}>
       <div className="flex flex-col gap-3.5 p-4">
-        {!process.env.WHATSAPP_APP_SECRET ? (
+        {demo ? null : !process.env.WHATSAPP_APP_SECRET ? (
           <p className="rounded-[12px] border border-[#f0c9c9] bg-[#fbeeee] px-4 py-3 text-[12.5px] text-[var(--color-danger)]">{L.secretOff}</p>
         ) : !signatureVerifiedRecently ? (
           <p className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 text-[12.5px] text-[var(--color-muted)]">{L.secretArming}</p>

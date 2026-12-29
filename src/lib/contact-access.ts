@@ -26,7 +26,7 @@ export async function mayDeleteContacts(me: { companyId: string; role: string } 
 
 type Editor = Parameters<typeof authorizeInboxWrite>[1];
 
-type Scoped = { id: string; role: string; companyId: string; name: string };
+type Scoped = { id: string; role: string; companyId: string; name: string; email?: string };
 
 /** Whether this contact is one of the person's own customers (lib/contact-scope.ts); true for anyone who sees every contact. */
 export async function contactInScope(db: DB, me: Scoped, contactId: string): Promise<boolean> {

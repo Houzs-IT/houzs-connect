@@ -69,6 +69,7 @@ await client`insert into connect.api_key (id, company_id, name, prefix, hash) va
 await client`insert into connect.staff_report (id, company_id, reporter_member_id, reporter_email, reported_company_id, kind, target, excerpt, reason)
   values (${h.id("rep")}, ${other}, ${boss}, ${h.mail("boss")}, ${other}, 'person', 'x', ${`${MARK} report`}, 'other')`;
 await client`insert into connect.access_request (id, company_id, name, email, status) values (${h.id("req")}, ${other}, ${`${MARK} asker`}, ${h.mail("asker")}, 'pending_manager')`;
+await client`insert into connect.webhook_event (id, source, event_type, payload, processed) values (${h.id("hook")}, 'whatsapp', 'handled:1|sig:valid', ${JSON.stringify({ name: `${MARK} delivery` })}::jsonb, true)`;
 
 // ── render: a page's element tree as text, server components run, client ones read by their props ──
 const text = async (node, out, seen = new Set()) => {
@@ -135,12 +136,13 @@ const SCREENS = [
   ["activity log", `${A}/logs/activity/page.tsx`, null, {}, "/inbox/storereview_chat_0"],
   ["change log", `${A}/logs/changes/page.tsx`, null, {}, ""],
   ["templates", "src/app/(app)/settings/templates/(list)/page.tsx", "src/app/(app)/settings/templates/layout.tsx", {}, "showroom_promo"],
+  ["one template", "src/app/(app)/settings/templates/(list)/page.tsx", null, q({ t: "demo_showroom_promo_en" }), "showroom_promo"],
   ["templates menu", "src/app/(app)/settings/templates/(list)/layout.tsx", null, {}, ""],
   ["new template", "src/app/(app)/settings/templates/new/page.tsx", null, {}, ""],
   ["forms", "src/app/(app)/settings/forms/page.tsx", "src/app/(app)/settings/forms/layout.tsx", {}, "Delivery feedback (demo)"],
   ["general", `${S}/page.tsx`, `${S}/layout.tsx`, {}, "Demo channel (demo)"],
-  ["numbers", `${S}/numbers/page.tsx`, `${S}/numbers/layout.tsx`, {}, "Demo channel (demo)"],
-  ["billing", `${S}/billing/page.tsx`, `${S}/billing/layout.tsx`, {}, "Marketing"],
+  ["numbers", `${S}/numbers/page.tsx`, `${S}/numbers/layout.tsx`, {}, "These numbers are invented"],
+  ["billing", `${S}/billing/page.tsx`, `${S}/billing/layout.tsx`, {}, "/settings/billing/export"],
   ["team", `${S}/team/page.tsx`, `${S}/team/layout.tsx`, {}, "Demo Colleague One (demo)"],
   ["departments", `${S}/departments/page.tsx`, `${S}/departments/layout.tsx`, {}, "Delivery (demo)"],
   ["auto replies", `${S}/auto-replies/page.tsx`, `${S}/auto-replies/layout.tsx`, {}, "Thank you for your message (demo)."],
@@ -149,15 +151,18 @@ const SCREENS = [
   ["roles", `${S}/roles/page.tsx`, `${S}/roles/layout.tsx`, {}, ""],
   ["access", `${S}/access/page.tsx`, null, {}, "Demo Colleague One (demo)"],
   ["files", `${S}/files/page.tsx`, `${S}/files/layout.tsx`, {}, "Sofa photo (demo).jpg"],
-  ["integrations", `${S}/integrations/page.tsx`, `${S}/integrations/layout.tsx`, {}, "Not connected"],
+  ["integrations", `${S}/integrations/page.tsx`, `${S}/integrations/layout.tsx`, {}, "Not connected, and nothing is sent"],
   ["developers", `${S}/developers/page.tsx`, `${S}/developers/layout.tsx`, {}, "Example key (demo)"],
   ["reports", `${S}/reports/page.tsx`, null, {}, "An invented report (demo)."],
   ["requests", `${S}/requests/page.tsx`, null, {}, "Demo Colleague Four (demo)"],
   ["AI Connector", `${S}/ai-connector/page.tsx`, null, {}, "Demo assistant (demo)"],
-  ["AI drafts", `${A}/ai-actions/page.tsx`, null, {}, "Demo Customer One (demo)"],
+  ["AI drafts", `${A}/ai-actions/page.tsx`, null, {}, "Send the campaign Showroom weekend (demo)"],
+  ["webhook log", `${A}/logs/webhooks/page.tsx`, null, {}, "Turned away"],
+  ["webhook log, one source", `${A}/logs/webhooks/page.tsx`, null, q({ source: "driver" }), "Driver app"],
   ["IT Support", `${A}/it-support/page.tsx`, null, {}, ""],
   ["inbox list", `${A}/inbox/layout.tsx`, null, {}, "Demo Customer One (demo)"],
   ["chat", `${A}/inbox/[id]/page.tsx`, null, id(mine("chat_0")), "kept note"],
+  ["AI reply waiting in the chat", `${A}/inbox/[id]/page.tsx`, null, id(mine("chat_0")), "Our driver will call you before he arrives (demo)."],
   ["second chat", `${A}/inbox/[id]/page.tsx`, null, id(mine("chat_2")), "Demo Customer Three (demo)"],
   ["team chat", `${A}/internal/page.tsx`, `${A}/internal/layout.tsx`, {}, "general"],
   ["team chat channel", `${A}/internal/[id]/page.tsx`, null, { params: Promise.resolve({ id: mine("room_1") }), searchParams: Promise.resolve({ info: "1" }) }, "delivery"],
@@ -178,6 +183,7 @@ const signIn = async () => {
   h.jar.set(auth.SESSION_COOKIE, await auth.signSession(reviewer, "zztest-session-secret"));
 };
 await signIn();
+check((await show(`${A}/inbox/[id]/page.tsx`, id(mine("chat_1")))).includes("The showroom closes at 8 pm today (demo)."), "a demo chat has an AI reply to report");
 // Real people who got into the demo company some other way, one switched off since, and a
 // Super Admin of another company who changed demo rows: none may be shown, on any screen or log.
 const REAL = [`ZZREAL active ${T}`, `ZZREAL gone ${T}`, `ZZREAL boss ${T}`];
@@ -269,8 +275,6 @@ for (const [name, page, rowId] of [["automation", `${A}/automations/[id]/page.ts
 }
 
 // ── what stays closed ──
-const webhooks = await show(`${A}/logs/webhooks/page.tsx`);
-check(!webhooks.includes(MARK) && !webhooks.includes("<pre"), "webhook log: Super Admin only, nothing listed");
 const { requireModule, requireAdmin, myModules } = app("src/lib/full-access.ts");
 const shut = async (f) => f().then(() => false, (e) => e.message === "redirect");
 check(await shut(() => requireModule("settings")), "a settings screen that names none stays closed");
@@ -307,12 +311,25 @@ for (const [name, file, params, needle] of [
 const foreign = await app(`${A}/campaigns/[id]/export/route.ts`).GET(new Request("http://zz.localhost/"), { params: Promise.resolve({ id: h.id("camp") }) });
 check(foreign.status === 404, "another company's campaign cannot be downloaded");
 const billingCsv = await app(`${S}/billing/export/route.ts`).GET(new Request("http://zz.localhost/"));
-check(billingCsv.status === 401, "the billing download stays closed");
+const bill = await billingCsv.text();
+check(billingCsv.status === 200 && bill.trim().split("\n").length === 3 && bill.includes("Demo channel (demo)") && !bill.includes(MARK), `billing download: the invented bill only (${billingCsv.status} ${bill})`);
+const file = async (path, fileId) => app(path).GET(new Request("http://zz.localhost/"), { params: Promise.resolve({ id: fileId }) });
+for (const [name, path, ownId, theirId] of [
+  ["file", `${S}/files/[id]/route.ts`, "demo_photo", h.id("msg")],
+  ["payment slip", `${A}/payments/[id]/receipt/route.ts`, mine("payment_0"), h.id("pay")],
+]) {
+  const ownFile = await file(path, ownId);
+  check(ownFile.status === 200 && ownFile.headers.get("content-type") === "image/png" && (await ownFile.arrayBuffer()).byteLength > 100, `${name}: the invented picture opens`);
+  check((await file(path, theirId)).status === 404 && calls.length === 0, `${name}: another company's is not found, and nothing is fetched`);
+}
 
-// ── the bell, and the chat download, which is not this account's ──
+// ── the bell, and the chat download ──
 await signIn();
 const download = await app(`${A}/inbox/[id]/export/route.ts`).GET(new Request("http://zz.localhost/?format=png"), { params: Promise.resolve({ id: mine("chat_0") }) });
-check(download.status === 401, "a chat download stays closed to it");
+const page = await download.text();
+check(download.status === 200 && page.includes("Thursday afternoon please.") && !realSeen(page) && !page.includes(MARK), `chat download: its own chat, no real person (${download.status} ${page.match(/.{0,80}(ZZREAL|zzreal|6019900).{0,40}/s)?.[0]})`);
+const theirChat = await app(`${A}/inbox/[id]/export/route.ts`).GET(new Request("http://zz.localhost/?format=png"), { params: Promise.resolve({ id: h.id("cv") }) });
+check(theirChat.status === 404, "another company's chat cannot be downloaded");
 const reviewerMe = await app("src/lib/current-member.ts").getCurrentMember();
 const bell = JSON.stringify(await app("src/lib/notifications.ts").noticesSince(reviewerMe, new Date(Date.now() - 30 * 864e5), { approver: true, all: true, userAdmin: { email: EMAIL } }));
 check(!realSeen(bell), `bell: no real person (${bell.match(/.{0,80}(ZZREAL|zzreal|6019900).{0,40}/s)?.[0]})`);
@@ -324,6 +341,7 @@ check(await turnedAway(`${A}/dashboard/layout.tsx`, { children: "x" }), "setting
 check((await app("src/lib/current-member.ts").getCurrentMember()).role === "AGENT", "setting absent: the row's own role");
 
 // ── tidy ──
+await client`delete from connect.webhook_event where id = ${h.id("hook")}`;
 await client`delete from connect.automation_run where automation_id = ${h.id("order_flow")}`;
 for (const t of ["activity_log", "staff_report", "access_request", "api_key", "auto_reply", "auto_assign", "contact_field", "quick_reply", "form", "drip_campaign", "campaign", "automation", "department", "tag"]) {
   await client.unsafe(`delete from connect.${t} where company_id in ($1, $2)`, [other, demo]).catch(() => {});

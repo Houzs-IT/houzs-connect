@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { isReviewCompany } from "@/lib/store-review";
 import { getDb } from "@/db/client";
+import { bypassReadCache } from "@/db/fresh";
 import { recordAuditEvent } from "@/lib/audit-trail";
 import { ensureAutomationRunColumns } from "@/db/ensure-automation-run";
 import { setConversationClosedAt } from "@/db/ensure-conversation-closed-at";
@@ -10,7 +11,9 @@ import {
   company,
   contact as contactTable,
   conversation as conversationTable,
+  department,
   form as formTable,
+  member,
   message,
 } from "@/db/schema";
 import { asGraph, type FlowGraph, type FlowNode } from "./types";
@@ -168,6 +171,21 @@ interface RunCtx {
 
 /** A customer's message as a flow's conditions read it; '' for what it did not have. */
 export type Said = { last_button: string; last_message: string };
+
+/** Which of an assign step's two targets is not of the chat's company; null when both are. */
+async function outsideCompany(set: { assignedAgentId?: string; assignedDepartmentId?: string }, contactId: string): Promise<"the person" | "the department" | null> {
+  const db = getDb();
+  const [person, team] = await Promise.all([
+    set.assignedAgentId
+      ? db.select({ id: member.id }).from(member).innerJoin(contactTable, eq(contactTable.companyId, member.companyId)).where(and(eq(contactTable.id, contactId), eq(member.id, set.assignedAgentId), bypassReadCache()))
+      : null,
+    set.assignedDepartmentId
+      ? db.select({ id: department.id }).from(department).innerJoin(contactTable, eq(contactTable.companyId, department.companyId)).where(and(eq(contactTable.id, contactId), eq(department.id, set.assignedDepartmentId), bypassReadCache()))
+      : null,
+  ]);
+  if (person?.length === 0) return "the person";
+  return team?.length === 0 ? "the department" : null;
+}
 
 /** Append ONE entry to the run's log in Postgres — one statement, not a read
  *  of the whole log and a write of it back (two region hops per node, and a
@@ -381,8 +399,15 @@ async function execNode(
 
     case "assign": {
       const set: { assignedAgentId?: string; assignedDepartmentId?: string } = {};
-      if (d.memberId != null) set.assignedAgentId = d.memberId;
-      if (d.departmentId != null) set.assignedDepartmentId = d.departmentId;
+      if (d.memberId) set.assignedAgentId = d.memberId;
+      if (d.departmentId) set.assignedDepartmentId = d.departmentId;
+      // The same rule as assigning by hand (inbox-writes.ts assignConversationCore):
+      // the person and the department are the chat's own company's.
+      const outside = Object.keys(set).length ? await outsideCompany(set, ctx.contactId) : null;
+      if (outside) {
+        await logStep(ctx.runId, { node: node.id, type: node.type, skipped: `${outside} is not in this chat's company: the chat was not assigned` });
+        return { next: nextNodeId(ctx.graph, node.id) };
+      }
       if (Object.keys(set).length) {
         await db
           .update(conversationTable)

@@ -168,6 +168,10 @@ check((await merge(keep, ct))?.ok === false && (await merge(ct, loser))?.ok === 
 const merged = await merge(keep, loser);
 check(merged?.ok === true && (await count("contact", "id", loser)) === 0, `two own contacts with different numbers merge (${JSON.stringify(merged)})`);
 await run(() => contacts.deleteContact(form({ id: keep })));
+const imported = await run(() => contacts.importContactsChunk({ rows: [{ line: 2, phone: "600000000082", name: "zz imported (demo)" }, { line: 3, phone: "000998", name: "zz taken" }], final: true }));
+check(imported?.ok === true && (await count("contact", "phone", "600000000082")) === 1, `a contact list is imported into the demo company (${JSON.stringify(imported)})`);
+check((await client`select name from connect.contact where id = ${ct}`)[0].name === `${MARK} customer`, "a number another company has is not touched by it");
+await client`delete from connect.contact where company_id = ${demo} and name like 'zz %'`;
 
 // ── campaigns and broadcast ──
 const camp = app(`${A}/campaigns/actions.ts`);
@@ -234,7 +238,9 @@ for (const [name, fn] of [
   const r = await run(fn);
   check(r?.ok === false, `automation ${name}: another company's is refused (${JSON.stringify(r ?? null)})`);
 }
-check((await run(() => autos.listStepTemplates()))?.ok === false, "step templates: Meta is not asked");
+const stepTemplates = await run(() => autos.listStepTemplates());
+const invented = new Set(app("src/lib/whatsapp/demo-templates.ts").demoTemplates().map((x) => x.name));
+check(stepTemplates?.ok === true && stepTemplates.templates.length > 0 && stepTemplates.templates.every((x) => invented.has(x.name)) && calls.length === 0, "step templates: invented ones, Meta is not asked");
 await run(() => autos.duplicateAutomation(au?.id ?? ""));
 check((await client`select count(*)::int as n from connect.automation where company_id = ${demo} and name like 'zzauto2%'`)[0].n === 2, "own automation copied");
 check((await run(() => autos.deleteAutomation(au?.id ?? "")))?.ok === true, "own automation deleted");
@@ -323,6 +329,80 @@ for (const [name, fn] of [
   ["starter set", () => templates.submitStarterSet()],
   ["sync", () => templates.syncTemplates()],
 ]) await says(name, fn);
+// The screens opened with invented content: every button on them answers the same, also for a made-up id.
+const access = app(`${S}/access/actions.ts`);
+const roles = app(`${S}/roles/actions.ts`);
+const asks = app(`${S}/team/access-actions.ts`);
+const numbers = app(`${S}/numbers/actions.ts`);
+const numberProfile = app(`${S}/numbers/profile-actions.ts`);
+const connector = app(`${S}/ai-connector/actions.ts`);
+const aiDrafts = app(`${A}/inbox/ai-draft-actions.ts`);
+for (const [name, fn] of [
+  ["role permission", () => roles.setPermission("AGENT", "reply", false)],
+  ["sign out everywhere", () => team.signOutPerson(h.mail("boss"))],
+  ["department and manager", () => team.setOrg(h.mail("boss"), {})],
+  ["ERP sign-in", () => team.setHouzsLogin(form({ email: h.mail("boss"), on: "1" }))],
+  ["restore access", () => team.restoreAccess(form({ email: h.mail("boss") }))],
+  ["approve request, manager", () => asks.approveAsManager(h.id("req"))],
+  ["approve request, final", () => asks.approveFinal(h.id("req"), "AGENT", [demo], true)],
+  ["reject request", () => asks.rejectRequest(h.id("req"), "zz")],
+  ["add number", () => numbers.addPhoneNumber("60", "1111108822", "zz")],
+  ["number code", () => numbers.sendVerificationCode("demo_number_new", "SMS")],
+  ["number verify", () => numbers.confirmVerificationCode("demo_number_new", "123456")],
+  ["number register", () => numbers.registerForCloudApi("demo_number_new", "123456")],
+  ["number release", () => numbers.releaseFromCloudApi("demo_number_new")],
+  ["number to company", () => numbers.assignNumberToCompany("demo_number_new", { companyId: other })],
+  ["save number profile", () => numberProfile.saveBusinessProfile("demo_number_new", {})],
+  ["number photo", () => numberProfile.uploadBusinessPhoto(form({}))],
+  ["display name", () => numberProfile.submitDisplayName("demo_number_new", "zz")],
+  ["ask for the connector", () => connector.requestMcpAccess("zz")],
+  ["disconnect own app", () => connector.disconnectMyApp("demo_app_1")],
+  ["decide a connector request", () => connector.decideMcpRequest("demo_request", true)],
+  ["turn the connector on", () => connector.turnOnMcp(h.mail("boss"))],
+  ["remove the connector", () => connector.removeMcpAccess(h.mail("boss"))],
+  ["disconnect an app", () => connector.disconnectConnection("demo_app_2")],
+  ["disconnect a person", () => connector.disconnectPerson(h.mail("boss"))],
+  ["AI switch", () => connector.setMcpActionSwitch("main", true)],
+  ["connector leak check", () => connector.leakCheck()],
+  ["brief settings", () => connector.saveMyBriefSettings({})],
+  ["approve AI reply", () => aiDrafts.approveAiDraft("demo_ai_draft")],
+  ["reject AI reply", () => aiDrafts.rejectAiDraft("demo_ai_draft")],
+  ["approve AI action", () => aiDrafts.approveAiAction("demo_ai_action")],
+  ["reject AI action", () => aiDrafts.rejectAiAction("demo_ai_action")],
+  ["new company", () => app("src/app/company-actions.ts").createCompany("ZZ new")],
+]) await says(name, fn);
+for (const [name, fn] of [
+  ["module tick", () => access.toggleModule({}, form({ email: h.mail("boss"), module: "inbox" }))],
+  ["module reset", () => access.resetAccess({}, form({ email: h.mail("boss") }))],
+  ["company tick", () => team.toggleAccess({}, form({ email: h.mail("boss"), companyId: demo }))],
+  ["role", () => team.setRoleForm({}, form({ email: h.mail("boss"), role: "VIEWER" }))],
+]) {
+  const r = await run(fn);
+  check(r?.why === "demo" && r.error === SENT, `${name}: answers "${SENT}" (${JSON.stringify(r ?? null)})`);
+}
+check((await client`select role::text as role from connect.member where id = ${boss}`)[0].role === "SUPER_ADMIN" && (await count("member", "email", h.mail("boss"))) === 1, "nobody's role or company changed");
+check((await client`select status from connect.access_request where id = ${h.id("req")}`)[0].status === "pending_manager", "nor a real access request");
+check((await count("company", "name", "ZZ new")) === 0, "nor was a company made");
+check((await run(() => connector.previewMyBrief()))?.subject === "Morning brief (demo)", "brief preview: an invented one");
+check((await run(() => numberProfile.loadBusinessProfile(h.id("pn"))))?.profile?.address === "1 Demo Street (demo)", "a number's profile: an invented one, whatever number is asked for");
+check((await run(() => app(`${S}/integrations/actions.ts`).testReceiptAi()))?.steps?.[0]?.detail === SENT, "test connection: answered in the app");
+const post = (path) => app(path).POST(new Request("http://zz.localhost/", { method: "POST", body: "{}" }));
+const allOff = await post("src/app/api/ai-connector/admin/actions/all/route.ts");
+check(allOff.status === 403 && (await allOff.json()).error === SENT, "every AI switch at once: nothing changes");
+const history = await (await app("src/app/api/ai-connector/admin/switch-history/route.ts").GET(new Request("http://zz.localhost/"))).json();
+check(history.total === 2 && history.changes.every((c) => /demo/.test(c.note)), "switch history: invented changes");
+
+// ── report and block: a message, a person, an AI answer ──
+const reported = async (kind) => (await client`select target, excerpt from connect.staff_report where company_id = ${demo} and reporter_member_id = ${reviewer} and kind = ${kind} order by created_at desc limit 1`)[0];
+const answer = (o) => run(() => safety.reportAiAnswer({ reason: "other", note: "", ...o }));
+check((await answer({ conversationId: mine("chat_1"), messageId: mine("message_1_3") }))?.ok === true && (await reported("ai"))?.target === mine("message_1_3"), "an AI reply in a chat is reported");
+check((await answer({ conversationId: mine("chat_0"), draftId: "demo_ai_draft" }))?.ok === true && (await reported("ai"))?.target === "demo_ai_draft", "an AI reply that waits for approval is reported");
+check((await answer({ conversationId: mine("chat_1"), draftId: "demo_ai_draft" }))?.ok !== true && (await answer({ conversationId: h.id("cv"), messageId: h.id("msg") }))?.ok !== true, "not one of another chat or another company");
+const [pal] = await client`select id from connect.member where company_id = ${demo} and name = 'Demo Colleague One (demo)'`;
+const [line] = await client`select id from connect.internal_message where author_member_id = ${pal.id} limit 1`;
+check((await run(() => safety.reportStaff({ what: "message", messageId: line.id, reason: "other", note: "" })))?.ok === true && !!(await reported("message")), "a colleague's message is reported");
+check((await run(() => safety.reportStaff({ what: "person", channelId: mine("dm"), reason: "other", note: "" })))?.ok === true && !!(await reported("person")), "a colleague is reported");
+check((await run(() => safety.setBlocked(mine("dm"), true)))?.ok === true && (await run(() => safety.setBlocked(mine("dm"), false)))?.ok === true, "a colleague is blocked and unblocked");
 const removal = app("src/app/api/it-support/account-removal/route.ts");
 h.jar.delete(NOTICE);
 const posted = await removal.POST(new Request("http://zz.localhost/", { method: "POST" }));
@@ -337,6 +417,19 @@ await run(() => inbox.sendMessage(form({ conversationId: mine("chat_0"), body: "
 check(h.jar.has(NOTICE) && (await count("message", "body", "zz reply")) === 1, "chat reply: kept in the demo chat, said as not sent");
 await run(() => inbox.sendMessage(form({ conversationId: h.id("cv"), body: "zz cross", kind: "reply" })));
 check((await count("message", "body", "zz cross")) === 0, "no reply into another company's chat");
+
+// ── a new conversation: kept in the demo company ──
+const starts = app(`${A}/inbox/conversation-actions.ts`);
+const pickable = await run(() => inbox.listSendableTemplates());
+check(pickable?.length > 0 && calls.length === 0, `templates to start with: invented ones (${pickable?.length})`);
+const start = (contactId) => run(() => starts.startConversation(form({ contactId, templateName: "sales_pic_update", language: "en", preview: "zz first line", params: "zz" })));
+h.jar.delete(NOTICE);
+const before = await count("message", "body", "zz first line");
+const [{ contact_id: demoCustomer }] = await client`select contact_id from connect.conversation where id = ${mine("chat_1")}`;
+check((await start(demoCustomer))?.id === mine("chat_1"), "new conversation: opens the demo customer's chat");
+check(h.jar.has(NOTICE) && (await count("message", "body", "zz first line")) === before + 1, "new conversation: kept in the demo company, said as not sent");
+await start(ct);
+check((await count("message", "body", "zz first line")) === before + 1, "none with another company's customer");
 
 // ── who a chat may be given to: somebody of the chat's own company ──
 const holder = async (chat) => (await client`select assigned_agent_id as agent, assigned_department_id as team from connect.conversation where id = ${chat}`)[0];

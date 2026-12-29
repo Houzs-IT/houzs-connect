@@ -39,6 +39,7 @@ import { isLive } from "@/lib/whatsapp/cloud-api";
 import { onPaymentVerified, paymentErpLock } from "@/lib/sync/erp-payments";
 import { mayConfirmPayments } from "@/lib/payment-access";
 import { myModules } from "@/lib/full-access";
+import { reviewSendableTemplates } from "@/lib/review-examples";
 
 /**
  * A signed-in member, and the conversation must be in THEIR company.
@@ -150,8 +151,9 @@ export async function listSendableTemplates(): Promise<
   { name: string; language: string; category: string; body: string; placeholders: number }[] | null
 > {
   const me = await getCurrentMember();
-  // The review account is never shown the business's real templates (lib/store-review.ts).
-  if (!me || isReviewEmail(me.email)) return [];
+  // The review account is never shown the business's real templates (lib/store-review.ts): invented ones instead.
+  if (!me) return [];
+  if (isReviewEmail(me.email)) return reviewSendableTemplates();
   const cfg = templateConfig();
   if (!cfg) return [];
   const res = await listTemplates(cfg);

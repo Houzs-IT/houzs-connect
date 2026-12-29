@@ -299,7 +299,7 @@ const only = R.reviewOnly({ email: EMAIL, companyId: demo });
 check(only === demo && R.reviewOnly({ email: h.mail("staff"), companyId: real }) === null, "only the reviewer is limited");
 calls.length = 0;
 const bill = await loadBilling(pickMonth(undefined).month, only);
-check(bill.companies.length === 1 && bill.companies[0].id === demo && bill.bill.ok === false && calls.length === 0, "billing: the demo company alone, Meta not asked");
+check(bill.companies.length === 1 && bill.companies[0].id === demo && bill.bill.ok && bill.bill.numbers.length <= 1 && bill.bill.unassigned.length === 0 && calls.length === 0, "billing: the demo company alone, an invented bill, Meta not asked");
 check((await loadBilling(pickMonth(undefined).month, null)).companies.some((c) => c.id === real), "billing: anyone else's is unchanged");
 check((await companyCount(h.db, only))[0].n === 1 && (await companyCount(h.db, null))[0].n > 1, "settings menu: one company for the reviewer");
 check((await channelCount(h.db, only))[0].n === 0, "settings menu: none of another company's numbers");
@@ -516,8 +516,8 @@ for (const env of [{ MODE: "apply" }, { MODE: "apply", CONFIRM: "yes" }, { MODE:
 const applied = run({ MODE: "apply", CONFIRM: "CREATE" });
 check(applied.status === 0 && /Read back: /.test(applied.stdout) && quiet(applied), `the workflow writes and reads back ${applied.stdout}${applied.stderr}`);
 check(readFileSync(puts, "utf8") === `STORE_REVIEW_COMPANY_CODE=DEMO\nSTORE_REVIEW_EMAIL=${SETUP_EMAIL}\n`, "it hands the Worker the same two settings");
-check((await rowsNow()).m === 1 && (await rowsNow()).n === 8, "the account and the invented messages are there");
-check(run({ MODE: "apply", CONFIRM: "CREATE" }).status === 0 && (await rowsNow()).m === 1 && (await rowsNow()).n === 8, "run again without harm");
+check((await rowsNow()).m === 1 && (await rowsNow()).n === 10, "the account and the invented messages are there");
+check(run({ MODE: "apply", CONFIRM: "CREATE" }).status === 0 && (await rowsNow()).m === 1 && (await rowsNow()).n === 10, "run again without harm");
 // Cloudflare says no (a preview version is newer than the live one): no data, and its words are not printed.
 await client`delete from connect.message where id like 'storereview_message_%'`;
 writeFileSync(fake, `if (process.argv[2] === "secret") { console.error("latest version of your Worker isn't currently deployed " + require("fs").readFileSync(0)); process.exit(1); }`);

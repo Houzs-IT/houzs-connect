@@ -15,6 +15,8 @@ import { myModules } from "@/lib/full-access";
 import { reviewer } from "@/lib/review-writes";
 import { isAdminRole } from "@/lib/permissions";
 import { agreeRules, closeReport, REPORT_REASONS, saveReport, setDmBlock, teamTarget, type ReportReason, type ReportTarget } from "@/lib/staff-safety";
+import { reviewDrafts } from "@/lib/review-examples";
+import { isReviewEmail } from "@/lib/store-review";
 
 export type ReportResult = { ok: true } | { ok: false; why: "tooMany" | "gone" };
 
@@ -61,13 +63,17 @@ export async function reportAiAnswer(input: {
   reason: string;
   note: string;
 }): Promise<ReportResult> {
-  const me = await getStaffMember(); // not the store review account
+  const me = await getCurrentMember();
   const db = getDb();
   if (me) await ensureInternalTables(db);
   const conversationId = String(input.conversationId ?? "");
   if (!me || !(await mayReadChat(db, me, conversationId))) return { ok: false, why: "gone" };
   let found: { id: string; text: string } | null = null;
-  if (input.draftId) {
+  if (input.draftId && isReviewEmail(me.email)) {
+    // The one draft it is shown is invented (lib/review-examples.ts).
+    const d = reviewDrafts(me, conversationId).find((x) => x.id === input.draftId);
+    if (d) found = { id: d.id, text: d.text };
+  } else if (input.draftId) {
     const d = (await listDrafts(db, conversationId)).find((x) => x.id === input.draftId);
     if (d) found = { id: d.id, text: d.sentText ?? d.preview };
   } else if (input.messageId) {

@@ -20,7 +20,7 @@ import { ContactNameToggle, FactsButton } from "@/components/inbox/ContactNameTo
 import { DemoReplyBar } from "@/components/inbox/DemoReplyBar";
 import { WindowTimer } from "@/components/inbox/WindowTimer";
 import { getCurrentMember } from "@/lib/current-member";
-import { isReviewCompany, shownPerson, reviewMaySee } from "@/lib/store-review";
+import { isReviewCompany, isReviewEmail, shownPerson, reviewMaySee } from "@/lib/store-review";
 import { shownAttrs } from "@/lib/review-standins";
 import { chatIsOfCompany } from "@/lib/file-access";
 import { mayReadChat } from "@/lib/chat-read";
@@ -41,6 +41,7 @@ import { DELIVERY_DATE_HISTORY_KEY, parseDeliveryDateHistory } from "@/lib/autom
 import { BUILT_IN_FIELDS, interpolate } from "@/lib/automation/vars";
 import { tagCompanyId } from "@/lib/tag-scope";
 import { isAutoReply } from "@/lib/waiting";
+import { reviewDrafts } from "@/lib/review-examples";
 
 /**
  * How much of the thread is rendered. WhatsApp threads with a customer run for
@@ -144,11 +145,13 @@ export default async function ConversationPage({
   // Replies the AI connector drafted for this chat: shown until a person decides
   // (owner rule: an AI reply is sent only after approval here). A failure to read
   // them must not take the thread down: the thread says it could not check.
+  // The store review account: an invented one, and the connector's table is not read.
+  const demo = isReviewEmail(me.email);
   const [drafts, canDecideDrafts] = await Promise.all([
-    listDrafts(db, convo.id).catch(() => null),
-    mayApprove(db, me, convo.id).catch(() => false),
+    demo ? [] : listDrafts(db, convo.id).catch(() => null),
+    demo || mayApprove(db, me, convo.id).catch(() => false),
   ]);
-  const draftViews: AiDraftView[] | null = drafts && drafts.filter((d) => reviewMaySee(me, d.draftedById)).map((d) => ({
+  const draftViews: AiDraftView[] | null = demo ? reviewDrafts(me, convo.id) : drafts && drafts.filter((d) => reviewMaySee(me, d.draftedById)).map((d) => ({
     id: d.id,
     status: d.status,
     text: d.sentText ?? d.preview,

@@ -8,7 +8,7 @@ import { fmt } from "@/lib/i18n/dict";
 import { isLive } from "@/lib/whatsapp/cloud-api";
 import { recentActivity } from "@/lib/activity";
 import { reviewActivity } from "@/lib/review-standins";
-import { reviewOnly } from "@/lib/store-review";
+import { reviewOnly, isReviewEmail } from "@/lib/store-review";
 import { shortWhen } from "@/app/(app)/contacts/queries";
 import { initials, tint } from "@/lib/format";
 import { LiveChip, LogsTabs } from "../LogsTabs";
@@ -32,7 +32,7 @@ export default async function ActivityLogPage() {
   const rows = reviewOnly(me) ? await reviewActivity(me, recent) : recent;
 
   return (
-    <PageChrome section="logs" page="activity" center={<LogsTabs L={L} on="activity" webhooks={isSuperAdmin(me.role)} />} actions={<LiveChip live={isLive()} L={L} />}>
+    <PageChrome section="logs" page="activity" center={<LogsTabs L={L} on="activity" webhooks={isSuperAdmin(me.role) || isReviewEmail(me.email)} />} actions={<LiveChip live={isLive()} L={L} />}>
       <div className="p-4">
         {rows.length === 0 ? (
           <p className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-6 text-center text-[13px] text-[var(--color-faint)]">

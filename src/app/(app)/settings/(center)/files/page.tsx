@@ -10,7 +10,7 @@ import { clockTime, formatPhone } from "@/lib/format";
 import { fmt } from "@/lib/i18n/dict";
 import { getDict } from "@/lib/i18n/server";
 import { SettingsHead } from "../ui";
-import { DemoCards } from "@/components/DemoCards";
+import { reviewFileRows } from "@/lib/review-examples";
 import { isReviewEmail } from "@/lib/store-review";
 
 export const dynamic = "force-dynamic";
@@ -32,18 +32,6 @@ export default async function FilesPage({ searchParams }: { searchParams: Promis
   if (!me) notFound();
   const t = await getDict();
   const L = t.set;
-  // The store review account: invented examples. A file would live outside the database.
-  if (isReviewEmail(me.email)) {
-    const d = t.demo;
-    return (
-      <PageChrome section="settings" crumbs={[L.files]}>
-        <div className="p-4 md:p-6">
-          <SettingsHead title={L.files} sub={L.filesSub} />
-          <DemoCards items={d.files.map(([name, body]) => ({ name, state: d.state, body }))} />
-        </div>
-      </PageChrome>
-    );
-  }
   const sp = await searchParams;
   const type = (TABS as readonly string[]).includes(sp.type ?? "") ? (sp.type as (typeof TABS)[number]) : "all";
   const q = (sp.q ?? "").trim();
@@ -51,9 +39,13 @@ export default async function FilesPage({ searchParams }: { searchParams: Promis
   const digits = q.replace(/\D/g, "");
   const who = q ? sql`and (ct.name ilike ${like} ${digits.length >= 3 ? sql`or ct.phone like ${`%${digits}%`}` : sql``})` : sql``;
 
+  // The store review account: invented files, and no chat or payment is read for them.
+  const demo = isReviewEmail(me.email)
+    ? reviewFileRows(me).filter((f) => (type === "all" || f.kind === (type === "receipts" ? "RECEIPT" : type)) && (!q || f.name.toLowerCase().includes(q.toLowerCase()) || (digits.length >= 3 && f.phone.includes(digits))))
+    : null;
   const db = getDb();
   const messages =
-    type === "receipts"
+    demo || type === "receipts"
       ? []
       : ((await db.execute(sql`
           select m.id, m.type as kind, m.direction, m.body, m.created_at, ct.name, ct.phone, m.conversation_id
@@ -66,7 +58,7 @@ export default async function FilesPage({ searchParams }: { searchParams: Promis
           order by m.created_at desc limit 120
         `)) as unknown as Row[]);
   const receipts =
-    type === "all" || type === "receipts"
+    !demo && (type === "all" || type === "receipts")
       ? ((await db.execute(sql`
           select p.id, 'RECEIPT' as kind, 'IN' as direction, p.reference_no as body, p.created_at, ct.name, ct.phone, p.conversation_id
           from connect.payment p join connect.contact ct on ct.id = p.contact_id
@@ -74,7 +66,7 @@ export default async function FilesPage({ searchParams }: { searchParams: Promis
           order by p.created_at desc limit 60
         `)) as unknown as Row[])
       : [];
-  const files = [...messages, ...receipts].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at)).slice(0, 120);
+  const files: Row[] = demo ?? [...messages, ...receipts].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at)).slice(0, 120);
   const label: Record<string, string> = { all: L.fAll, IMAGE: L.fPhotos, DOCUMENT: L.fDocs, AUDIO: L.fVoice, VIDEO: L.fVideo, receipts: L.fReceipts };
   const src = (f: Row) => (f.kind === "RECEIPT" ? `/payments/${f.id}/receipt` : `/settings/files/${f.id}`);
   const save = (f: Row) => (f.kind === "RECEIPT" ? src(f) : `${src(f)}?download=1`);

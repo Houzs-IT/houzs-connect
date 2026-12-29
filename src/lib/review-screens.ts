@@ -5,8 +5,9 @@
 // write on these screens is each action's own branch (lib/review-writes.ts).
 // Pinned by scripts/smoke-store-review.mjs and smoke-review-writes.mjs.
 //
-// Never added: anything only a Super Admin has, because those are shared by all
-// companies (Logs -> Webhooks, adding or assigning WhatsApp numbers).
+// Screens whose real rows belong to every company, or to an outside service, show
+// invented ones instead (lib/review-examples.ts) and the real ones are not read:
+// Logs -> Webhooks, phone numbers, the AI Connector, access requests, files.
 
 export const REVIEW_SCREENS = [
   // Module pages
@@ -15,7 +16,7 @@ export const REVIEW_SCREENS = [
   "general", "templates", "forms", "numbers", "billing", "team", "departments", "autoReplies", "autoAssign", "library",
   "roles", "access", "files", "integrations", "developers", "reports", "requests",
   // Downloads of the demo company's own invented rows
-  "export:dashboard", "export:payments", "export:campaign",
+  "export:dashboard", "export:payments", "export:campaign", "export:billing", "export:chat",
 ] as const;
 export type ReviewScreen = (typeof REVIEW_SCREENS)[number];
 

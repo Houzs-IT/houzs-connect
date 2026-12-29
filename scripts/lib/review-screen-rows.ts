@@ -27,6 +27,25 @@ export async function ensureReviewTables(db: DB) {
   await ensureActivityLogTable(db);
 }
 
+/** The invented flow's steps, for its list on a phone. It is switched off, and no flow runs for the demo company (engine.ts startRun). */
+export const WELCOME_FLOW = {
+  layout: "tb",
+  nodes: [
+    { id: "t", type: "trigger", x: 0, y: 0, data: { event: "NEW_INCOMING_MESSAGE" } },
+    { id: "ask", type: "ask_buttons", x: 0, y: 160, data: { message: "Hello, how can we help you today? (demo)", buttons: [{ id: "visit", label: "Visit a showroom" }, { id: "delivery", label: "Ask about delivery" }] } },
+    { id: "visit", type: "send_text", x: -180, y: 360, data: { message: "The showroom is open from 10 am to 8 pm (demo)." } },
+    { id: "delivery", type: "send_text", x: 180, y: 360, data: { message: "Please send your order number (demo)." } },
+    { id: "tag", type: "add_tag", x: 0, y: 540, data: { tag: "Follow up (demo)" } },
+  ],
+  edges: [
+    { from: "t", to: "ask" },
+    { from: "ask", to: "visit", branch: "visit" },
+    { from: "ask", to: "delivery", branch: "delivery" },
+    { from: "visit", to: "tag" },
+    { from: "delivery", to: "tag" },
+  ],
+};
+
 export async function writeReviewScreenRows(db: DB, at: { companyId: string; channelId: string; reviewerId: string; colleagueIds: string[] }) {
   const { companyId, channelId, reviewerId, colleagueIds } = at;
   const id = (s: string) => `storereview_${s}_${companyId}`;
@@ -53,8 +72,13 @@ export async function writeReviewScreenRows(db: DB, at: { companyId: string; cha
   }
   await db
     .insert(automation)
-    .values({ id: id("automation"), companyId, channelId, name: "Welcome flow (demo)", triggerType: "NEW_INCOMING_MESSAGE", enabled: false, graph: { nodes: [{ id: "t", type: "trigger", position: { x: 0, y: 0 }, data: {} }], edges: [] } })
+    .values({ id: id("automation"), companyId, channelId, name: "Welcome flow (demo)", triggerType: "NEW_INCOMING_MESSAGE", enabled: false, graph: WELCOME_FLOW })
     .onConflictDoNothing();
+  // Written by an earlier run with its first step only: the steps are put in, unless the reviewer changed it.
+  await db
+    .update(automation)
+    .set({ graph: WELCOME_FLOW })
+    .where(and(eq(automation.id, id("automation")), eq(automation.companyId, companyId), eq(automation.enabled, false), sql`jsonb_array_length(${automation.graph}->'nodes') = 1`));
   await db.insert(campaign).values({ id: id("campaign"), companyId, channelId, name: "Showroom weekend (demo)", templateName: "showroom_promo", status: "sent" }).onConflictDoNothing();
   await db.insert(dripCampaign).values({ id: id("drip"), companyId, channelId, name: "After delivery (demo)" }).onConflictDoNothing();
   await db.insert(dripStep).values({ id: id("drip_step"), dripId: id("drip"), afterAmount: 2, templateName: "showroom_promo", templateLang: "en", templateBody: "Hi {{1}}! (demo)" }).onConflictDoNothing();

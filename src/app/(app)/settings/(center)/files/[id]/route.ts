@@ -5,12 +5,19 @@ import { mayReadChat } from "@/lib/chat-read";
 import { downloadMedia, mediaIdOf } from "@/lib/whatsapp/download";
 import { mediaFileName, mediaHeaders } from "@/lib/whatsapp/media-limits";
 import { NOT_FOUND, NO_FILE, SIGNED_OUT } from "@/lib/plain-answers";
+import { reviewer } from "@/lib/review-writes";
+import { reviewFile } from "@/lib/review-files";
 
 /**
  * A photo, file or voice note from a chat, streamed from Meta for members of
  * the message's own company. `?download=1` saves instead of showing it.
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  if (await reviewer()) {
+    const f = reviewFile((await params).id);
+    if (!f) return new Response(NOT_FOUND, { status: 404 });
+    return new Response(f.bytes, { headers: mediaHeaders(f.mimeType, f.name, new URL(req.url).searchParams.get("download") === "1") });
+  }
   const me = await getCurrentMember();
   if (!me) return new Response(SIGNED_OUT, { status: 401 });
   const { id } = await params;

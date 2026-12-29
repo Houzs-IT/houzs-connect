@@ -51,7 +51,7 @@ export function ChatActionsSheet({
   /** A viewer: only their own reminder and the export. */
   readOnly: boolean;
 }) {
-  const { t, reviewer } = useShell();
+  const { t } = useShell();
   const s = t.service;
   const toast = useToast();
   const run = useChatAction();
@@ -65,7 +65,7 @@ export function ChatActionsSheet({
   const open = () => {
     setStep("main");
     setSizes(null);
-    if (!reviewer) void fetchExportSizes(conversationId).then(setSizes);
+    void fetchExportSizes(conversationId).then(setSizes);
   };
   /** Runs one change and closes the sheet once it is saved; on a failure it stays, so it can be tried again. */
   const act = async (go: () => Promise<boolean>) => {
@@ -156,12 +156,8 @@ export function ChatActionsSheet({
                 </button>
               </>
             )}
-            {!reviewer && (
-              <>
-                <div className={HEAD}>{s.exportChat}</div>
-                <ExportChoices conversationId={conversationId} sizes={sizes} onDone={close} itemCls={ROW} />
-              </>
-            )}
+            <div className={HEAD}>{s.exportChat}</div>
+            <ExportChoices conversationId={conversationId} sizes={sizes} onDone={close} itemCls={ROW} />
             {!readOnly && drips.length > 0 && (
               <>
                 <div className={HEAD}>{t.drip.addToDrip}</div>

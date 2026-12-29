@@ -1,7 +1,7 @@
 import { asc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { channel, company, member, message } from "@/db/schema";
-import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
+import { getCurrentMember } from "@/lib/current-member";
 import { myModules } from "@/lib/full-access";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
 import { mediaPayloadOf, payloadFileName } from "@/lib/chat-files";
@@ -21,6 +21,7 @@ import {
   type ExportMessage,
 } from "@/lib/chat-export";
 import { NOT_ALLOWED, NOT_FOUND, SIGNED_OUT } from "@/lib/plain-answers";
+import { reviewMaySee } from "@/lib/store-review";
 
 const MEDIA_KINDS = new Set(["IMAGE", "DOCUMENT", "AUDIO", "VIDEO"]);
 
@@ -93,7 +94,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const memberIds = [...new Set(rows.map((r) => r.sentByMemberId).filter((x): x is string => !!x))];
   const names = new Map(
     memberIds.length
-      ? (await db.select({ id: member.id, name: member.name }).from(member).where(inArray(member.id, memberIds))).map((m) => [m.id, m.name])
+      ? (await db.select({ id: member.id, name: member.name }).from(member).where(inArray(member.id, memberIds))).filter((m) => reviewMaySee(me, m.id)).map((m) => [m.id, m.name])
       : []
   );
 

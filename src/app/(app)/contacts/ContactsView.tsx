@@ -158,7 +158,7 @@ export function ContactsView({
   /** A viewer: no tagging, blocking or merging. */
   readOnly?: boolean;
 }) {
-  const { t, reviewer } = useShell();
+  const { t } = useShell();
   const s = t.contacts;
   const router = useRouter();
   const path = usePathname();
@@ -410,19 +410,14 @@ export function ContactsView({
                 <button type="button" onClick={() => setBulk(bulk === "tag" ? null : "tag")} className="rounded-[6px] px-2.5 py-1 hover:bg-white/10">
                   {s.addTag}
                 </button>
-                {/* The store review account has no campaigns and no exports (lib/store-review.ts). */}
-                {!reviewer && (
-                  <button type="button" onClick={() => setBulk(bulk === "campaign" ? null : "campaign")} className="rounded-[6px] px-2.5 py-1 hover:bg-white/10">
-                    {s.addToCampaign}
-                  </button>
-                )}
+                <button type="button" onClick={() => setBulk(bulk === "campaign" ? null : "campaign")} className="rounded-[6px] px-2.5 py-1 hover:bg-white/10">
+                  {s.addToCampaign}
+                </button>
               </>
             )}
-            {!reviewer && (
-              <button type="button" onClick={() => void exportSelected()} className="rounded-[6px] px-2.5 py-1 hover:bg-white/10">
-                {s.export}
-              </button>
-            )}
+            <button type="button" onClick={() => void exportSelected()} className="rounded-[6px] px-2.5 py-1 hover:bg-white/10">
+              {s.export}
+            </button>
             {!readOnly && (
               <button
                 type="button"

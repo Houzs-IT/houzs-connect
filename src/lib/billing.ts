@@ -22,11 +22,14 @@ export function pickMonth(raw: string | string[] | undefined): { month: string; 
   return { month: months.includes(asked) ? asked : months[0], months };
 }
 
+const DEMO_ROWS: SpendRow[] = [{ category: "MARKETING", volume: 120, cost: 42 }, { category: "UTILITY", volume: 80, cost: 9.6 }];
+
 /**
  * One month for every active company: Meta's charges on the numbers it holds and
  * what its people did in Connect. Connect's own counts still show when Meta refuses.
  * `onlyCompanyId` (store-review.ts reviewOnly): that company alone, and Meta is
- * not asked, so nothing of the business's account is in the answer.
+ * not asked, so nothing of the business's account is in the answer: its bill is
+ * invented, on its demo channel.
  */
 export async function loadBilling(month: string, onlyCompanyId: string | null): Promise<{ bill: Bill; companies: CompanyBill[] }> {
   const db = getDb();
@@ -46,10 +49,12 @@ export async function loadBilling(month: string, onlyCompanyId: string | null): 
   ]);
 
   // Only a channel holding a Meta number can be charged; the rest have a placeholder phone.
-  const held = channels.filter((c) => c.phoneNumberId);
+  const held = onlyCompanyId ? channels.slice(0, 1) : channels.filter((c) => c.phoneNumberId);
   const digits = (p: string) => p.replace(/\D/g, "");
   const cfg = onlyCompanyId ? null : templateConfig();
-  const bill: Bill = cfg ? await monthBill(cfg, held.map((c) => c.phone), month) : { ok: false, error: "WhatsApp is not connected." };
+  const bill: Bill = onlyCompanyId
+    ? { ok: true, currency: "MYR", total: DEMO_ROWS, numbers: held.map((c) => ({ phone: digits(c.phone), rows: DEMO_ROWS })), unassigned: [] }
+    : cfg ? await monthBill(cfg, held.map((c) => c.phone), month) : { ok: false, error: "WhatsApp is not connected." };
   const rowsOf = (phone: string) => (bill.ok ? (bill.numbers.find((n) => n.phone === digits(phone))?.rows ?? []) : []);
   const moved = (companyId: string, direction: string) => traffic.find((t) => t.companyId === companyId && t.direction === direction)?.n ?? 0;
 

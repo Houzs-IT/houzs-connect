@@ -13,9 +13,7 @@ import { fetchNumbers } from "./actions";
 import { NumbersClient } from "./NumbersClient";
 import { getDict } from "@/lib/i18n/server";
 import { SettingsHead } from "../ui";
-import { DemoCards } from "@/components/DemoCards";
-import { formatPhone } from "@/lib/format";
-import { reviewNumbers } from "@/lib/review-standins";
+import { reviewNumbersView } from "@/lib/review-examples";
 import { isReviewEmail } from "@/lib/store-review";
 
 export default async function NumbersPage() {
@@ -23,19 +21,9 @@ export default async function NumbersPage() {
   if (!me) notFound();
 
   const t = await getDict();
-  // The store review account: the demo company's own channels, never the shared WhatsApp account.
-  if (isReviewEmail(me.email)) {
-    const channels = await reviewNumbers(me);
-    return (
-      <PageChrome section="settings" page="channels">
-        <div className="max-w-[1180px] p-4 md:p-6">
-          <SettingsHead title={t.set.channels} sub={t.set.channelsSub} />
-          <DemoCards items={channels.map((c) => ({ name: c.displayName, state: t.set.iDemo, body: `${formatPhone(c.phone)} · ${t.demo.notConnected}` }))} />
-        </div>
-      </PageChrome>
-    );
-  }
-  const view = await fetchNumbers();
+  // The store review account: its demo channel and an invented number, never the shared WhatsApp account.
+  const demo = isReviewEmail(me.email);
+  const view = demo ? await reviewNumbersView(me) : await fetchNumbers();
 
   return (
     <PageChrome
@@ -54,6 +42,7 @@ export default async function NumbersPage() {
     >
       <div className="max-w-[1180px] p-4 md:p-6">
         <SettingsHead title={t.set.channels} sub={t.set.channelsSub} />
+        {demo && <p className="mb-4 text-[13px] text-[var(--color-muted)]">{t.demo.numbers}</p>}
         {!view.permitted ? (
           <p className="text-[13px] text-[var(--color-muted)]">
             Only an owner or admin can see and change the company&apos;s WhatsApp numbers.

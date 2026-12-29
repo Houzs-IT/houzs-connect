@@ -24,6 +24,7 @@ import { LiveSkeleton, LiveTab } from "./live";
 import { PeriodPicker } from "./PeriodPicker";
 import { parsePeriod, periodWindow } from "./util";
 import { Presence } from "./Presence";
+import { isReviewEmail } from "@/lib/store-review";
 
 const TZ = "Asia/Kuala_Lumpur";
 type Tab = "overview" | "support" | "live";
@@ -140,7 +141,7 @@ export default async function DashboardPage({
                 <Presence companyId={companyId} s={s} />
               </Suspense>
             </span>
-            <CompanySwitcher companies={await companyChoices(getDb(), me)} canCreateCompany={isSuperAdmin(me.role)} className="hidden md:block" />
+            <CompanySwitcher companies={await companyChoices(getDb(), me)} canCreateCompany={isSuperAdmin(me.role) || isReviewEmail(me.email)} className="hidden md:block" />
             {canExport && <a
               href={`/dashboard/export?period=${w.days}`}
               download

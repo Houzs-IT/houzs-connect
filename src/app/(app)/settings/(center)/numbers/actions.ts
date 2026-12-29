@@ -29,6 +29,7 @@ import {
 import { isAdminRole } from "@/lib/permissions";
 import { myModules } from "@/lib/full-access";
 import { mayManageWaba, numberRefusal, WABA_SUPER_ONLY } from "@/lib/whatsapp/number-scope";
+import { nothingSent, reviewer } from "@/lib/review-writes";
 
 /**
  * Only OWNER and ADMIN, with the Settings module: the page's layout asks for it,
@@ -200,6 +201,7 @@ export async function addPhoneNumber(input: {
   phoneNumber: string;
   verifiedName: string;
 }): Promise<ActionResult> {
+  if (await reviewer()) return nothingSent;
   const denied = await wabaGate();
   if (denied) return denied;
   const cfg = wabaConfig();
@@ -227,6 +229,7 @@ export async function sendVerificationCode(
   phoneId: string,
   method: CodeMethod
 ): Promise<ActionResult> {
+  if (await reviewer()) return nothingSent;
   const denied = await numberGate(phoneId);
   if (denied) return denied;
   const cfg = wabaConfig();
@@ -255,6 +258,7 @@ export async function confirmVerificationCode(
   phoneId: string,
   code: string
 ): Promise<ActionResult> {
+  if (await reviewer()) return nothingSent;
   const denied = await numberGate(phoneId);
   if (denied) return denied;
   const cfg = wabaConfig();
@@ -275,6 +279,7 @@ export async function registerForCloudApi(
   phoneId: string,
   pin: string
 ): Promise<ActionResult> {
+  if (await reviewer()) return nothingSent;
   const denied = await numberGate(phoneId);
   if (denied) return denied;
   const cfg = wabaConfig();
@@ -304,6 +309,7 @@ export async function registerForCloudApi(
  * WHATSAPP_PHONE_NUMBER_ID somewhere else first.
  */
 export async function releaseFromCloudApi(phoneId: string): Promise<ActionResult> {
+  if (await reviewer()) return nothingSent;
   const denied = await numberGate(phoneId);
   if (denied) return denied;
   const cfg = wabaConfig();
@@ -331,6 +337,7 @@ export async function assignNumberToCompany(
   phoneId: string,
   target: AssignTarget
 ): Promise<ActionResult> {
+  if (await reviewer()) return nothingSent;
   const denied = await wabaGate();
   if (denied) return denied;
   if (!isPhoneNumberId(phoneId)) return { ok: false, error: BAD_PHONE_ID };

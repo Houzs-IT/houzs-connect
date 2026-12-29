@@ -17,6 +17,7 @@ import { retireSession } from "@/lib/session-ends";
 import { memberLogins } from "@/lib/member-login";
 import { moduleChoices } from "@/lib/full-access";
 import { afterSwitch, resolveModules } from "@/lib/module-access";
+import { nothingSent, reviewer } from "@/lib/review-writes";
 
 /** Re-sign this browser's session as one member row, so switching and creating
  *  a company sign in the same way. It ends when the session it replaces would have. */
@@ -121,6 +122,7 @@ export async function switchCompany(formData: FormData): Promise<{ go: string } 
  * success it signs the session into the new company and the client navigates.
  */
 export async function createCompany(rawName: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (await reviewer()) return nothingSent;
   const me = await getCurrentMember();
   if (!me) return { ok: false, error: "Please sign in again." };
   if (!isSuperAdmin(me.role)) {

@@ -13,6 +13,8 @@ import { runLeakCheck, type LeakReport } from "@/lib/mcp/admin";
 import { SWITCH_KEYS, setSwitches, switchName } from "@/lib/mcp/actions";
 import { switchAdmin } from "@/lib/mcp/switch-access";
 import { decideRequest, grantAccess, hasMcpAccess, mcpDb, removeAccess, requestAccess, revokeEmailTokens, revokeToken } from "@/lib/mcp/store";
+import { nothingSent, reviewer } from "@/lib/review-writes";
+import { REVIEW_BRIEF } from "@/lib/review-examples";
 
 // Settings → AI Connector. Every export here is a POST endpoint reachable by
 // anyone who finds its id, so each one checks the signed-in member itself; the
@@ -33,6 +35,7 @@ async function admin() {
 }
 
 export async function requestMcpAccess(reason: string): Promise<Result> {
+  if (await reviewer()) return nothingSent;
   const s = await signedIn();
   if (!s) return { ok: false, error: "Sign in again." };
   const r = await requestAccess(s.db, s.me, String(reason ?? "").trim());
@@ -41,6 +44,7 @@ export async function requestMcpAccess(reason: string): Promise<Result> {
 }
 
 export async function disconnectMyApp(tokenId: string): Promise<Result> {
+  if (await reviewer()) return nothingSent;
   const s = await signedIn();
   if (!s) return { ok: false, error: "Sign in again." };
   const n = await revokeToken(s.db, String(tokenId), s.me.email);
@@ -49,6 +53,7 @@ export async function disconnectMyApp(tokenId: string): Promise<Result> {
 }
 
 export async function decideMcpRequest(id: string, approve: boolean): Promise<Result> {
+  if (await reviewer()) return nothingSent;
   const s = await admin();
   if (!s) return { ok: false, error: "Only the AI Connector admin can do that." };
   const email = await decideRequest(s.db, String(id), !!approve, s.me.id);
@@ -58,6 +63,7 @@ export async function decideMcpRequest(id: string, approve: boolean): Promise<Re
 }
 
 export async function turnOnMcp(email: string): Promise<Result> {
+  if (await reviewer()) return nothingSent;
   const s = await admin();
   if (!s) return { ok: false, error: "Only the AI Connector admin can do that." };
   const e = String(email ?? "").trim().toLowerCase();
@@ -68,6 +74,7 @@ export async function turnOnMcp(email: string): Promise<Result> {
 }
 
 export async function removeMcpAccess(email: string): Promise<Result> {
+  if (await reviewer()) return nothingSent;
   const s = await admin();
   if (!s) return { ok: false, error: "Only the AI Connector admin can do that." };
   const e = String(email ?? "").trim().toLowerCase();
@@ -77,6 +84,7 @@ export async function removeMcpAccess(email: string): Promise<Result> {
 }
 
 export async function disconnectConnection(tokenId: string): Promise<Result> {
+  if (await reviewer()) return nothingSent;
   const s = await admin();
   if (!s) return { ok: false, error: "Only the AI Connector admin can do that." };
   const n = await revokeToken(s.db, String(tokenId), null);
@@ -85,6 +93,7 @@ export async function disconnectConnection(tokenId: string): Promise<Result> {
 }
 
 export async function disconnectPerson(email: string): Promise<Result> {
+  if (await reviewer()) return nothingSent;
   const s = await admin();
   if (!s) return { ok: false, error: "Only the AI Connector admin can do that." };
   const n = await revokeEmailTokens(s.db, String(email ?? ""));
@@ -99,6 +108,7 @@ export async function disconnectPerson(email: string): Promise<Result> {
  * POST /api/ai-connector/admin/actions/all, with the same check.
  */
 export async function setMcpActionSwitch(key: string, enabled: boolean): Promise<Result> {
+  if (await reviewer()) return nothingSent;
   const g = await switchAdmin("POST");
   if (!g.ok) return { ok: false, error: g.error };
   const k = String(key ?? "");
@@ -111,6 +121,7 @@ export async function setMcpActionSwitch(key: string, enabled: boolean): Promise
 }
 
 export async function leakCheck(email: string): Promise<{ ok: boolean; error?: string; report?: LeakReport }> {
+  if (await reviewer()) return nothingSent;
   const s = await admin();
   if (!s) return { ok: false, error: "Only the AI Connector admin can do that." };
   const r = await runLeakCheck(s.db, String(email ?? ""), s.me.companyId);
@@ -132,6 +143,7 @@ async function briefPerson() {
 const NOT_ALLOWED = "AI Connector is not turned on for your account. Ask for access first.";
 
 export async function saveMyBriefSettings(input: { briefEnabled: boolean; briefTime: string; briefDays: string; alertsEnabled: boolean }): Promise<Result> {
+  if (await reviewer()) return nothingSent;
   const s = await briefPerson();
   if (!s) return { ok: false, error: "Sign in again." };
   if (!s.allowed) return { ok: false, error: NOT_ALLOWED };
@@ -146,6 +158,7 @@ export async function saveMyBriefSettings(input: { briefEnabled: boolean; briefT
 
 /** The brief as it is now, built as you. */
 export async function previewMyBrief(withGaps: boolean): Promise<{ ok: boolean; error?: string; subject?: string; html?: string; items?: number }> {
+  if (await reviewer()) return REVIEW_BRIEF;
   const s = await briefPerson();
   if (!s) return { ok: false, error: "Sign in again." };
   if (!s.allowed) return { ok: false, error: NOT_ALLOWED };
