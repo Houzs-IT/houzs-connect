@@ -6,6 +6,8 @@ import { isLive } from "@/lib/whatsapp/cloud-api";
 import { PageChrome } from "@/components/PageChrome";
 import { listBroadcastContacts, listCampaignTemplates } from "../campaigns/actions";
 import { BroadcastClient } from "./BroadcastClient";
+import { reviewBook, reviewCampaignTemplates } from "@/lib/review-standins";
+import { isReviewEmail } from "@/lib/store-review";
 
 // The address book and the approved-template list are both remote state that
 // changes under the page — never serve a broadcast picker from a cache.
@@ -23,8 +25,9 @@ export default async function BroadcastPage() {
   if (!me) return null; // the (app) layout redirects unauthenticated users to /login
   const db = getDb();
   const [book, templates, channels] = await Promise.all([
-    listBroadcastContacts(),
-    listCampaignTemplates(),
+    // The store review account looks only: its actions stay shut, so the page reads the demo company itself.
+    isReviewEmail(me.email) ? reviewBook(me) : listBroadcastContacts(),
+    isReviewEmail(me.email) ? reviewCampaignTemplates() : listCampaignTemplates(),
     db.query.channel.findMany({
       where: eq(channel.companyId, me.companyId),
       orderBy: desc(channel.isDefault),

@@ -2,6 +2,7 @@
 // handed to an available agent automatically (least open load, online first),
 // instead of sitting unassigned until someone picks it up.
 
+import { shownBy } from "@/lib/store-review";
 import { notFound } from "next/navigation";
 import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
@@ -16,6 +17,7 @@ import { getDict } from "@/lib/i18n/server";
 import { SettingsHead } from "../ui";
 import { AutoAssignForm } from "./AutoAssignForm";
 import { isAdminRole } from "@/lib/permissions";
+import { isReviewEmail } from "@/lib/store-review";
 
 export const dynamic = "force-dynamic";
 
@@ -49,10 +51,10 @@ export default async function AutoAssignPage() {
           enabled={!!row?.enabled}
           departmentId={row?.departmentId ?? null}
           departments={depts}
-          canEdit={isAdminRole(me.role)}
+          canEdit={isAdminRole(me.role) || isReviewEmail(me.email)}
           online={presence.filter((p) => p.online).length}
           total={presence.length}
-          lastSaved={row ? { at: row.updatedAt.toISOString(), by: row.updatedBy } : null}
+          lastSaved={row ? { at: row.updatedAt.toISOString(), by: shownBy(me, row.updatedBy) } : null}
         />}
       </div>
     </PageChrome>

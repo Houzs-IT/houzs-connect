@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { isReviewEmail } from "@/lib/store-review";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
+import { DemoCards } from "@/components/DemoCards";
 import { PageChrome } from "@/components/PageChrome";
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
@@ -22,7 +23,18 @@ export const dynamic = "force-dynamic";
 export default async function AiActionsPage() {
   const me = await getCurrentMember();
   if (!me) notFound();
-  if (isReviewEmail(me.email)) redirect("/settings/profile"); // lib/store-review.ts
+  // The store review account: an invented draft to look at, with nothing to approve.
+  if (isReviewEmail(me.email)) {
+    const t = await getDict();
+    return (
+      <PageChrome section="settings" crumbs={[t.aiPage.crumb]}>
+        <div className="max-w-[1000px] p-4 md:p-6">
+          <h1 className="mb-3 text-[20px] font-semibold text-[var(--color-ink)]">{t.aiPage.title}</h1>
+          <DemoCards items={[{ name: t.demo.aiDraft, state: t.demo.state, body: t.demo.aiDraftBody }]} />
+        </div>
+      </PageChrome>
+    );
+  }
   const items = await listMyActions(getDb(), me).catch((e) => {
     console.error("[ai-actions] the list could not be read", errorForLog(e));
     return null;

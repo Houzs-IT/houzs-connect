@@ -22,7 +22,9 @@ import { ensureContactColumns } from "@/db/ensure";
 import { ensureChannelColumns } from "@/db/ensure-channel";
 import { company } from "@/db/schema";
 import { brandForCompany, themeCss } from "@/lib/company-brand";
-import { myModules } from "@/lib/full-access";
+import { myModules, shownModules } from "@/lib/full-access";
+import { DemoLabel } from "@/components/shell/DemoLabel";
+import { DemoNotice } from "@/components/shell/DemoNotice";
 import { getCurrentMember, sessionUnread } from "@/lib/current-member";
 import { getMyPhotoSrc } from "@/lib/member-photo";
 import { myUnreadChats } from "@/lib/chat-recipients";
@@ -75,9 +77,10 @@ export default async function AppLayout({
   const staging = getCloudflareContext().env.CONNECT_STAGING === "1";
   // Env only, no hub call: the unread count is fetched by the browser, so a slow
   // or missing hub never holds up a page.
-  // The store review account has no IT Support and no exports (lib/store-review.ts).
+  // The store review account: a demo label, more screens to look at, IT Support as a stand-in (lib/store-review.ts).
   const reviewer = isReviewEmail(me.email);
-  const itSupport = itSupportConnected() && !reviewer;
+  const itSupport = itSupportConnected() || reviewer;
+  const menu = reviewer ? await shownModules() : modules;
 
   // The company being worked in decides the logo and colours (lib/company-brand.ts),
   // so switching company in the top bar switches the theme with it.
@@ -104,6 +107,7 @@ export default async function AppLayout({
       {/* On :root, so dialogs and menus rendered outside the shell take the colours too. */}
       {theme ? <style>{theme}</style> : null}
       <ToastProvider>
+      {reviewer ? <DemoNotice /> : null}
       <div data-shell className="flex h-dvh flex-col overflow-hidden">
         {staging ? (
           <div className="shrink-0 bg-amber-400 px-3 py-0.5 text-center text-xs font-semibold text-amber-950">
@@ -111,11 +115,12 @@ export default async function AppLayout({
           </div>
         ) : null}
         {answer && answer.status !== "waiting" ? <AccessAnswerBanner status={answer.status} reason={answer.reason} /> : null}
+        {reviewer ? <DemoLabel /> : null}
         <div className="flex min-h-0 flex-1">
-          <Sidebar unread={unread} internalUnread={internalUnread} live={live} itSupport={itSupport} logo={brand.key === "houzs" ? null : brand.mark} modules={modules} me={{ name: me.name, photo: await getMyPhotoSrc() }} />
+          <Sidebar unread={unread} internalUnread={internalUnread} live={live} itSupport={itSupport} logo={brand.key === "houzs" ? null : brand.mark} modules={menu} me={{ name: me.name, photo: await getMyPhotoSrc() }} />
           <div className="flex min-w-0 flex-1">{children}</div>
         </div>
-        <MobileTabBar unread={unread} internalUnread={internalUnread} itSupport={itSupport} modules={modules} />
+        <MobileTabBar unread={unread} internalUnread={internalUnread} itSupport={itSupport} modules={menu} />
       </div>
       </ToastProvider>
     </ShellProvider>

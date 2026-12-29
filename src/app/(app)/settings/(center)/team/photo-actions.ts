@@ -10,6 +10,7 @@ import { deletePhoto, photoKey, savePhoto } from "@/lib/member-photo";
 import type { PhotoResult } from "@/lib/member-photo-limits";
 import { isAdminRole } from "@/lib/permissions";
 import { myModules } from "@/lib/full-access";
+import { reviewer } from "@/lib/review-writes";
 
 /*
   An owner or admin setting someone else's profile photo from Settings → Team
@@ -19,6 +20,7 @@ import { myModules } from "@/lib/full-access";
 
 /** The person's key, when the caller may change their photo and they exist. */
 async function target(email: string): Promise<{ key: string; byId: string } | PhotoResult> {
+  if (await reviewer()) return { ok: false, error: "demo" };
   const me = await getCurrentMember();
   if (!me) return { ok: false, error: "signin" };
   if (!isAdminRole(me.role) || !(await myModules()).includes("settings")) return { ok: false, error: "forbidden" };

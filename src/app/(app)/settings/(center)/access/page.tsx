@@ -9,6 +9,8 @@ import { fmt } from "@/lib/i18n/dict";
 import { getDict } from "@/lib/i18n/server";
 import { SettingsHead } from "../ui";
 import { fetchAccess } from "./actions";
+import { reviewAccess } from "@/lib/review-standins";
+import { isReviewEmail } from "@/lib/store-review";
 import { AccessTable } from "./AccessTable";
 
 // Ticks change from this page's own actions; never serve a cached matrix.
@@ -16,13 +18,13 @@ export const dynamic = "force-dynamic";
 
 /** Settings → Access: who opens which module, in the company being worked in. */
 export default async function AccessPage() {
-  await requireAdmin();
+  await requireAdmin("access");
   const me = await getCurrentMember();
   if (!me) notFound();
   const t = await getDict();
   const L = t.set;
   const [view, co] = await Promise.all([
-    fetchAccess(),
+    isReviewEmail(me.email) ? reviewAccess(me) : fetchAccess(),
     getDb().query.company.findFirst({ columns: { name: true }, where: eq(company.id, me.companyId) }),
   ]);
   return (

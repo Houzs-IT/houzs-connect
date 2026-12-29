@@ -41,6 +41,8 @@ import { company } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { starterSetForSlug } from "./starterTemplates";
 import { recordAuditEvent } from "@/lib/audit-trail";
+import { demoNotice, reviewer } from "@/lib/review-writes";
+import { DEMO_NOTHING_SENT } from "@/lib/review-screens";
 
 /** Audit trail: templates live at Meta, not in a Connect table, so each change is recorded here. */
 async function auditTemplate(action: "create" | "update" | "delete", name: string, before: unknown, after: unknown, outcome: string) {
@@ -72,14 +74,17 @@ async function requireMember() {
   return me;
 }
 
-const NO_ACCESS = "Not signed in, or Templates is not open to you (it needs the Settings module).";
+/** Why nobody is let through. The store review account is told nothing was sent: templates live at Meta. */
+async function noAccess(): Promise<string> {
+  return (await reviewer()) ? DEMO_NOTHING_SENT : "Not signed in, or Templates is not open to you (it needs the Settings module).";
+}
 
 type Member = NonNullable<Awaited<ReturnType<typeof requireMember>>>;
 
 /** A write that reaches Meta's shared account or a store every company reads: also "Manage settings" (CN-05). */
 async function requireManager(): Promise<{ me: Member } | { error: string }> {
   const me = await requireMember();
-  if (!me) return { error: NO_ACCESS };
+  if (!me) return { error: await noAccess() };
   if (!(await can(me, "settings"))) return { error: NO_MANAGE_SETTINGS };
   return { me };
 }
@@ -308,7 +313,7 @@ export async function submitMediaHeaderTemplate(fd: FormData): Promise<SubmitRes
  * is not asked to review anything; this only changes what each send carries.
  */
 export async function setTemplateHeaderFile(fd: FormData): Promise<{ ok: boolean; error?: string }> {
-  if (!(await requireMember())) return { ok: false, error: NO_ACCESS };
+  if (!(await requireMember())) return { ok: false, error: await noAccess() };
   const name = String(fd.get("name") ?? "").trim();
   const language = String(fd.get("language") ?? "").trim();
   const format = String(fd.get("format") ?? "");
@@ -344,7 +349,7 @@ export async function setTemplateHeaderFile(fd: FormData): Promise<{ ok: boolean
  * access token is never included — the command reads it from $WHATSAPP_TOKEN.
  */
 export async function templateCurl(payload: ComposerPayload): Promise<{ ok: boolean; curl?: string; error?: string }> {
-  if (!(await requireMember())) return { ok: false, error: NO_ACCESS };
+  if (!(await requireMember())) return { ok: false, error: await noAccess() };
   const req = templateRequest(templateConfig()?.wabaId ?? "<WABA_ID>", {
     name: payload.name,
     language: payload.language,
@@ -400,7 +405,7 @@ export async function setTemplateOwnerAction(
   templateName: string,
   owner: string | null
 ): Promise<{ ok: boolean; error?: string }> {
-  if (!(await requireMember())) return { ok: false, error: NO_ACCESS };
+  if (!(await requireMember())) return { ok: false, error: await noAccess() };
   const name = templateName.trim();
   if (!name) return { ok: false, error: "Missing template name." };
   // "" / null → clear the override; otherwise it must be a company we know.
@@ -459,7 +464,7 @@ export async function editTemplateAction(
       error: "WhatsApp is not connected yet. Ask IT to finish setting it up.",
     };
   }
-  if (!(await requireMember())) return { ok: false, error: NO_ACCESS };
+  if (!(await requireMember())) return { ok: false, error: await noAccess() };
   // Meta updates by id: the name and language come from the id, never from the
   // browser's payload (review of #277: a name of your own with another company's id).
   const list = await listTemplates(cfg);
@@ -505,7 +510,7 @@ export async function editTemplateAction(
 }
 
 export async function removeTemplate(formData: FormData): Promise<{ ok: boolean; error?: string }> {
-  if (!(await requireMember())) return { ok: false, error: NO_ACCESS };
+  if (!(await requireMember())) return { ok: false, error: await noAccess() };
   const cfg = templateConfig();
   if (!cfg) return { ok: false, error: "WhatsApp is not connected yet." };
   const name = String(formData.get("name") ?? "").trim();
@@ -530,6 +535,7 @@ export interface StarterResult {
 
 /** Submit every starter template that is not already on the WABA. */
 export async function submitStarterSet(): Promise<StarterResult[]> {
+  if (await reviewer()) await demoNotice();
   const gate = await requireManager();
   if ("error" in gate) return [];
   const { me } = gate;
@@ -597,6 +603,7 @@ export async function submitStarterSet(): Promise<StarterResult[]> {
  * only way to learn about it is to look again.
  */
 export async function syncTemplates(): Promise<void> {
+  if (await reviewer()) await demoNotice();
   revalidatePath("/settings/templates");
 }
 

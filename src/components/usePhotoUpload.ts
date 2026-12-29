@@ -11,6 +11,7 @@ import {
   type PhotoError,
   type PhotoResult,
 } from "@/lib/member-photo-limits";
+import { DEMO_NOTHING_SENT } from "@/lib/review-screens";
 
 /**
  * Decode the picked file, crop the centred square, scale it to PHOTO_EDGE and
@@ -76,7 +77,9 @@ export function usePhotoUpload({
   const src = local && local.over === photo ? local.src : photo;
 
   const errText = (e: PhotoError) =>
-    e === "signin"
+    e === "demo"
+      ? DEMO_NOTHING_SENT
+      : e === "signin"
       ? L.photoErrSignin
       : e === "forbidden"
         ? L.photoErrForbidden

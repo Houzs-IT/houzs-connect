@@ -27,6 +27,7 @@ import { company, department, member } from "@/db/schema";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { readerCompanyIds } from "@/lib/companies";
 import { isReviewCompany, isReviewEmail, shownPerson } from "@/lib/store-review";
+import { nothingSent, reviewer } from "@/lib/review-writes";
 import { knownErpRole, roleFromErp } from "@/lib/erp-auth";
 import { photoSrcs } from "@/lib/member-photo";
 import { isAdminRole } from "@/lib/permissions";
@@ -406,6 +407,7 @@ async function forgetOverride(email: string, erpUserId: number | null) {
  * Service) and Restore puts back the rows that were active.
  */
 export async function removeAccess(email: string): Promise<{ ok: boolean; error?: string }> {
+  if (await reviewer()) return nothingSent;
   const me = await manager();
   if (!me) return { ok: false, error: "Only an admin can do this." };
   const target = email.trim().toLowerCase();
@@ -486,7 +488,7 @@ export async function restoreAccess(formData: FormData): Promise<void> {
   const ids = r.flatMap((x) => (Array.isArray(x.member_ids) ? x.member_ids : []));
   await db.execute(sql`
     update connect.member set active = true
-    where (lower(email) = ${target} or (erp_user_id = ${saved.id}::int and email not like ${`${LEFT}%`})) and (${ids.length === 0} or erp_user_id is not null or id in (select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))) and ${shownPerson("connect.member")}
+    where (lower(email) = ${target} or (erp_user_id = ${saved.id}::int and email not like ${`${LEFT}%`})) and (${ids.length === 0} or erp_user_id is not null or id in (select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))) and ${shownPerson("connect.member", sql`connect.member.company_id`)}
   `);
   revalidatePath("/settings/team");
   revalidatePath("/inbox");

@@ -6,6 +6,7 @@ import { getDb } from "@/db/client";
 import { message } from "@/db/schema";
 import { bypassReadCache } from "@/db/fresh";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
+import { nothingSent, reviewer } from "@/lib/review-writes";
 import { WINDOW_CLOSED, windowOpen } from "@/lib/whatsapp/window";
 import { myModules } from "@/lib/full-access";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
@@ -22,6 +23,7 @@ import { isAutoReply } from "@/lib/waiting";
  * parameters it was first sent with. Media and buttons are not resent here.
  */
 export async function resendMessage(messageId: string): Promise<{ ok: boolean; id?: string; error?: string }> {
+  if (await reviewer()) return nothingSent;
   const me = await getCurrentMember();
   if (!me) return { ok: false, error: "Not signed in." };
   if (!(await myModules()).includes("logs")) return { ok: false, error: "System Logs is not turned on for your account." };

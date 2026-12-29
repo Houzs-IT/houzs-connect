@@ -13,13 +13,16 @@ import { channel as channelTable, dripCampaign, dripEnrollment, dripStep } from 
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { can } from "@/lib/permissions";
 import { myModules } from "@/lib/full-access";
+import { demoNotice, nothingSent, reviewer } from "@/lib/review-writes";
 import { ensureDripTables } from "@/db/ensure-drip";
 import type { DripStepInput } from "./spec";
 
 async function ctx() {
+  const demo = await reviewer();
+  if (demo) return { db: getDb(), companyId: demo.companyId, demo: true };
   const me = await getCurrentMember();
   if (!me || !(await myModules()).includes("drip") || !(await can(me, "campaigns"))) return null;
-  return { db: getDb(), companyId: me.companyId };
+  return { db: getDb(), companyId: me.companyId, demo: false };
 }
 
 async function authorizeDrip(dripId: string) {
@@ -82,6 +85,11 @@ export async function saveDrip(dripId: string, name: string, steps: DripStepInpu
 export async function setDripStatus(dripId: string, live: boolean) {
   const auth = await authorizeDrip(dripId);
   if (!auth) return { ok: false as const, error: "not found" };
+  // The demo company: a drip stays a draft.
+  if (live && auth.demo) {
+    await demoNotice();
+    return nothingSent;
+  }
   await auth.db
     .update(dripCampaign)
     .set({ status: live ? "live" : "draft" })

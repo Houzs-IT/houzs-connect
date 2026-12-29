@@ -1,4 +1,5 @@
 import { cache } from "react";
+import { shownPerson } from "@/lib/store-review";
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, lt, ne, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import {
@@ -15,6 +16,7 @@ import {
   payment,
 } from "@/db/schema";
 import { attrs } from "@/lib/format";
+import { shownAttrs } from "@/lib/review-standins";
 import { SLA_MINUTES } from "@/lib/sla";
 import { notAutoReply } from "@/lib/waiting";
 import { companyPresence } from "@/lib/presence";
@@ -415,7 +417,8 @@ export async function agentsReport(companyId: string, w: Pick<PeriodWindow, "sin
       where: and(
         eq(member.companyId, companyId),
         eq(member.active, true),
-        deptId ? eq(member.departmentId, deptId) : undefined
+        deptId ? eq(member.departmentId, deptId) : undefined,
+        shownPerson({ id: member.id, email: member.email, companyId: member.companyId }, companyId)
       ),
       columns: { id: true, name: true, departmentId: true },
       orderBy: asc(member.name),
@@ -545,7 +548,8 @@ export async function deliveryFollowUp(companyId: string, w: PeriodWindow) {
         columns: { id: true, name: true, phone: true, attributes: true },
       })
     : [];
-  const byId = new Map(contacts.map((c) => [c.id, { ...c, a: attrs(c.attributes) }]));
+  const shown = await shownAttrs();
+  const byId = new Map(contacts.map((c) => [c.id, { ...c, a: shown(c.attributes) }]));
   const is = (v: string | undefined, re: RegExp) => !!v && re.test(v);
 
   let confirmed = 0;
@@ -780,7 +784,7 @@ export async function liveNow(companyId: string) {
 async function memberNames(companyId: string) {
   const db = getDb();
   const rows = await db.query.member.findMany({
-    where: eq(member.companyId, companyId),
+    where: and(eq(member.companyId, companyId), shownPerson({ id: member.id, email: member.email, companyId: member.companyId }, companyId)),
     columns: { id: true, name: true },
   });
   return new Map(rows.map((m) => [m.id, m.name]));

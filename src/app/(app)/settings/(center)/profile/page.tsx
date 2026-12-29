@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { reviewMaySee } from "@/lib/store-review";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { company, department, member } from "@/db/schema";
@@ -23,7 +24,7 @@ export default async function ProfilePage() {
   const row = await db.query.member.findFirst({ where: eq(member.id, me.id) });
   const [dept, boss, grants, photo] = await Promise.all([
     row?.departmentId ? db.query.department.findFirst({ where: eq(department.id, row.departmentId) }) : null,
-    row?.managerId ? db.query.member.findFirst({ where: eq(member.id, row.managerId) }) : null,
+    row?.managerId && reviewMaySee(me, row.managerId) ? db.query.member.findFirst({ where: eq(member.id, row.managerId) }) : null,
     row
       ? db
           .select({ name: company.name })

@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { ensureSettingsExtras } from "@/db/ensure-settings-extras";
 import { actAs } from "@/lib/audit-trail";
+import { reviewMaySee } from "@/lib/store-review";
 
 /*
   API keys for other systems (connect.api_key, migration 0014). The key is
@@ -23,15 +24,15 @@ function randomKey(): string {
 
 export type ApiKeyRow = { id: string; name: string; prefix: string; createdAt: Date; lastUsedAt: Date | null; revokedAt: Date | null; createdBy: string | null };
 
-export async function listKeys(companyId: string): Promise<ApiKeyRow[]> {
+export async function listKeys(me: { id: string; email: string; companyId: string }): Promise<ApiKeyRow[]> {
   const db = getDb();
   await ensureSettingsExtras(db);
   const rows = (await db.execute(sql`
-    select k.id, k.name, k.prefix, k.created_at, k.last_used_at, k.revoked_at, m.name as created_by
+    select k.id, k.name, k.prefix, k.created_at, k.last_used_at, k.revoked_at, m.name as created_by, k.created_by_member_id
     from connect.api_key k left join connect.member m on m.id = k.created_by_member_id
-    where k.company_id = ${companyId}
+    where k.company_id = ${me.companyId}
     order by k.revoked_at nulls first, k.created_at desc
-  `)) as unknown as { id: string; name: string; prefix: string; created_at: string; last_used_at: string | null; revoked_at: string | null; created_by: string | null }[];
+  `)) as unknown as { id: string; name: string; prefix: string; created_at: string; last_used_at: string | null; revoked_at: string | null; created_by: string | null; created_by_member_id: string | null }[];
   return rows.map((r) => ({
     id: r.id,
     name: r.name,
@@ -39,7 +40,7 @@ export async function listKeys(companyId: string): Promise<ApiKeyRow[]> {
     createdAt: new Date(r.created_at),
     lastUsedAt: r.last_used_at ? new Date(r.last_used_at) : null,
     revokedAt: r.revoked_at ? new Date(r.revoked_at) : null,
-    createdBy: r.created_by,
+    createdBy: reviewMaySee(me, r.created_by_member_id) ? r.created_by : null,
   }));
 }
 

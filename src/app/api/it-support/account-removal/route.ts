@@ -1,4 +1,5 @@
-import { hubFetch, hubFor, itJson, type Hub } from "@/lib/it-support/hub";
+import { demoAnswer, hubFetch, hubFor, itJson, type Hub } from "@/lib/it-support/hub";
+import { demoNotice } from "@/lib/review-writes";
 
 // "Request account removal" (App Store 5.1.1(v), Google Play). The request is an
 // IT ticket filed as the signed-in person; the hub holds it, one open at a time.
@@ -23,6 +24,8 @@ function failed(err: unknown) {
 }
 
 export async function GET() {
+  const demo = await demoAnswer(() => ({ sentAt: null }));
+  if (demo) return demo;
   const hub = await hubFor();
   if (hub instanceof Response) return hub;
   try {
@@ -33,6 +36,12 @@ export async function GET() {
 }
 
 export async function POST() {
+  // The store review account: the screen shows the request as made; nothing is filed.
+  const demo = await demoAnswer(() => ({ sentAt: new Date().toISOString() }));
+  if (demo) {
+    await demoNotice();
+    return demo;
+  }
   const hub = await hubFor();
   if (hub instanceof Response) return hub;
   const me = hub.me;

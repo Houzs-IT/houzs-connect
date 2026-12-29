@@ -8,16 +8,26 @@ import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // no
 import { parseAmount } from "@/lib/amount";
 import { mayConfirmPayments } from "@/lib/payment-access";
 import { onPaymentVerified, paymentErpLock } from "@/lib/sync/erp-payments";
+import { demoNotice, reviewer } from "@/lib/review-writes";
+import { isReviewEmail } from "@/lib/store-review";
+
+/** Who may work on payments here: a member with the right, or the store review account on its demo company's. */
+async function payer() {
+  const demo = await reviewer();
+  if (demo) return demo;
+  const me = await getCurrentMember();
+  return me && (await mayConfirmPayments(me)) ? me : null;
+}
 
 /** The member, and the payment must belong to a contact in their company. */
 async function authorize(paymentId: string) {
   if (!paymentId) return null;
-  const me = await getCurrentMember();
-  if (!me || !(await mayConfirmPayments(me))) return null;
+  const me = await payer();
+  if (!me) return null;
   const db = getDb();
   const row = await db.query.payment.findFirst({ where: eq(payment.id, paymentId), with: { contact: true } });
   if (!row || row.contact.companyId !== me.companyId) return null;
-  return { db, row };
+  return { db, row, demo: isReviewEmail(me.email) };
 }
 
 /**
@@ -69,15 +79,16 @@ export async function reviewPayment(
   }
   await auth.db.update(payment).set({ status }).where(eq(payment.id, paymentId));
   // Confirming is the point a payment flows into the ERP (onto its Sales Order).
-  if (status === "VERIFIED") await onPaymentVerified(auth.db, paymentId);
+  // The demo company's payment never reaches the ERP.
+  if (status === "VERIFIED") await (auth.demo ? demoNotice() : onPaymentVerified(auth.db, paymentId));
   revalidatePath("/payments");
   return { ok: true };
 }
 
 /** Contacts for the Record payment picker: by name or phone digits, this company only. */
 export async function findPaymentContacts(q: string): Promise<{ id: string; name: string | null; phone: string }[]> {
-  const me = await getCurrentMember();
-  if (!me || !(await mayConfirmPayments(me))) return [];
+  const me = await payer();
+  if (!me) return [];
   const text = q.trim();
   if (text.length < 2) return [];
   const digits = text.replace(/\D/g, "");
@@ -105,9 +116,10 @@ export async function recordPayment(input: {
   orderRef: string;
   confirmed: boolean;
 }): Promise<{ ok: boolean; id?: string; error?: string }> {
-  const me = await getCurrentMember();
+  const demo = await reviewer();
+  const me = demo ?? (await getCurrentMember());
   if (!me) return { ok: false, error: "Not signed in." };
-  if (!(await mayConfirmPayments(me))) return { ok: false, error: "Your role cannot record payments." };
+  if (!demo && !(await mayConfirmPayments(me))) return { ok: false, error: "Your role cannot record payments." };
   const db = getDb();
   const who = await db.query.contact.findFirst({
     where: and(eq(contact.id, input.contactId), eq(contact.companyId, me.companyId)),
@@ -136,7 +148,7 @@ export async function recordPayment(input: {
   // A hand-recorded payment confirmed on the spot also pushes to the ERP. It has
   // no slip image, so the push records a BLOCKED state ("no slip") for a human —
   // visible in the Payments module rather than silently dropped.
-  if (input.confirmed) await onPaymentVerified(db, row.id);
+  if (input.confirmed) await (demo ? demoNotice() : onPaymentVerified(db, row.id));
   revalidatePath("/payments");
   return { ok: true, id: row.id };
 }

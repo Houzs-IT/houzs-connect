@@ -1,7 +1,8 @@
 import { headers } from "next/headers";
 import { isReviewEmail } from "@/lib/store-review";
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
+import { DemoCards } from "@/components/DemoCards";
 import { PageChrome } from "@/components/PageChrome";
 import { getDb } from "@/db/client";
 import { getCurrentMember } from "@/lib/current-member";
@@ -38,7 +39,18 @@ export const dynamic = "force-dynamic";
 export default async function AiConnectorPage() {
   const me = await getCurrentMember();
   if (!me) notFound();
-  if (isReviewEmail(me.email)) redirect("/settings/profile"); // lib/store-review.ts
+  // The store review account: what the screen is for, with no address to connect to and nothing to approve.
+  if (isReviewEmail(me.email)) {
+    const d = (await getDict()).demo;
+    return (
+      <PageChrome section="settings" crumbs={["AI Connector"]}>
+        <div className="max-w-[1000px] p-4 md:p-6">
+          <SettingsHead title="AI Connector" sub={d.aiSub} />
+          <DemoCards items={[{ name: d.aiApp, state: d.state, body: d.aiAppBody }]} />
+        </div>
+      </PageChrome>
+    );
+  }
   const db = getDb();
   const h = await headers();
   const host = h.get("host");

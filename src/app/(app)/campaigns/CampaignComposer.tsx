@@ -183,11 +183,11 @@ export function CampaignComposer({
     setNotice(null);
     const res = await saveCampaign(currentInput(schedule));
     setBusy(false);
+    if (res.id) setCampaignId(res.id);
     if (!res.ok) {
       setError(res.error ?? "Could not save.");
       return null;
     }
-    if (res.id) setCampaignId(res.id);
     setSavedOnce(true);
     return res;
   }

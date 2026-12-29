@@ -4,7 +4,7 @@ import { getDb } from "@/db/client";
 import { channel, company, contactField, member, quickReply, tag } from "@/db/schema";
 import { PageChrome } from "@/components/PageChrome";
 import { getCurrentMember } from "@/lib/current-member";
-import { myModules } from "@/lib/full-access";
+import { shownModules } from "@/lib/full-access";
 import { formatPhone } from "@/lib/format";
 import { getDict } from "@/lib/i18n/server";
 import { SetCard, SettingsHead } from "./ui";
@@ -19,7 +19,7 @@ export default async function GeneralSettingsPage() {
   const t = await getDict();
   // Without the company's settings (Settings → Access), only their own. A phone
   // has no menu beside the page, so it gets the list of settings pages here.
-  if (!(await myModules()).includes("settings")) {
+  if (!(await shownModules()).includes("settings")) {
     return (
       <PageChrome section="settings">
         <SettingsMenu phoneList />

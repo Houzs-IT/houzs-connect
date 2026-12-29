@@ -1,4 +1,7 @@
+import { eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
+import { company } from "@/db/schema";
+import { isReviewCompany } from "@/lib/store-review";
 import type { TemplateChoice } from "@/lib/automation/template-step";
 import { isHeaderMediaFormat } from "@/lib/template-media-limits";
 import { headerKey, storedHeaders } from "@/lib/whatsapp/templateMedia";
@@ -30,7 +33,10 @@ export async function loadTemplateStepOptions(companyId: string): Promise<Templa
     loadTemplateList(),
     loadBindings(companyId),
     loadFields(companyId),
-    db.query.company.findMany({ columns: { id: true, code: true, name: true } }),
+    // The demo company is told no other company's name (lib/store-review.ts).
+    isReviewCompany(db, companyId).then((demo) =>
+      db.query.company.findMany({ columns: { id: true, code: true, name: true }, where: demo ? eq(company.id, companyId) : undefined })
+    ),
     loadTemplateOwnerOverrides(),
     storedHeaders(db),
   ]);

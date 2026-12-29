@@ -67,7 +67,8 @@ const sessionMember = cache(async () => {
   if (await isAccessRemoved(db, m.email, m.erpUserId)) return null;
   // Audit trail: every write of this request is stamped with this person.
   await actAs(db, memberActor(m));
-  return m;
+  // The store review account is never more than an agent, whatever its row says: no admin, never Super Admin.
+  return isReviewEmail(m.email) ? { ...m, role: "AGENT" as const } : m;
 });
 
 /**

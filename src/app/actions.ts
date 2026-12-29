@@ -1,6 +1,7 @@
 "use server";
 
 import { isReviewEmail } from "@/lib/store-review";
+import { demoNotice } from "@/lib/review-writes";
 import { revalidatePath } from "next/cache";
 import { and, asc, eq } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
@@ -77,6 +78,7 @@ export async function sendMessage(formData: FormData) {
   const auth = await authorizeConversation(conversationId, kind === "note" ? "other" : "reply");
   if (!auth) return;
   const { me, db } = auth;
+  if (kind !== "note" && isReviewEmail(me.email)) await demoNotice(); // stored on the demo channel, never sent
 
   if (kind === "note") {
     await addConversationNoteCore(db, conversationId, me.id, body);
@@ -128,6 +130,7 @@ export async function sendTemplateMessage(formData: FormData): Promise<void> {
     ? paramsRaw.split("\n").map((s) => s.trim()).filter(Boolean)
     : [];
 
+  if (isReviewEmail(auth.me.email)) await demoNotice();
   await sendOutbound(conversationId, preview || `[template: ${templateName}]`, {
     isBot: false,
     sentByMemberId: auth.me.id,
@@ -190,7 +193,7 @@ export async function assignConversation(formData: FormData): Promise<boolean> {
 
   const auth = await authorizeConversation(conversationId, "assign");
   if (!auth) return false;
-  await assignConversationCore(auth.db, auth.me, auth.convo, set);
+  if (!(await assignConversationCore(auth.db, auth.me, auth.convo, set))) return false;
   revalidatePath(`/inbox/${conversationId}`);
   revalidatePath("/inbox");
   return true;

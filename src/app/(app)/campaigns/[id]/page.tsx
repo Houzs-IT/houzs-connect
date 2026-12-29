@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { reviewMaySee } from "@/lib/store-review";
 import { notFound } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
@@ -43,7 +44,7 @@ export default async function CampaignDetailPage({
   const L = t.camp;
   const [ch, approver, countsMap, msgs, errors] = await Promise.all([
     db.query.channel.findFirst({ where: eq(channel.id, row.channelId) }),
-    row.approvedByMemberId
+    reviewMaySee(me, row.approvedByMemberId) && row.approvedByMemberId
       ? db.query.member.findFirst({ where: eq(member.id, row.approvedByMemberId) })
       : Promise.resolve(null),
     campaignCounts([row.id]).catch(() => null),

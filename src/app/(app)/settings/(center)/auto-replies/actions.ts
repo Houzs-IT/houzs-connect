@@ -9,6 +9,7 @@ import { DAYS, parseClock, type AutoReplySettings, type WeekHours } from "@/lib/
 import { MAX_REPLY_CHARS } from "@/lib/auto-reply/defaults";
 import { isAdminRole } from "@/lib/permissions";
 import { myModules } from "@/lib/full-access";
+import { nothingSent, reviewer } from "@/lib/review-writes";
 
 export interface SaveResult {
   ok: boolean;
@@ -45,8 +46,9 @@ function problem(s: AutoReplySettings): string | null {
 
 /** Save the session company's auto replies (owner/admin with the Settings module only). */
 export async function saveAutoReplies(input: AutoReplySettings): Promise<SaveResult> {
-  const me = await getCurrentMember();
-  if (!me || !isAdminRole(me.role) || !(await myModules()).includes("settings")) {
+  const demo = await reviewer();
+  const me = demo ?? (await getCurrentMember());
+  if (!me || (!demo && (!isAdminRole(me.role) || !(await myModules()).includes("settings")))) {
     return { ok: false, error: "Only an owner or admin can change the automatic replies." };
   }
   const clean: AutoReplySettings = {
@@ -65,10 +67,10 @@ export async function saveAutoReplies(input: AutoReplySettings): Promise<SaveRes
   await ensureAutoReplyTable(db);
   const values = {
     companyId: me.companyId,
-    welcomeEnabled: clean.welcomeEnabled,
+    welcomeEnabled: !demo && clean.welcomeEnabled, // the demo company: words saved, nothing switched on
     welcomeText: clean.welcomeText,
     welcomeAfterHours: clean.welcomeAfterHours,
-    awayEnabled: clean.awayEnabled,
+    awayEnabled: !demo && clean.awayEnabled,
     awayText: clean.awayText,
     hours: clean.hours,
     timezone: clean.timezone,
@@ -81,5 +83,5 @@ export async function saveAutoReplies(input: AutoReplySettings): Promise<SaveRes
     .values(values)
     .onConflictDoUpdate({ target: autoReply.companyId, set: values });
   revalidatePath("/settings/auto-replies");
-  return { ok: true };
+  return demo && (clean.welcomeEnabled || clean.awayEnabled) ? nothingSent : { ok: true };
 }

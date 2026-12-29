@@ -8,10 +8,17 @@ import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // no
 import { can } from "@/lib/permissions";
 import { myModules } from "@/lib/full-access";
 import { tagCompanyId } from "@/lib/tag-scope";
+import { reviewer } from "@/lib/review-writes";
 
 /** Auth + company scope for every settings mutation: the Settings module and the Roles
  *  page's "Manage settings". Null otherwise. */
 async function ctx() {
+  const demo = await reviewer();
+  if (demo) {
+    const db = getDb();
+    // Only while the demo company keeps a tag list of its own: a followed list belongs to another company.
+    return (await tagCompanyId(db, demo.companyId)) === demo.companyId ? { db, companyId: demo.companyId } : null;
+  }
   const me = await getCurrentMember();
   if (!me || !(await can(me, "settings")) || !(await myModules()).includes("settings")) return null;
   return { db: getDb(), companyId: me.companyId };

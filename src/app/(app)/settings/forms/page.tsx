@@ -8,6 +8,7 @@ import { PageChrome } from "@/components/PageChrome";
 import { stamp } from "@/lib/format";
 import { getCurrentMember } from "@/lib/current-member";
 import { can } from "@/lib/permissions";
+import { isReviewEmail } from "@/lib/store-review";
 import { fmt } from "@/lib/i18n/dict";
 import { agoLabel } from "@/lib/i18n/ago";
 import { getDict } from "@/lib/i18n/server";
@@ -32,7 +33,7 @@ export default async function FormsPage({ searchParams }: { searchParams: Promis
   const t = await getDict();
   const L = t.tf;
   // forms/actions.ts refuses the change anyway.
-  const canEdit = await can(me, "settings");
+  const canEdit = isReviewEmail(me.email) || (await can(me, "settings"));
   const sp = await searchParams;
   const status = one(sp.status);
   const tab = one(sp.tab);

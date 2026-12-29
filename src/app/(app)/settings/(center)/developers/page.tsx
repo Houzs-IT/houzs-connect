@@ -6,6 +6,7 @@ import { getCurrentMember } from "@/lib/current-member";
 import { getDict } from "@/lib/i18n/server";
 import { listKeys } from "@/lib/api-keys";
 import { can } from "@/lib/permissions";
+import { isReviewEmail } from "@/lib/store-review";
 import { SetCard, SettingsHead } from "../ui";
 import { Keys } from "./Keys";
 
@@ -20,7 +21,7 @@ export default async function DevelopersPage() {
   if (!me) notFound();
   const t = await getDict();
   const L = t.set;
-  const [keys, canManage, h] = await Promise.all([listKeys(me.companyId).catch(() => null), can(me, "settings"), headers()]);
+  const [keys, canManage, h] = await Promise.all([listKeys(me).catch(() => null), isReviewEmail(me.email) || can(me, "settings"), headers()]);
   const base = `https://${h.get("host") ?? "connect"}/api/v1`;
   const endpoints: [string, string, string][] = [
     ["GET", "/contacts?q=&limit=", `curl -H "Authorization: Bearer $KEY" "${base}/contacts?q=wong"`],

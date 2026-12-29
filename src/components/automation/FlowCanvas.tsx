@@ -44,7 +44,8 @@ import {
   type TriggerEvent,
 } from "@/lib/automation/types";
 import { fromFlow, toFlow, type HcData } from "@/lib/automation/flow-canvas";
-import { hasEmptyBlank, hasTemplate, stepExits } from "@/lib/automation/template-step";
+import { exitsOf, stepWords, summarize, type Words } from "@/lib/automation/step-words";
+import { hasEmptyBlank, hasTemplate } from "@/lib/automation/template-step";
 import {
   CATEGORY_ORDER,
   NODE_CATALOG,
@@ -65,7 +66,7 @@ import {
 import { ActionConfirm } from "@/components/ActionConfirm";
 import { SearchableSelect } from "@/components/SearchableSelect";
 import { useShell } from "@/components/shell/ShellProvider";
-import { fmt, type Dict } from "@/lib/i18n/dict";
+import { fmt } from "@/lib/i18n/dict";
 import type { RunStats } from "@/lib/automation/run-stats";
 import { Field, Note, inputCls } from "./inspector-fields";
 import { TemplateStepPanel, useStepTemplates, useTemplateStep } from "./TemplateStepPanel";
@@ -86,89 +87,8 @@ interface Opt {
 const TRIGGER_EVENTS: TriggerEvent[] = ["NEW_INCOMING_MESSAGE", "WEBHOOK", "TAG_ADDED", "ACTION_CALLBACK"];
 const OPERATORS: CriteriaRule["op"][] = ["eq", "neq", "contains", "set", "unset"];
 
-type Words = Dict["flow"];
-
 function useWords(): Words {
   return useShell().t.flow;
-}
-
-/** A step's name and one-line hint in the reader's language. */
-function stepWords(L: Words, type: string): { label: string; hint: string } {
-  const meta = nodeMeta(type);
-  return L.nodes[type] ?? { label: meta.label, hint: meta.hint };
-}
-
-/** Does this node type fan out to multiple, branch-labelled outputs? */
-function branchesOf(L: Words, d: HcData): { id: string; label: string }[] | null {
-  if (d.nodeType === "criteria_router") {
-    const rules = d.rules ?? [];
-    return [
-      ...rules.map((r, i) => ({ id: r.branch, label: fmt(L.ruleN, { n: i + 1 }) })),
-      { id: "default", label: L.otherwise },
-    ];
-  }
-  if (d.nodeType === "ask_buttons") {
-    const btns = d.buttons ?? [];
-    return [
-      ...btns.map((b) => ({ id: b.id, label: b.label || b.id })),
-      { id: "default", label: L.noReply },
-    ];
-  }
-  return null;
-}
-
-/** The ways out of a step that has more than one, given the lines that leave it. */
-function exitsOf(L: Words, d: HcData, used: (string | null | undefined)[]): { id: string; label: string; quiet: boolean }[] | null {
-  if (d.nodeType === "send_template") return stepExits(d, used)?.map((e) => ({ ...e, quiet: e.kind !== "button" })) ?? null;
-  return branchesOf(L, d)?.map((b) => ({ ...b, quiet: b.id === "default" })) ?? null;
-}
-
-function summarize(L: Words, d: HcData): string {
-  switch (d.nodeType) {
-    case "trigger": {
-      const base = L.events[d.event ?? ""] ?? L.events.NEW_INCOMING_MESSAGE ?? "";
-      if (d.event !== "ACTION_CALLBACK") return base;
-      // Prefer the single callbackId; fall back to the legacy keywords list.
-      const match = d.callbackId?.trim() || (d.keywords?.length ? d.keywords.join(", ") : "");
-      return match ? `${base}: ${match}` : base;
-    }
-    case "send_text":
-    case "ai_agent_reply":
-      return d.message ?? "";
-    case "send_template":
-      return d.templateName ?? "";
-    case "collect_input":
-      return d.message ?? "";
-    case "ask_buttons":
-      return d.message ?? "";
-    case "set_attribute":
-      return `${d.key ?? "?"} = ${d.value ?? ""}`;
-    case "add_tag":
-    case "remove_tag":
-      return d.tag ?? "";
-    case "criteria_router":
-      return "";
-    case "jump_to_automation":
-      return d.targetAutomationName ?? "";
-    case "add_to_drip":
-    case "remove_from_drip":
-      return d.campaignName ?? "";
-    case "google_sheets":
-      return d.sheetTab ? `${L.sheet} · ${d.sheetTab}` : d.sheetId ?? "";
-    case "eval":
-      return d.expression ?? "";
-    case "call_rest_api":
-      return d.url ? `${d.method ?? "POST"} ${d.url}` : "";
-    case "set_status":
-      return d.status ? (L.statuses[d.status] ?? d.status) : "";
-    case "delay":
-      {
-      const unit = L.units[d.unit ?? "minutes"] ?? d.unit ?? "";
-      return d.amount ? `${d.amount} ${Number(d.amount) === 1 ? unit.replace(/s$/, "") : unit}` : "";
-    }
-    default:
-      return "";
-  }
 }
 
 // ────────────────────────────── node view ──────────────────────────────

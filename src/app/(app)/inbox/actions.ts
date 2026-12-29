@@ -1,6 +1,6 @@
 "use server";
 
-import { isReviewChannel } from "@/lib/store-review";
+import { isReviewChannel, reviewMaySee } from "@/lib/store-review";
 import { revalidatePath } from "next/cache";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { getCurrentMember } from "@/lib/current-member";
@@ -178,6 +178,8 @@ type ConvoRow = Awaited<ReturnType<typeof convoRows>>[number];
 interface RailContext {
   /** companyId → short label, only when the rail spans several companies. */
   labels: Map<string, string> | null;
+  /** The store review account is named no assignee but its own people (lib/store-review.ts). */
+  mayName: (memberId: string | null) => boolean;
 }
 
 /**
@@ -222,9 +224,9 @@ async function toListItems(db: DB, page: ConvoRow[], ctx: RailContext): Promise<
       lastAt: (latest?.createdAt ?? c.lastMessageAt)?.toISOString() ?? null,
       // The moment anyone replies, the row stops counting (lib/waiting.ts).
       waitingSince: c.waitingSince ? new Date(c.waitingSince).toISOString() : null,
-      agent: c.assignedAgent?.name ?? null,
+      agent: ctx.mayName(c.assignedAgentId) ? (c.assignedAgent?.name ?? null) : null,
       agentId: c.assignedAgentId,
-      agentPhoto: (c.assignedAgentId && agentPhotos.get(c.assignedAgentId)) || null,
+      agentPhoto: (ctx.mayName(c.assignedAgentId) && c.assignedAgentId && agentPhotos.get(c.assignedAgentId)) || null,
       departmentId: c.assignedDepartmentId,
       department: c.assignedDepartment?.name ?? null,
       tags: c.tagLinks.map((t) => ({ id: t.tag.id, name: t.tag.name, color: t.tag.color })),
@@ -251,10 +253,12 @@ async function conversationScope(db: DB): Promise<{ where: SQL | undefined; ctx:
   const scopes: InboxScope[] = await getInboxScopes();
   // The Service module switched off: no chats, from the list, Overdue, search or the top bar.
   const service = (await myModules()).includes("inbox");
+  const me = await getCurrentMember();
   return {
     where: service ? await unifiedConversationWhere(db, scopes) : sql`false`,
     ctx: {
       labels: scopes.length > 1 ? new Map(scopes.map((s) => [s.companyId, scopeLabel(s)])) : null,
+      mayName: (memberId: string | null) => !!me && reviewMaySee(me, memberId),
     },
   };
 }

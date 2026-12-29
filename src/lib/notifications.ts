@@ -209,7 +209,7 @@ export async function noticesSince(
       select cv.id, ct.name, ct.phone, w.last_in, a.name as agent_name, (${myStaffs} or ${unclaimedElsewhere}) as second
       from connect.conversation cv
       join connect.contact ct on ct.id = cv.contact_id
-      left join connect.member a on a.id = cv.assigned_agent_id
+      left join connect.member a on a.id = cv.assigned_agent_id and ${shownPerson("a", sql`ct.company_id`)}
       cross join lateral (select max(i.created_at) as last_in from connect.message i where i.conversation_id = cv.id and i.direction = 'IN') w
       where ${activeSince(lowest)} and cv.status <> 'CLOSED'
         and coalesce((select max(o.created_at) from connect.message o where o.conversation_id = cv.id and o.direction = 'OUT' and ${notAutoReply(sql`o.interactive_payload`)}), 'epoch') < w.last_in
@@ -250,7 +250,7 @@ export async function noticesSince(
       select m.id, m.channel_id, m.parent_id, m.body, a.name as author, m.created_at
       from connect.internal_message m
       join connect.internal_channel c on c.id = m.channel_id and (c.company_id = ${me.companyId} or c.kind = 'dm')
-      left join connect.member a on a.id = m.author_member_id and ${shownPerson("a")}
+      left join connect.member a on a.id = m.author_member_id and ${shownPerson("a", sql`c.company_id`)}
       where m.created_at > ${since.toISOString()}::timestamptz and coalesce(m.author_member_id, '') <> ${me.id}
         and exists (select 1 from connect.internal_channel_member x where x.channel_id = c.id and x.member_id = ${me.id} and x.state = 'member' and not x.muted)
         and (m.mentions ? ${me.id} or m.mentions ? 'channel' or c.kind = 'dm')
@@ -480,7 +480,7 @@ export async function noticesSince(
       from connect.chat_reminder r
       join connect.conversation cv on cv.id = r.conversation_id
       join connect.contact ct on ct.id = cv.contact_id and ct.company_id = ${me.companyId}
-      join connect.member sm on sm.id = r.member_id
+      join connect.member sm on sm.id = r.member_id and ${shownPerson("sm", sql`ct.company_id`)}
       where (r.member_id = ${me.id} or ${forAssignee}) and r.cleared_at is null
         and r.remind_at ${opts.all ? sql`<=` : sql`between ${since.toISOString()}::timestamptz and`} now()
       order by r.remind_at desc

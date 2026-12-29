@@ -9,6 +9,8 @@ import { isAdminRole } from "@/lib/permissions";
 import { receiptAiState } from "@/lib/receipt-vision";
 import { isLive, phoneNumberInfo } from "@/lib/whatsapp/cloud-api";
 import { SettingsHead } from "../ui";
+import { DemoCards } from "@/components/DemoCards";
+import { isReviewEmail } from "@/lib/store-review";
 import { ReceiptAiTest } from "./ReceiptAiTest";
 
 export const dynamic = "force-dynamic";
@@ -22,6 +24,17 @@ export default async function IntegrationsPage() {
   if (!me) notFound();
   const t = await getDict();
   const L = t.set;
+  // The store review account: nothing is asked of Meta or read from what every company shares.
+  if (isReviewEmail(me.email)) {
+    return (
+      <PageChrome section="settings" crumbs={[L.integrations]}>
+        <div className="max-w-[1000px] p-4 md:p-6">
+          <SettingsHead title={L.integrations} sub={L.iTitle} />
+          <DemoCards items={[L.iErp, L.iWa, L.iErpHook, L.iDriver, L.iAi].map((name) => ({ name, state: L.iDemo, body: t.demo.notConnected }))} />
+        </div>
+      </PageChrome>
+    );
+  }
   const db = getDb();
   const last = async (q: ReturnType<typeof sql>) => {
     const r = (await db.execute(q).catch(() => null)) as unknown as { at: string | null }[] | null;

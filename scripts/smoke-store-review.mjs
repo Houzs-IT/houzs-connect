@@ -120,7 +120,7 @@ check((await getCurrentMember())?.id === reviewer, "the reviewer is signed in to
 check((await getStaffMember()) === null, "the reviewer is nobody to staff-only actions");
 check(isDeepStrictEqual(await myModules(), ["inbox", "internal", "contacts"]), "the reviewer opens Service, Team chat and Contacts only");
 const hub = await hubFor();
-check(hub instanceof Response && hub.status === 401, "IT Support refuses the reviewer");
+check(hub instanceof Response && hub.status === 403 && /nothing was sent/.test(await hub.text()), "IT Support never reaches the hub for the reviewer");
 check((await internal.openDm(staff)).ok === false, "the reviewer cannot message a colleague");
 check((await internal.searchPeople("ZZTEST")).length === 0, "the reviewer finds no staff of another company");
 check((await hasMcpAccess(h.db, EMAIL, "OWNER")) === false, "no AI Connector, whatever the role");
@@ -314,7 +314,14 @@ check((await contacts.addContact({}, added)).ok === true, "the reviewer adds a c
 const [mine] = await client`select id from connect.contact where company_id = ${demo} and phone = '600000000099'`;
 check((await tags.setContactTag(mine.id, h.id("tag"), true)).ok, "and tags it");
 check((await tags.setContactTag(h.id("ct_other"), h.id("tag"), true)).ok === false, "a contact of another company is out of reach");
-check((await tags.createTag("zz", "#000000")).ok === false, "tags are managed in Settings, which stays closed");
+// Changed with the rule (December 2026): the reviewer now manages the demo company's own tags, and only those.
+await client`insert into connect.tag (id, company_id, name) values (${h.id("tag_other")}, ${real}, ${`ZZTEST other ${T}`})`;
+check((await tags.createTag(`zz ${T}`, "#000000")).ok === true, "the reviewer adds a tag");
+check((await client`select company_id from connect.tag where name = ${`zz ${T}`}`).every((r) => r.company_id === demo), "in the demo company alone");
+await tags.updateTag(h.id("tag_other"), "zz changed", "#000000");
+check((await tags.deleteTagEverywhere(h.id("tag_other"))).ok === false, "another company's tag cannot be deleted");
+check((await client`select name from connect.tag where id = ${h.id("tag_other")}`)[0]?.name === `ZZTEST other ${T}`, "nor renamed");
+await client`delete from connect.tag where name = ${`zz ${T}`} or id = ${h.id("tag_other")}`;
 await client`delete from connect.contact_tag where tag_id = ${h.id("tag")}`;
 await client`delete from connect.tag where id = ${h.id("tag")}`;
 

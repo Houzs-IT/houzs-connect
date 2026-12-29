@@ -28,7 +28,7 @@ export async function harness({ env = {} } = {}) {
     require.cache[path] = { id: path, filename: path, loaded: true, exports };
   };
   stub("next/headers", {
-    cookies: async () => ({ get: (k) => (jar.has(k) ? { name: k, value: jar.get(k) } : undefined), set: (k, v) => void jar.set(k, v), delete: (k) => void jar.delete(k) }),
+    cookies: async () => ({ get: (k) => (jar.has(k) ? { name: k, value: jar.get(k) } : undefined), has: (k) => jar.has(k), set: (k, v) => void jar.set(k, v), delete: (k) => void jar.delete(k) }),
     headers: async () => new Headers(reqHeaders),
   });
   stub("next/navigation", {

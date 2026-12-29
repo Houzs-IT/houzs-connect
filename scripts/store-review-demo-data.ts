@@ -34,6 +34,7 @@ import { channel, company, contact, contactTag, conversation, member, message, t
 import { dmKey } from "../src/lib/internal-dm";
 import { isReviewCode, isReviewEmail, REVIEW_COLLEAGUES, reviewColleagueId, storeReview } from "../src/lib/store-review";
 import { ask } from "./lib/ask.mjs";
+import { countReviewScreenRows, ensureReviewTables, REVIEW_SCREEN_ROWS, writeReviewScreenRows } from "./lib/review-screen-rows";
 
 const SOURCE = "store-review-demo";
 const YEARS_10 = 10 * 365 * 24 * 3600 * 1000;
@@ -71,6 +72,9 @@ const CONTACTS: { name: string; phone: string; tag: number }[] = [
   { name: "Demo Contact Five (demo)", phone: "600000000022", tag: 1 },
   { name: "Demo Contact Six (demo)", phone: "600000000023", tag: 0 },
 ];
+// The one invented contact that has said no to marketing; the others may be picked for a campaign or broadcast.
+const OPTED_OUT = CHATS.length + CONTACTS.length - 1;
+const optedInIds = (companyId: string) => Array.from({ length: OPTED_OUT }, (_, i) => `storereview_contact_${i}_${companyId}`);
 const TAGS: { name: string; color: string }[] = [
   { name: "Follow up (demo)", color: "#b45309" },
   { name: "Showroom visit (demo)", color: "#16695f" },
@@ -159,10 +163,12 @@ async function readBack(companyId: string) {
       !(channels.some((c) => c.id === channelId) && channels.every((c) => !c.phoneNumberId)) && "the channel with no number",
       invented.length !== contactIds.length && "the invented contacts",
       tagged < CONTACTS.length && "the contact tags",
+      invented.some((c) => optedInIds(companyId).includes(c.id) && !c.marketingOptIn) && "the marketing choices",
       colleagues.length !== COLLEAGUES.length && "the invented colleagues",
       teamLines !== wanted && "the Team chat messages",
       !(chats.length === chatIds.length && chats.every((c) => c.channelId === channelId)) && "the chats",
       messages.length !== messageIds.length && "the messages",
+      (await countReviewScreenRows(db, companyId)) !== REVIEW_SCREEN_ROWS && "the rows behind the other screens",
     ].filter(Boolean);
     if (wrong.length) refuse(`read back after writing, this is not as expected: ${wrong.join(", ")}. Tell Claude.`);
     console.log(`Read back: 1 demo company, the review account in it and nowhere else, 1 channel with no number, ${invented.length} invented contacts, ${chats.length} chats, ${messages.length} messages, ${colleagues.length} invented colleagues, ${teamLines} Team chat messages.`);
@@ -235,6 +241,7 @@ async function main() {
 
     const channelId = `storereview_channel_${demo.id}`;
     const now = Date.now();
+    await ensureReviewTables(db);
     await db.transaction(async (tx) => {
       if (!matches.length) await tx.insert(company).values({ id: demo.id, name: "Demo Company", slug: "store-review-demo", code: review.companyCode }).onConflictDoNothing({ target: company.id });
       if (!held.length) await tx.insert(member).values({ id: reviewer.id, companyId: demo.id, name: "Store Reviewer", email: review.email, role: "AGENT" });
@@ -246,7 +253,7 @@ async function main() {
         const contactId = `storereview_contact_${i}_${demo.id}`;
         const conversationId = `storereview_chat_${i}_${demo.id}`;
         const last = new Date(now - (i + 1) * 60 * 60 * 1000);
-        await tx.insert(contact).values({ id: contactId, companyId: demo.id, name: chat.name, phone: chat.phone, source: SOURCE, marketingOptIn: false }).onConflictDoNothing();
+        await tx.insert(contact).values({ id: contactId, companyId: demo.id, name: chat.name, phone: chat.phone, source: SOURCE, marketingOptIn: true }).onConflictDoNothing();
         await tx
           .insert(conversation)
           // A reply window far ahead, so the reviewer can type whenever they look.
@@ -280,10 +287,13 @@ async function main() {
         const contactId = `storereview_contact_${CHATS.length + i}_${demo.id}`;
         await tx
           .insert(contact)
-          .values({ id: contactId, companyId: demo.id, name: c.name, phone: c.phone, source: SOURCE, marketingOptIn: false, attributes: { sales_person: reviewer.name } })
+          .values({ id: contactId, companyId: demo.id, name: c.name, phone: c.phone, source: SOURCE, marketingOptIn: CHATS.length + i !== OPTED_OUT, attributes: { sales_person: reviewer.name } })
           .onConflictDoNothing();
         await tx.insert(contactTag).values({ contactId, tagId: tagIds[c.tag] }).onConflictDoNothing();
       }
+
+      // Contacts written by an earlier run had all said no: the invented ids of this demo company only.
+      await tx.update(contact).set({ marketingOptIn: true }).where(and(eq(contact.companyId, demo.id), eq(contact.source, SOURCE), inArray(contact.id, optedInIds(demo.id))));
 
       // Team chat: colleagues, two open channels and one direct chat with the review account.
       const colleagueIds = colleagueIdsIn(demo.id);
@@ -336,6 +346,8 @@ async function main() {
         await tx.execute(q`insert into connect.internal_channel_member (channel_id, member_id) values (${dm.id}, ${memberId}) on conflict (channel_id, member_id) do nothing`);
       }
       await say(dm.id, "dm", DIRECT.lines, 2);
+      // The screens it only looks at (lib/review-screens.ts).
+      await writeReviewScreenRows(tx as unknown as typeof db, { companyId: demo.id, channelId, reviewerId: reviewer.id, colleagueIds });
     });
     console.log("Written.");
     await readBack(demo.id);

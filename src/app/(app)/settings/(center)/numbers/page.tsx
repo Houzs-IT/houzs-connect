@@ -13,13 +13,29 @@ import { fetchNumbers } from "./actions";
 import { NumbersClient } from "./NumbersClient";
 import { getDict } from "@/lib/i18n/server";
 import { SettingsHead } from "../ui";
+import { DemoCards } from "@/components/DemoCards";
+import { formatPhone } from "@/lib/format";
+import { reviewNumbers } from "@/lib/review-standins";
+import { isReviewEmail } from "@/lib/store-review";
 
 export default async function NumbersPage() {
   const me = await getCurrentMember();
   if (!me) notFound();
 
-  const view = await fetchNumbers();
   const t = await getDict();
+  // The store review account: the demo company's own channels, never the shared WhatsApp account.
+  if (isReviewEmail(me.email)) {
+    const channels = await reviewNumbers(me);
+    return (
+      <PageChrome section="settings" page="channels">
+        <div className="max-w-[1180px] p-4 md:p-6">
+          <SettingsHead title={t.set.channels} sub={t.set.channelsSub} />
+          <DemoCards items={channels.map((c) => ({ name: c.displayName, state: t.set.iDemo, body: `${formatPhone(c.phone)} · ${t.demo.notConnected}` }))} />
+        </div>
+      </PageChrome>
+    );
+  }
+  const view = await fetchNumbers();
 
   return (
     <PageChrome

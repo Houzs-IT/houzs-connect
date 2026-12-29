@@ -9,7 +9,7 @@ import { createId } from "@paralleldrive/cuid2";
 import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
-import { reviewOnly } from "@/lib/store-review";
+import { reviewOnly, shownPerson } from "@/lib/store-review";
 
 export const REPORT_REASONS = ["rude", "sexual", "not_work", "other"] as const;
 export type ReportReason = (typeof REPORT_REASONS)[number];
@@ -196,8 +196,8 @@ export async function listReports(db: DB, me: Person): Promise<ReportRow[]> {
     select r.id, r.kind, r.reason, r.note, r.excerpt, a.name as reporter, b.name as reported,
       case when c.kind = 'channel' then c.name end as channel, r.created_at, r.done_at
     from connect.staff_report r
-    left join connect.member a on a.id = r.reporter_member_id
-    left join connect.member b on b.id = r.reported_member_id
+    left join connect.member a on a.id = r.reporter_member_id and ${shownPerson("a", sql`r.company_id`)}
+    left join connect.member b on b.id = r.reported_member_id and ${shownPerson("b", sql`r.company_id`)}
     left join connect.internal_channel c on c.id = r.channel_id
     where ${forManager(me)} and ${bypassReadCache()}
     order by (r.done_at is null) desc, r.created_at desc

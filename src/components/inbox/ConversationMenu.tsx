@@ -106,7 +106,7 @@ export function ConversationMenu({
   /** Live drips the agent can enrol this contact into (inbox menu). */
   drips?: { id: string; name: string }[];
 }) {
-  const { t } = useShell();
+  const { t, reviewer } = useShell();
   const s = t.service;
   const run = useChatAction();
   const [open, setOpen] = useState(false);
@@ -117,7 +117,7 @@ export function ConversationMenu({
     setOpen(next);
     if (next) {
       setSizes(null);
-      void fetchExportSizes(conversationId).then(setSizes);
+      if (!reviewer) void fetchExportSizes(conversationId).then(setSizes);
     }
   }
 
@@ -162,17 +162,19 @@ export function ConversationMenu({
                 </button>
               </form>
             ))}
-            <div className="border-t border-[var(--color-border)] pt-1">
-              <div className="px-3 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">
-                {s.exportChat}
+            {!reviewer && (
+              <div className="border-t border-[var(--color-border)] pt-1">
+                <div className="px-3 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">
+                  {s.exportChat}
+                </div>
+                <ExportChoices
+                  conversationId={conversationId}
+                  sizes={sizes}
+                  onDone={() => setOpen(false)}
+                  itemCls="px-3 py-2 text-left text-[13px] text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-2)]"
+                />
               </div>
-              <ExportChoices
-                conversationId={conversationId}
-                sizes={sizes}
-                onDone={() => setOpen(false)}
-                itemCls="px-3 py-2 text-left text-[13px] text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-2)]"
-              />
-            </div>
+            )}
             {!readOnly && drips.length > 0 && (
               <div className="border-t border-[var(--color-border)] pt-1">
                 <div className="px-3 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">

@@ -3,11 +3,13 @@ import { getDb } from "@/db/client";
 import { contact, contactField, tag } from "@/db/schema";
 import { PageChrome } from "@/components/PageChrome";
 import { getCurrentMember } from "@/lib/current-member";
-import { attrs, formatPhone, previewText, waIdentifier } from "@/lib/format";
+import { formatPhone, previewText, waIdentifier } from "@/lib/format";
 import { getContactsColsRaw, getDict } from "@/lib/i18n/server";
 import { getMemberContactCols } from "@/lib/member-prefs";
 import { ensureContactColumns, normalisePhone } from "./actions";
 import { mayDeleteContacts } from "@/lib/contact-access";
+import { isReviewEmail } from "@/lib/store-review";
+import { shownAttrs } from "@/lib/review-standins";
 import { contactScope } from "@/lib/contact-scope";
 import { readOnlyRefusal } from "@/lib/contact-edit-guard";
 import { can } from "@/lib/permissions";
@@ -40,7 +42,7 @@ const one = (v: string | string[] | undefined) => ((Array.isArray(v) ? v[0] : v)
 export default async function ContactsPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const me = await getCurrentMember();
   if (!me) return null;
-  const canDelete = await mayDeleteContacts(me);
+  const canDelete = isReviewEmail(me.email) || (await mayDeleteContacts(me));
   const readOnly = !!readOnlyRefusal(me.role, await can(me, "settings"));
   const db = getDb();
   const scope = await contactScope(db, me);
@@ -91,6 +93,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
     filterOptions(me.companyId, scope),
     findDuplicates(me.companyId, scope),
   ]);
+  const attrs = await shownAttrs();
   const last = await lastMessages(contacts.map((c) => c.id), scope ? me : null);
 
   const rows: ContactRow[] = contacts.map((c) => {
@@ -141,7 +144,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
     >
       <div className="flex h-full min-h-0">
         {!activeId && <PhoneList companyId={me.companyId} rows={rows} q={q} segment={segment} s={s} scope={scope} />}
-        <div className={`${activeId ? "flex" : "hidden md:flex"} min-w-0 flex-1`}>
+        <div className={`${activeId ? "flex max-lg:[&:has(+aside)]:hidden" : "hidden md:flex"} min-w-0 flex-1`}>
         <ContactsView
           rows={rows}
           total={total}
