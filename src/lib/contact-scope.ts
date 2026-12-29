@@ -6,8 +6,9 @@
 // A contact is "mine" when a conversation with that customer is assigned to me
 // or to someone who reports up to me, or when the customer's Sales person field
 // is my name or theirs. Whoever sees a contact this way may also change it
-// (contactInScope / contactIdsInScope). Department chats are deliberately NOT counted: the department sees
-// the chat in Service, but the customer list stays personal.
+// (contactInScope / contactIdsInScope). Whether they may open the customer's chat
+// is lib/chat-read.ts. Department chats are deliberately NOT counted: the
+// department sees the chat in Service, but the customer list stays personal.
 
 import { and, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { DB } from "@/db/client";

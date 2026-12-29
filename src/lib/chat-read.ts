@@ -26,7 +26,7 @@ type Reader = Pick<InferSelectModel<typeof member>, "id" | "role" | "companyId" 
 /** The customer's Sales person field is this person's name. */
 const soldBy = (me: Reader): SQL | undefined =>
   me.name.trim()
-    ? sql`exists (select 1 from connect.contact sp where sp.id = ${conversation.contactId} and lower(sp.attributes ->> 'sales_person') = ${me.name.trim().toLowerCase()})`
+    ? sql`exists (select 1 from connect.contact sp where sp.id = ${conversation.contactId} and lower(btrim(sp.attributes ->> 'sales_person')) = ${me.name.trim().toLowerCase()})`
     : undefined;
 
 export async function mayReadChat(db: DB, me: Reader, conversationId: string): Promise<boolean> {

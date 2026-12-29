@@ -1,6 +1,7 @@
 import { and, asc, count, desc, eq, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { contact, contactField, contactTag, conversation, message, tag } from "@/db/schema";
+import { readableAmong } from "@/lib/chat-read";
 import { tagCompanyId } from "@/lib/tag-scope";
 import { waitingSince } from "@/lib/waiting";
 
@@ -135,14 +136,20 @@ export async function filterOptions(companyId: string, scope: SQL | undefined) {
   return { sales: sales.map((r) => r.v).filter(Boolean), states: states.map((r) => r.v).filter(Boolean) };
 }
 
-/** Each contact's newest message (body, direction, when) — one query per page. */
-export async function lastMessages(contactIds: string[]) {
-  const out = new Map<string, { body: string | null; type: string; fileName: string | null; direction: string; at: Date }>();
+/**
+ * Each contact's newest message (body, direction, when), for one page of them.
+ * `open`: whether `reader` may open that chat, so whether its words may show;
+ * a customer can be theirs while a colleague holds the chat. null = a reader who
+ * sees every contact.
+ */
+export async function lastMessages(contactIds: string[], reader: Parameters<typeof readableAmong>[1] | null) {
+  const out = new Map<string, { open: boolean; body: string | null; type: string; fileName: string | null; direction: string; at: Date }>();
   if (!contactIds.length) return out;
   const db = getDb();
   const rows = await db
     .selectDistinctOn([conversation.contactId], {
       contactId: conversation.contactId,
+      conversationId: conversation.id,
       body: message.body,
       type: message.type,
       payload: message.interactivePayload,
@@ -153,9 +160,10 @@ export async function lastMessages(contactIds: string[]) {
     .innerJoin(message, eq(message.conversationId, conversation.id))
     .where(inArray(conversation.contactId, contactIds))
     .orderBy(conversation.contactId, desc(message.createdAt));
+  const readable = reader && (await readableAmong(db, reader, rows.map((r) => r.conversationId)));
   for (const r of rows) {
     const fileName = (r.payload as { fileName?: unknown } | null)?.fileName;
-    out.set(r.contactId, { body: r.body, type: r.type, fileName: typeof fileName === "string" ? fileName : null, direction: r.direction, at: r.at });
+    out.set(r.contactId, { open: !readable || readable.has(r.conversationId), body: r.body, type: r.type, fileName: typeof fileName === "string" ? fileName : null, direction: r.direction, at: r.at });
   }
   return out;
 }
