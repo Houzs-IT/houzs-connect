@@ -141,6 +141,7 @@ export const PAGE_GATES: Record<string, HowtoGate> = {
   "/settings/roles": { admin: true },
   "/settings/team": { admin: true },
   "/settings/access": { admin: true },
+  "/settings/reports": { admin: true },
   "/settings/departments": { module: "settings" },
   "/settings/auto-replies": { module: "settings" },
   "/settings/auto-assign": { module: "settings" },

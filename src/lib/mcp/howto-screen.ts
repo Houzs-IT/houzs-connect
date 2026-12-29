@@ -161,6 +161,15 @@ export const SCREENS: Screen[] = [
     actions: [{ label: "Use role", what: "Forget a person's ticks and go back to the role's modules.", keywords: ["reset access", "use role"] }],
   },
   {
+    path: "/settings/reports",
+    title: "Reports (Team chat and AI answers)",
+    sidebar: "Reports",
+    keywords: ["report", "reported message", "complaint about a colleague", "举报"],
+    purpose: "Messages and people reported in Team chat, and AI answers reported as wrong, for those who manage users. The person reported is not told who sent it.",
+    tabs: [],
+    actions: [{ label: "Mark as done", what: "Close a report once it has been dealt with.", keywords: ["close report", "handled"] }],
+  },
+  {
     path: "/settings/ai-connector",
     title: "AI Connector",
     sidebar: "AI Connector",
