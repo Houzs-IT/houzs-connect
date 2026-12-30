@@ -11,6 +11,7 @@
 // That publishing is refused on the server, and what the engine does with such a step,
 // is run for real in scripts/smoke-template-publish.mjs.
 
+import { readFileSync } from "node:fs";
 import { register as registerCjs } from "tsx/cjs/api";
 import { register as registerEsm } from "tsx/esm/api";
 
@@ -288,5 +289,15 @@ for (const set of COMPANY_FLOW_SETS) {
   }
 }
 assert(flows >= 40 && steps >= 50, `the flows in code were really read: ${flows} flows, ${steps} template steps`);
+
+// A value this customer does not have: customers were sent "Driver IC: {drivers_ic}".
+const bare = { full_name: "ZZTEST Lim", attributes: { ref_1: "SO-1", drivers_ic: "" } };
+same(V.interpolateForCustomer("Hi {full_name}, {{ref_1}}: IC {drivers_ic}, {{brand_1}}", bare), "Hi ZZTEST Lim, SO-1: IC -, -", "a missing value is a dash for the customer");
+same(V.cleanParam(V.interpolateForCustomer("{drivers_ic}", bare)), "-", "and as a template value on its own");
+same(V.interpolate("{drivers_ic}", bare), "{drivers_ic}", "a flow's own wording is still shown as written elsewhere");
+same(V.interpolate("{drivers_ic}", bare, ""), "", "a field is never set to the braces");
+same(V.leftPlaceholders("Hi {full_name}, {{ ref_1 }} {full_name} {} {Not This} 5{"), ["full_name", "ref_1"], "what a quick reply still needs");
+const engine = readFileSync(new URL("../src/lib/automation/engine.ts", import.meta.url), "utf8");
+assert(!/sendOutbound\([^)]*interpolate\(/.test(engine) && !/cleanParam\(interpolate\(/.test(engine), "every text the engine sends goes through interpolateForCustomer");
 
 console.log(`smoke-template-step: ok (${n} assertions; ${flows} flows, ${steps} template steps)`);

@@ -22,7 +22,7 @@ import { CUSTOMER_DATE_KEYS, DELIVERY_DATE_HISTORY_KEY } from "./delivery-histor
 import { dueAt } from "./time";
 import { callRestApi, restPolicy, secretsForCompany, type RestBindings, type RestSecrets } from "./rest";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { applyParams, cleanParam, interpolate } from "./vars";
+import { applyParams, cleanParam, interpolate, interpolateForCustomer } from "./vars";
 import { DELIVERY_STATUS_KEY, DELIVERY_STATUS_REF_KEY, statusOrderRef } from "./delivery-status";
 import { PROPOSED_DATE_KEY, readPinned, withPinned, type PinnedAttrs } from "./order-pin";
 import { applyTag, removeTagsByName } from "./stage-apply";
@@ -228,7 +228,7 @@ async function execNode(
       return { next: nextNodeId(ctx.graph, node.id) };
 
     case "send_text": {
-      await sendOutbound(ctx.conversationId, interpolate(d.message ?? "", varCtx), {
+      await sendOutbound(ctx.conversationId, interpolateForCustomer(d.message ?? "", varCtx), {
         isBot: true, sentByMemberId: ctx.sentByMemberId ?? undefined,
       });
       await logStep(ctx.runId, { node: node.id, type: node.type });
@@ -236,7 +236,7 @@ async function execNode(
     }
 
     case "ask_buttons": {
-      const asked = await sendOutbound(ctx.conversationId, interpolate(d.message ?? "", varCtx), {
+      const asked = await sendOutbound(ctx.conversationId, interpolateForCustomer(d.message ?? "", varCtx), {
         isBot: true, sentByMemberId: ctx.sentByMemberId ?? undefined,
         buttons: d.buttons ?? [],
       });
@@ -245,7 +245,7 @@ async function execNode(
     }
 
     case "collect_input": {
-      const asked = await sendOutbound(ctx.conversationId, interpolate(d.message ?? "", varCtx), {
+      const asked = await sendOutbound(ctx.conversationId, interpolateForCustomer(d.message ?? "", varCtx), {
         isBot: true, sentByMemberId: ctx.sentByMemberId ?? undefined,
       });
       await logStep(ctx.runId, { node: node.id, type: node.type, awaiting: "text" });
@@ -260,7 +260,7 @@ async function execNode(
       // fill the body's {{1}}, {{2}}, … in order. With buttons (the template's quick
       // replies) the run pauses for the tap and edges branch on the button id, just
       // like ask_buttons; without them it is a one-shot send like send_text.
-      const words = interpolate(d.message ?? "", varCtx);
+      const words = interpolateForCustomer(d.message ?? "", varCtx);
       if (!hasTemplate(d) && !words.trim()) {
         // Nobody chose a template here, so there is nothing to send: WhatsApp refuses an
         // empty text, and no customer heard anything for weeks before anybody noticed. The
@@ -280,7 +280,7 @@ async function execNode(
       // contains a newline or tab (132000-class, whole send lost), so a
       // multi-line field such as {bank_block} must be flattened to one line.
       // Single-line fields (names, refs, dates) are unchanged by it.
-      const params = (d.templateParams ?? []).map((p) => cleanParam(interpolate(String(p), varCtx)));
+      const params = (d.templateParams ?? []).map((p) => cleanParam(interpolateForCustomer(String(p), varCtx)));
       const awaiting = !!(d.buttons && d.buttons.length > 0);
       // The thread shows the approved body with these params, not `message`:
       // the delivery flows' 2/3/4-order openers all carry the 1-order
@@ -326,7 +326,7 @@ async function execNode(
         await logStep(ctx.runId, { node: node.id, type: node.type, skipped: "form not published" });
         return { next: nextNodeId(ctx.graph, node.id) };
       }
-      const sent = await sendOutbound(ctx.conversationId, interpolate(d.message ?? "", varCtx), {
+      const sent = await sendOutbound(ctx.conversationId, interpolateForCustomer(d.message ?? "", varCtx), {
         isBot: true, sentByMemberId: ctx.sentByMemberId ?? undefined,
         flow: {
           flowId,
@@ -368,7 +368,7 @@ async function execNode(
     }
 
     case "set_attribute": {
-      if (d.key) await setContactAttr(ctx.contactId, d.key, interpolate(String(d.value ?? ""), varCtx));
+      if (d.key) await setContactAttr(ctx.contactId, d.key, interpolate(String(d.value ?? ""), varCtx, ""));
       // From the pin only: the live ref_1 may already be another order's.
       if (d.key === DELIVERY_STATUS_KEY) await setContactAttr(ctx.contactId, DELIVERY_STATUS_REF_KEY, statusOrderRef(ctx.pinned));
       await logStep(ctx.runId, { node: node.id, type: node.type, key: d.key, value: d.value });
