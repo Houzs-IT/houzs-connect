@@ -14,7 +14,7 @@ import { requestAnswer, type RequestAnswer } from "@/lib/access-requests";
 import { ACCESS_ANSWER_COOKIE } from "@/lib/i18n/dict";
 import { askErp, configuredErps, OTHER_ERPS, type OtherErp } from "@/lib/erp-logins";
 import { loginOrder, noCompanyFor, rowsForSystem, type LoginSystem } from "@/lib/login-erp";
-import { memberLogins } from "@/lib/member-login";
+import { claimRow, houzsAccounts } from "@/lib/member-login";
 import { isReviewEmail, reviewRows } from "@/lib/store-review";
 import { erpAccountState, retireSession, spendToken } from "@/lib/session-ends";
 import { MCP_RETURN_COOKIE } from "@/lib/mcp/core";
@@ -108,8 +108,8 @@ type Verified = { email: string; name: string; houzs: { id: number; roleName: st
  * Log in with a Houzs ERP, Hookka ERP or Conts ERP account (CONNECT-0003).
  * Houzs accounts are checked in the shared database with the ERP's own lockout
  * and two-step code (lib/houzs-login.ts); Hookka and Conts are asked
- * (lib/erp-logins.ts), the web address's own ERP first, with their two-step code
- * when the account has one. Too many failed tries from one address stops any
+ * (lib/erp-logins.ts) only when the email has no active Houzs account, with their
+ * two-step code when the account has one. Too many failed tries from one address stops any
  * account's sign-in for 15 minutes before a password is checked. Then sign in as one of the person's active member
  * rows: the web address's company when they hold it, otherwise their first.
  * Holding no company means no way in.
@@ -203,10 +203,11 @@ export async function login(
     }
     const giveBack = () => givePasswordTryBack(db, email, ip);
 
-    // Each ERP vouches only for its own companies (lib/login-erp.ts). The Houzs ERP
-    // checks its lockout, password and two-step code (lib/houzs-login.ts); an active
-    // Houzs account's wrong password ends here. Hookka and Conts are asked
-    // (lib/erp-logins.ts) — first on their own address; a wrong password there moves on.
+    // Who has an active Houzs ERP account signs in with it and nothing else; everybody
+    // else with their own company's ERP (lib/login-erp.ts). So the Houzs ERP goes first:
+    // its lockout, password and two-step code (lib/houzs-login.ts), and an active Houzs
+    // account's wrong password ends here. Then Hookka and Conts are asked
+    // (lib/erp-logins.ts); a wrong password at one moves on to the other.
     let unreachable: OtherErp | null = null;
     for (const k of loginOrder(brandForHost(host).key, configuredErps(env))) {
       if (k === "houzs") {
@@ -280,12 +281,12 @@ export async function login(
     // in the ERP reaches Connect only with the next copy.
     .where(and(who.houzs ? sql`(lower(${member.email}) = ${email} or ${member.erpUserId} = ${who.houzs.id}::int)` : sql`lower(${member.email}) = ${email}`, eq(member.active, true), eq(company.active, true), bypassReadCache()))
     .orderBy(asc(company.createdAt));
-  // Each row's marker (lib/member-login.ts): a Hookka / Conts row a Super Admin marked "houzs".
-  const marks = await memberLogins(db, found.map((r) => r.id));
-  if (marks.failed) return unread;
+  // The rows a Houzs ERP account opens (lib/member-login.ts): all of them, when the person has one.
+  const accounts = await houzsAccounts(db, found.map((r) => r.id));
+  if (accounts.failed) return unread;
   // The store review account lands in the demo company and nowhere else (lib/store-review.ts).
-  const all = reviewRows(email, found.map((r) => ({ ...r, loginSystem: marks.get(r.id)?.loginSystem ?? null })));
-  // Only the rows the ERP that checked the password opens (review of #277, M3; owner decision 2026-12-16).
+  const all = reviewRows(email, found.map((r) => ({ ...r, houzsAccount: accounts.has(r.id) })));
+  // Only the rows the ERP that checked the password opens (review of #277, M3; owner decision 2026-12-30).
   const opened = rowsForSystem(all, verifiedBy);
   const m = pickLoginRow(opened, host);
   if (!m) {
@@ -304,6 +305,15 @@ export async function login(
   if (removedBefore) return refuseRemoved();
   // Notices a password changed since the last visit BEFORE the new session is signed,
   // so the sessions from before it end and this one stands (lib/session-ends.ts).
+  // First the row is this ERP's: sessions another ERP's password signed there end (lib/member-login.ts).
+  const claimed = await claimRow(db, m.id, verifiedBy).then(
+    () => true,
+    (e) => {
+      console.error("[login] the row could not be taken over: not signed in", e);
+      return false;
+    }
+  );
+  if (!claimed) return unread;
   const account = await erpAccountState(db, m.id, "now");
   if (account !== "ok") {
     // Not a wrong password when it only could not be read: that must not count towards the lock-out.

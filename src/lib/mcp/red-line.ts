@@ -20,7 +20,6 @@ export const MUST_NEVER_OPEN: Record<string, string> = {
   create_company: "Creates another tenant outside the company the person connected from, and signs the creator in.",
   create_staging_login: "Staging / test endpoint that creates a sign-in.",
   submit_access_request: "Public sign-up request, made before sign-in.",
-  set_houzs_login: "Who may sign in with which ERP account: a Super Admin's call on the Team page, never through the AI connector (owner 2026-12-16).",
   // One-time codes, PINs and two-step.
   send_number_verification_code: "Part of a verification-code (OTP) sign-up flow: codes are credentials.",
   confirm_number_verification_code: "Takes a verification code (OTP): a credential is never typed through the AI chat.",

@@ -4,7 +4,7 @@
 
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
-import { companyErp, SYSTEM_NAMES, type LoginSystem } from "@/lib/login-erp";
+import { rowSystem, SYSTEM_NAMES, type LoginSystem } from "@/lib/login-erp";
 import type { configuredErps, OtherErp } from "@/lib/erp-logins";
 import { fetchDirectory } from "@/lib/sync/other-erp-run";
 
@@ -13,8 +13,6 @@ export type ErpAccount = {
   erp: string;
   /** null: it could not be checked here. */
   found: boolean | null;
-  /** No account there, but an active Houzs ERP one: a Super Admin can let that open this company. */
-  houzsInstead: boolean;
 };
 
 async function inHouzs(db: DB, email: string): Promise<boolean | null> {
@@ -50,10 +48,10 @@ export async function erpAccounts(
   };
   return Promise.all(
     companies.map(async (c) => {
-      const system = companyErp({ code: c.code, name: c.name });
-      const found = await ask(system);
-      const houzsInstead = system !== "houzs" && found !== true && (await ask("houzs")) === true;
-      return { company: c.name, erp: SYSTEM_NAMES[system], found, houzsInstead };
+      // An active Houzs ERP account is the one they sign in with, whatever the company (lib/login-erp.ts).
+      const inHouzsErp = await ask("houzs");
+      const system = rowSystem({ houzsAccount: inHouzsErp === true, companyCode: c.code, companyName: c.name });
+      return { company: c.name, erp: SYSTEM_NAMES[system], found: inHouzsErp === null ? null : await ask(system) };
     })
   );
 }

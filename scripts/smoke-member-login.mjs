@@ -1,158 +1,229 @@
-// Real-Postgres smoke for the owner's M3 decision (2026-12-16): only a Super
-// Admin can let one person's Hookka / Conts row open with their Houzs ERP
-// account (member.login_system = "houzs"); every change is audited and ends
-// that row's sessions; sign-in and the company switcher follow the marker.
-// ZZTEST companies and people only, removed at the end (the audit trail is
-// append-only, so its rows stay).
+// Which ERP account signs somebody in (owner decision 2026-12-30), end to end:
+// with an active Houzs ERP account, that one and nothing else, for every company
+// ticked for them; with none, their own company's ERP (Hookka / Conts), for that
+// company only. And the review of PR #277, M3: a Hookka password never leads into
+// Houzs Century, not even when the person is given a Houzs ERP account later.
+// The app's own sign-in, company switch and Team actions, real Postgres. Hookka and
+// Conts are stand-ins. ZZTEST rows only, removed at the end.
 //
 //   DATABASE_URL='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' node scripts/smoke-member-login.mjs
 
-import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
-import { register as registerCjs } from "tsx/cjs/api";
-import { register as registerEsm } from "tsx/esm/api";
+import { harness, counter } from "./lib/db-harness.mjs";
 
-registerCjs();
-registerEsm();
+const h = await harness({
+  env: { HOOKKA_LOGIN_URL: "https://hookka.example.test", HOOKKA_LOGIN_KEY: "zz", CONTS_LOGIN_URL: "https://conts.example.test", CONTS_LOGIN_KEY: "zz" },
+});
+const { check, done } = counter();
+const { client, db, jar, id, mail } = h;
+const { STAFF_TABLES_DDL, hashStaffPassword } = h.app("src/lib/staging-logins.ts");
+const { login } = h.app("src/app/login/actions.ts");
+const { switchCompany, createCompany } = h.app("src/app/company-actions.ts");
+const { getCurrentMember } = h.app("src/lib/current-member.ts");
+const { companyChoices } = h.app("src/lib/companies.ts");
+const team = h.app("src/app/(app)/settings/(center)/team/actions.ts");
+const { erpAccounts } = h.app("src/lib/access-accounts.ts");
+const { theirsToSwitchOff } = h.app("src/lib/sync/other-erp-run.ts");
+const ML = h.app("src/lib/member-login.ts");
+const { SESSION_COOKIE } = h.app("src/lib/erp-auth.ts");
+await h.app("src/lib/mcp/store.ts").mcpDb(db);
 
-let n = 0;
-function assert(cond, msg) {
-  n++;
-  if (!cond) throw new Error(`ASSERT FAILED: ${msg}`);
-}
-const load = async (p) => {
-  const m = await import(p);
-  return Object.keys(m).length === 1 && m.default ? m.default : m;
+// Hookka and Conts: one right password each, whoever asks. Every question is counted.
+const realFetch = globalThis.fetch;
+const asked = [];
+const contsPeople = [];
+globalThis.fetch = async (url, opts) => {
+  const erp = /^https:\/\/(hookka|conts)\.example\.test/.exec(String(url))?.[1];
+  if (!erp) return realFetch(url, opts);
+  if (String(url).endsWith("/api/connect/users")) return Response.json({ ok: true, users: erp === "conts" ? contsPeople.map((email) => ({ email, name: "ZZTEST", active: true })) : [] });
+  const b = JSON.parse(opts.body);
+  asked.push(`${erp}:${b.email}`);
+  return b.password === `zz-${erp}` ? Response.json({ ok: true, user: { email: b.email, name: "ZZTEST person" } }) : Response.json({ error: "Wrong email or password" }, { status: 401 });
 };
-const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-const url = process.env.DATABASE_URL;
-if (!url) throw new Error("DATABASE_URL is not set (a throwaway localhost Postgres).");
-const host = new URL(url).hostname;
-if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(host)) throw new Error(`Refusing a non-localhost database (${host}).`);
-globalThis[Symbol.for("__cloudflare-context__")] = { env: { DATABASE_URL: url } };
-
-const { scriptDb } = await load("./_env.ts");
-const { db: plain, sql: client } = scriptDb();
-const { migrate } = await import("drizzle-orm/postgres-js/migrator");
-await migrate(plain, { migrationsFolder: resolve(projectRoot, "src/db/migrations"), migrationsSchema: "connect", migrationsTable: "__drizzle_migrations" });
-const { getDb } = await load("../src/db/client.ts");
-const { ensureAuditTrail } = await load("../src/db/ensure-audit-trail.ts");
-const { ensureMcpTables } = await load("../src/db/ensure-mcp.ts");
-const ML = await load("../src/lib/member-login.ts");
-const E = await load("../src/lib/login-erp.ts");
-const { companyChoices } = await load("../src/lib/companies.ts");
-const db = getDb();
-await ensureAuditTrail(db);
-await ensureMcpTables(db);
-
-const T = `zztest${Date.now().toString(36)}`;
-const id = (s) => `${T}_${s}`;
-const email = `${T}-person@example.test`;
-const audits = async (memberId) =>
-  client`select before, after from "connect"."audit_trail" where table_name = 'member' and action = 'login_system_changed' and record_id = ${memberId} order by id`;
+const [{ had }] = await client`select to_regclass('public.users') is not null as had`;
+let cookie = null;
+/** Sign in with this password; keeps the session it got. */
+const enter = async (key, password) => {
+  jar.clear();
+  asked.length = 0;
+  const f = new FormData();
+  f.set("email", mail(key));
+  f.set("password", password);
+  const r = await login({}, f).catch((e) => {
+    if (!e.to) throw e;
+    return { in: true };
+  });
+  cookie = jar.get(SESSION_COOKIE) ?? null;
+  return r;
+};
+/** The member row a session stands on, or null when it no longer counts. */
+const standing = async (token = cookie) => {
+  jar.clear();
+  if (token) jar.set(SESSION_COOKIE, token);
+  return (await getCurrentMember())?.id ?? null;
+};
+const choices = async (token = cookie) => {
+  await standing(token);
+  const me = await getCurrentMember();
+  return me ? (await companyChoices(db, me)).map((c) => c.id).filter((x) => x.startsWith(h.T)).sort().join() : "signed out";
+};
+/** Switch company from the held session, as the top bar does. */
+const go = async (key) => {
+  await standing();
+  const f = new FormData();
+  f.set("companyId", id(key));
+  await switchCompany(f).catch((e) => {
+    if (!e.to) throw e;
+  });
+  cookie = jar.get(SESSION_COOKIE) ?? null;
+  return standing();
+};
+const row = (key, company, extra = {}) =>
+  client`insert into connect.member ${client({ id: id(`${key}-${company}`), company_id: id(company), name: `ZZTEST ${key}`, email: mail(key), role: "AGENT", status: extra.status ?? "active", login_system: extra.login_system ?? null })}`;
+const account = async (key) =>
+  client`insert into public.users (email, name, password_hash, status, role_id) values (${mail(key)}, ${`ZZTEST ${key}`}, ${await hashStaffPassword("zz-houzs")}, 'active', (select id from public.roles where name = 'Agent'))`;
+const all = (...keys) => keys.map(id).sort().join();
+const WRONG = "Wrong email or password.";
 
 try {
-  // Houzs Century, 2990's Home and Hookka (Connect-only, no code), by name.
-  await client.unsafe(`insert into connect.company (id, name, slug) values
-    ('${id("houzs")}', 'ZZTEST Houzs Century ${T}', '${id("houzs")}'),
-    ('${id("2990")}', 'ZZTEST 2990 Home ${T}', '${id("2990")}'),
-    ('${id("hookka")}', 'ZZTEST Hookka ${T}', '${id("hookka")}')`);
-  await client.unsafe(`insert into connect.member (id, company_id, name, email, role) values
-    ('${id("m-houzs")}', '${id("houzs")}', 'ZZTEST Person', '${email}', 'AGENT'),
-    ('${id("m-2990")}', '${id("2990")}', 'ZZTEST Person', '${email}', 'AGENT'),
-    ('${id("m-hookka")}', '${id("hookka")}', 'ZZTEST Person', '${email}', 'AGENT'),
-    ('${id("super")}', '${id("houzs")}', 'ZZTEST Super', '${T}-super@example.test', 'SUPER_ADMIN'),
-    ('${id("owner")}', '${id("hookka")}', 'ZZTEST Owner', '${T}-owner@example.test', 'OWNER')`);
-  const sup = { id: id("super"), role: "SUPER_ADMIN" };
-  const owner = { id: id("owner"), role: "OWNER" };
-  const asHouzs = { id: id("m-houzs"), companyId: id("houzs"), email, role: "AGENT" };
-  const asHookka = { id: id("m-hookka"), companyId: id("hookka"), email, role: "AGENT" };
-  const choiceIds = async (me) => (await companyChoices(db, me)).map((c) => c.id).filter((x) => x.startsWith(T)).sort().join();
-  const loginRows = async (system) => {
-    const rows = await client`select m.id, c.name as "companyName", c.code as "companyCode" from connect.member m join connect.company c on c.id = m.company_id where m.email = ${email}`;
-    const marks = await ML.memberLogins(db, rows.map((r) => r.id));
-    return E.rowsForSystem(rows.map((r) => ({ ...r, loginSystem: marks.get(r.id)?.loginSystem ?? null })), system).map((r) => r.id).sort().join();
-  };
+  for (const ddl of STAFF_TABLES_DDL) await client.unsafe(ddl);
+  await client`insert into public.roles (name) values ('Agent') on conflict do nothing`;
+  // By name, as companyErp reads them: an ERP code is one company's only.
+  await client`insert into connect.company (id, name, slug) values
+    (${id("houzs")}, ${`ZZTEST Houzs Century ${h.T}`}, ${id("houzs")}),
+    (${id("2990")}, ${`ZZTEST 2990 Home ${h.T}`}, ${id("2990")}),
+    (${id("hookka")}, ${`ZZTEST Hookka ${h.T}`}, ${id("hookka")}),
+    (${id("conts")}, ${`ZZTEST The Conts ${h.T}`}, ${id("conts")})`;
 
-  // The first read creates the columns, so no request fails with 42703 on a database nobody has set a marker on.
+  // The first read creates the columns, so no request fails on a database without them.
   await client`alter table connect.member drop column if exists login_system, drop column if exists sessions_valid_after`;
-  await ML.memberLogins(db, [id("m-houzs")]);
+  await ML.sessionCutOffs(db, [id("nobody")]);
   const cols = await client`select column_name from information_schema.columns where table_schema = 'connect' and table_name = 'member' and column_name in ('login_system', 'sessions_valid_after')`;
-  assert(cols.length === 2, "reading the markers creates both columns");
+  check(cols.length === 2, "reading the cut-offs creates both columns");
 
-  // Unmarked: each ERP its own rows.
-  assert((await loginRows("houzs")) === [id("m-2990"), id("m-houzs")].sort().join(), "a Houzs login does not reach the unmarked Hookka row");
-  assert((await loginRows("hookka")) === id("m-hookka"), "a Hookka login reaches its own unmarked row");
-  assert((await choiceIds(asHouzs)) === [id("2990"), id("houzs")].sort().join(), "the Houzs session's switcher has no Hookka");
+  // ── a Conts person whose row still carries the old "Houzs ERP" mark, and no Houzs account ──
+  await row("marked", "conts", { login_system: "houzs" });
+  let r = await enter("marked", "zz-conts");
+  check(r.in && (await standing()) === id("marked-conts"), `no Houzs ERP account: the Conts password signs in, whatever was marked before (${JSON.stringify(r)})`);
+  check((await choices()) === all("conts"), "and opens The Conts only");
+  check((await client`select login_system from connect.member where id = ${id("marked-conts")}`)[0].login_system === null, "the old mark is gone");
+  check((await enter("marked", "zz-nope")).error === WRONG, "a wrong password does not");
 
-  // Only a Super Admin can set it, and never on a Houzs row.
-  let r = await ML.setLoginSystem(db, owner, id("m-hookka"), "houzs");
-  assert(!r.ok && r.error === E.MARKER_ONLY_SUPER, "an owner cannot set the marker");
-  r = await ML.setLoginSystem(db, sup, id("m-houzs"), "houzs");
-  assert(!r.ok && r.error === E.MARKER_NOT_HERE, "not on a Houzs row");
-  assert((await audits(id("m-hookka"))).length === 0, "a refused change writes nothing");
+  // ── somebody with both kinds of account ──
+  for (const c of ["houzs", "2990", "hookka", "conts"]) await row("both", c);
+  await account("both");
+  r = await enter("both", "zz-houzs");
+  check(r.in && (await standing()) !== null, `a Houzs ERP account signs in with its own password (${JSON.stringify(r)})`);
+  check((await choices()) === all("houzs", "2990", "hookka", "conts"), "and reaches every company ticked for them");
+  for (const c of ["hookka", "conts", "2990", "houzs", "hookka"]) check((await go(c)) === id(`both-${c}`), `switching to ${c} works, and the next page still knows them`);
+  for (const host of ["zz.localhost", "hookka.localhost"]) {
+    h.reqHeaders.host = host;
+    r = await enter("both", "zz-hookka");
+    check(r.error === WRONG && asked.length === 0, `their Hookka password does not, and Hookka is not even asked (${host})`);
+  }
+  h.reqHeaders.host = "zz.localhost";
 
-  // An AI Connector token and a web session issued before the change.
+  // ── a Hookka password never leads to Houzs Century ──
+  await row("late", "hookka");
+  await row("late", "houzs");
+  r = await enter("late", "zz-hookka");
+  check(r.in && (await standing()) === id("late-hookka") && (await choices()) === all("hookka"), "no Houzs ERP account yet: the Hookka password opens Hookka only, whatever else they hold");
+  check((await go("houzs")) === id("late-hookka"), "a posted switch to Houzs Century changes nothing");
   await client`insert into connect.mcp_tokens (id, member_id, email, client_id, access_hash, access_expires_at, refresh_hash, refresh_expires_at)
-    values (${id("tok")}, ${id("m-hookka")}, ${email}, 'zztest-client', 'zztest-a', now() + interval '1 hour', 'zztest-r', now() + interval '1 day')`;
-  await client`insert into connect.mcp_oauth_codes (code_hash, client_id, member_id, redirect_uri, code_challenge, expires_at)
-    values (${id("code")}, 'zztest-client', ${id("m-hookka")}, 'https://zztest.invalid/cb', 'zztest-challenge', now() + interval '10 minutes')`;
-  const issuedBefore = Date.now() - 1000;
+    values (${id("tok")}, ${id("late-hookka")}, ${mail("late")}, 'zztest-client', ${id("a")}, now() + interval '1 hour', ${id("r")}, now() + interval '1 day')`;
+  const byHookka = cookie;
+  await account("late");
+  check((await standing(byHookka)) === null, "given a Houzs ERP account later: the session the Hookka password signed stops counting");
+  check((await enter("late", "zz-hookka")).error === WRONG, "and the Hookka password no longer signs in");
+  r = await enter("late", "zz-houzs");
+  check(r.in && (await choices()) === all("houzs", "hookka"), "the Houzs ERP password does, for both companies");
+  check((await go("hookka")) === id("late-hookka"), "Hookka included");
+  const byHouzs = cookie;
+  check((await standing(byHookka)) === null && (await standing(byHouzs)) === id("late-hookka"), "the old session stays ended beside the new one");
+  check((await client`select revoked_at from connect.mcp_tokens where id = ${id("tok")}`)[0].revoked_at !== null, "and so does the AI app connected under the old password");
 
-  r = await ML.setLoginSystem(db, sup, id("m-hookka"), "houzs");
-  assert(r.ok && r.changed, "a Super Admin marks the Hookka row houzs");
-  let a = await audits(id("m-hookka"));
-  assert(a.length === 1 && a[0].before.loginSystem === null && a[0].after.loginSystem === "houzs" && a[0].after.email === email, "audited, before and after");
-  const lg = (await ML.memberLogins(db, [id("m-hookka")])).get(id("m-hookka"));
-  assert(lg.loginSystem === "houzs" && lg.sessionsValidAfter instanceof Date, "marker stored, sessions cut off");
-  assert(!ML.sessionStillValid(issuedBefore, lg) && ML.sessionStillValid(Date.now() + 1000, lg), "a session signed before the change ends; one signed after stands");
-  const tok = await client`select revoked_at from connect.mcp_tokens where id = ${id("tok")}`;
-  assert(tok[0].revoked_at !== null, "the row's AI Connector tokens are revoked");
-  const code = await client`select used_at from connect.mcp_oauth_codes where code_hash = ${id("code")}`;
-  assert(code[0].used_at !== null, "and its unused AI Connector sign-in codes are voided");
-  assert(!(await ML.sessionStillValidFor(db, id("m-hookka"), issuedBefore)) && (await ML.sessionStillValidFor(db, id("m-hookka"), Date.now() + 1000)), "sessionStillValidFor: before the change refused, after it accepted");
-  assert(!(await ML.sessionStillValidFor(db, id("m-hookka"), null)), "an unreadable issue time is refused");
-  r = await ML.setLoginSystem(db, sup, id("m-hookka"), "houzs");
-  assert(r.ok && !r.changed && (await audits(id("m-hookka"))).length === 1, "setting the same value again changes and audits nothing");
+  // ── the Houzs ERP account is switched off ──
+  await client`update public.users set status = 'disabled' where email = ${mail("late")}`;
+  check((await standing(byHouzs)) === null, "their Houzs ERP account switched off: its session ends in Hookka too");
+  check((await enter("late", "zz-houzs")).error === WRONG, "its password no longer signs in");
+  r = await enter("late", "zz-hookka");
+  check(r.in && (await choices()) === all("hookka"), "the Hookka password works again, for Hookka only");
+  await client`update public.users set status = 'active' where email = ${mail("late")}`;
+  check((await standing(byHouzs)) === null, "the ended session does not come back with the account");
 
-  // Marked: the Houzs login reaches it, the Hookka login does not.
-  assert((await loginRows("houzs")) === [id("m-2990"), id("m-hookka"), id("m-houzs")].sort().join(), "a Houzs login reaches the marked Hookka row");
-  assert((await loginRows("hookka")) === "", "a Hookka login cannot reach the Hookka row marked houzs");
-  // Switching back and forth among same-marker rows.
-  const all3 = [id("2990"), id("hookka"), id("houzs")].sort().join();
-  assert((await choiceIds(asHouzs)) === all3, "from Houzs: Houzs, 2990 and the marked Hookka row");
-  assert((await choiceIds(asHookka)) === all3, "from the marked Hookka row: back to Houzs and 2990");
-  const ch = await companyChoices(db, asHookka);
-  assert(ch.find((c) => c.id === id("hookka")).system === "houzs" && ch.find((c) => c.id === id("houzs")).system === "houzs", "every choice carries the row's login system");
+  // ── switched off by Hookka ──
+  await row("off", "houzs");
+  await row("off", "hookka", { status: "disabled" });
+  await account("off");
+  r = await enter("off", "zz-houzs");
+  check(r.in && (await choices()) === all("houzs"), "a company whose ERP switched them off is not opened by the Houzs ERP account");
+  check((await client`select status from connect.member where id = ${id("off-hookka")}`)[0].status === "disabled", "and stays off");
+  await h.member("super", "houzs", "SUPER_ADMIN");
+  await account("super");
+  for (const on of ["1", "0"]) {
+    await h.as("super");
+    const f = new FormData();
+    for (const [k, v] of Object.entries({ email: mail("off"), name: "ZZTEST off", role: "AGENT", companyId: id("hookka"), on })) f.set(k, v);
+    await team.toggleAccess(f);
+  }
+  await enter("off", "zz-houzs");
+  check((await choices()) === all("houzs", "hookka"), "a Super Admin's new tick opens it again");
+  // The daily staff list from Hookka / Conts.
+  const planned = [{ id: id("both-hookka") }, { id: id("marked-conts") }];
+  check((await theirsToSwitchOff(db, planned)).map((d) => d.id).join() === id("marked-conts"), "their ERP's daily list switches off its own people only, not who signs in with a Houzs ERP account");
 
-  // Cleared: back to Hookka's own, audited again.
-  r = await ML.setLoginSystem(db, sup, id("m-hookka"), null);
-  a = await audits(id("m-hookka"));
-  assert(r.ok && a.length === 2 && a[1].before.loginSystem === "houzs" && a[1].after.loginSystem === null, "clearing is audited too");
-  assert((await choiceIds(asHouzs)) === [id("2990"), id("houzs")].sort().join() && (await loginRows("hookka")) === id("m-hookka"), "and the row is Hookka's again");
+  // ── creating a company ──
+  await enter("super", "zz-houzs");
+  const made = await createCompany(`ZZTEST Hookka Outlet ${h.T}`);
+  cookie = jar.get(SESSION_COOKIE);
+  const [there] = await client`select m.id from connect.member m join connect.company c on c.id = m.company_id where m.email = ${mail("super")} and c.name = ${`ZZTEST Hookka Outlet ${h.T}`}`;
+  check(made.ok && !!there && (await standing()) === there.id, `a new company opens for who made it (${JSON.stringify(made)})`);
 
-  // Fail closed: a cut-off that cannot be read ends the session; a missing column (nobody marked yet) does not.
-  const broken = (code) => ({ execute: async () => { throw Object.assign(new Error(`zztest ${code}`), { code }); } });
+  // ── what an approval tells the admin ──
+  contsPeople.push(mail("marked"));
+  const co = [{ name: "The Conts", code: "THECONTS" }];
+  let [a] = await erpAccounts(db, h.env, mail("marked"), co);
+  check(a.erp === "Conts ERP" && a.found === true, "approved into The Conts without a Houzs ERP account: use the Conts password");
+  [a] = await erpAccounts(db, h.env, mail("both"), co);
+  check(a.erp === "Houzs ERP" && a.found === true, "with one: use the Houzs ERP password");
+  [a] = await erpAccounts(db, h.env, mail("nobody"), co);
+  check(a.erp === "Conts ERP" && a.found === false, "with neither: they need a Conts account");
+
+  // ── an address the Houzs ERP changed ──
+  await client`update connect.member set erp_user_id = (select id from public.users where email = ${mail("both")}), email = ${mail("before")} where id = ${id("both-2990")}`;
+  check((await ML.houzsAccounts(db, [id("both-2990"), id("marked-conts")])).has(id("both-2990")), "found by the ERP's person number when the address differs");
+
+  // ── what cannot be read ──
   const quiet = console.error;
   console.error = () => {};
+  const broken = (code) => ({ execute: async () => { throw Object.assign(new Error("zztest"), { cause: { code } }); } });
   try {
-    const f = await ML.memberLogins(broken("57P01"), [id("m-houzs")]);
-    assert(f.failed === true, "a read error is flagged");
-    assert((await ML.sessionStillValidFor(broken("57P01"), id("m-houzs"), Date.now())) === false, "and the session is refused");
-    assert((await ML.sessionStillValidFor({ execute: async () => { throw Object.assign(new Error("wrapped"), { cause: { code: "42501" } }); } }, id("m-houzs"), Date.now())) === false, "a wrapped permission error too");
-    const missing = await ML.memberLogins(broken("42703"), [id("m-houzs")]);
-    assert(!missing.failed && (await ML.sessionStillValidFor(broken("42703"), id("m-houzs"), Date.now())) === true, "a missing column is nobody marked: the session stands");
+    check((await ML.houzsAccounts(broken("57P01"), [id("both-houzs")])).failed === true, "a directory that cannot be read is said so");
+    const none = await ML.houzsAccounts(broken("42P01"), [id("both-houzs")]);
+    check(!none.failed && none.size === 0, "no directory at all: nobody has an account");
+    const stopped = await theirsToSwitchOff(broken("57P01"), planned).catch((e) => e.message);
+    check(/nothing was applied/.test(stopped), "then the daily staff list switches nobody off");
+    check((await ML.sessionStillValidFor(broken("57P01"), id("both-houzs"), Date.now())) === false, "a cut-off that cannot be read refuses the session");
+    check((await ML.sessionStillValidFor(broken("42703"), id("both-houzs"), Date.now())) === true, "a missing column does not");
+    check((await ML.sessionStillValidFor(db, id("both-houzs"), null)) === false, "an unreadable issue time is refused");
+    // The directory itself broken while somebody signs in with a Conts password.
+    await client`alter table public.users rename column status to status_zz`;
+    const said = await enter("marked", "zz-conts").catch((e) => ({ threw: String(e) }));
+    await client`alter table public.users rename column status_zz to status`;
+    check(!said.in && !cookie, `and nobody is signed in on a guess (${JSON.stringify(said)})`);
   } finally {
     console.error = quiet;
   }
-
-  console.log(`OK smoke-member-login: ${n} assertions`);
 } finally {
-  await client`delete from connect.mcp_tokens where id = ${id("tok")}`.catch(() => {});
-  await client`delete from connect.mcp_oauth_codes where code_hash = ${id("code")}`.catch(() => {});
-  await client`delete from connect.member where id like ${T + "_%"}`.catch(() => {});
-  await client`delete from connect.company where id like ${T + "_%"}`.catch(() => {});
-  await client.end();
-  await db.$client?.end?.().catch?.(() => {});
+  const like = `${h.T}%`;
+  await client`delete from connect.mcp_tokens where id like ${like}`.catch(() => {});
+  await client`delete from connect.erp_account_mark where erp_user_id in (select id from public.users where email like ${like})`.catch(() => {});
+  await client`delete from connect.houzs_code_attempt where key like ${`%${h.T}%`}`.catch(() => {});
+  // Left behind, the tables would end the sessions of every later test that shares this database.
+  if (had) await client`delete from public.users where email like ${like}`.catch(() => {});
+  else await client`drop table if exists public.users, public.roles cascade`.catch(() => {});
+  await client`delete from connect.member where email like ${like}`.catch(() => {});
+  await client`delete from connect.company where name = ${`ZZTEST Hookka Outlet ${h.T}`}`.catch(() => {});
+  await h.cleanup();
 }
+done("smoke-member-login");

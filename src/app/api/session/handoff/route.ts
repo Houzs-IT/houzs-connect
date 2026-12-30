@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
   const db = getDb();
   const m = await db.query.member.findFirst({ columns: { id: true, email: true, name: true, companyId: true, active: true, status: true, erpUserId: true }, where: eq(member.id, memberId) });
   if (!m || !mayUse(m) || (await isAccessRemoved(db, m.email, m.erpUserId).catch(() => true))) return NextResponse.redirect(login);
-  // A pass signed before this row's sign-in rule changed (lib/member-login.ts) is spent.
+  // A pass signed before this row's sessions were ended (lib/member-login.ts) is spent.
   const pass = req.nextUrl.searchParams.get("t") ?? "";
   if (!(await sessionStillValidFor(db, m.id, handoffIssuedAt(pass)))) return NextResponse.redirect(login);
   if (!(await erpAccountAllows(db, m.id, handoffIssuedAt(pass)))) return NextResponse.redirect(login);

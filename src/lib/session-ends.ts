@@ -7,7 +7,8 @@
 //   - connect.session_revoked: a session that was signed out, or a company-switch
 //     pass that was used, by its SHA-256. It never works again.
 //   - connect.erp_account_mark: for a row the Houzs ERP signs in, the ERP account
-//     is read again on every request. It must still be there and active, and a
+//     is read again on every request, and so is whether it is still the Houzs ERP
+//     that signs the row in (lib/login-erp.ts). It must still be there and active, and a
 //     session made before its password last changed no longer counts. The change is
 //     noticed by comparing a hash of the stored password hash with the one seen last.
 //     While the ERP asks the person for a new password, nothing of theirs counts.
@@ -22,7 +23,7 @@ import { sql, type SQL } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { ensureSessionEnds } from "@/db/ensure-session-ends";
 import { sessionExpiresAt, verifySession } from "@/lib/erp-auth";
-import { asLoginSystem, rowSystem } from "@/lib/login-erp";
+import { rowSystem, signedBy } from "@/lib/login-erp";
 import { pgCode } from "@/lib/member-login";
 
 const rowsOf = async <T,>(db: DB, q: ReturnType<typeof sql>) => (await db.execute(q)) as unknown as T[];
@@ -102,8 +103,10 @@ type AccountRow = {
 
 /**
  * Does the Houzs ERP account behind this member row still allow what was issued
- * at `issuedAtMs` (a session, a pass, an AI Connector connection)? Always yes for
- * a row another ERP signs in. The account is found the way sign-in finds it: by
+ * at `issuedAtMs` (a session, a pass, an AI Connector connection)? Never when the
+ * row now opens with another ERP's password than the one that signed it (the person
+ * got a Houzs ERP account since, or theirs was switched off); otherwise always yes
+ * for a row Hookka or Conts signs in. The account is found the way sign-in finds it: by
  * email, then by the ERP id the row was synced from. One query. "now": only whether
  * the account is in order at this moment (a password just checked, a code just
  * redeemed); it still notes a changed password, which ends what came before.
@@ -137,7 +140,10 @@ export async function erpAccountState(db: DB, memberId: string, issuedAt: Issued
       `)
     )[0];
     if (!r) return "ended";
-    if (rowSystem({ loginSystem: asLoginSystem(r.login_system), companyCode: r.code, companyName: r.name }) !== "houzs") return "ok";
+    const co = { companyCode: r.code, companyName: r.name };
+    const opens = rowSystem({ houzsAccount: r.status === "active", ...co });
+    if (opens !== signedBy({ loginSystem: r.login_system, ...co })) return "ended";
+    if (opens !== "houzs") return "ok";
     if (r.erp_id == null || !r.mark || r.status !== "active") return "ended";
     let changedAt = r.changed_at ? new Date(r.changed_at).getTime() : null;
     if (r.known !== r.mark) {

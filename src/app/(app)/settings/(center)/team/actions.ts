@@ -33,9 +33,8 @@ import { photoSrcs } from "@/lib/member-photo";
 import { isAdminRole } from "@/lib/permissions";
 import { myModules } from "@/lib/full-access";
 import { removeAccessRefusal, restoreAccessRefusal } from "@/lib/team-scope";
-import { companyErp, type LoginSystem } from "@/lib/login-erp";
 import { DONE, refused, type Said } from "@/lib/said";
-import { memberLogins, setLoginSystem, signOutEverywhere } from "@/lib/member-login";
+import { signOutEverywhere } from "@/lib/member-login";
 
 const GRANTABLE = ["ADMIN", "MANAGER", "AGENT", "SALES", "VIEWER", "DRIVER"] as const;
 type Grantable = (typeof GRANTABLE)[number];
@@ -52,8 +51,6 @@ async function manager() {
 export interface TeamCompany {
   id: string;
   name: string;
-  /** The ERP whose password opens this company's rows by default (lib/login-erp.ts companyErp). */
-  erp: LoginSystem;
 }
 export interface PersonAccess {
   companyId: string;
@@ -63,8 +60,6 @@ export interface PersonAccess {
   fromErp: boolean;
   /** Their ERP switched them off: this row lets nobody in. */
   switchedOff: boolean;
-  /** "houzs" when a Super Admin allowed this Hookka / Conts row to open with a Houzs ERP account. */
-  loginSystem: LoginSystem | null;
 }
 export interface Person {
   key: string;
@@ -159,7 +154,6 @@ export async function fetchTeam(): Promise<TeamView> {
   const mine = me.role === "SUPER_ADMIN" ? null : await readerCompanyIds(db, me);
   const inView = mine ? members.filter((m) => mine.has(m.companyId)) : members;
   const divisionOf = new Map(divisions.map((d) => [d.id, d.division]));
-  const marks = await memberLogins(db, members.filter((m) => m.active).map((m) => m.id));
 
   const deptName = new Map(departments.map((d) => [d.id, d.name]));
   const memberName = new Map(members.map((m) => [m.id, m.name]));
@@ -222,7 +216,6 @@ export async function fetchTeam(): Promise<TeamView> {
         role: m.role,
         fromErp: m.erpUserId != null,
         switchedOff: m.status === "disabled",
-        loginSystem: marks.get(m.id)?.loginSystem ?? null,
       };
     }
   }
@@ -253,29 +246,10 @@ export async function fetchTeam(): Promise<TeamView> {
   }));
   return {
     permitted: true,
-    companies: companies.filter((c) => !mine || mine.has(c.id)).map((c) => ({ id: c.id, name: c.name, erp: companyErp({ code: c.code, name: c.name }) })),
+    companies: companies.filter((c) => !mine || mine.has(c.id)).map((c) => ({ id: c.id, name: c.name })),
     people,
     removed,
   };
-}
-
-/**
- * Allow (or stop) one person's Hookka / Conts row opening with their Houzs ERP
- * account (owner decision 2026-12-16). Super Admin only (lib/login-erp.ts
- * markerRefusal); audited, and it ends that row's sessions
- * (lib/member-login.ts setLoginSystem). Deliberately not in the AI Connector's
- * write catalogue.
- */
-export async function setHouzsLogin(formData: FormData): Promise<void> {
-  if (await reviewer()) return demoNotice();
-  const me = await getCurrentMember();
-  if (!me || me.role !== "SUPER_ADMIN") return;
-  const memberId = String(formData.get("memberId") ?? "");
-  const on = String(formData.get("on") ?? "") === "1";
-  if (!memberId) return;
-  // The row's CURRENT state comes with the form: allowed -> clear, else allow.
-  await setLoginSystem(getDb(), me, memberId, on ? null : "houzs");
-  revalidatePath("/settings/team");
 }
 
 // Both mutations take a FormData and run from a plain <form action={...}>. That
@@ -318,7 +292,9 @@ export async function toggleAccess(formData: FormData): Promise<Said> {
       .values({ companyId, email, name: name || email, role })
       .onConflictDoUpdate({
         target: [member.companyId, member.email],
-        set: { active: true, role },
+        // The tick also undoes a Hookka / Conts "switched off": someone with a Houzs ERP
+        // account never signs in there, which is what turns it on for everybody else.
+        set: { active: true, role, status: sql`case when ${member.erpUserId} is null then 'active' else ${member.status} end` },
       });
   }
   revalidatePath("/settings/team");

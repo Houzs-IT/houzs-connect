@@ -142,7 +142,7 @@ const UPLOAD = "File upload not offered through the connector: no use of it was 
 const CONNECTOR = "The AI Connector's own access and settings: never changed through the connector itself.";
 const SESSION = "Changes the browser session (sign-in cookie / company switch), not business data.";
 const NO_PAGE_TO_READ = "Changes what a person may see or do, and Houzs Connect has no page the connector can read first, so a card could never show what they have now next to what they would have: it stays on the Team / Access page (owner 2026-12-23).";
-const SIGN_IN_RULE = "Who may sign in with which ERP account: a Super Admin's call on the Team page, never through the AI connector (owner 2026-12-16).";
+const SIGN_IN_RULE = "Who is signed in: an admin's call on the Team page, never through the AI connector (owner 2026-12-16).";
 
 /**
  * The rule as it was until 2026-12-23: the AI connector never deleted
@@ -369,7 +369,6 @@ export const WRITE_CATALOG: WriteEntry[] = [
   // page the connector can read, so the card could never show what they have now.
   no(TEAM, "toggleAccess", "toggle_company_access", "settings", "Give or take away a person's access to a company.", NO_PAGE_TO_READ),
   act(TEAM, "setRoleForm", "set_member_role", "settings", "high", "update", "Change a person's role (their role decides what they may do).", "Owner / Admin; granting or removing Super Admin is a Super Admin's call; the last Super Admin stays.", { email: "email!", role: "str!" }, { target: "email", read: "/settings/team[people:email]", role: "admin" }),
-  no(TEAM, "setHouzsLogin", "set_houzs_login", "settings", "Allow or stop one person's Hookka / Conts row opening with their Houzs ERP account (ends that row's sessions).", SIGN_IN_RULE),
   no(TEAM, "signOutPerson", "sign_out_person", "settings", "Sign one person out on every device and AI app.", SIGN_IN_RULE),
   act(TEAM, "removeAccess", "remove_member_access", "settings", "high", "update", "Take away a person's access to Houzs Connect (they are signed out everywhere).", "Super Admin; an owner / admin only for someone wholly in their own company, never a Super Admin.", { email: "email!" }, { target: "email", read: "/settings/team[people:email]", role: "admin", removal: { what: "this person's access to Houzs Connect — every session of theirs ends at once and they cannot sign in again", part: "Their record stays on the Team page, and nothing they wrote is deleted", undo: "give it back with restore_member_access", typed: "email" } }),
   act(TEAM, "restoreAccess", "restore_member_access", "settings", "high", "update", "Give a removed person their access back.", "Super Admin; an owner / admin only for someone wholly in their own company, never a Super Admin or a Super Admin's removal.", { email: "email!" }, { target: "email", read: "/settings/team[people:email]", role: "admin" }),

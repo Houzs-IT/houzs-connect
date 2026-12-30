@@ -231,8 +231,7 @@ does anything. Test `scripts/smoke-store-review.mjs`.
   a chat ("Demo Customer Two") and the invented AI reply waiting in "Demo Customer One".
 - Not open to it, on purpose: connecting a real AI app (`api/mcp/oauth/authorize`), entering
   another company, the link to WhatsApp Manager, the sign-in tool that exists on staging only,
-  the "Houzs ERP sign-in" switch (shown only in Hookka and Conts companies), and the real files
-  behind `api/ai-file` and `api/template-media`.
+  and the real files behind `api/ai-file` and `api/template-media`.
 - What the stores are told (at most 500 characters; every sentence must stay true):
 
   > This app is for company staff only. Sign in with the email and password we gave you; no

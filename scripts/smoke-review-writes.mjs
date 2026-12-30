@@ -341,7 +341,6 @@ for (const [name, fn] of [
   ["role permission", () => roles.setPermission("AGENT", "reply", false)],
   ["sign out everywhere", () => team.signOutPerson(h.mail("boss"))],
   ["department and manager", () => team.setOrg(h.mail("boss"), {})],
-  ["ERP sign-in", () => team.setHouzsLogin(form({ email: h.mail("boss"), on: "1" }))],
   ["restore access", () => team.restoreAccess(form({ email: h.mail("boss") }))],
   ["approve request, manager", () => asks.approveAsManager(h.id("req"))],
   ["approve request, final", () => asks.approveFinal(h.id("req"), "AGENT", [demo], true)],

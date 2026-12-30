@@ -341,9 +341,10 @@ jobs:
       - name: Login ERP scope smoke test (pure, no DB)
         run: node scripts/smoke-login-erp.mjs
 
-      # Owner decision 2026-12-16: a Super Admin may let one Hookka / Conts row
-      # open with a Houzs ERP account; audited, ends that row's sessions.
-      - name: Houzs sign-in marker smoke test (real Postgres)
+      # Owner decision 2026-12-30: an active Houzs ERP account is the one its person
+      # signs in with, for every company ticked for them; everybody else uses their
+      # own company's ERP account, which opens that company only.
+      - name: Which ERP account signs in smoke test (real Postgres)
         run: node scripts/smoke-member-login.mjs
 
       # Signing out, a changed ERP password and a disabled ERP account end the

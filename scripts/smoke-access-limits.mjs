@@ -19,6 +19,7 @@ const roles = h.app("src/app/(app)/settings/(center)/roles/actions.ts");
 const staging = h.app("src/app/(app)/settings/(center)/team/staging-login-actions.ts");
 const store = h.app("src/lib/mcp/store.ts");
 const ends = h.app("src/lib/session-ends.ts");
+const { STAFF_TABLES_DDL } = h.app("src/lib/staging-logins.ts");
 const auth = h.app("src/lib/erp-auth.ts");
 const { POST: passwordChanged } = h.app("src/app/api/erp/password-changed/route.ts");
 const ip = (n) => `zz-${h.T}-${n}`;
@@ -119,6 +120,12 @@ try {
   check(marks[h.id("hkman")] && !marks[h.id("hzman")], "its own session ends, the Houzs one stays");
 
   // ── the answer to a request, told at sign-in ──
+  // The Houzs ERP is asked first who has an account there, so the staff table is needed
+  // from here on; every session check then reads it, hence the two accounts.
+  staffTableIsOurs = !(await client`select to_regclass('public.users') as t`)[0].t;
+  for (const ddl of STAFF_TABLES_DDL) await client.unsafe(ddl);
+  await client`insert into public.roles (name) values ('Admin') on conflict do nothing`;
+  for (const key of ["super", "admin"]) await client`insert into public.users (email, name, password_hash, role_id) values (${h.mail(key)}, 'ZZTEST', 'zz', (select id from public.roles where name = 'Admin'))`;
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, opts) =>
     String(url).startsWith("https://hookka.example.test")
@@ -181,7 +188,9 @@ try {
   r = await signIn("yes");
   check(r.to === "/" && answerFlag(), "switching company first does not use the answer up");
 
-  await client`insert into connect.member (id, company_id, name, email, role, login_system) values (${h.id("away")}, ${h.id("a")}, 'ZZTEST away', ${h.mail("away")}, 'SALES', 'hookka')`;
+  // On another company's address, with only Hookka to go to.
+  h.reqHeaders.host = "conts.localhost";
+  await client`insert into connect.member (id, company_id, name, email, role) values (${h.id("away")}, ${h.id("hk")}, 'ZZTEST away', ${h.mail("away")}, 'SALES')`;
   await asks("away");
   await h.as("super");
   await access.rejectRequest(h.id("req-away"), "");
@@ -194,8 +203,7 @@ try {
   globalThis.fetch = realFetch;
   h.reqHeaders.host = "zz.localhost";
 
-  // ── staging sign-ins (last: this makes the staff table, which every session check then reads) ──
-  staffTableIsOurs = !(await client`select to_regclass('public.users') as t`)[0].t;
+  // ── staging sign-ins ──
   await h.as("admin");
   h.env.CONNECT_STAGING = "1";
   r = await staging.createStagingLogin({ email: h.mail("super"), name: "ZZ", role: "ADMIN" });
@@ -204,6 +212,7 @@ try {
 } finally {
   // Left behind, it would end the sessions of every later test that shares this database.
   if (staffTableIsOurs) await client`drop table if exists public.users`.catch(() => {});
+  else await client`delete from public.users where email like ${`${h.T}%`}`.catch(() => {});
   await client`delete from connect.houzs_code_attempt where key like ${`%${h.T}%`}`.catch(() => {});
   await client`delete from connect.access_request where email like ${`${h.T}%`}`.catch(() => {});
   await client`delete from connect.access_removed where email like ${`${h.T}%`}`.catch(() => {});

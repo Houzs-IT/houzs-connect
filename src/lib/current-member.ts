@@ -55,8 +55,8 @@ const sessionMember = cache(async () => {
   if (!m || !mayUse(m)) return null;
   // The store review account stands in the demo company only (lib/store-review.ts).
   if (isReviewEmail(m.email) && !(await isReviewCompany(db, m.companyId))) return null;
-  // A sign-in rule changed for this row since the session was signed (its
-  // login_system marker, lib/member-login.ts): signed out.
+  // Signed out everywhere since the session was signed, or the row was taken over by
+  // another ERP's password (lib/member-login.ts): signed out.
   // Fails closed: a cut-off that cannot be read ends the session.
   const cutOff = await sessionStateFor(db, m.id, sessionIssuedAt(token));
   if (cutOff !== "ok") return cutOff === "unknown" ? unread() : null;

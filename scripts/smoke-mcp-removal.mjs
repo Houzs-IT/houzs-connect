@@ -148,7 +148,7 @@ const entry = (id) => {
     const e = CAT.catalogEntry(id);
     // A red-line id that names nothing protects nothing. BEFORE THE FIX this
     // was `if (!e) continue;`, and `set_member_login_system` — an id that does
-    // not exist, the action is `set_houzs_login` — sat on the list unnoticed,
+    // not exist — sat on the list unnoticed,
     // so applyRedLine never forced the sign-in action back to excluded
     // (independent review, C7).
     assert(e, `the red line's ${id} names a real catalogue action`);

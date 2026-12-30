@@ -46,7 +46,6 @@ export function AccessRequests({
       warnings: accounts.flatMap((a) => [
         ...(a.found === false ? [fmt(L.noAccount, { erp: a.erp, company: a.company })] : []),
         ...(a.found === null ? [fmt(L.notChecked, { erp: a.erp })] : []),
-        ...(a.houzsInstead ? [fmt(L.pressHouzs, { company: a.company })] : []),
       ]),
     });
   };

@@ -100,7 +100,7 @@ export const FLOWS: HowtoGuide[] = [
       { role: "Department manager", text: "Under \"Access requests\" click \"Approve as manager\".", page: "/settings/team", highlight: "Access requests" },
       { role: "Super Admin", text: "Click \"Approve & set access\", choose the role and \"Companies\", and confirm.", page: "/settings/team", highlight: null },
       { role: "Super Admin", text: "Open \"Settings\" → \"Access\" and untick any module the person should not open (e.g. Campaigns).", page: "/settings/access", highlight: "Access" },
-      { role: "New staff", text: "Sign in with the Houzs ERP account (same email) and open \"Service\".", page: "/inbox", highlight: "Service" },
+      { role: "New staff", text: "Sign in with the Houzs ERP account (same email), or your own company's ERP account if you have none there, and open \"Service\".", page: "/inbox", highlight: "Service" },
       { role: "New staff", text: "Optional: \"Settings\" → \"AI Connector\" → \"Request access\".", page: "/settings/ai-connector", highlight: "Request access" },
       { role: "Super Admin", text: "On \"AI Connector\" approve the request under \"Waiting for approval\".", page: "/settings/ai-connector", highlight: "Waiting for approval" },
     ],
