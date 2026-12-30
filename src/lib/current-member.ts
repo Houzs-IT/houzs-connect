@@ -4,7 +4,8 @@ import { eq } from "drizzle-orm";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
-import { SESSION_COOKIE, sessionIssuedAt, verifySession } from "@/lib/erp-auth";
+import { SESSION_COOKIE, sessionExpiresAt, sessionIssuedAt, sessionLoginAs, verifySession } from "@/lib/erp-auth";
+import { loginAsState } from "@/lib/login-as";
 import { mayUse, sessionStateFor } from "@/lib/member-login";
 import { erpAccountAllows, erpAccountState, tokenState } from "@/lib/session-ends";
 import { isAccessRemoved } from "@/lib/team-access";
@@ -60,6 +61,16 @@ const sessionMember = cache(async () => {
   // Fails closed: a cut-off that cannot be read ends the session.
   const cutOff = await sessionStateFor(db, m.id, sessionIssuedAt(token));
   if (cutOff !== "ok") return cutOff === "unknown" ? unread() : null;
+  // "Log in as": everything about the Super Admin behind it, in place of the person's own password.
+  const loginAs = sessionLoginAs(token);
+  if (loginAs) {
+    const behind = await loginAsState(db, m, loginAs, sessionIssuedAt(token));
+    if (behind.state !== "ok") return behind.state === "unknown" ? unread() : null;
+    if (await isAccessRemoved(db, m.email, m.erpUserId)) return null;
+    // Audit trail: written as this person, with the Super Admin's name beside it.
+    await actAs(db, memberActor(m, "web", behind.by));
+    return { ...m, loginAs: { ...behind.by, endsAtMs: sessionExpiresAt(token) ?? 0 } };
+  }
   // The ERP account behind it: still active, password not changed since (lib/session-ends.ts).
   const account = await erpAccountState(db, m.id, sessionIssuedAt(token));
   if (account !== "ok") return account === "unknown" ? unread() : null;
@@ -68,7 +79,7 @@ const sessionMember = cache(async () => {
   // Audit trail: every write of this request is stamped with this person.
   await actAs(db, memberActor(m));
   // The store review account is never more than an agent, whatever its row says: no admin, never Super Admin.
-  return isReviewEmail(m.email) ? { ...m, role: "AGENT" as const } : m;
+  return { ...m, role: isReviewEmail(m.email) ? ("AGENT" as const) : m.role, loginAs: null };
 });
 
 /**
@@ -89,7 +100,7 @@ async function actingAs(a: ActingMember) {
   if (!(await erpAccountAllows(db, m.id, "now"))) return null;
   // Audit trail: the person, through the connector.
   await actAs(db, memberActor(m, a.via));
-  return m;
+  return { ...m, loginAs: null };
 }
 
 /**

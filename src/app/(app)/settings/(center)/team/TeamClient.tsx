@@ -5,8 +5,7 @@ import { fmt } from "@/lib/i18n/dict";
 import { restoreAccess, toggleAccess, type Person, type RemovedPerson, type TeamCompany } from "./actions";
 import { OrgEdit } from "./OrgEdit";
 import { SaidForm } from "@/components/SaidForm";
-import { RemoveAccess } from "./RemoveAccess";
-import { SignOutPerson } from "./SignOutPerson";
+import { PersonMenu } from "./PersonMenu";
 import { RoleSelect } from "./RoleSelect";
 import { SyncButton } from "./SyncButton";
 import { TeamPhoto } from "./TeamPhoto";
@@ -24,6 +23,7 @@ export function TeamClient({
   roles,
   canSuper,
   canManage,
+  canLogInAs,
   requests,
   removed,
   meEmail,
@@ -39,6 +39,8 @@ export function TeamClient({
   canSuper: boolean;
   /** The viewer may change roles and company access: a Super Admin. */
   canManage: boolean;
+  /** Offer "Log in as": a Super Admin who is not logged in as somebody already (lib/login-as.ts). */
+  canLogInAs: boolean;
   requests: React.ReactNode;
 }) {
   // For the department and reporting editor (OrgEdit): names in use, and everyone to report to.
@@ -51,7 +53,8 @@ export function TeamClient({
     { key: "division", label: L.division },
     { key: "reportsTo", label: L.reportsTo },
     ...companies.map((c) => ({ key: `co:${c.id}`, label: c.name, align: "center" as const, className: "max-w-[130px]" })),
-    { key: "actions", label: "", sort: false, filter: false, align: "right" as const, className: "w-[150px]" },
+    // Kept at the right edge: with a column per company the menu would sit out of sight.
+    { key: "actions", label: "", sort: false, filter: false, align: "right" as const, className: "w-[56px] sticky! right-0 z-10 bg-[var(--color-surface)] group-hover/row:bg-[var(--color-surface-2)]" },
   ];
   const rows: DataRow[] = people.map((p) => {
     const c = tint(p.email);
@@ -136,10 +139,12 @@ export function TeamClient({
         ...Object.fromEntries(companies.map((co) => [`co:${co.id}`, accessCell(p, co, L, canManage)])),
         actions:
           p.email.toLowerCase() === meEmail.toLowerCase() || (p.role === "SUPER_ADMIN" && !canSuper) ? null : (
-            <span className="inline-flex flex-col items-end gap-0.5">
-              {canSuper && <SignOutPerson email={p.email} name={p.name} />}
-              <RemoveAccess email={p.email} name={p.name} />
-            </span>
+            <PersonMenu
+              email={p.email}
+              name={p.name}
+              canLogInAs={canLogInAs && Object.values(p.access).some((a) => !a.switchedOff)}
+              canSignOut={canSuper}
+            />
           ),
       },
     };

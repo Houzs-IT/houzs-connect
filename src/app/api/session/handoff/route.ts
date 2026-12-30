@@ -9,7 +9,8 @@ import { eq } from "drizzle-orm";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { member } from "@/db/schema";
-import { handoffIssuedAt, handoffSessionEnd, SESSION_COOKIE, sessionCookieOptions, signSession, verifyHandoff } from "@/lib/erp-auth";
+import { handoffIssuedAt, handoffLoginAs, handoffSessionEnd, SESSION_COOKIE, sessionCookieOptions, signSession, verifyHandoff } from "@/lib/erp-auth";
+import { loginAsState } from "@/lib/login-as";
 import { mayUse, sessionStillValidFor } from "@/lib/member-login";
 import { erpAccountAllows, retireSession, spendToken } from "@/lib/session-ends";
 import { isAccessRemoved } from "@/lib/team-access";
@@ -31,7 +32,10 @@ export async function GET(req: NextRequest) {
   // A pass signed before this row's sessions were ended (lib/member-login.ts) is spent.
   const pass = req.nextUrl.searchParams.get("t") ?? "";
   if (!(await sessionStillValidFor(db, m.id, handoffIssuedAt(pass)))) return NextResponse.redirect(login);
-  if (!(await erpAccountAllows(db, m.id, handoffIssuedAt(pass)))) return NextResponse.redirect(login);
+  // "Log in as" carried over: the Super Admin behind it is checked instead of the person's own password.
+  const loginAs = handoffLoginAs(pass);
+  const behind = loginAs ? await loginAsState(db, m, loginAs, handoffIssuedAt(pass)) : null;
+  if (behind ? behind.state !== "ok" : !(await erpAccountAllows(db, m.id, handoffIssuedAt(pass)))) return NextResponse.redirect(login);
   // The session carried over keeps the end it had.
   const ends = handoffSessionEnd(pass);
   if (ends === null || ends < Date.now()) return NextResponse.redirect(login);
@@ -44,8 +48,9 @@ export async function GET(req: NextRequest) {
   await recordAuditEvent(db, {
     table: "auth",
     recordId: m.id,
-    action: "sign_in",
-    actor: memberActor(m),
+    // Never a "sign_in" of the person's own: their lockout and last sign-in are counted from those.
+    action: loginAs ? "log_in_as" : "sign_in",
+    actor: memberActor(m, "web", behind?.state === "ok" ? behind.by : null),
     detail: { how: "carried over to this company's address", ip: req.headers.get("cf-connecting-ip"), host: req.headers.get("host") },
   });
 
@@ -56,7 +61,7 @@ export async function GET(req: NextRequest) {
   const to = /^mcpa_[A-Za-z0-9_-]{10,64}$/.test(mcp) ? `/api/mcp/oauth/authorize?request=${mcp}` : /^\/[a-z-]+$/.test(next) ? next : "/";
   const res = NextResponse.redirect(new URL(to, here));
   await retireSession(db, req.cookies.get(SESSION_COOKIE)?.value, secret);
-  res.cookies.set(SESSION_COOKIE, await signSession(m.id, secret, ends), sessionCookieOptions(ends));
+  res.cookies.set(SESSION_COOKIE, await signSession(m.id, secret, ends, loginAs), sessionCookieOptions(ends));
   if (req.nextUrl.searchParams.get("answer") === "1") res.cookies.set(ACCESS_ANSWER_COOKIE, "1", { path: "/", maxAge: 600, sameSite: "lax", secure: true });
   // The pass rides in the address; keep it out of any page the browser might share.
   res.headers.set("referrer-policy", "no-referrer");

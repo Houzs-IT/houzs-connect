@@ -8,7 +8,8 @@ import { ONLINE_WINDOW_MS, recentPresence, touchPresence } from "@/lib/presence"
  *  the page it is on (pathname only) for the who's-online panel. */
 export async function pingPresence(path?: string): Promise<void> {
   const me = await getCurrentMember();
-  if (!me) return;
+  // Logged in as somebody else (lib/login-as.ts): that person is not here.
+  if (!me || me.loginAs) return;
   const ok = typeof path === "string" && path.startsWith("/") && !path.startsWith("//") && path.length <= 300;
   await touchPresence(me.id, ok ? path : null);
 }

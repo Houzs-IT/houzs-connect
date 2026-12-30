@@ -12,6 +12,8 @@ import { signOutEverywhere } from "@/lib/member-login";
 export async function signOutAll(): Promise<void> {
   const me = await getCurrentMember();
   if (!me) redirect("/login");
+  // Logged in as them (lib/login-as.ts): the page does not offer it either.
+  if (me.loginAs) redirect("/settings/security");
   const db = getDb();
   await recordAuditEvent(db, { table: "auth", recordId: me.id, action: "sign_out", detail: { everywhere: true } });
   await signOutEverywhere(db, { email: me.email, erpUserId: me.erpUserId });
