@@ -14,7 +14,8 @@ export async function harness({ env = {} } = {}) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL is not set (a throwaway localhost Postgres).");
-  if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(new URL(url).hostname)) throw new Error("Refusing a non-localhost database.");
+  const host = new URL(url).hostname;
+  if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(host)) throw new Error(`Refusing a non-localhost database (${host}).`);
   process.env.WHATSAPP_MODE = "DEMO";
   process.env.WHATSAPP_WABA_ID = "";
   const SECRET = "zztest-session-secret";

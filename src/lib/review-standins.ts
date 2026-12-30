@@ -102,13 +102,13 @@ export async function reviewTeam(me: Me): Promise<TeamView> {
     division: null,
     reportsTo: null,
     reportsToEmail: null,
-    access: { [me.companyId]: { companyId: me.companyId, memberId: m.id, role: m.role, fromErp: false, switchedOff: false, loginSystem: null } },
+    access: { [me.companyId]: { companyId: me.companyId, memberId: m.id, role: m.role, fromErp: false, switchedOff: false } },
     photo: null,
     erpRole: null,
     erpRoleUnknown: false,
     roleSetHere: false,
   }));
-  return { permitted: true, companies: [{ id: me.companyId, name: co?.name ?? "", erp: "houzs" }], people, removed: reviewRemoved() };
+  return { permitted: true, companies: [{ id: me.companyId, name: co?.name ?? "" }], people, removed: reviewRemoved() };
 }
 
 export async function reviewAccess(me: Me): Promise<AccessView> {

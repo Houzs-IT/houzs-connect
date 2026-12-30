@@ -1,25 +1,22 @@
-// member.login_system and member.sessions_valid_after (owner decision 2026-12-16).
+// Which ERP opens a member row, and since when its sessions count.
 //
-// login_system: which ERP's password opens this member row; null = its
-// company's own ERP (lib/login-erp.ts rowSystem). A Super Admin sets it to
-// "houzs" on a Hookka or Conts row from the Team page, so that one person can
-// reach that company with their Houzs ERP account.
-// sessions_valid_after: a session or handoff pass signed for this row at or
-// before this time is no longer honoured. Every marker change sets it, so the
-// change takes effect at once rather than at the next sign-in.
+// Owner decision 2026-12-30: a row whose person has an active Houzs ERP account
+// opens with that account; any other row opens with its company's own ERP
+// (houzsAccounts + lib/login-erp.ts rowSystem). Read from the ERP's directory each
+// time, so nobody has to set it.
+// member.login_system: which ERP's password the row's sessions were signed with;
+// null = its company's own. claimRow writes it at sign-in and on a company switch.
+// member.sessions_valid_after: a session or handoff pass signed for this row at or
+// before this time is no longer honoured.
 //
-// Deliberately NOT in db/schema.ts's `member` (same reason as presence.ts's
-// last_seen_at): Drizzle selects every column on each member read, so a deploy
-// landing before the column exists would take sign-in down. Raw SQL here; if
-// the columns cannot be read every row is unmarked, i.e. its own ERP only, the
-// stricter answer. No next/* imports, so scripts/smoke-member-login.mjs runs it
-// against a real Postgres.
+// The two columns are deliberately NOT in db/schema.ts's `member` (same reason as
+// presence.ts's last_seen_at): Drizzle selects every column on each member read, so
+// a deploy landing before the column exists would take sign-in down. No next/*
+// imports, so scripts/smoke-member-login.mjs runs it against a real Postgres.
 
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
-import { auditActorOf, insertAuditEvent } from "@/lib/audit-trail";
-import { ensureAuditTrail } from "@/db/ensure-audit-trail";
-import { asLoginSystem, markerRefusal, rowSystem, type LoginSystem } from "@/lib/login-erp";
+import { companyErp, signedBy, type LoginSystem } from "@/lib/login-erp";
 import { applyOnce } from "@/db/ensure-once";
 
 const rowsOf = async <T,>(db: DB, q: ReturnType<typeof sql>) => (await db.execute(q)) as unknown as T[];
@@ -40,8 +37,6 @@ export function ensureMemberLoginColumns(db: DB): Promise<void> {
   return ensured;
 }
 
-export type MemberLogin = { loginSystem: LoginSystem | null; sessionsValidAfter: Date | null };
-
 /** Postgres error code of a (possibly Drizzle-wrapped) error. */
 export function pgCode(e: unknown): string | undefined {
   const x = e as { code?: unknown; cause?: { code?: unknown } } | null;
@@ -49,38 +44,63 @@ export function pgCode(e: unknown): string | undefined {
   return typeof c === "string" ? c : undefined;
 }
 
+const idList = (ids: string[]) => sql.join(ids.map((i) => sql`${i}`), sql`, `);
+
 /**
- * Each row's marker and session cut-off. `failed` is true when they could not
- * be read for any reason but a missing column (42703: nobody marked yet):
- * sessions then fail closed (current-member.ts, the handoff route), while
- * sign-in treats every row as its own ERP's, the stricter answer.
+ * The rows among `ids` whose person has an active Houzs ERP account, found the way
+ * sign-in finds it: by email, then by the ERP id the row was synced from. `failed`
+ * is true when the directory could not be read: sign-in and the staff sync then
+ * stop, and the company switcher counts every row as its own company's ERP's,
+ * which never joins two ERPs. No directory at all (42P01: CI) = nobody has one.
  */
-export async function memberLogins(db: DB, ids: string[]): Promise<Map<string, MemberLogin> & { failed?: boolean }> {
-  const out: Map<string, MemberLogin> & { failed?: boolean } = new Map<string, MemberLogin>();
+export async function houzsAccounts(db: DB, ids: string[]): Promise<Set<string> & { failed?: boolean }> {
+  const out: Set<string> & { failed?: boolean } = new Set<string>();
+  if (!ids.length) return out;
+  try {
+    // now(): never answered from Hyperdrive's read cache.
+    const rows = await rowsOf<{ id: string }>(db, sql`
+      select m.id from "connect"."member" m
+      join lateral (
+        select x.status from public.users x
+        where lower(x.email) = lower(m.email) or x.id = m.erp_user_id
+        order by (lower(x.email) = lower(m.email)) desc
+        limit 1
+      ) u on true
+      where m.id in (${idList(ids)}) and u.status = 'active' and now() is not null
+    `);
+    for (const r of rows) out.add(r.id);
+  } catch (e) {
+    if (pgCode(e) !== "42P01") {
+      out.failed = true;
+      console.error("[login] the Houzs ERP accounts could not be read", pgCode(e));
+    }
+  }
+  return out;
+}
+
+/**
+ * Each row's session cut-off. `failed` is true when they could not be read for any
+ * reason but a missing column (42703: nobody signed out yet): sessions then fail
+ * closed (current-member.ts, the handoff route).
+ */
+export async function sessionCutOffs(db: DB, ids: string[]): Promise<Map<string, Date | null> & { failed?: boolean }> {
+  const out: Map<string, Date | null> & { failed?: boolean } = new Map<string, Date | null>();
   if (!ids.length) return out;
   // applyOnce runs the ALTER once per deploy, not per request. Without it every
-  // request failed with 42703 until a marker was first set (production
+  // request failed with 42703 until the column was first needed (production
   // 2026-12-18: 1,856 an hour). A failed ensure changes nothing: the read below
-  // still decides, and a missing column still means nobody is marked.
+  // still decides, and a missing column still means no cut-off.
   await ensureMemberLoginColumns(db).catch(() => {});
   try {
-    const rows = await rowsOf<{ id: string; login_system: string | null; sessions_valid_after: string | Date | null }>(
+    const rows = await rowsOf<{ id: string; sessions_valid_after: string | Date | null }>(
       db,
-      sql`select id, login_system, sessions_valid_after from "connect"."member" where id in (${sql.join(
-        ids.map((i) => sql`${i}`),
-        sql`, `
-      )})`
+      sql`select id, sessions_valid_after from "connect"."member" where id in (${idList(ids)})`
     );
-    for (const r of rows) {
-      out.set(r.id, {
-        loginSystem: asLoginSystem(r.login_system),
-        sessionsValidAfter: r.sessions_valid_after ? new Date(r.sessions_valid_after) : null,
-      });
-    }
+    for (const r of rows) out.set(r.id, r.sessions_valid_after ? new Date(r.sessions_valid_after) : null);
   } catch (e) {
     if (pgCode(e) !== "42703") {
       out.failed = true;
-      console.error("[login] member.login_system could not be read: sessions refused, sign-in rows count as their own ERP's", e);
+      console.error("[login] member.sessions_valid_after could not be read: sessions refused", e);
     }
   }
   return out;
@@ -97,75 +117,45 @@ export async function sessionStillValidFor(db: DB, memberId: string, issuedAtMs:
 /** "unknown" = the cut-off could not be read right now. */
 export async function sessionStateFor(db: DB, memberId: string, issuedAtMs: number | null): Promise<"ok" | "ended" | "unknown"> {
   if (issuedAtMs == null) return "ended";
-  const l = await memberLogins(db, [memberId]);
+  const l = await sessionCutOffs(db, [memberId]);
   if (l.failed) return "unknown";
   return sessionStillValid(issuedAtMs, l.get(memberId)) ? "ok" : "ended";
 }
 
-/** A session or handoff pass for this row issued at `issuedAtMs` still counts. */
-export function sessionStillValid(issuedAtMs: number, l: MemberLogin | undefined): boolean {
-  return !l?.sessionsValidAfter || issuedAtMs > l.sessionsValidAfter.getTime();
+/** A session or handoff pass issued at `issuedAtMs` still counts against this cut-off. */
+export function sessionStillValid(issuedAtMs: number, cutOff: Date | null | undefined): boolean {
+  return !cutOff || issuedAtMs > cutOff.getTime();
 }
 
 /**
- * Set or clear one row's marker (Team page, Super Admin only; not through MCP).
- * Refused per lib/login-erp.ts markerRefusal. Writes the audit row, ends the
- * row's web sessions (sessions_valid_after) and revokes its AI Connector tokens.
+ * A session is about to be signed for this row by `system`'s password (sign-in, or
+ * a company switch from a session that password signed). When the row's sessions so
+ * far came from another ERP's password they end here, with their AI app
+ * connections and unused sign-in codes: two passwords never hold one row at once.
+ * Call it before the session is signed.
  */
-export async function setLoginSystem(
-  db: DB,
-  me: { id: string; role: string },
-  memberId: string,
-  next: string | null
-): Promise<{ ok: true; changed: boolean } | { ok: false; error: string }> {
+export async function claimRow(db: DB, memberId: string, system: LoginSystem): Promise<void> {
   await ensureMemberLoginColumns(db);
-  const rows = await rowsOf<{ id: string; email: string; company_id: string; login_system: string | null; code: string | null; name: string }>(
-    db,
-    sql`select m.id, m.email, m.company_id, m.login_system, c.code, c.name
-        from "connect"."member" m join "connect"."company" c on c.id = m.company_id where m.id = ${memberId}`
-  );
-  const row = rows[0];
-  if (!row) return { ok: false, error: "Not found." };
-  const value = next === null || next === "" ? null : next;
-  const refused = markerRefusal(me, { companyCode: row.code, companyName: row.name }, value);
-  if (refused) return { ok: false, error: refused };
-  const before = asLoginSystem(row.login_system);
-  if (before === value) return { ok: true, changed: false };
-  // One transaction: the marker and the session cut-off, the AI Connector's
-  // tokens and unused sign-in codes for this row (issued under the old rule),
-  // and the audit row. All or nothing; a missing AI Connector table (42P01)
-  // is the only failure passed over, inside its own savepoint.
-  await ensureAuditTrail(db);
-  const actor = auditActorOf(db) ?? { kind: "member" as const, memberId: me.id, name: null, email: null, companyId: null, via: "web", onBehalfOf: null };
+  const row = (
+    await rowsOf<{ login_system: string | null; code: string | null; name: string }>(
+      db,
+      sql`select m.login_system, c.code, c.name from "connect"."member" m
+          join "connect"."company" c on c.id = m.company_id where m.id = ${memberId} and now() is not null`
+    )
+  )[0];
+  if (!row || signedBy({ loginSystem: row.login_system, companyCode: row.code, companyName: row.name }) === system) return;
+  const value = companyErp({ code: row.code, name: row.name }) === system ? null : system;
+  // The app's clock, one millisecond back, so a session signed right after still counts.
+  const cutOff = new Date(Date.now() - 1).toISOString();
   await db.transaction(async (tx) => {
     const t = tx as unknown as DB;
-    await t.execute(sql`
-      update "connect"."member" set login_system = ${value}, sessions_valid_after = now() where id = ${memberId}
+    // Somebody signing in at the same moment may have claimed it already: theirs stands.
+    const claimed = await rowsOf(t, sql`
+      update "connect"."member" set login_system = ${value}, sessions_valid_after = ${cutOff}::timestamptz
+      where id = ${memberId} and login_system is distinct from ${value}::text returning id
     `);
-    for (const q of [
-      sql`update "connect"."mcp_tokens" set revoked_at = now() where member_id = ${memberId} and revoked_at is null`,
-      sql`update "connect"."mcp_oauth_codes" set used_at = now() where member_id = ${memberId} and used_at is null`,
-    ]) {
-      try {
-        await tx.transaction(async (sp) => {
-          await (sp as unknown as DB).execute(q);
-        });
-      } catch (e) {
-        if (pgCode(e) !== "42P01") throw e; // no AI Connector tables here: nothing to revoke
-      }
-    }
-    await insertAuditEvent(t, {
-      table: "member",
-      recordId: memberId,
-      action: "login_system_changed",
-      companyId: row.company_id,
-      actor,
-      before: { loginSystem: before, email: row.email },
-      after: { loginSystem: value, email: row.email },
-      detail: { company: row.name, sessionsEnded: true },
-    });
+    if (claimed.length) await endConnections(t, [memberId], null);
   });
-  return { ok: true, changed: true };
 }
 
 /** A member row that lets its person in: not removed here, and not switched off in their ERP. */
@@ -194,8 +184,8 @@ export async function signOutEverywhere(db: DB, person: { email: string; erpUser
 
 /**
  * Hookka or Conts says this account's password changed (api/erp/password-changed):
- * the sessions its password opens end, whatever company they stand in. Rows another
- * ERP's password opens stay signed in.
+ * the sessions its password opened end, whatever company they stand in. Rows another
+ * ERP's password opened stay signed in.
  */
 export async function endSessionsOpenedBy(db: DB, system: LoginSystem, address: string): Promise<number> {
   await ensureMemberLoginColumns(db);
@@ -204,30 +194,35 @@ export async function endSessionsOpenedBy(db: DB, system: LoginSystem, address: 
     sql`select m.id, m.login_system, c.code, c.name from "connect"."member" m
         join "connect"."company" c on c.id = m.company_id where lower(m.email) = ${address.trim().toLowerCase()} and now() is not null`
   );
-  const ids = rows.filter((r) => rowSystem({ loginSystem: asLoginSystem(r.login_system), companyCode: r.code, companyName: r.name }) === system).map((r) => r.id);
+  const ids = rows.filter((r) => signedBy({ loginSystem: r.login_system, companyCode: r.code, companyName: r.name }) === system).map((r) => r.id);
   if (ids.length) await endSessions(db, ids, null);
   return ids.length;
 }
 
 /** `email` also ends AI app connections made under that address; null = these rows only. */
 async function endSessions(db: DB, memberIds: string[], email: string | null): Promise<void> {
-  const ids = sql.join(memberIds.map((id) => sql`${id}`), sql`, `);
   // The app's clock, the one sessions are signed with.
   const now = new Date().toISOString();
   await db.transaction(async (tx) => {
     const t = tx as unknown as DB;
-    await t.execute(sql`update "connect"."member" set sessions_valid_after = ${now}::timestamptz where id in (${ids})`);
-    for (const q of [
-      sql`update "connect"."mcp_tokens" set revoked_at = now() where (member_id in (${ids}) or lower(email) = ${email}::text) and revoked_at is null`,
-      sql`update "connect"."mcp_oauth_codes" set used_at = now() where member_id in (${ids}) and used_at is null`,
-    ]) {
-      try {
-        await tx.transaction(async (sp) => {
-          await (sp as unknown as DB).execute(q);
-        });
-      } catch (e) {
-        if (pgCode(e) !== "42P01") throw e; // no AI Connector tables here: nothing to end
-      }
-    }
+    await t.execute(sql`update "connect"."member" set sessions_valid_after = ${now}::timestamptz where id in (${idList(memberIds)})`);
+    await endConnections(t, memberIds, email);
   });
+}
+
+/** Inside a transaction: these rows' AI app connections and unused sign-in codes end. */
+async function endConnections(t: DB, memberIds: string[], email: string | null): Promise<void> {
+  const ids = idList(memberIds);
+  for (const q of [
+    sql`update "connect"."mcp_tokens" set revoked_at = now() where (member_id in (${ids}) or lower(email) = ${email}::text) and revoked_at is null`,
+    sql`update "connect"."mcp_oauth_codes" set used_at = now() where member_id in (${ids}) and used_at is null`,
+  ]) {
+    try {
+      await t.transaction(async (sp) => {
+        await (sp as unknown as DB).execute(q);
+      });
+    } catch (e) {
+      if (pgCode(e) !== "42P01") throw e; // no AI Connector tables here: nothing to end
+    }
+  }
 }

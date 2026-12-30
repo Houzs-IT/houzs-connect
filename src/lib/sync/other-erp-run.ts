@@ -1,7 +1,7 @@
 import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
-import { memberLogins } from "@/lib/member-login";
+import { houzsAccounts } from "@/lib/member-login";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { getDb } from "@/db/client";
+import { getDb, type DB } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
 import { company, member, webhookEvent } from "@/db/schema";
 import { brandKeyForCompany } from "@/lib/company-brand";
@@ -64,6 +64,17 @@ export async function fetchDirectory(env: Parameters<typeof configuredErps>[0], 
   return users;
 }
 
+/**
+ * Of the people an ERP switched off, the ones Connect switches off for it. Someone who
+ * signs in with their Houzs ERP account (lib/login-erp.ts) is not Hookka's or Conts's to
+ * switch off: the tick on the Team page decides.
+ */
+export async function theirsToSwitchOff<T extends { id: string }>(db: DB, planned: T[]): Promise<T[]> {
+  const accounts = await houzsAccounts(db, planned.map((d) => d.id));
+  if (accounts.failed) throw new Error("The Houzs ERP accounts could not be read; nothing was applied.");
+  return planned.filter((d) => !accounts.has(d.id));
+}
+
 async function syncOne(env: Parameters<typeof configuredErps>[0], erp: OtherErp, companies: { id: string; name: string }[]) {
   const co = companies.find((c) => brandKeyForCompany(c.name) === erp);
   if (!co) return { skipped: "no such company in Connect" };
@@ -78,9 +89,7 @@ async function syncOne(env: Parameters<typeof configuredErps>[0], erp: OtherErp,
     .from(member)
     .where(and(eq(member.companyId, co.id), bypassReadCache()));
   const plan = planDirectory(users, rows);
-  // A row a Super Admin opened to the Houzs ERP account is not this ERP's to switch off.
-  const marks = await memberLogins(db, plan.disable.map((d) => d.id));
-  plan.disable = plan.disable.filter((d) => marks.get(d.id)?.loginSystem !== "houzs");
+  plan.disable = await theirsToSwitchOff(db, plan.disable);
   if (disableBlocked(plan.disable.length)) return { blocked: true, wouldDisable: plan.disable.map((d) => d.email) };
 
   if (plan.add.length) {

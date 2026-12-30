@@ -219,7 +219,9 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
                 </a>
               </form>
             ) : panel === "none" ? (
-              <form action={formAction} className="mt-6 flex flex-col gap-4">
+              <form action={formAction} className="mt-4 flex flex-col gap-4">
+                {/* Which password: decided by the account, not by a choice here (lib/login-erp.ts). */}
+                <p className="text-[12.5px] leading-[1.5] text-[var(--color-muted)]">{L.which}</p>
                 <div>
                   <label className={`${label} hidden sm:block`} htmlFor="email">
                     {L.email}

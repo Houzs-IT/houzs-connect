@@ -19,7 +19,7 @@ import type { DB } from "@/db/client";
 import { bypassReadCache } from "@/db/fresh";
 import { company, member } from "@/db/schema";
 import { rowSystem, type LoginSystem } from "@/lib/login-erp";
-import { memberLogins } from "@/lib/member-login";
+import { houzsAccounts } from "@/lib/member-login";
 import { mayJoin } from "@/lib/store-review";
 
 export interface CompanyChoice {
@@ -63,15 +63,16 @@ export async function companyChoices(db: DB, me: Who): Promise<CompanyChoice[]> 
   ]);
   const rowIn = new Map(rows.map((r) => [r.companyId, r.id]));
   const ids = [...new Set([...(me.id ? [me.id] : []), ...rows.map((r) => r.id)])];
-  const markers = await memberLogins(db, ids);
-  // Each company's ERP for this person: their row's marker there, else the
-  // company's own ERP (lib/login-erp.ts; owner decision 2026-12-16). A Super
-  // Admin's first entry into a Connect-only company has no row yet: its ERP.
+  const accounts = await houzsAccounts(db, ids);
+  // Each company's ERP for this person (lib/login-erp.ts; owner decision 2026-12-30):
+  // the Houzs ERP when they have an active account there, else the company's own. A
+  // company they hold no row in (a Super Admin's first entry into a Connect-only
+  // one) counts as its own ERP's: Hookka takes a tick on the Team page.
   const systemOf = (c: { id: string; code: string | null; name: string }): LoginSystem => {
     const rowId = c.id === me.companyId && me.id ? me.id : rowIn.get(c.id);
-    return rowSystem({ loginSystem: rowId ? markers.get(rowId)?.loginSystem : null, companyCode: c.code, companyName: c.name });
+    return rowSystem({ houzsAccount: !!rowId && accounts.has(rowId), companyCode: c.code, companyName: c.name });
   };
-  // Only rows the same ERP signs in to: the session's own row says which ERP checked the password.
+  // Only rows the same ERP signs in to as the one the session stands on.
   const own = companies.find((c) => c.id === me.companyId);
   const mine = own ? systemOf(own) : null;
   const sameErp = (c: { id: string; code: string | null; name: string }) => !mine || systemOf(c) === mine;

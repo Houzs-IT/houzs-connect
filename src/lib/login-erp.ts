@@ -7,14 +7,15 @@
 // password opened Houzs Century without the Houzs ERP's two-step code. Now:
 //   - a sign-in verified by one ERP lands only in that ERP's companies;
 //   - switching company stays inside that ERP's rows (the session is one
-//     member row, so its marker says which ERP signed it in);
-//   - owner decision 2026-12-16: a Super Admin may mark one person's Hookka or
-//     Conts row "houzs" (member.login_system, lib/member-login.ts): that row then
-//     opens with their Houzs ERP password instead, and with nothing else;
-//   - an active Houzs ERP account's password is checked by the Houzs ERP and
-//     nobody else: a wrong one is a failed Houzs sign-in, never a cue to try
-//     the same password at Hookka or Conts. On Hookka's or Conts's own address
-//     that ERP is asked first, and it can only ever open its own companies.
+//     member row, and member.login_system says which ERP signed it in);
+//   - owner decision 2026-12-30: somebody with an active Houzs ERP account signs
+//     in with that account and nothing else, and it opens every company ticked for
+//     them, Hookka and The Conts included. Everybody else signs in with the
+//     account of their own company's ERP, which opens that company only. Nobody
+//     sets this per person (it replaces the 2026-12-16 "Houzs ERP sign-in" button);
+//   - so the Houzs ERP is asked first, on every address, and an active Houzs
+//     account's password is checked by it alone: a wrong one is a failed Houzs
+//     sign-in, never a cue to try the same password at Hookka or Conts.
 // Pure (no database), pinned by scripts/smoke-login-erp.mjs.
 
 import { brandKeyForCompany, type BrandKey } from "@/lib/company-brand";
@@ -39,59 +40,57 @@ export function companyErp(c: { code?: string | null; name?: string | null }): L
   return "houzs";
 }
 
-/** A stored member.login_system value, or null for anything that is not one (owner decision 2026-12-16). */
+/** A stored member.login_system value, or null for anything that is not one. */
 export function asLoginSystem(v: unknown): LoginSystem | null {
   return v === "houzs" || v === "hookka" || v === "conts" ? v : null;
 }
 
+type CompanyOf = { companyCode?: string | null; companyName?: string | null };
+
 /**
- * The ERP whose password opens this member row: its own marker
- * (member.login_system, set by a Super Admin on the Team page) when it has
- * one, else its company's ERP. So a Hookka or Conts row opens with a Houzs ERP
- * password only when it is explicitly marked "houzs".
+ * The ERP whose password opens this member row now: the Houzs ERP when its
+ * person has an active account there (lib/member-login.ts houzsAccounts), else
+ * the company's own.
  */
-export function rowSystem(r: { loginSystem?: string | null; companyCode?: string | null; companyName?: string | null }): LoginSystem {
+export function rowSystem(r: { houzsAccount: boolean } & CompanyOf): LoginSystem {
+  return r.houzsAccount ? "houzs" : companyErp({ code: r.companyCode, name: r.companyName });
+}
+
+/**
+ * The ERP whose password the row's sessions were signed with: member.login_system,
+ * written when that is not the company's own ERP (lib/member-login.ts claimRow).
+ * When rowSystem has since become another ERP, those sessions no longer count
+ * (lib/session-ends.ts): a Hookka password must not reach Houzs Century because
+ * the person was given a Houzs ERP account afterwards.
+ */
+export function signedBy(r: { loginSystem?: string | null } & CompanyOf): LoginSystem {
   return asLoginSystem(r.loginSystem) ?? companyErp({ code: r.companyCode, name: r.companyName });
 }
 
-/** The member rows a sign-in verified by `system` may use. */
-export function rowsForSystem<T extends { loginSystem?: string | null; companyCode?: string | null; companyName: string }>(rows: T[], system: LoginSystem): T[] {
-  return rows.filter((r) => rowSystem(r) === system);
+/**
+ * The member rows a sign-in verified by `system` may use. A row switched off by
+ * its company's own ERP opens again only when that ERP itself lets the person in,
+ * not with their Houzs ERP account (a Super Admin's tick turns it on, Team page).
+ */
+export function rowsForSystem<T extends { houzsAccount: boolean; status?: string; companyCode?: string | null; companyName: string }>(rows: T[], system: LoginSystem): T[] {
+  return rows.filter((r) => rowSystem(r) === system && (r.status !== "disabled" || companyErp({ code: r.companyCode, name: r.companyName }) === system));
 }
 
-/** The order the ERPs are asked for a password: the address's own Hookka / Conts first, else Houzs first. */
+/** The order the ERPs are asked for a password: Houzs first, then the address's own Hookka / Conts. */
 export function loginOrder(hostBrand: BrandKey, configured: Exclude<LoginSystem, "houzs">[]): LoginSystem[] {
-  const others = [...configured.filter((k) => k === hostBrand), ...configured.filter((k) => k !== hostBrand)];
-  if (others[0] && others[0] === hostBrand) return [others[0], "houzs", ...others.slice(1)];
-  return ["houzs", ...others];
+  return ["houzs", ...configured.filter((k) => k === hostBrand), ...configured.filter((k) => k !== hostBrand)];
 }
 
 export const OTHER_ERP_COMPANY =
-  "That company signs in with a different ERP account. Sign out, then sign in on its own address with that ERP's email and password.";
+  "That company signs in with a different ERP account. Sign out, then sign in with that ERP's email and password.";
 
-/**
- * Why the session standing on row `from` may not switch to row `to`, or null.
- * Rows, not companies (owner decision 2026-12-16): both must open with the same
- * ERP's password, by their markers — so a Houzs session moves between Houzs,
- * 2990 and any Hookka / Conts row marked "houzs", and back.
- */
-export function switchRefusal(
-  from: { loginSystem?: string | null; companyCode?: string | null; companyName?: string | null },
-  to: { loginSystem?: string | null; companyCode?: string | null; companyName?: string | null }
-): string | null {
+/** Why the session standing on row `from` may not move to row `to`, or null: both must open with the same ERP's password. */
+export function switchRefusal(from: { houzsAccount: boolean } & CompanyOf, to: { houzsAccount: boolean } & CompanyOf): string | null {
   return rowSystem(from) === rowSystem(to) ? null : OTHER_ERP_COMPANY;
 }
 
-/** The markers a Super Admin may set: only on a Hookka or Conts row, and only to "houzs" or back to its own ERP (null). */
-export const MARKER_ONLY_SUPER = "Only a Super Admin can allow sign-in with a Houzs ERP account.";
-export const MARKER_NOT_HERE = "Houzs ERP sign-in can be allowed only on a Hookka or The Conts row.";
-export function markerRefusal(me: { role: string }, row: { companyCode?: string | null; companyName?: string | null }, next: string | null): string | null {
-  if (me.role !== "SUPER_ADMIN") return MARKER_ONLY_SUPER;
-  if (companyErp({ code: row.companyCode, name: row.companyName }) === "houzs") return MARKER_NOT_HERE;
-  if (next !== null && next !== "houzs") return MARKER_NOT_HERE;
-  return null;
-}
-
 export function noCompanyFor(system: LoginSystem): string {
+  // Theirs is the only account that lets them in: another ERP's would not.
+  if (system === "houzs") return "Your Houzs ERP account opens no company in Connect. Ask a Super Admin.";
   return `Your ${SYSTEM_NAMES[system]} account opens no company in Connect. Sign in with the ERP account of the company you work in, or ask a Super Admin.`;
 }

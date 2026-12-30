@@ -2,7 +2,7 @@ import { DataTable, type DataColumn, type DataRow } from "@/components/DataTable
 import { initials, tint } from "@/lib/format";
 import type { Dict } from "@/lib/i18n/dict";
 import { fmt } from "@/lib/i18n/dict";
-import { restoreAccess, setHouzsLogin, toggleAccess, type Person, type RemovedPerson, type TeamCompany } from "./actions";
+import { restoreAccess, toggleAccess, type Person, type RemovedPerson, type TeamCompany } from "./actions";
 import { OrgEdit } from "./OrgEdit";
 import { SaidForm } from "@/components/SaidForm";
 import { RemoveAccess } from "./RemoveAccess";
@@ -209,8 +209,7 @@ function accessCell(p: Person, co: TeamCompany, L: Dict["set"], canManage: boole
   if (!canManage) {
     return (
       <span
-        title={a?.loginSystem === "houzs" ? L.houzsLoginOn : undefined}
-        aria-label={`${p.name} access to ${co.name}: ${on ? "yes" : "no"}${a?.loginSystem === "houzs" ? `, ${L.houzsLoginOn}` : ""}`}
+        aria-label={`${p.name} access to ${co.name}: ${on ? "yes" : "no"}`}
         className={`inline-grid h-[22px] w-[22px] place-items-center rounded-[6px] border text-[12px] ${
           on ? "border-[var(--color-border-strong)] bg-[var(--color-surface-2)] text-[var(--color-muted)]" : "border-[var(--color-border)] bg-white text-transparent"
         }`}
@@ -219,7 +218,7 @@ function accessCell(p: Person, co: TeamCompany, L: Dict["set"], canManage: boole
       </span>
     );
   }
-  const tick = (
+  return (
     <SaidForm action={toggleAccess} className="inline-flex">
       <input type="hidden" name="email" value={p.email} />
       <input type="hidden" name="name" value={p.name} />
@@ -238,31 +237,5 @@ function accessCell(p: Person, co: TeamCompany, L: Dict["set"], canManage: boole
         ✓
       </button>
     </SaidForm>
-  );
-  // A Hookka / Conts row: a Super Admin may let it open with the person's Houzs ERP
-  // account (owner decision 2026-12-16). Audited; ends that row's sessions.
-  if (!a || co.erp === "houzs") return tick;
-  const marked = a.loginSystem === "houzs";
-  return (
-    <span className="inline-flex flex-col items-center gap-0.5">
-      {tick}
-      <form action={setHouzsLogin} className="inline-flex">
-        <input type="hidden" name="memberId" value={a.memberId} />
-        <input type="hidden" name="on" value={marked ? "1" : "0"} />
-        <button
-          type="submit"
-          title={L.houzsLogin}
-          aria-label={`${p.name}, ${co.name}: ${L.houzsLogin}`}
-          aria-pressed={marked}
-          className={`rounded-[5px] border px-1 text-[9px] font-semibold leading-[14px] tracking-[0.04em] ${
-            marked
-              ? "border-[var(--color-accent)] bg-[var(--color-accent)] text-white"
-              : "border-[var(--color-border-strong)] bg-white text-[var(--color-muted)] hover:border-[var(--color-accent)]"
-          }`}
-        >
-          {marked ? L.houzsLoginOn : "Houzs ERP"}
-        </button>
-      </form>
-    </span>
   );
 }

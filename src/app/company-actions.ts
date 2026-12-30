@@ -12,9 +12,9 @@ import { companyChoices, isSuperAdmin } from "@/lib/companies";
 import { createConnectCompany } from "@/lib/whatsapp/number-assignment";
 import { heldSessionEnd, SESSION_COOKIE, sessionCookieOptions, signHandoff, signSession } from "@/lib/erp-auth";
 import { brandForCompany, companyOrigin } from "@/lib/company-brand";
-import { switchRefusal } from "@/lib/login-erp";
+import { rowSystem, switchRefusal } from "@/lib/login-erp";
 import { retireSession } from "@/lib/session-ends";
-import { memberLogins } from "@/lib/member-login";
+import { claimRow, houzsAccounts } from "@/lib/member-login";
 import { moduleChoices } from "@/lib/full-access";
 import { afterSwitch, resolveModules } from "@/lib/module-access";
 import { nothingSent, reviewer } from "@/lib/review-writes";
@@ -83,6 +83,8 @@ export async function switchCompany(formData: FormData): Promise<{ go: string } 
     .returning({ id: member.id, active: member.active, role: member.role });
 
   if (!row?.active) redirect("/");
+  // The session signed below comes from here.system's password (lib/member-login.ts).
+  await claimRow(db, row.id, here.system);
   await recordAuditEvent(db, { table: "auth", recordId: row.id, action: "switch_company", companyId: choice.id, detail: { from: me.companyId, to: choice.id, company: choice.name } });
 
   // Each company has its own address (CONNECT-0003): move there, carrying the
@@ -133,13 +135,11 @@ export async function createCompany(rawName: string): Promise<{ ok: true } | { o
 
   const db = getDb();
   // The new company must be one this session's ERP signs in to (lib/login-erp.ts).
-  // The session's login system is its row's (marker, else its company's ERP).
+  // Their Houzs ERP account, if they have one, opens the new company too.
   const here = await db.query.company.findFirst({ columns: { code: true, name: true }, where: eq(company.id, me.companyId) });
-  const mark = (await memberLogins(db, [me.id])).get(me.id)?.loginSystem ?? null;
-  const refused = switchRefusal(
-    { loginSystem: mark, companyCode: here?.code ?? null, companyName: here?.name ?? null },
-    { loginSystem: null, companyCode: null, companyName: rawName }
-  );
+  const houzsAccount = (await houzsAccounts(db, [me.id])).has(me.id);
+  const from = { houzsAccount, companyCode: here?.code ?? null, companyName: here?.name ?? null };
+  const refused = switchRefusal(from, { houzsAccount, companyCode: null, companyName: rawName });
   if (refused) return { ok: false, error: refused };
   const made = await createConnectCompany(db, rawName);
   if ("error" in made) return { ok: false, error: made.error };
@@ -158,6 +158,7 @@ export async function createCompany(rawName: string): Promise<{ ok: true } | { o
     .onConflictDoUpdate({ target: [member.companyId, member.email], set: { active: true } })
     .returning({ id: member.id });
   if (!row) return { ok: false, error: "Could not open the new company." };
+  await claimRow(db, row.id, rowSystem(from));
 
   await setSessionCookie(row.id, secret);
   return { ok: true };

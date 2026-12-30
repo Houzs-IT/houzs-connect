@@ -12,8 +12,11 @@ const { client } = h;
 // A fresh address each run: the count looks back 15 minutes.
 const ip = `zz-${h.T}`;
 h.reqHeaders["cf-connecting-ip"] = ip;
-// Hookka's own address, so the stand-in ERP is asked first.
 h.reqHeaders.host = "hookka.localhost";
+// The Houzs ERP is asked first who has an account there: nobody here has.
+const { STAFF_TABLES_DDL } = h.app("src/lib/staging-logins.ts");
+const [{ had }] = await client`select to_regclass('public.users') is not null as had`;
+for (const ddl of STAFF_TABLES_DDL) await client.unsafe(ddl);
 
 let asked = 0;
 globalThis.fetch = async () => {
@@ -53,6 +56,8 @@ try {
   check(asked === 1, "another address is not affected");
 } finally {
   await client`delete from connect.houzs_code_attempt where key like ${"x:hookka:%"}`.catch(() => {});
+  // Left behind, the tables would end the sessions of every later test that shares this database.
+  if (!had) await client`drop table if exists public.users, public.roles cascade`.catch(() => {});
   await h.cleanup();
 }
 done("smoke-signin-tries");

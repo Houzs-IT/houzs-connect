@@ -200,7 +200,7 @@ export const ADMIN_GUIDES: HowtoGuide[] = [
       { text: "Someone leaving: click \"Remove\" on their row and confirm \"Remove access\". They are signed out everywhere and the ERP sync will not add them back.", page: "/settings/team", highlight: null },
     ],
     checkBefore: ["Give the lowest role that does the job (AGENT sees only their own and department chats).", "You cannot remove your own access."],
-    result: ["The person signs in with their Houzs ERP account (same email) and sees only what their role, companies and module ticks allow."],
+    result: ["The person signs in with their Houzs ERP account (same email), or with their own company's ERP account (Hookka, The Conts) when they have no Houzs ERP account, and sees only what their role, companies and module ticks allow."],
     warnings: ["Removing access does not delete their chats or their ERP account; it can be restored."],
     undo: "Restore a removed person from the list; change the role back.",
     approvals: ["New access: department manager (\"Approve access requests (dept.)\") then Super Admin (\"Final approval & set access\")."],
