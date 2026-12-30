@@ -499,7 +499,7 @@ export const ERRORS: ErrorEntry[] = [
   },
   {
     id: "ai-template-values",
-    match: ["variable(s);"],
+    match: ["variable(s);", "one per line"],
     module: "AI Connector",
     meaning: "The template has blanks to fill, and the number of values given is different.",
     cause: "A value is missing, or there is one too many.",
