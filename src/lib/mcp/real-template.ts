@@ -99,12 +99,14 @@ export async function withRealTemplates(actionId: string, c: Obj): Promise<RealT
       const a = await approved(name, str(c.language));
       if ("error" in a) return a;
       const language = a.language;
-      const params = str(c.params).split("\n").map((x) => x.trim()).filter(Boolean);
       const need = countPlaceholders(a.body);
+      const params = need ? str(c.params).trimEnd().split("\n").map((x) => x.trim()) : [];
+      const blank = params.findIndex((x) => !x);
+      if (blank >= 0) return { error: `Value ${blank + 1} for the template "${name}" is empty. Give all ${need}, one per line.` };
       if (params.length !== need) return { error: `The template "${name}" takes ${need} variable(s); ${params.length} were given.` };
       const filled = applyParams(a.body, params);
       // The send stores `preview` on the message row: the filled approved body, never the AI's text.
-      return { changes: { ...c, language, preview: filled }, shown: `Template "${name}" (${language}):\n${filled}` };
+      return { changes: { ...c, language, params: params.join("\n"), preview: filled }, shown: `Template "${name}" (${language}):\n${filled}` };
     }
     case "send_broadcast": {
       const name = str(c.templateName).trim();

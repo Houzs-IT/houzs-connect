@@ -58,19 +58,33 @@ function buildLookup(ctx: VarContext): Record<string, string> {
   };
 }
 
-function fill(template: string, lookup: Record<string, string>, encode = (v: string) => v): string {
+function fill(template: string, lookup: Record<string, string>, encode = (v: string) => v, missing?: string): string {
   return template.replace(/\{\{?\s*([a-zA-Z0-9_]+)\s*\}?\}/g, (_m, key) => {
     const v = lookup[key];
-    return v == null || v === "" ? `{${key}}` : encode(String(v));
+    return v == null || v === "" ? (missing ?? `{${key}}`) : encode(String(v));
   });
 }
 
 /**
  * Interpolate {key} and {{key}} placeholders in a message using the contact's
- * attributes plus a few built-ins (full_name, phone).
+ * attributes plus a few built-ins (full_name, phone). `missing` stands for a value
+ * the contact does not have; without it the placeholder stays as written.
  */
-export function interpolate(template: string, ctx: VarContext): string {
-  return fill(template, buildLookup(ctx));
+export function interpolate(template: string, ctx: VarContext, missing?: string): string {
+  return fill(template, buildLookup(ctx), undefined, missing);
+}
+
+/**
+ * interpolate() for words a customer reads: a value this contact does not have is
+ * "-". Customers were sent "Driver IC: {drivers_ic}" when the ERP gave no number.
+ */
+export function interpolateForCustomer(template: string, ctx: VarContext): string {
+  return interpolate(template, ctx, EMPTY_PARAM);
+}
+
+/** The {field} names still in a text somebody is about to send, e.g. from a quick reply. */
+export function leftPlaceholders(text: string): string[] {
+  return [...new Set(Array.from(text.matchAll(/\{\{?\s*([a-z][a-z0-9_]*)\s*\}?\}/g), (m) => m[1]))];
 }
 
 /** A JSON string with its quotes, or a placeholder outside one. */

@@ -127,9 +127,10 @@ export async function sendTemplateMessage(formData: FormData): Promise<void> {
   const auth = await authorizeConversation(conversationId, "reply");
   if (!auth) return;
 
-  const params = paramsRaw
-    ? paramsRaw.split("\n").map((s) => s.trim()).filter(Boolean)
-    : [];
+  // One line per {{n}}. A blank one is never dropped: every value after it would move
+  // into the slot before its own, and the customer would read a wrong message.
+  const params = paramsRaw ? paramsRaw.split("\n").map((s) => s.trim()) : [];
+  if (params.some((p) => !p)) throw new Error("Fill in every value of the template first.");
 
   if (isReviewEmail(auth.me.email)) await demoNotice();
   await sendOutbound(conversationId, preview || `[template: ${templateName}]`, {

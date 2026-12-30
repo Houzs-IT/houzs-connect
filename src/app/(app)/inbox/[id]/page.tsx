@@ -251,7 +251,7 @@ export default async function ConversationPage({
     attributes: contactAttrs,
   };
   const templateVars = [...BUILT_IN_FIELDS, ...fields.map((f) => ({ key: f.key, name: f.name }))]
-    .map((f) => ({ label: f.name, value: interpolate(`{${f.key}}`, varCtx) }))
+    .map((f) => ({ key: f.key, label: f.name, value: interpolate(`{${f.key}}`, varCtx) }))
     .filter((tv) => tv.value.trim() !== "" && !tv.value.startsWith("{"));
 
   // Who sent each outbound message. `members` is already the company's full

@@ -13,6 +13,7 @@ import {
   sendContactCard,
   sendVoiceNote,
 } from "@/app/(app)/inbox/media-actions";
+import { leftPlaceholders } from "@/lib/automation/vars";
 import { PICKER_HINT, PICKER_NOT_MINE, pickerTerm } from "@/lib/contact-picker";
 import { IconBolt, IconContacts, IconForm, IconPaperclip, IconSend } from "@/components/icons";
 import { useShell } from "@/components/shell/ShellProvider";
@@ -199,7 +200,7 @@ export function Composer({
    * populated fields, each already resolved to this contact's value so the
    * preview shows exactly what the customer will read.
    */
-  templateVars?: { label: string; value: string }[];
+  templateVars?: { key: string; label: string; value: string }[];
 }) {
   // Re-checked on a timer rather than read once: a composer sitting open across
   // the deadline must stop inviting a reply the moment it passes.
@@ -737,6 +738,9 @@ export function Composer({
         (qr) => qr.shortcut.toLowerCase().includes(qQuery) || qr.body.toLowerCase().includes(qQuery)
       )
     : quickReplies;
+  // A quick reply is written with {full_name} and the like: this customer's own value goes in.
+  const filled = (body: string) =>
+    templateVars.reduce((text, v) => text.replaceAll(`{{${v.key}}}`, v.value).replaceAll(`{${v.key}}`, v.value), body);
 
   return (
     <div onPaste={onPaste} className="relative shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3 pb-3.5 pt-2.5 md:px-4">
@@ -763,7 +767,7 @@ export function Composer({
               key={q.shortcut}
               type="button"
               onClick={() => {
-                setDraft(q.body);
+                setDraft(filled(q.body));
                 setPanel(null);
               }}
               className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-[var(--color-surface-2)]"
@@ -771,7 +775,7 @@ export function Composer({
               <span className="mt-0.5 flex-none rounded bg-[var(--color-surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--color-accent-ink)]">
                 /{q.shortcut}
               </span>
-              <span className="line-clamp-2 text-[12.5px] text-[var(--color-muted)]">{q.body}</span>
+              <span className="line-clamp-2 text-[12.5px] text-[var(--color-muted)]">{filled(q.body)}</span>
             </button>
           ))}
         </Panel>
@@ -858,7 +862,7 @@ export function Composer({
               <input type="hidden" name="conversationId" value={conversationId} />
               <input type="hidden" name="templateName" value={chosen.name} />
               <input type="hidden" name="language" value={chosen.language} />
-              <input type="hidden" name="params" value={params.join("\n")} />
+              <input type="hidden" name="params" value={params.map((p) => p.replace(/\s+/g, " ").trim()).join("\n")} />
               <input type="hidden" name="preview" value={renderPreview(chosen.body, params)} />
 
               {chosen.placeholders > 0 && (
@@ -909,6 +913,10 @@ export function Composer({
                 {renderPreview(chosen.body, params)}
               </div>
 
+              {params.some((p) => !p.trim()) && (
+                <p className="mb-2 text-[12px] text-[var(--color-muted)]">{s.fillTemplate}</p>
+              )}
+
               <div className="flex gap-2">
                 <button
                   type="button"
@@ -922,7 +930,7 @@ export function Composer({
                 </button>
                 <button
                   type="submit"
-                  disabled={templateBusy}
+                  disabled={templateBusy || params.some((p) => !p.trim())}
                   className="flex-1 rounded-lg bg-[var(--color-accent)] px-3 py-1.5 text-[12.5px] font-medium text-white disabled:opacity-60"
                 >
                   Send template
@@ -1230,6 +1238,13 @@ export function Composer({
           const body = draft.trim();
           if (!body) {
             e.preventDefault();
+            return;
+          }
+          // A quick reply's {full_name} this customer has no value for: the customer would read the braces.
+          const left = note ? [] : leftPlaceholders(body);
+          if (left.length) {
+            e.preventDefault();
+            setSendError(fmt(s.fillFirst, { what: left.map((k) => `{${k}}`).join(", ") }));
             return;
           }
           outbox.current.push({ kind, body, reply: note ? null : replying });
