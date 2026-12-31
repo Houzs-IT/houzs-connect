@@ -17,6 +17,7 @@ import { purgeOldQuestions } from "@/lib/mcp/store";
 import { QUESTION_RETENTION_DAYS } from "@/lib/mcp/wrong-answer";
 import { sweepPendingPaymentPushes } from "@/lib/sync/erp-payments";
 import { sharedSecretMatches } from "@/lib/webhook-auth";
+import { tickError } from "@/lib/safe-error";
 import { withEgressCaller } from "@houzs-it/egress-tracking";
 
 /**
@@ -60,36 +61,36 @@ export async function POST(req: NextRequest) {
   try {
     summary.delays = await withEgressCaller("cron:delays", () => resumeDueDelays());
   } catch (e) {
-    errors.delays = e instanceof Error ? e.message : String(e);
+    errors.delays = tickError(e);
   }
   try {
     summary.campaigns = await withEgressCaller("cron:campaigns", () => sendDueScheduledCampaigns());
   } catch (e) {
-    errors.campaigns = e instanceof Error ? e.message : String(e);
+    errors.campaigns = tickError(e);
   }
   // Stage tags the clock moves: Out Today on the confirmed day, Not Completed after it.
   try {
     summary.stages = await withEgressCaller("cron:stages", () => sweepStageClock());
   } catch (e) {
-    errors.stages = e instanceof Error ? e.message : String(e);
+    errors.stages = tickError(e);
   }
   try {
     summary.drip = await withEgressCaller("cron:drip", () => advanceDueDripEnrollments());
   } catch (e) {
-    errors.drip = e instanceof Error ? e.message : String(e);
+    errors.drip = tickError(e);
   }
   // Re-push confirmed payments the ERP has not accepted yet (a transient error,
   // or a push that fired before the ERP endpoint was merged). Same id each time.
   try {
     summary.erpPayments = await withEgressCaller("cron:erpPayments", () => sweepPendingPaymentPushes());
   } catch (e) {
-    errors.erpPayments = e instanceof Error ? e.message : String(e);
+    errors.erpPayments = tickError(e);
   }
   // Writes its own System Logs row (source "hub"); a failure is retried an hour later.
   try {
     summary.hubUsage = await withEgressCaller("cron:hubUsage", () => sendWhatsAppUsageToHub());
   } catch (e) {
-    errors.hubUsage = e instanceof Error ? e.message : String(e);
+    errors.hubUsage = tickError(e);
   }
 
   // AI Connector round 4d: morning briefs + urgent alerts, each read AS the person.
@@ -99,21 +100,21 @@ export async function POST(req: NextRequest) {
       runProactiveTick(getDb(), originFor(req.headers.get("host"), req.url))
     );
   } catch (e) {
-    errors.proactive = e instanceof Error ? e.message : String(e);
+    errors.proactive = tickError(e);
   }
 
   // Once a day: ERP people (new, disabled, removed) mirrored into Connect members. Writes its own System Logs row (source "erp-org").
   try {
     summary.erpOrg = await withEgressCaller("cron:erpOrg", () => sweepErpOrg());
   } catch (e) {
-    errors.erpOrg = e instanceof Error ? e.message : String(e);
+    errors.erpOrg = tickError(e);
   }
 
   // Once a day: Hookka and Conts people (their own ERPs) mirrored into Connect members. Source "erp-directory".
   try {
     summary.erpDirectory = await withEgressCaller("cron:erpDirectory", () => sweepOtherErpDirectories());
   } catch (e) {
-    errors.erpDirectory = e instanceof Error ? e.message : String(e);
+    errors.erpDirectory = tickError(e);
   }
 
   // Files the AI Connector held for a proposal, past their time (lib/mcp/ai-files.ts).
@@ -123,21 +124,21 @@ export async function POST(req: NextRequest) {
       await dropOldAiFiles(getDb());
     });
   } catch (e) {
-    errors.aiFiles = e instanceof Error ? e.message : String(e);
+    errors.aiFiles = tickError(e);
   }
 
   // AI Connector call log (phase 2): the redacted question text is kept QUESTION_RETENTION_DAYS (180) days.
   try {
     summary.mcpQuestionsCleared = await purgeOldQuestions(getDb(), QUESTION_RETENTION_DAYS);
   } catch (e) {
-    errors.mcpQuestions = e instanceof Error ? e.message : String(e);
+    errors.mcpQuestions = tickError(e);
   }
 
   // Last, so it sees what this tick did. About every 4 minutes; nothing without the hub key (lib/health-report.ts).
   try {
     summary.health = await withEgressCaller("cron:health", () => sendHealthReportToHub());
   } catch (e) {
-    errors.health = e instanceof Error ? e.message : String(e);
+    errors.health = tickError(e);
   }
 
   const hadError = Object.keys(errors).length > 0;

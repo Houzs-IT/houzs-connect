@@ -29,7 +29,8 @@ export type HealthInput = {
   buildId: string;
   db: Probe;
   storage: { bound: boolean; ok: boolean; latency_ms: number };
-  messages: { in24h: number; out24h: number; failed24h: number; waiting: number } | null;
+  /** unreachable24h: the part of failed24h that Meta refused because the customer's number cannot receive (131026). */
+  messages: { in24h: number; out24h: number; failed24h: number; unreachable24h: number; waiting: number } | null;
   size: { databaseBytes: number; connectBytes: number } | null;
   automations: { failedCalls24h: number; stuck: number; overdue: number } | null;
   drip: { overdue: number } | null;
@@ -81,13 +82,21 @@ function messageChecks(m: HealthInput["messages"]): HealthCheck[] {
   if (!m) return [unread("messages_failed", "Messages not delivered"), unread("messages_waiting", "Messages waiting to send")];
   // Half of everything failing, on more than a handful, is sending broken and not a few bad phone numbers.
   const broken = m.failed24h >= 20 && m.failed24h * 2 >= m.out24h;
+  // A number that cannot receive is not a fault of the system: nothing here or in Meta can be fixed, and
+  // the sender is told in the app. It is still said; only the other failures raise a warning.
+  const faults = m.failed24h - m.unreachable24h;
+  const failedOf = `${m.failed24h} of ${m.out24h} messages sent in 24 hours failed`;
   return [
     check(
       "messages_failed",
       "Messages not delivered",
       String(m.failed24h),
-      broken ? "critical" : m.failed24h ? "warning" : "ok",
-      m.failed24h ? `${m.failed24h} of ${m.out24h} messages sent in 24 hours failed` : `${plural(m.out24h, "message")} sent in 24 hours, none failed`,
+      broken ? "critical" : faults ? "warning" : "ok",
+      !m.failed24h
+        ? `${plural(m.out24h, "message")} sent in 24 hours, none failed`
+        : !m.unreachable24h
+          ? failedOf
+          : `${failedOf}, ${m.unreachable24h} because the customer's number cannot receive`,
       broken
         ? "Most messages are failing. Check the WhatsApp account and its payment in Meta, then System Logs."
         : "Open System Logs, Message history, filter Failed, and resend or call the customer."
@@ -190,7 +199,7 @@ function paymentCheck(p: HealthInput["payments"]): HealthCheck {
     waiting
       ? `${p.pending} being sent (${p.manyTries} tried 10 times or more), ${p.blocked} need a person`
       : "Every confirmed payment is in the ERP",
-    "Open Payments, read the reason on each one, and key it in on the order in the ERP if it cannot be sent."
+    "Payments: open each one marked not in the ERP and read why. First check the order in the ERP. If the payment was already keyed in there by hand, do not send it again. To send it again press Reopen, correct it (for example the order number), Save, Confirm."
   );
 }
 
@@ -213,6 +222,7 @@ export function buildHealthReport(i: HealthInput): HealthReport {
     counts.messages_in_24h = i.messages.in24h;
     counts.messages_out_24h = i.messages.out24h;
     counts.messages_failed_24h = i.messages.failed24h;
+    counts.messages_unreachable_24h = i.messages.unreachable24h;
     counts.messages_waiting_over_15m = i.messages.waiting;
   }
   if (i.size) {

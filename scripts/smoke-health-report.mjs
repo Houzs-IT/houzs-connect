@@ -28,7 +28,7 @@ const quiet = {
   buildId: "1a2b3c4d5e6f",
   db: { ok: true, latency_ms: 12 },
   storage: { bound: true, ok: true, latency_ms: 20 },
-  messages: { in24h: 139, out24h: 100, failed24h: 0, waiting: 0 },
+  messages: { in24h: 139, out24h: 100, failed24h: 0, unreachable24h: 0, waiting: 0 },
   size: { databaseBytes: 1.25 * 1024 ** 3, connectBytes: 300 * 1024 ** 2 },
   automations: { failedCalls24h: 0, stuck: 0, overdue: 0 },
   drip: { overdue: 0 },
@@ -36,6 +36,7 @@ const quiet = {
   ticks: { errors24h: 0, errors1h: 0 },
   problems: [],
 };
+const get = (over, key) => buildHealthReport({ ...quiet, ...over }).checks.find((c) => c.key === key);
 const level = (over, key) => buildHealthReport({ ...quiet, ...over }).checks.find((c) => c.key === key)?.status;
 
 // ── shape and limits ─────────────────────────────────────────────
@@ -61,25 +62,30 @@ assert(full.checks.every((c) => c.value.length <= 40 && c.summary.length <= 200 
 assert(JSON.stringify(full).length < 64 * 1024, "under the 64 KB body limit");
 
 // ── levels ───────────────────────────────────────────────────────
-assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 3, waiting: 2 } }, "messages_failed") === "warning", "a few failures warn");
-assert(level({ messages: { in24h: 0, out24h: 30, failed24h: 19, waiting: 0 } }, "messages_failed") === "warning", "too few to call sending broken");
-assert(level({ messages: { in24h: 0, out24h: 30, failed24h: 20, waiting: 0 } }, "messages_failed") === "critical", "most messages failing pages IT");
-assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 0, waiting: 1 } }, "messages_waiting") === "warning", "a backlog is a warning");
-assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 0, waiting: 50 } }, "messages_waiting") === "critical", "a large one pages");
+assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 3, unreachable24h: 0, waiting: 2 } }, "messages_failed") === "warning", "a few failures warn");
+const gone = get({ messages: { in24h: 0, out24h: 438, failed24h: 1, unreachable24h: 1, waiting: 0 } }, "messages_failed");
+assert(gone.status === "ok" && gone.summary === "1 of 438 messages sent in 24 hours failed, 1 because the customer's number cannot receive", `a number that cannot receive is said, not warned: ${JSON.stringify(gone)}`);
+assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 3, unreachable24h: 2, waiting: 0 } }, "messages_failed") === "warning", "one failure of ours among them still warns");
+assert(level({ messages: { in24h: 0, out24h: 30, failed24h: 20, unreachable24h: 20, waiting: 0 } }, "messages_failed") === "critical", "most messages failing still pages IT");
+assert(level({ messages: { in24h: 0, out24h: 30, failed24h: 19, unreachable24h: 0, waiting: 0 } }, "messages_failed") === "warning", "too few to call sending broken");
+assert(level({ messages: { in24h: 0, out24h: 30, failed24h: 20, unreachable24h: 0, waiting: 0 } }, "messages_failed") === "critical", "most messages failing pages IT");
+assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 0, unreachable24h: 0, waiting: 1 } }, "messages_waiting") === "warning", "a backlog is a warning");
+assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 0, unreachable24h: 0, waiting: 50 } }, "messages_waiting") === "critical", "a large one pages");
 assert(level({ automations: { failedCalls24h: 500, stuck: 9, overdue: 0 } }, "automation_failed") === "warning", "automation errors never page");
 assert(level({ automations: { failedCalls24h: 0, stuck: 0, overdue: 3 } }, "automation_overdue") === "warning", "late steps warn");
 assert(level({ drip: { overdue: 50 } }, "drip_overdue") === "critical", "follow-ups stopped pages");
 assert(level({ payments: { pending: 2, manyTries: 0, blocked: 0 } }, "erp_payments") === "ok", "a payment on its way is normal");
 assert(level({ payments: { pending: 0, manyTries: 0, blocked: 1 } }, "erp_payments") === "warning", "a blocked one needs a person");
+const refused = get({ payments: { pending: 0, manyTries: 0, blocked: 1 } }, "erp_payments");
+assert(refused.detail.includes("First check the order in the ERP. If the payment was already keyed in there by hand, do not send it again. To send it again"), `check before sending again: ${refused.detail}`);
 assert(level({ ticks: { errors24h: 40, errors1h: 2 } }, "scheduled_jobs") === "warning", "old errors warn");
 assert(level({ ticks: { errors24h: 40, errors1h: 15 } }, "scheduled_jobs") === "critical", "failing all hour pages");
 
 // ── load and capacity ────────────────────────────────────────────
-const get = (over, key) => buildHealthReport({ ...quiet, ...over }).checks.find((c) => c.key === key);
 const traffic = get({}, "traffic");
 assert(traffic.value === "239" && traffic.summary === "239 messages in 24 h" && traffic.status === "ok", `load: ${JSON.stringify(traffic)}`);
 assert(r.counts.messages_in_24h === 139 && r.counts.messages_out_24h === 100, "received and sent counted apart");
-const none = { in24h: 0, out24h: 0, failed24h: 0, waiting: 0 };
+const none = { in24h: 0, out24h: 0, failed24h: 0, unreachable24h: 0, waiting: 0 };
 const at = (iso) => get({ now: new Date(iso), messages: none }, "traffic");
 // 2026-12-22 is a Tuesday; times are UTC, Malaysia is 8 hours ahead.
 assert(at("2026-12-22T04:00:00Z").status === "warning" && /intake may be broken/.test(at("2026-12-22T04:00:00Z").summary), "a silent weekday warns");
@@ -114,5 +120,18 @@ const s = scrub("Failed query: select 1\nparams: secret words");
 assert(s === "Failed query: select 1", `query values dropped: ${s}`);
 const t = scrub("Send to +60 12-345 6789 (ali@example.com) at https://x.test/a?token=abc failed");
 assert(!/345|ali@|token=abc/.test(t), `numbers, emails and URL queries dropped: ${t}`);
+
+const { tickError } = await load("../src/lib/safe-error.ts");
+const lost = new Error("Failed query: select 1 from x where y = $1\nparams: private words", { cause: Object.assign(new Error("gone"), { code: "CONNECT_TIMEOUT" }) });
+assert(tickError(lost) === "CONNECT_TIMEOUT: Failed query: select 1 from x where y = $1", `the cause is said, the values are not: ${tickError(lost)}`);
+assert(tickError(new Error("Failed query: select 1")) === "no code: Failed query: select 1", "a query without a cause code");
+const caused = (cause) => tickError(new Error("Failed query: select 1\nparams: private words", { cause }));
+const dropped = caused(new Error("Network connection lost. private words"));
+assert(dropped === "no code (Network connection lost): Failed query: select 1", `a known connection failure is named: ${dropped}`);
+const unknown = caused(new TypeError("private words"));
+assert(unknown === "no code (TypeError): Failed query: select 1", `otherwise the kind of error, not its text: ${unknown}`);
+assert(caused(Object.assign(new Error("private words"), { name: "private words" })) === "no code: Failed query: select 1", "a name that is free text is not used");
+assert(caused("private words") === "no code: Failed query: select 1", "a cause that is not an error adds nothing");
+assert(tickError(new Error("boom")) === "boom", "any other error keeps its text");
 
 console.log(`health report smoke: ${n} assertions passed`);
