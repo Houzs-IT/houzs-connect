@@ -32,12 +32,15 @@ export function LiveRefresh({
   seconds = 5,
   pulse,
   quietSeconds = 60,
+  keepsNothing = false,
 }: {
   seconds?: number;
   /** URL answering `{ v: string }`, a value that differs when the page may show something new. */
   pulse?: string;
   /** With `pulse`: re-render at least this often even when nothing looks changed. */
   quietSeconds?: number;
+  /** Every choice on the screen is in its address, so a newer build may reload it after a touch too. */
+  keepsNothing?: boolean;
 }) {
   const router = useRouter();
 
@@ -55,7 +58,7 @@ export function LiveRefresh({
         return;
       }
       refreshedAt = Date.now();
-      void updater.poll(() => router.refresh());
+      void updater.poll(() => router.refresh(), keepsNothing);
     };
 
     const tick = async () => {
@@ -111,7 +114,7 @@ export function LiveRefresh({
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("online", onOnline);
     };
-  }, [router, seconds, pulse, quietSeconds]);
+  }, [router, seconds, pulse, quietSeconds, keepsNothing]);
 
   return null;
 }

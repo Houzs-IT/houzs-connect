@@ -37,7 +37,7 @@ function page({ server = "b", stored = new Map(), age = MIN_AGE_MS, refuses = fa
     },
     reload: () => p.reloads++,
   });
-  p.poll = () => p.u.poll(() => p.refreshes++);
+  p.poll = (keepsNothing) => p.u.poll(() => p.refreshes++, keepsNothing);
   p.stored = stored;
   return p;
 }
@@ -132,6 +132,17 @@ p.u.moved();
 p.u.tick();
 assert(p.reloads === 1, "another page was opened: taken there");
 
+// A screen that keeps nothing in memory (the live dashboard: its choices are in the address) keeps polling.
+p = quiet();
+p.u.touch();
+await p.poll(true);
+assert(p.reloads === 1, "live dashboard: a picked period does not stop it for good");
+p = quiet();
+p.u.touch();
+p.busy = true;
+await p.poll(true);
+assert(p.reloads === 0 && p.u.state().held, "but it still waits while something could be lost");
+
 // ── (b) back after 2 minutes away ──
 const comeBack = async (away) => {
   const p = page();
@@ -217,7 +228,7 @@ class FakeElement {
     Object.assign(this, { tagName, isConnected: true, value: "", defaultValue: "", dataset: {}, link: false }, props);
   }
   closest(sel) {
-    return this.link && sel.includes("a[href]") ? this : null;
+    return (this.link && sel.includes("a[href]")) || (this.bar && sel.includes("[data-update-bar]")) ? this : null;
   }
 }
 class FakeInput extends FakeElement {
@@ -279,6 +290,18 @@ for (const [what, act] of [
   act();
   assert(updater.acted(), `done on this screen: ${what}`);
 }
+// The update bar and its question are not the screen: Later or Not yet must not hold the new version back.
+updater.moved();
+fire("click", new FakeElement("BUTTON", { bar: true }));
+fire("keydown", new FakeElement("BUTTON", { bar: true }), { key: "Enter" });
+assert(!updater.acted(), "Later and Refresh now are not done on this screen");
+globalThis.document.querySelector = (sel) => (sel === "[data-update-ask]" ? {} : null);
+fire("click", new FakeElement("BUTTON"));
+assert(!updater.acted(), "nor is Not yet, or anything else while the question is open");
+globalThis.document.querySelector = () => null;
+fire("click", new FakeElement("BUTTON"));
+assert(updater.acted(), "control: the same button on the screen counts");
+
 // Refresh now does not ask just because the screen was touched.
 updater.moved();
 fire("click", new FakeElement("BUTTON"));
@@ -292,6 +315,11 @@ fire("pointerdown", new FakeElement("DIV"));
 assert(!busyNow(), "the page is touched again, so the picker is shut");
 delete globalThis.document;
 delete globalThis.window;
+
+// ── Scrolled away from where a chat opens ──
+const box = (scrollTop) => ({ querySelectorAll: (sel) => (sel === "[data-scroll-hold]" ? [{ scrollTop }] : []) });
+assert(!nv.scrolledAway(box(0)) && !nv.scrolledAway(box(-47)), "at the start of a team chat box: free");
+assert(nv.scrolledAway(box(-900)) && nv.scrolledAway(box(300)), "older messages, or further down a thread: held");
 
 // ── A save or upload is not cut ──
 let clock = 100_000;
@@ -359,11 +387,19 @@ assert(composer.includes('if (sent.kind === "note") setKind("note");'), "a note 
 assert(composer.includes("data-kept") && team.includes("data-kept"), "kept boxes are marked");
 assert(read("src/app/(app)/layout.tsx").includes("<DraftOwner who={me.email} />"), "kept text is tied to the signed-in person");
 const list = read("src/components/inbox/ConversationList.tsx");
-assert(list.includes('useDraft("list.filters")') && !list.includes("useState<Filters>"), "list filters survive a reload");
+assert(list.includes("useDraft(`list.filters.${homeCompanyId}`)") && !list.includes("useState<Filters>"), "list filters survive a reload, one set for each company");
+const thread = read("src/components/inbox/ThreadScroll.tsx");
+assert(thread.includes('el.toggleAttribute("data-hold", !stick.current)') && thread.includes('removeAttribute("data-hold")'), "reading old messages holds the reload");
+assert(read("src/app/(app)/internal/ChannelView.tsx").split("data-scroll-hold").length === 3, "both team chat boxes too");
+assert(read("src/lib/new-version.ts").includes("|| scrolledAway(document)"), "and the updater asks");
+assert(read("src/app/(app)/dashboard/live.tsx").includes("<LiveRefresh seconds={10} keepsNothing />"), "the live dashboard says it keeps nothing");
+assert(read("src/components/inbox/LiveRefresh.tsx").includes("updater.poll(() => router.refresh(), keepsNothing)"), "and the poller passes it on");
+assert(composer.includes('if (!canReply && draft) setKind("note");'), "without the reply right, kept words are kept as a note");
 assert(list.includes("data-hold={older.length > 0 || overdueLimit > OVERDUE_PAGE || undefined}"), "older chats loaded into the list hold the reload");
 assert(read("src/lib/new-version.ts").includes('busy: () => busyNow() || !!document.querySelector("[data-hold]")'), "held by itself, not asked about");
 const banner = read("src/components/shell/UpdateBanner.tsx");
 assert(banner.includes("(later && !held)) return null") && /\{!held && \(\s*<button[^]*?s\.updateLater/.test(banner), "skipped refreshes: the bar cannot be put off");
 assert(banner.includes("busyNow() ? setAsking(true) : reload()"), "Refresh now asks first when something could be lost");
+assert(banner.includes("data-update-bar") && banner.includes("data-update-ask"), "the bar and its question are marked");
 
 console.log(`smoke-new-version: ${n} assertions passed`);

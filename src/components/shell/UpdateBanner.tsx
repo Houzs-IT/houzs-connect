@@ -70,7 +70,7 @@ export function UpdateBanner() {
   if (asking) {
     return (
       <ActionDialog open title={s.updateAskTitle} onClose={() => setAsking(false)} width="w-[400px]">
-        <p className="text-[13.5px] leading-relaxed text-[var(--color-ink)]">{s.updateAsk}</p>
+        <p data-update-ask className="text-[13.5px] leading-relaxed text-[var(--color-ink)]">{s.updateAsk}</p>
         <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <button type="button" onClick={() => setAsking(false)} className="min-h-11 rounded-[10px] border border-[var(--color-border)] px-4 text-[13px] text-[var(--color-ink)]">
             {s.updateStay}
@@ -85,6 +85,7 @@ export function UpdateBanner() {
 
   return (
     <div
+      data-update-bar
       role="status"
       aria-live="polite"
       className="flex shrink-0 items-center justify-center gap-3 bg-[var(--color-ink)] px-3 py-2 text-[12.5px] text-white"

@@ -54,6 +54,12 @@ export function pageBusy(doc: Document, touched: Set<Element>, picking: Set<Elem
   return false;
 }
 
+/** A box marked data-scroll-hold that was scrolled away from where it opens: a reload would jump it back. */
+export function scrolledAway(doc: Document): boolean {
+  // A column-reverse box opens at 0 and scrolls negative, so the distance either way counts.
+  return Array.from(doc.querySelectorAll("[data-scroll-hold]")).some((el) => Math.abs(el.scrollTop) >= 48);
+}
+
 /** Counts requests that write (server actions, uploads), so none is cut short. */
 export function createSaves(now: () => number) {
   let inFlight = 0;
@@ -119,10 +125,10 @@ export function createUpdater(env: {
   }
 
   /** Take the newer version now, if every rule allows it. */
-  function apply(minAge = MIN_AGE_MS) {
+  function apply(minAge = MIN_AGE_MS, touched = acted) {
     const newer = state.newer;
     if (reloading) return true;
-    if (!newer || env.hidden() || env.age() < minAge || acted || env.busy()) return false;
+    if (!newer || env.hidden() || env.age() < minAge || touched || env.busy()) return false;
     try {
       const storage = env.storage();
       // One try for each version: a page still old afterwards only shows the bar.
@@ -151,10 +157,13 @@ export function createUpdater(env: {
       listeners.add(l);
       return () => void listeners.delete(l);
     },
-    /** For the pollers. With a newer build a refresh reloads the page, so it happens only as apply() allows. */
-    async poll(refresh: () => void) {
+    /**
+     * For the pollers. With a newer build a refresh reloads the page, so it happens only as apply() allows.
+     * keepsNothing: every choice on the screen is in its address, so a touch does not leave it standing still.
+     */
+    async poll(refresh: () => void, keepsNothing = false) {
       if (!(await check())) return refresh();
-      if (env.now() - lastActive() >= POLL_QUIET_MS && apply(POLL_MIN_AGE_MS)) return;
+      if (env.now() - lastActive() >= POLL_QUIET_MS && apply(POLL_MIN_AGE_MS, !keepsNothing && acted)) return;
       // Skipped: the bar says so, and cannot be put off.
       set({ held: true });
     },
@@ -210,8 +219,8 @@ export const updater = createUpdater({
   now: () => Date.now(),
   age: () => Date.now() - performance.timeOrigin,
   hidden: () => document.hidden,
-  // data-hold: on screen and gone after a reload, but nothing to ask about (older chats loaded into a list).
-  busy: () => busyNow() || !!document.querySelector("[data-hold]"),
+  // data-hold: on screen and gone after a reload, but nothing to ask about (older chats loaded, older messages being read).
+  busy: () => busyNow() || !!document.querySelector("[data-hold]") || scrolledAway(document),
   savedAt: saves.savedAt,
   storage: () => sessionStorage,
   reload: () => window.location.reload(),
@@ -224,7 +233,9 @@ export function watchPage(): () => void {
   const isFile = (t: EventTarget | null): t is HTMLInputElement => t instanceof HTMLInputElement && t.type === "file";
   const inLink = (t: EventTarget | null) => t instanceof Element && !!t.closest("a[href]");
   const act = (e: Event) => {
-    if (!inLink(e.target)) updater.touch();
+    // The update bar and its question are not the screen.
+    if (inLink(e.target) || (e.target instanceof Element && e.target.closest("[data-update-bar]"))) return;
+    if (!document.querySelector("[data-update-ask]")) updater.touch();
   };
   const gesture = () => {
     // The page is being touched, so no picker is open (iOS before 16.4 sends no cancel).

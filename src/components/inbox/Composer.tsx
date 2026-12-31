@@ -237,6 +237,10 @@ export function Composer({
   const [params, setParams] = useState<string[]>([]);
   const [draft, setDraft] = useDraft(`inbox.${conversationId}`);
   useEffect(() => forgetMode(`inbox.${conversationId}`, `inbox.${conversationId}.kind`), [conversationId]);
+  // Words typed without the reply right are stored as a note, so getting the right later cannot send them to the customer.
+  useEffect(() => {
+    if (!canReply && draft) setKind("note");
+  }, [canReply, draft, setKind]);
   // Desktop: px height the operator dragged the reply box to, or null for the
   // default — remembered across conversations (see readBoxHeight). Mobile keeps
   // its fixed pill — the drag handle is desktop-only.

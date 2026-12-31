@@ -277,7 +277,7 @@ export function ConversationList({
   const setDept = writeDept;
   const q = useSyncExternalStore(subscribeSearch, readSearch, () => "");
   const setQ = writeSearch;
-  const [keptFilters, setKeptFilters] = useDraft("list.filters");
+  const [keptFilters, setKeptFilters] = useDraft(`list.filters.${homeCompanyId}`);
   const filters = useMemo(() => parseFilters(keptFilters), [keptFilters]);
   const setFilters = (f: Filters) => setKeptFilters(activeFilterCount(f) ? JSON.stringify(f) : "");
   const [filterOpen, setFilterOpen] = useState(false);
