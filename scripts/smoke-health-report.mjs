@@ -76,6 +76,8 @@ assert(level({ automations: { failedCalls24h: 0, stuck: 0, overdue: 3 } }, "auto
 assert(level({ drip: { overdue: 50 } }, "drip_overdue") === "critical", "follow-ups stopped pages");
 assert(level({ payments: { pending: 2, manyTries: 0, blocked: 0 } }, "erp_payments") === "ok", "a payment on its way is normal");
 assert(level({ payments: { pending: 0, manyTries: 0, blocked: 1 } }, "erp_payments") === "warning", "a blocked one needs a person");
+const refused = get({ payments: { pending: 0, manyTries: 0, blocked: 1 } }, "erp_payments");
+assert(refused.detail.includes("First check the order in the ERP. If the payment was already keyed in there by hand, do not send it again. To send it again"), `check before sending again: ${refused.detail}`);
 assert(level({ ticks: { errors24h: 40, errors1h: 2 } }, "scheduled_jobs") === "warning", "old errors warn");
 assert(level({ ticks: { errors24h: 40, errors1h: 15 } }, "scheduled_jobs") === "critical", "failing all hour pages");
 
@@ -123,6 +125,13 @@ const { tickError } = await load("../src/lib/safe-error.ts");
 const lost = new Error("Failed query: select 1 from x where y = $1\nparams: private words", { cause: Object.assign(new Error("gone"), { code: "CONNECT_TIMEOUT" }) });
 assert(tickError(lost) === "CONNECT_TIMEOUT: Failed query: select 1 from x where y = $1", `the cause is said, the values are not: ${tickError(lost)}`);
 assert(tickError(new Error("Failed query: select 1")) === "no code: Failed query: select 1", "a query without a cause code");
+const caused = (cause) => tickError(new Error("Failed query: select 1\nparams: private words", { cause }));
+const dropped = caused(new Error("Network connection lost. private words"));
+assert(dropped === "no code (Network connection lost): Failed query: select 1", `a known connection failure is named: ${dropped}`);
+const unknown = caused(new TypeError("private words"));
+assert(unknown === "no code (TypeError): Failed query: select 1", `otherwise the kind of error, not its text: ${unknown}`);
+assert(caused(Object.assign(new Error("private words"), { name: "private words" })) === "no code: Failed query: select 1", "a name that is free text is not used");
+assert(caused("private words") === "no code: Failed query: select 1", "a cause that is not an error adds nothing");
 assert(tickError(new Error("boom")) === "boom", "any other error keeps its text");
 
 console.log(`health report smoke: ${n} assertions passed`);

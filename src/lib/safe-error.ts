@@ -12,14 +12,32 @@ export function errorForLog(e: unknown): string {
   return `${kind} (its text is not logged: it can carry what was written)`;
 }
 
+// Connection failures that can arrive without a code. Only these words of ours reach the log, never the error's.
+const KNOWN_CONNECTION_FAILURES = [
+  "Network connection lost",
+  "Connection terminated",
+  "Stream was cancelled",
+  "Too many subrequests",
+  "Cannot perform I/O on behalf of a different request",
+];
+
+/** For a cause with no code: a phrase from the list above, or else the kind of error it was. */
+function causeHint(cause: unknown): string {
+  if (!(cause instanceof Error)) return "";
+  const known = KNOWN_CONNECTION_FAILURES.find((k) => cause.message.includes(k));
+  const hint = known ?? (/^[A-Za-z]{1,40}$/.test(cause.name) ? cause.name : "");
+  return hint ? ` (${hint})` : "";
+}
+
 /**
  * What a scheduled job failed with, for System Logs and the IT Hub. A failed query keeps its statement,
- * loses its values, and says first what the database driver answered (its code only): without that a
- * dropped connection and a broken query read the same.
+ * loses its values, and says first what the database driver answered (its code, or else a safe hint):
+ * without that a dropped connection and a broken query read the same.
  */
 export function tickError(e: unknown): string {
   const text = e instanceof Error ? e.message : String(e);
   if (!text.startsWith("Failed query:")) return text;
-  const code = ((e as Error).cause as { code?: unknown } | undefined)?.code;
-  return `${typeof code === "string" ? code : "no code"}: ${errorForLog(e)}`;
+  const cause = (e as Error).cause;
+  const code = (cause as { code?: unknown } | undefined)?.code;
+  return `${typeof code === "string" ? code : `no code${causeHint(cause)}`}: ${errorForLog(e)}`;
 }

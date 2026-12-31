@@ -199,7 +199,7 @@ function paymentCheck(p: HealthInput["payments"]): HealthCheck {
     waiting
       ? `${p.pending} being sent (${p.manyTries} tried 10 times or more), ${p.blocked} need a person`
       : "Every confirmed payment is in the ERP",
-    "Payments: open each one marked not in the ERP and read why. To send it again press Reopen, correct it (for example the order number), Save, Confirm."
+    "Payments: open each one marked not in the ERP and read why. First check the order in the ERP. If the payment was already keyed in there by hand, do not send it again. To send it again press Reopen, correct it (for example the order number), Save, Confirm."
   );
 }
 
