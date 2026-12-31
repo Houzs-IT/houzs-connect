@@ -79,6 +79,8 @@ const msg = (id, status, min, payload = null) => client`
   values (${id}, 'zz-hr-conv', 'OUT', ${status}, 'private words', ${payload}::text::jsonb, ${ago(min)})`;
 await msg("zz-hr-m1", "FAILED", 5, JSON.stringify({ kind: "send_error", reason: "Refused for +60123456789" }));
 await msg("zz-hr-m2", "QUEUED", 30);
+await msg("zz-hr-m6", "FAILED", 5);
+await client`update connect.message set failed_code = '131026', failed_title = 'Message undeliverable' where id = 'zz-hr-m6'`;
 await msg("zz-hr-m3", "QUEUED", 1);
 await msg("zz-hr-m4", "SENT", 1);
 await client`insert into connect.message (id, conversation_id, direction, status, body, created_at)
@@ -113,7 +115,7 @@ assert(report.ok && report.db.ok && report.storage.ok, "database and files answe
 assert(!report.checks.some((c) => c.value === "?"), `every read worked: ${JSON.stringify(report.checks)}`);
 const added = (k) => report.counts[k] - (before[k] ?? 0);
 for (const [k, want] of Object.entries({
-  messages_in_24h: 1, messages_out_24h: 4, messages_failed_24h: 1, messages_waiting_over_15m: 1,
+  messages_in_24h: 1, messages_out_24h: 5, messages_failed_24h: 2, messages_unreachable_24h: 1, messages_waiting_over_15m: 1,
   automation_failed_calls_24h: 1, automation_stuck: 2, automation_overdue: 1,
   drip_overdue: 1, payments_pending_erp: 1, payments_blocked_erp: 1, tick_errors_24h: 1,
 })) assert(added(k) === want, `${k}: ${added(k)} (want ${want})`);
@@ -121,6 +123,7 @@ assert(report.counts.database_size_mb > 0 && report.counts.connect_size_mb >= 0,
 assert(report.counts.connect_size_mb <= report.counts.database_size_mb, "Connect is part of the database");
 assert(report.problems.some((p) => p.where === "drip" && p.error === "boom"), "the failed job is listed");
 assert(report.problems.some((p) => p.where === "WhatsApp"), "the failed message is listed");
+assert(report.problems.some((p) => p.error === "131026 · Message undeliverable"), "a reason that came back later is listed too");
 assert(!/private words|123456789/.test(sent[0].init.body), "no message text or phone number leaves");
 
 // 3. Throttled; a refusal is recorded on the one marker row and does not throw.

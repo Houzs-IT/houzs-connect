@@ -11,3 +11,15 @@ export function errorForLog(e: unknown): string {
   if (/^(Cannot (read|set) propert|[\w.$]+ is not (a function|defined|iterable)|No binding for )/.test(text)) return `${kind}: ${text.slice(0, 200)}`;
   return `${kind} (its text is not logged: it can carry what was written)`;
 }
+
+/**
+ * What a scheduled job failed with, for System Logs and the IT Hub. A failed query keeps its statement,
+ * loses its values, and says first what the database driver answered (its code only): without that a
+ * dropped connection and a broken query read the same.
+ */
+export function tickError(e: unknown): string {
+  const text = e instanceof Error ? e.message : String(e);
+  if (!text.startsWith("Failed query:")) return text;
+  const code = ((e as Error).cause as { code?: unknown } | undefined)?.code;
+  return `${typeof code === "string" ? code : "no code"}: ${errorForLog(e)}`;
+}

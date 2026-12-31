@@ -98,13 +98,15 @@ export async function gatherHealth(now = new Date()): Promise<HealthReport> {
         count(*) filter (where direction = 'IN' and created_at >= now() - interval '24 hours')::int as "in24h",
         count(*) filter (where direction = 'OUT' and created_at >= now() - interval '24 hours')::int as "out24h",
         count(*) filter (where direction = 'OUT' and status = 'FAILED' and created_at >= now() - interval '24 hours')::int as "failed24h",
+        count(*) filter (where direction = 'OUT' and status = 'FAILED' and failed_code = '131026' and created_at >= now() - interval '24 hours')::int as "unreachable24h",
         count(*) filter (where direction = 'OUT' and status = 'QUEUED' and created_at < now() - interval '15 minutes')::int as "waiting"
       from connect.message
       where created_at >= now() - interval '7 days'
     `);
     const failed = await rows<{ at: string | Date; reason: string | null }>(sql`
       select created_at as at,
-        case when interactive_payload->>'kind' = 'send_error' then interactive_payload->>'reason' end as reason
+        coalesce(nullif(concat_ws(' · ', failed_code, failed_title), ''),
+          case when interactive_payload->>'kind' = 'send_error' then interactive_payload->>'reason' end) as reason
       from connect.message
       where direction = 'OUT' and status = 'FAILED' and created_at >= now() - interval '24 hours'
       order by created_at desc limit 10
