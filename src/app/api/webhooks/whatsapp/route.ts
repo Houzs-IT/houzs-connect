@@ -18,7 +18,7 @@ import { maybeAutoReply } from "@/lib/auto-reply/run";
 import { autoAssignConversation } from "@/lib/assignment/auto-assign";
 import { mustRefuse, signatureState, type SignatureState } from "@/lib/whatsapp/signature";
 import { sharedSecretMatches } from "@/lib/webhook-auth";
-import { MEDIA_TYPE, describeNonText } from "@/lib/whatsapp/inbound-text";
+import { MEDIA_TYPE, describeNonText, isAlbumNotice } from "@/lib/whatsapp/inbound-text";
 import { storeInboundMedia } from "@/lib/whatsapp/store-inbound-media";
 import type { StatusError } from "@/lib/whatsapp/failed-status";
 import { applyDeliveryStatus } from "@/lib/whatsapp/delivery-status";
@@ -76,6 +76,8 @@ interface WaValue {
     location?: { latitude?: number; longitude?: number; name?: string; address?: string };
     contacts?: Array<{ name?: { formatted_name?: string }; phones?: Array<{ phone?: string; wa_id?: string }> }>;
     reaction?: { message_id?: string; emoji?: string };
+    // With type "unsupported": what WhatsApp would not pass on.
+    unsupported?: { type?: string };
     // Set when the customer swipe-replied to a message: `id` is its wamid.
     context?: { id?: string };
   }>;
@@ -176,6 +178,7 @@ export async function POST(req: NextRequest) {
   const work = (async () => {
   let handled = 0;
   let duplicates = 0;
+  let albums = 0;
   const refused: string[] = [];
   for (const entry of entries) {
     for (const change of entry.changes ?? []) {
@@ -207,6 +210,11 @@ export async function POST(req: NextRequest) {
         // and took the whole delivery down — Meta then retried it four times.
         const senderId = m.from ?? m.from_user_id;
         if (!senderId) continue;
+        // Only says that photos follow; each of them is a message of its own.
+        if (isAlbumNotice(m)) {
+          albums++;
+          continue;
+        }
         // Meta REDELIVERS a message whenever it does not get a 2xx fast enough
         // (seen live 2026-10-06: one Confirm / Amend tap arrived three times,
         // 24 s apart, and each copy advanced the flow again — the customer got
@@ -302,7 +310,10 @@ export async function POST(req: NextRequest) {
             ? { kind: "flow_reply", fields: flowFields }
             : buttonId
               ? { tapped: buttonId }
-              : mediaPayload ?? (replyTo ? { replyTo } : undefined),
+              : m.reaction?.message_id
+                ? // Which message it is on: the thread draws it there (whatsapp/reactions.ts).
+                  { reactsTo: m.reaction.message_id, emoji: m.reaction.emoji ?? null }
+                : mediaPayload ?? (replyTo ? { replyTo } : undefined),
         });
 
         // Keep our own copy of the customer's media so the thread can still show
@@ -408,7 +419,9 @@ export async function POST(req: NextRequest) {
         ? `handled:${handled}-message(s)${dup}`
         : duplicates
           ? `handled:duplicate-only${dup}`
-          : "handled:status-only",
+          : albums
+            ? "handled:album-notice"
+            : "handled:status-only",
     refused.length === 0
   );
   })().catch(async (e) => {

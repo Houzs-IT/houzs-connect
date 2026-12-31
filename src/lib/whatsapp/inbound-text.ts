@@ -6,7 +6,17 @@ export type InboundNonText = {
   location?: { latitude?: number; longitude?: number; name?: string; address?: string };
   contacts?: Array<{ name?: { formatted_name?: string }; phones?: Array<{ phone?: string; wa_id?: string }> }>;
   reaction?: { message_id?: string; emoji?: string };
+  /** What an "unsupported" message was, as far as WhatsApp says: "album", "revoke", "unknown". */
+  unsupported?: { type?: string };
 };
+
+/**
+ * The notice WhatsApp sends ahead of photos picked together. It carries nothing of its
+ * own, and each photo arrives as its own message right after it, so it is not stored.
+ */
+export function isAlbumNotice(m: InboundNonText): boolean {
+  return m.type === "unsupported" && m.unsupported?.type === "album";
+}
 
 export const MEDIA_TYPE: Record<string, "IMAGE" | "DOCUMENT" | "AUDIO" | "VIDEO"> = {
   image: "IMAGE",
@@ -50,6 +60,8 @@ export function describeNonText(m: InboundNonText): string {
     case "reaction":
       return m.reaction?.emoji ? `${REACTION_WORDS}] ${m.reaction.emoji}` : `${REACTION_WORDS} removed]`;
     default:
-      return `[${m.type || "unknown"} message - open WhatsApp on the phone to see it]`;
+      return m.type === "unsupported" && m.unsupported?.type === "revoke"
+        ? "[The customer deleted a message]"
+        : "[This message cannot be shown here - ask the customer to send it again]";
   }
 }

@@ -92,6 +92,10 @@ jobs:
       - name: Flow steps in words, for the phone list (pure, no DB)
         run: node scripts/smoke-flow-steps.mjs
 
+      # 2026-12-31: a customer's reaction sits on the message it is on.
+      - name: Reactions smoke test (pure, no DB)
+        run: node scripts/smoke-reactions.mjs
+
       # 2026-12-22: a link sent in a conversation is clickable.
       - name: Chat links smoke test (pure, no DB)
         run: node scripts/smoke-chat-links.mjs

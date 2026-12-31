@@ -65,6 +65,9 @@ function describeOutcome(eventType: string | null, processed: boolean, say: Say)
     };
   }
   if (t.startsWith("handled:")) {
+    if (t.includes("album-notice")) {
+      return { outcome: say("Several photos were sent together. Each photo is saved as its own message.", "客户一次发了多张照片，每张照片会各自存成一条消息。"), tone: "ok" };
+    }
     const n = t.match(/handled:(\d+)/)?.[1];
     if (t.includes("status-only")) {
       return { outcome: say("Message status updated.", "消息状态已更新。"), tone: "ok" };

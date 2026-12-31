@@ -988,6 +988,8 @@ async function main() {
     [{ type: "reaction", reaction: { emoji: "👍" } }, "[reaction] 👍", []],
     [PHOTO, "[attachment]", []],
     [{ type: "document", document: {} }, "[attachment]", []],
+    [{ type: "unsupported", unsupported: { type: "revoke" } }, "[The customer deleted a message]", []],
+    [{ type: "unsupported", unsupported: { type: "unknown" } }, "[This message cannot be shown here - ask the customer to send it again]", []],
     [VOICE, "[voice message]", [TYPE_IT]],
     // Once for each question, not for each message.
     [STICKER, "[sticker]", []],
@@ -998,8 +1000,15 @@ async function main() {
     assert(left.shown === shown, `and it is in the chat as ${shown}, got ${left.shown}`);
     assert(same(left.said, said), `to ${shown} we say ${JSON.stringify(said)}, got ${JSON.stringify(left.said)}`);
   }
+  // A reaction keeps which message it is on; the notice ahead of an album is not a message.
+  const reactionId = await deliver({ type: "reaction", reaction: { message_id: "wamid.SMOKE-TARGET", emoji: "👍" } });
+  const [reacted] = await db.select().from(message).where(eq(message.waMessageId, reactionId));
+  assert(reacted.interactivePayload?.reactsTo === "wamid.SMOKE-TARGET" && reacted.interactivePayload.emoji === "👍", `a reaction names its message, got ${JSON.stringify(reacted.interactivePayload)}`);
+  const inChat = deliveries;
+  const albumId = await deliver({ type: "unsupported", unsupported: { type: "album" } });
+  assert((await db.select().from(message).where(eq(message.waMessageId, albumId))).length === 0, "an album notice is not stored");
   let chat = await theChat();
-  assert(chat.unread === deliveries && chat.owner === desk.id, `the chat is unread and somebody has it, got ${JSON.stringify(chat)}`);
+  assert(chat.unread === inChat && chat.owner === desk.id, `the chat is unread and somebody has it, got ${JSON.stringify(chat)}`);
 
   const ADDRESS = '12 Smoke Street,\nTaman "Smoke"';
   let left = await arrives({ type: "text", text: { body: ADDRESS } });

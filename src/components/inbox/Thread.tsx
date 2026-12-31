@@ -9,6 +9,7 @@ import { ChatMedia } from "./ChatMedia";
 import { ThreadScroll } from "./ThreadScroll";
 import { ReplyButton } from "./ReplyButton";
 import { PendingSends } from "./PendingSends";
+import { placeReactions } from "@/lib/whatsapp/reactions";
 import { Linkified } from "@/components/Linkified";
 import { ReportMenu } from "@/components/ReportMenu";
 
@@ -152,7 +153,7 @@ function prettyFieldKey(key: string): string {
 }
 
 export async function Thread({
-  items,
+  items: all,
   conversationId,
   contactName,
 }: {
@@ -167,6 +168,8 @@ export async function Thread({
   const t = await getDict();
   const s = t.service;
   const locale = (await getLang()) === "zh" ? "zh-CN" : "en-GB";
+
+  const { items, on: reactions } = placeReactions(all);
 
   // ThreadScroll pins the box to the newest item: it changes when a message,
   // note or flow event is added, so a 5 s LiveRefresh with nothing new leaves
@@ -299,6 +302,7 @@ export async function Thread({
         // says it is a reply, just without the text.
         const quotedId = payload?.replyTo;
         const quoted = quotedId ? byWaId.get(quotedId) : undefined;
+        const reaction = m.waMessageId ? reactions.get(m.waMessageId) : undefined;
         const replyable = !!m.waMessageId && m.status !== "FAILED";
         return (
           <Fragment key={m.id}>
@@ -306,7 +310,7 @@ export async function Thread({
             <div id={`msg-${m.id}`} className={`group flex items-start gap-1 ${out ? "justify-end" : "justify-start"}`}>
               <div className={`flex max-w-[78%] flex-col md:max-w-[64%] ${out ? "items-end" : "items-start"}`}>
                 <div
-                  className={`px-[13px] py-[9px] text-[13.5px] leading-[1.55] ${
+                  className={`px-[13px] pt-[9px] ${reaction ? "pb-4" : "pb-[9px]"} text-[13.5px] leading-[1.55] ${
                     out
                       ? "rounded-[14px_14px_4px_14px] bg-[var(--color-out)] text-[var(--color-accent-ink)] shadow-[0_0_0_1px_rgba(30,111,128,0.25),0_1px_2px_rgba(0,0,0,0.05)]"
                       : "rounded-[14px_14px_14px_4px] bg-[var(--color-in)] text-[var(--color-ink)] shadow-[0_0_0_1px_var(--color-border),0_1px_2px_rgba(0,0,0,0.05)]"
@@ -365,6 +369,17 @@ export async function Thread({
                     </p>
                   )}
                 </div>
+
+                {reaction && (
+                  <span
+                    role="img"
+                    aria-label={`${contactName}: ${reaction.emoji}`}
+                    title={`${contactName} · ${stamp(reaction.at)}`}
+                    className="relative z-[1] -mt-3 mx-2 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 py-0.5 text-[18px] leading-none shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
+                  >
+                    {reaction.emoji}
+                  </span>
+                )}
 
                 {/* Quick-reply buttons. On DEMO these are tappable so one person
                     can drive both sides of a flow. On LIVE they belong to the
