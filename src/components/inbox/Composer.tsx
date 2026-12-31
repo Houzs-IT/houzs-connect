@@ -21,7 +21,8 @@ import { EmojiPicker } from "@/components/inbox/EmojiPicker";
 import { fmt } from "@/lib/i18n/dict";
 import { REPLY_EVENT, type ReplyTarget } from "@/components/inbox/ReplyButton";
 import { useAddPendingSend } from "@/components/inbox/PendingSends";
-import { unstable_rethrow } from "next/navigation";
+import { unstable_isUnrecognizedActionError, unstable_rethrow } from "next/navigation";
+import { updater } from "@/lib/new-version";
 import { enterSends, touchKeyboard } from "@/lib/enter-key";
 import { signInDevice } from "@/lib/sign-in-device";
 import {
@@ -325,6 +326,12 @@ export function Composer({
   }, [canReply, setKind]);
   const { t } = useShell();
   const s = t.service;
+  /** The new release no longer has the action this page asked for: only a refresh helps. */
+  const staleSend = (e: unknown) => {
+    if (!unstable_isUnrecognizedActionError(e)) return false;
+    void updater.stale();
+    return true;
+  };
 
   // ── Voice notes ────────────────────────────────────────────────────────────
   const voiceSupport = useSyncExternalStore(
@@ -455,7 +462,7 @@ export function Composer({
         res = await sendAttachment(fd);
       } catch (e) {
         unstable_rethrow(e); // a redirect (signed out) is Next's to handle
-        res = { ok: false };
+        res = { ok: false, error: staleSend(e) ? s.staleOther : undefined };
       }
       if (!res.ok) {
         // What already went out has left the list, so Send again repeats nothing.
@@ -622,7 +629,13 @@ export function Composer({
     fd.set("conversationId", conversationId);
     fd.set("durationMs", String(clip.ms));
     fd.set("audio", clip.blob, voiceFormatOf(clip.blob.type)!.fileName);
-    const res = await sendVoiceNote(fd);
+    let res: { ok: boolean; error?: string };
+    try {
+      res = await sendVoiceNote(fd);
+    } catch (e) {
+      unstable_rethrow(e); // a redirect (signed out) is Next's to handle
+      res = { ok: false, error: staleSend(e) ? s.staleOther : undefined };
+    }
     setBusy(false);
     if (!res.ok) {
       // Keep the recording: the failure may be temporary and re-recording it
@@ -725,7 +738,13 @@ export function Composer({
     const fd = new FormData();
     fd.set("conversationId", conversationId);
     fd.set("contactId", contactId);
-    const res = await sendContactCard(fd);
+    let res: { ok: boolean; error?: string };
+    try {
+      res = await sendContactCard(fd);
+    } catch (e) {
+      unstable_rethrow(e); // a redirect (signed out) is Next's to handle
+      res = { ok: false, error: staleSend(e) ? s.staleOther : undefined };
+    }
     setBusy(false);
     if (!res.ok) {
       setError(res.error ?? "The contact could not be sent.");
@@ -863,7 +882,7 @@ export function Composer({
                   setPanel((now) => (now === "template" ? null : now));
                 } catch (e) {
                   unstable_rethrow(e); // a redirect (signed out) is Next's to handle
-                  setError("The template was not sent. Try again in a moment.");
+                  setError(staleSend(e) ? s.staleOther : "The template was not sent. Try again in a moment.");
                 } finally {
                   setTemplateBusy(false);
                 }
@@ -1287,7 +1306,7 @@ export function Composer({
             setDraft((now) => (now.trim() ? `${sent.body}\n${now}` : sent.body));
             if (sent.kind === "note") setKind("note");
             if (sent.reply) setReplyTarget((now) => now ?? sent.reply);
-            setSendError(s.sendFailed);
+            setSendError(staleSend(e) ? s.staleText : s.sendFailed);
           }
         }}
         // Phone: "+", a pill input and a round send on one line; the tools

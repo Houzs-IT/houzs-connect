@@ -153,6 +153,10 @@ export function createUpdater(env: {
       acted = true;
     },
     state: () => state,
+    /** The server no longer knows one of this page's actions: bring up the bar, which cannot be put off. */
+    async stale() {
+      if (await check()) set({ held: true });
+    },
     subscribe(l: () => void) {
       listeners.add(l);
       return () => void listeners.delete(l);

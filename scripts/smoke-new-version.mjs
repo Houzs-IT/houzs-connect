@@ -402,4 +402,41 @@ assert(banner.includes("(later && !held)) return null") && /\{!held && \(\s*<but
 assert(banner.includes("busyNow() ? setAsking(true) : reload()"), "Refresh now asks first when something could be lost");
 assert(banner.includes("data-update-bar") && banner.includes("data-update-ask"), "the bar and its question are marked");
 
+// -- One key for every build, or an open page's buttons stop working at the next release --
+const { spawnSync } = await import("node:child_process");
+for (const [file, secret] of [
+  ["deploy.yml", "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY"],
+  ["deploy-staging.yml", "STAGING_NEXT_SERVER_ACTIONS_ENCRYPTION_KEY"],
+]) {
+  const steps = read(`.github/workflows/${file}`).split(/\n {6}- /).slice(1);
+  const passes = `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: \${{ secrets.${secret} }}`;
+  const at = (re) => steps.findIndex((st) => re.test(st));
+  const build = at(/run: pnpm run cf:build/);
+  const deploy = at(/run: (pnpm run deploy\n|node \S+opennextjs\S+ deploy)/);
+  assert(steps[build].includes(passes) && steps[deploy].includes(passes), `${file}: build and deploy get the key`);
+  const guard = at(/name: Server actions key is set/);
+  assert(guard >= 0 && guard < build && steps[guard].includes(passes), `${file}: checked before the build`);
+  const script = steps[guard].split("run: |\n")[1].replace(/^ {10}/gm, "");
+  const run = (key) => spawnSync("bash", ["-eo", "pipefail", "-c", script], { env: { PATH: process.env.PATH, NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: key }, encoding: "utf8" });
+  const none = run("");
+  assert(none.status === 1 && none.stdout.includes(`::error::`) && none.stdout.includes(secret), `${file}: no key stops the run and names the secret`);
+  assert(run("throwaway").status === 0, `${file}: with a key it goes on`);
+}
+
+// -- An action the new release no longer has: say refresh, keep the text --
+p = page();
+await p.u.stale();
+assert(p.u.state().held && p.reloads === 0, "the bar, which cannot be put off, offers the refresh");
+p = page({ server: "a" });
+await p.u.stale();
+assert(!p.u.state().held, "same build: no bar");
+const count = (src, needle) => src.split(needle).length - 1;
+const reply1 = read("src/components/inbox/Composer.tsx");
+assert(count(reply1, "staleSend(e)") === 5, "reply box: message, template, files, voice note, contact card");
+const team1 = read("src/app/(app)/internal/Composer.tsx");
+assert(count(team1, "staleSend(e)") === 2 && team1.includes("unstable_rethrow(e)"), "team chat: send and the rules agreement are caught");
+for (const src of [reply1, team1]) assert(src.includes("unstable_isUnrecognizedActionError(e)") && src.includes("updater.stale()"), "a removed action is told apart, and the bar is brought up");
+const dict = read("src/lib/i18n/dict.ts");
+assert(count(dict, "staleText: ") === 2 && count(dict, "staleOther: ") === 2, "English and Chinese");
+
 console.log(`smoke-new-version: ${n} assertions passed`);
