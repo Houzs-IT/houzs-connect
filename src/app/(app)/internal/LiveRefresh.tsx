@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { markChannelRead } from "./actions";
+import { updater } from "@/lib/new-version";
 
 /**
  * Keeps an open channel current: marks it read when it opens or gains
@@ -17,7 +18,8 @@ export function LiveRefresh({ channelId, count, everyMs = 8000 }: { channelId: s
   useEffect(() => {
     const timer = setInterval(() => {
       // Offline, a refresh would become a full page load and end on the browser's error page.
-      if (document.visibilityState === "visible" && navigator.onLine) router.refresh();
+      // With a newer build live, a refresh reloads the page: lib/new-version.ts decides.
+      if (document.visibilityState === "visible" && navigator.onLine) void updater.poll(() => router.refresh());
     }, everyMs);
     return () => clearInterval(timer);
   }, [router, everyMs]);

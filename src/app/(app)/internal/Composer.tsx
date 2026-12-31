@@ -10,6 +10,7 @@ import { formatPhone } from "@/lib/format";
 import { MAX_ATTACHMENTS, MAX_FILE_BYTES, kindFor, type AttachmentKind } from "@/lib/internal-media";
 import { findConversations, postAttachmentMessage, postMessage } from "./actions";
 import { agreeChatRules } from "./safety-actions";
+import { useDraft } from "@/lib/drafts";
 
 type Convo = { id: string; name: string; phone: string; orderRef: string | null };
 /** A file staged in the composer, before send. `url` is a preview object URL (images only). */
@@ -42,7 +43,7 @@ export function Composer({
   const router = useRouter();
   const { t } = useShell();
   const L = t.internal;
-  const [body, setBody] = useState("");
+  const [body, setBody] = useDraft(`team.${parentId ?? channelId}`);
   const [also, setAlso] = useState(false);
   const [convo, setConvo] = useState<Convo | null>(null);
   const [picker, setPicker] = useState<"none" | "mention" | "link" | "emoji">("none");
@@ -259,7 +260,7 @@ export function Composer({
   );
 
   return (
-    <div className="relative" onDragOver={(e) => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={onDrop}>
+    <div data-busy={!!(body.trim() || items.length || convo || pending || asking) || undefined} className="relative" onDragOver={(e) => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={onDrop}>
       <input
         ref={fileInput}
         type="file"

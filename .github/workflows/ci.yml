@@ -84,6 +84,10 @@ jobs:
       - name: Phone chat actions smoke test (pure)
         run: node scripts/smoke-mobile-chat-actions.mjs
 
+      # A newer build is taken only while nothing can be lost.
+      - name: New version smoke test (pure, no DB)
+        run: node scripts/smoke-new-version.mjs
+
       # Folding a phone or tablet mid-work loses nothing, and an unfolded screen
       # has room to work in.
       - name: Foldables and tablets smoke test (pure, no DB)

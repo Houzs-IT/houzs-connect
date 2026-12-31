@@ -1,91 +1,108 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { BUILD_ID } from "@/lib/build-id";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { usePathname } from "next/navigation";
+import { ActionDialog } from "@/components/ActionConfirm";
 import { useShell } from "@/components/shell/ShellProvider";
+import { BUILD_ID } from "@/lib/build-id";
+import { CHECK_MS, LATER_MS, busyNow, updater, watchPage } from "@/lib/new-version";
+
+const serverState = () => updater.state();
 
 /**
- * "A newer version is ready" — a non-blocking pill with a Refresh button, the
- * Connect twin of the ERP's NewVersionBanner.
+ * "A newer version is ready": takes it by itself when nothing can be lost, and
+ * otherwise shows a small bar. The rules are in lib/new-version.ts.
  *
- * How it detects a new deploy: every build stamps a unique NEXT_PUBLIC_BUILD_ID
- * (next.config.ts) into both this bundle and the /api/version handler. This tab
- * booted with one id (BUILD_ID); it polls /api/version for the id of the server
- * answering right now, and a difference means a newer build is live. The poll
- * runs every 60s and again whenever the tab is brought back to the foreground.
+ * Every build stamps NEXT_PUBLIC_BUILD_ID (next.config.ts) into this bundle and
+ * into /api/version; a difference means a newer build is live. Under `next dev`
+ * there is no stamp, so nothing runs.
  *
- * It never reloads on its own — a deploy that lands mid-typing must not wipe a
- * drafted reply. The operator clicks Refresh when ready. Under `next dev` there
- * is no build stamp (BUILD_ID === "dev"), so the check skips itself.
- *
- * Mounted once in the (app) shell, beside the other pollers.
+ * Mounted once in the (app) shell's column, above the page.
  */
 export function UpdateBanner() {
   const { t } = useShell();
   const s = t.shell;
-  const [updateReady, setUpdateReady] = useState(false);
+  const { newer, held } = useSyncExternalStore(updater.subscribe, updater.state, serverState);
+  const [later, setLater] = useState(false);
+  const [asking, setAsking] = useState(false);
   const [reloading, setReloading] = useState(false);
-  // updateReady must not re-arm the effect each time it flips, or the 60s timer
-  // would be torn down and rebuilt; read it through a ref instead.
-  const ready = useRef(false);
+  const path = usePathname();
+  const shownPath = useRef(path);
 
   useEffect(() => {
     if (BUILD_ID === "dev") return; // dev server — nothing to compare against
-
-    let stopped = false;
-    const check = async () => {
-      if (stopped || ready.current || document.hidden) return;
-      try {
-        const res = await fetch(`/api/version?_=${Date.now()}`, { cache: "no-store" });
-        if (!res.ok) return; // transient / offline — try again next tick
-        const { buildId } = (await res.json()) as { buildId?: string };
-        if (buildId && buildId !== "dev" && buildId !== BUILD_ID) {
-          ready.current = true;
-          stopped = true;
-          setUpdateReady(true);
-        }
-      } catch {
-        /* network blip — ignore, the next tick retries */
-      }
+    const unwatch = watchPage();
+    const check = () => {
+      if (!document.hidden) void updater.check();
     };
-
-    const timer = window.setInterval(() => void check(), 60_000);
-    const onVisible = () => {
-      if (!document.hidden) void check();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    void check(); // once on mount
-
+    const poll = window.setInterval(check, CHECK_MS);
+    const tick = window.setInterval(() => updater.tick(), 1_000);
+    document.addEventListener("visibilitychange", check);
+    check(); // once on mount
     return () => {
-      stopped = true;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
+      unwatch();
+      window.clearInterval(poll);
+      window.clearInterval(tick);
+      document.removeEventListener("visibilitychange", check);
     };
   }, []);
 
-  if (!updateReady) return null;
+  useEffect(() => {
+    if (BUILD_ID === "dev" || shownPath.current === path) return;
+    shownPath.current = path;
+    updater.moved();
+    void updater.check();
+  }, [path]);
+
+  useEffect(() => {
+    if (!later) return;
+    const timer = window.setTimeout(() => setLater(false), LATER_MS);
+    return () => window.clearTimeout(timer);
+  }, [later]);
+
+  if (!newer || (later && !held)) return null;
+
+  const reload = () => {
+    setReloading(true);
+    window.location.reload();
+  };
+
+  if (asking) {
+    return (
+      <ActionDialog open title={s.updateAskTitle} onClose={() => setAsking(false)} width="w-[400px]">
+        <p className="text-[13.5px] leading-relaxed text-[var(--color-ink)]">{s.updateAsk}</p>
+        <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <button type="button" onClick={() => setAsking(false)} className="min-h-11 rounded-[10px] border border-[var(--color-border)] px-4 text-[13px] text-[var(--color-ink)]">
+            {s.updateStay}
+          </button>
+          <button type="button" onClick={reload} disabled={reloading} className="min-h-11 rounded-[10px] bg-[var(--color-accent)] px-4 text-[13px] font-semibold text-white disabled:opacity-80">
+            {reloading ? s.updateRefreshing : s.updateRefresh}
+          </button>
+        </div>
+      </ActionDialog>
+    );
+  }
 
   return (
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-[calc(env(safe-area-inset-bottom)+74px)] left-1/2 z-[100] flex w-[calc(100vw-1.5rem)] max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-3 rounded-2xl bg-[var(--color-ink)] px-4 py-2.5 text-[12.5px] text-white shadow-[var(--shadow-popover)] sm:w-auto sm:rounded-full sm:pl-[18px] sm:pr-3 md:bottom-6"
+      className="flex shrink-0 items-center justify-center gap-3 bg-[var(--color-ink)] px-3 py-2 text-[12.5px] text-white"
     >
       {/* breathing accent dot */}
       <span className="relative flex h-2 w-2 shrink-0">
         <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--color-accent)] opacity-60" />
         <span className="relative inline-flex h-2 w-2 rounded-full bg-[var(--color-accent)]" />
       </span>
-      <span className="min-w-0 leading-snug">
-        {s.updateReady}
-        <span className="ml-1.5 text-[var(--color-faint)]">· {s.updateHint}</span>
-      </span>
+      <span className="min-w-0 leading-snug">{held ? s.updateHeld : s.updateReady}</span>
+      {!held && (
+        <button type="button" onClick={() => setLater(true)} className="shrink-0 px-1 py-1.5 text-[11px] font-semibold text-[var(--color-faint)] hover:text-white">
+          {s.updateLater}
+        </button>
+      )}
       <button
         type="button"
-        onClick={() => {
-          setReloading(true);
-          window.location.reload();
-        }}
+        onClick={() => (busyNow() ? setAsking(true) : reload())}
         disabled={reloading}
         className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--color-accent)] px-3 py-1.5 text-[11px] font-bold text-white transition-colors hover:bg-[var(--color-accent-hi)] disabled:opacity-80"
       >

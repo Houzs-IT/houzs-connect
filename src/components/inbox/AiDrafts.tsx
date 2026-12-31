@@ -86,7 +86,7 @@ function DraftCard({ d, canDecide, conversationId }: { d: AiDraftView; canDecide
     });
 
   return (
-    <div className="mb-2 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] p-3 last:mb-0">
+    <div data-busy={editing || pending || undefined} className="mb-2 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] p-3 last:mb-0">
       <div className="mb-1 flex flex-wrap items-center gap-2 text-[12px] text-[var(--color-muted)]">
         <span className="rounded-[6px] bg-[var(--color-warning-soft)] px-1.5 py-0.5 font-semibold text-[var(--color-ink)]">Drafted by AI for {d.draftedBy}</span>
         <span>via {d.viaApp}</span>

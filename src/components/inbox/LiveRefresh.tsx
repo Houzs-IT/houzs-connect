@@ -18,11 +18,15 @@
 // a full page load, which offline is the browser's own error page, and a
 // half-typed reply is gone. The first poll that gets through catches up.
 //
+// With a newer build live, a re-render is a full page load too, so each one is
+// asked of lib/new-version.ts first.
+//
 // It backs off when the tab is hidden, because a background tab polling the
 // database every few seconds is pure cost for nobody's benefit.
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { updater } from "@/lib/new-version";
 
 export function LiveRefresh({
   seconds = 5,
@@ -51,7 +55,7 @@ export function LiveRefresh({
         return;
       }
       refreshedAt = Date.now();
-      router.refresh();
+      void updater.poll(() => router.refresh());
     };
 
     const tick = async () => {

@@ -158,6 +158,7 @@ export function PaymentReview({
   return (
     <div
       data-held={heldAt === search ? "" : undefined}
+      data-busy={dirty || undefined}
       className="flex h-full min-h-[560px] flex-col overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)]"
     >
       <div className="flex items-center gap-3 border-b border-[var(--color-border)] px-4 py-3">

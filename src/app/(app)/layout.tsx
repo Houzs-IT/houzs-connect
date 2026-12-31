@@ -100,7 +100,6 @@ export default async function AppLayout({
       <PresencePing />
       <PageTimer />
       <NotifyPoller />
-      <UpdateBanner />
       <CommandPalette />
       {/* AI Connector round 5: ?highlight=<label> outlines that button for a few seconds. */}
       <HighlightFromUrl />
@@ -116,6 +115,8 @@ export default async function AppLayout({
         ) : null}
         {answer && answer.status !== "waiting" ? <AccessAnswerBanner status={answer.status} reason={answer.reason} /> : null}
         {reviewer ? <DemoLabel /> : null}
+        {/* In the column, not floating: it stays while it must, so it may cover nothing. */}
+        <UpdateBanner />
         <div className="flex min-h-0 flex-1">
           <Sidebar unread={unread} internalUnread={internalUnread} live={live} itSupport={itSupport} logo={brand.key === "houzs" ? null : brand.mark} modules={menu} me={{ name: me.name, photo: await getMyPhotoSrc() }} />
           <div className="flex min-w-0 flex-1">{children}</div>

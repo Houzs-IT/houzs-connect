@@ -573,6 +573,8 @@ function FlowCanvasInner(props: CanvasProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
   const [confirm, setConfirm] = useState<"publish" | null>(null);
+  // The graph as last stored: a canvas that differs holds the reload (lib/new-version.ts).
+  const [stored, setStored] = useState(() => JSON.stringify(fromFlow(initial.nodes, initial.edges)));
   const preSnapshot = useRef<{ nodes: Node[]; edges: Edge[] } | null>(null);
 
   const readOnly = preview != null;
@@ -776,6 +778,7 @@ function FlowCanvasInner(props: CanvasProps) {
           if (refusal?.steps[0]) showStep(refusal.steps[0]);
           return;
         }
+        setStored(JSON.stringify(g));
         setLive(publish);
         setSaved(publish ? "live" : "draft");
       });
@@ -838,7 +841,10 @@ function FlowCanvasInner(props: CanvasProps) {
   );
 
   return (
-    <div className="relative flex h-full min-h-0 flex-1">
+    <div
+      data-busy={pending || readOnly || historyOpen || !!confirm || JSON.stringify(fromFlow(nodes, edges)) !== stored || undefined}
+      className="relative flex h-full min-h-0 flex-1"
+    >
       {!readOnly && (
         <NodePalette onAdd={addNode} hasTrigger={hasTrigger} disabled={readOnly} />
       )}

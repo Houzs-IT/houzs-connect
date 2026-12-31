@@ -59,9 +59,9 @@ assert(bodyOf(inbox, "enrollConversationInDrip").includes('return result === "en
 
 // ── No connection: the chat stays on screen ──
 const live = read("src/components/inbox/LiveRefresh.tsx");
-assert(!/catch \{[^}]*refresh\(\)/.test(live) && live.split("refresh();").length === 4, "a poll that did not get through does not refresh the page");
+assert(!/catch \{[^}]*refresh\(\)/.test(live) && live.split("refresh();").length === 3, "a poll that did not get through does not refresh the page");
 assert(/const refresh = \(\) => \{[^}]*if \(!navigator\.onLine\)/.test(live) && live.includes('addEventListener("online", onOnline)'), "offline waits, and coming back online catches up");
-assert(/navigator\.onLine\) router\.refresh\(\)/.test(read("src/app/(app)/internal/LiveRefresh.tsx")), "team chat waits too");
+assert(/navigator\.onLine\) void updater\.poll\(\(\) => router\.refresh\(\)\)/.test(read("src/app/(app)/internal/LiveRefresh.tsx")), "team chat waits too");
 
 // ── iPhone: a field under 16px makes Safari zoom in and stay zoomed ──
 assert(/@media \(pointer: coarse\) \{\s*input,\s*textarea,\s*select \{\s*font-size: 16px;/.test(read("src/app/globals.css")), "fields are 16px on a touch screen");

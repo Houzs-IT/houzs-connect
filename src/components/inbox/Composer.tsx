@@ -45,6 +45,7 @@ import {
   voiceFormatOf,
   type VoiceSupport,
 } from "@/lib/whatsapp/voice";
+import { useDraft } from "@/lib/drafts";
 
 interface QuickReply {
   shortcut: string;
@@ -214,7 +215,9 @@ export function Composer({
     );
     return () => clearInterval(id);
   }, [windowExpiresAt]);
-  const [kind, setKind] = useState<"reply" | "note">(canReply ? "reply" : "note");
+  // Which box the kept text was typed in comes back with it, so a note is never offered as a reply.
+  const [savedKind, setKind] = useDraft(`inbox.${conversationId}.kind`);
+  const kind: "reply" | "note" = !canReply || savedKind === "note" ? "note" : "reply";
   // Phone layout: the tool row is behind "+", and the placeholder is short.
   const [tools, setTools] = useState(false);
   const isPhone = useSyncExternalStore(subscribeNarrow, () => window.matchMedia("(max-width: 767px)").matches, () => false);
@@ -232,7 +235,7 @@ export function Composer({
   const [loadFailed, setLoadFailed] = useState(false);
   const [chosen, setChosen] = useState<Template | null>(null);
   const [params, setParams] = useState<string[]>([]);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useDraft(`inbox.${conversationId}`);
   // Desktop: px height the operator dragged the reply box to, or null for the
   // default — remembered across conversations (see readBoxHeight). Mobile keeps
   // its fixed pill — the drag handle is desktop-only.
@@ -314,7 +317,7 @@ export function Composer({
     };
     window.addEventListener(REPLY_EVENT, onReply);
     return () => window.removeEventListener(REPLY_EVENT, onReply);
-  }, [canReply]);
+  }, [canReply, setKind]);
   const { t } = useShell();
   const s = t.service;
 
@@ -743,7 +746,11 @@ export function Composer({
     templateVars.reduce((text, v) => text.replaceAll(`{{${v.key}}}`, v.value).replaceAll(`{${v.key}}`, v.value), body);
 
   return (
-    <div onPaste={onPaste} className="relative shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3 pb-3.5 pt-2.5 md:px-4">
+    <div
+      onPaste={onPaste}
+      // Read by lib/new-version.ts: no reload by itself while this box holds anything.
+      data-busy={!!(draft.trim() || files.length || voiceState !== "idle" || clip || busy || templateBusy || chosen || replying) || undefined}
+      className="relative shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3 pb-3.5 pt-2.5 md:px-4">
       {/* ── Quick replies ── */}
       {panel === "quick" && (
         <Panel title="Quick replies" onClose={() => setPanel(null)}>

@@ -306,7 +306,17 @@ export function TemplateEditor({
   const blocked = existing?.editBlocked || (existing?.mediaHeader ? L.mediaHeader : null);
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col bg-[var(--color-canvas)]">
+    <div
+      // Typed fields are seen by lib/new-version.ts; these are picked, not typed, and live here only.
+      data-busy={
+        pending ||
+        !!headerFile ||
+        JSON.stringify([category, headerOn, headerMedia, buttons, bindings, kind]) !==
+          JSON.stringify([existing?.category ?? "UTILITY", !!existing?.header, null, existing?.buttons ?? [], existing?.bindings ?? [], "standard"]) ||
+        undefined
+      }
+      className="flex min-w-0 flex-1 flex-col bg-[var(--color-canvas)]"
+    >
       <header className="flex min-h-14 shrink-0 items-center gap-3 max-md:flex-wrap max-md:py-2 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4">
         <Link
           href="/settings/templates"

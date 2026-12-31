@@ -310,7 +310,7 @@ export function ContactsView({
   const allOnPage = visible.length > 0 && visible.every((r) => selected.has(r.id));
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-3 p-4">
+    <div data-busy={selected.size > 0 || busy || !!bulk || dupOpen || undefined} className="flex min-w-0 flex-1 flex-col gap-3 p-4">
       {/* Search · filters · columns */}
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex h-[38px] min-w-[220px] flex-1 items-center gap-2 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 focus-within:border-[var(--color-accent)] focus-within:shadow-[0_0_0_3px_var(--color-accent-ring)] md:max-w-[380px]">
