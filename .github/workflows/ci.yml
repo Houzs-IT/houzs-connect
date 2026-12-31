@@ -351,6 +351,11 @@ jobs:
       - name: Which ERP account signs in smoke test (real Postgres)
         run: node scripts/smoke-member-login.mjs
 
+      # "Log in as" (owner 2026-12-30): a Super Admin only, one hour, both names on
+      # every change, only companies they may open themselves, and a way back.
+      - name: Log in as smoke test (real Postgres)
+        run: node scripts/smoke-login-as.mjs
+
       # Signing out, a changed ERP password and a disabled ERP account end the
       # session and the AI Connector connection; a company-switch pass works once.
       - name: Session ends smoke test (real Postgres)

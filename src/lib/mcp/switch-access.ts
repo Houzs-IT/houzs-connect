@@ -6,6 +6,7 @@
 import { headers } from "next/headers";
 import { actingMember } from "@/lib/acting-member";
 import { getStaffMember as getCurrentMember, type CurrentMember } from "@/lib/current-member"; // not the store review account
+import { ONLY_THEY } from "@/lib/own-only";
 import { ownOriginsOf, switchRefusal, type Refusal } from "./switch-guard";
 
 export async function switchAdmin(method: string, requestUrl: string | null = null): Promise<{ ok: true; me: CurrentMember } | ({ ok: false } & Refusal)> {
@@ -25,5 +26,6 @@ export async function switchAdmin(method: string, requestUrl: string | null = nu
   const me = await getCurrentMember();
   const refused = switchRefusal({ ...base, role: me?.role ?? null });
   if (refused || !me) return { ok: false, ...(refused ?? { status: 401, error: "Sign in again." }) };
+  if (me.loginAs) return { ok: false, status: 403, error: ONLY_THEY };
   return { ok: true, me };
 }

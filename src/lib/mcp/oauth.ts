@@ -151,6 +151,11 @@ export function expiredPage(): Response {
   return page("Connect an AI app", `<h1>This connect request has expired</h1><p>Go back to Claude or ChatGPT and add the connector again.</p>`);
 }
 
+/** A Super Admin logged in as somebody else (lib/login-as.ts): the app would keep that person's access after the hour. */
+export function notYourAccountPage(): Response {
+  return page("Connect an AI app", `<h1>You are logged in as somebody else</h1><p>Only they can connect an AI app to their account. In Houzs Connect press "Back to my account", then connect again.</p>`);
+}
+
 /** The "Allow?" page for the signed-in person. */
 export async function consentPage(db: DB, requestId: string, me: CurrentMember, companyName: string): Promise<Response> {
   const req = await getAuthRequest(db, requestId);

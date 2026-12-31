@@ -501,7 +501,7 @@ try {
   assert(endOf((await arriveWith(oldPass)).value) === passExp - 60_000 + 168 * HOUR, "a pass from before the change gets the seven days of its time");
   for (const f of ["src/app/company-actions.ts", "src/app/(app)/inbox/actions.ts", "src/app/(app)/inbox/open/[id]/route.ts"]) {
     const t = readFileSync(resolve(root, f), "utf8");
-    assert((t.match(/await signSession\([^)]*, secret, ends\)/g) ?? []).length === 1 && /heldSessionEnd\(/.test(t), `${f}: signs with the end of the session held`);
+    assert((t.match(/await signSession\([^)]*, secret, ends, sessionLoginAs\(held\)\)/g) ?? []).length === 1 && /heldSessionEnd\(held, /.test(t), `${f}: signs with the end of the session held, and stays "Log in as" if it was`);
   }
 
   // Signing out of a remembered session: the record outlives it.

@@ -40,13 +40,24 @@ interface Who {
   companyId: string;
   email: string;
   role: string;
+  /** "Log in as" (lib/login-as.ts): the Super Admin behind the session. */
+  loginAs?: { memberId: string } | null;
 }
 
 export function isSuperAdmin(role: string): boolean {
   return role === "SUPER_ADMIN";
 }
 
+/** Where this person may work. "Log in as": only where the Super Admin behind it may work too. */
 export async function companyChoices(db: DB, me: Who): Promise<CompanyChoice[]> {
+  if (!me.loginAs) return choicesOf(db, me);
+  const by = await db.query.member.findFirst({ columns: { id: true, companyId: true, email: true, role: true }, where: eq(member.id, me.loginAs.memberId) });
+  const [theirs, mine] = await Promise.all([choicesOf(db, me), by ? choicesOf(db, by) : []]);
+  const open = new Set(mine.map((c) => c.id));
+  return theirs.filter((c) => open.has(c.id));
+}
+
+async function choicesOf(db: DB, me: Who): Promise<CompanyChoice[]> {
   // Staff switch only between companies ticked for them; with one, the switcher
   // stays hidden (it needs two choices) (CONNECT-0003).
   const [companies, rows] = await Promise.all([

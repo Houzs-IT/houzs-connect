@@ -34,7 +34,8 @@ export default async function SecurityPage() {
             </form>
           }
         />
-        <SetCard icon="⚿" tone="orange" title={L.signOutAll} sub={L.signOutAllSelfSub} right={<SignOutAll />} />
+        {/* Logged in as somebody else (lib/login-as.ts): only they sign their own devices out here. */}
+        {me.loginAs ? null : <SetCard icon="⚿" tone="orange" title={L.signOutAll} sub={L.signOutAllSelfSub} right={<SignOutAll />} />}
       </div>
     </PageChrome>
   );

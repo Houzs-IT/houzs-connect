@@ -169,9 +169,10 @@ export async function readTrail(
   }));
 }
 
-/** "Lim (via API key "Sheets sync")", "System". */
+/** "Lim (through API key "Sheets sync")", "Tan (logged in as Lim)", "System". */
 export function actorLabel(r: Pick<TrailRow, "actorKind" | "actorName" | "actorEmail" | "onBehalfOf" | "via">): string {
   const who = r.actorName || r.actorEmail || (r.actorKind === "system" ? "System" : r.actorKind);
   const real = r.onBehalfOf?.name || r.onBehalfOf?.email;
-  return real && real !== who ? `${real} (through ${who})` : who;
+  if (!real || real === who) return who;
+  return r.actorKind === "member" ? `${real} (logged in as ${who})` : `${real} (through ${who})`;
 }

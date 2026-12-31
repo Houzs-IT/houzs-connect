@@ -1,4 +1,5 @@
 import { demoAnswer, hubFetch, hubFor, itJson, type Hub } from "@/lib/it-support/hub";
+import { ONLY_THEY } from "@/lib/own-only";
 import { demoNotice } from "@/lib/review-writes";
 
 // "Request account removal" (App Store 5.1.1(v), Google Play). The request is an
@@ -45,6 +46,7 @@ export async function POST() {
   const hub = await hubFor();
   if (hub instanceof Response) return hub;
   const me = hub.me;
+  if (me.loginAs) return itJson({ error: ONLY_THEY }, 403);
   try {
     const open = await openSince(hub);
     if (open) return itJson({ sentAt: open }, 200);

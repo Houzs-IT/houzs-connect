@@ -140,6 +140,7 @@ export const SCREENS: Screen[] = [
     actions: [
       { label: "Invite person", what: "Copy the access-request link for a new person.", keywords: ["invite", "add user", "new staff"] },
       { label: "Access requests", what: "Approve or reject requests (manager, then Super Admin).", keywords: ["access request", "approve user"] },
+      { label: "Log in as", what: "In a person's ⋯ menu: open Connect as them for up to an hour, recorded under both names. Super Admins only.", keywords: ["log in as", "login as", "view as", "see what they see"] },
     ],
   },
   {

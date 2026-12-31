@@ -25,6 +25,7 @@ import { company } from "@/db/schema";
 import { brandForCompany, themeCss } from "@/lib/company-brand";
 import { myModules, shownModules } from "@/lib/full-access";
 import { DemoLabel } from "@/components/shell/DemoLabel";
+import { LoginAsBar } from "@/components/shell/LoginAsBar";
 import { DemoNotice } from "@/components/shell/DemoNotice";
 import { getCurrentMember, sessionUnread } from "@/lib/current-member";
 import { getMyPhotoSrc } from "@/lib/member-photo";
@@ -62,8 +63,9 @@ export default async function AppLayout({
   // Same window, for the channel's phone number id (ensure-channel.ts): the
   // automations, campaigns and phone-number pages all read channel rows.
   await ensureChannelColumns(db).catch(() => {});
-  // Online status (lib/presence.ts): any page render counts as being here.
-  await touchPresence(me.id);
+  // Online status (lib/presence.ts): any page render counts as being here. Not when a Super
+  // Admin is logged in as them: new chats go to people who are online.
+  if (!me.loginAs) await touchPresence(me.id);
 
   // The modules this person opens here: their role, with any Settings → Access ticks (lib/full-access.ts).
   const modules = await myModules();
@@ -117,6 +119,7 @@ export default async function AppLayout({
         ) : null}
         {answer && answer.status !== "waiting" ? <AccessAnswerBanner status={answer.status} reason={answer.reason} /> : null}
         {reviewer ? <DemoLabel /> : null}
+        {me.loginAs ? <LoginAsBar name={me.name} until={me.loginAs.endsAtMs} /> : null}
         {/* In the column, not floating: it stays while it must, so it may cover nothing. */}
         <UpdateBanner />
         <div className="flex min-h-0 flex-1">

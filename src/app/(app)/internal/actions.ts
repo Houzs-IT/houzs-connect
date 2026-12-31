@@ -125,7 +125,7 @@ export async function postMessage(input: {
     values (${id}, ${ch.id}, ${me.id}, ${body}, ${parentId}, ${!!(parentId && input.alsoInChannel)}, ${conversationId},
       ${mentions.length ? JSON.stringify(mentions) : null}::jsonb)
   `);
-  await markRead(ch.id, me.id);
+  if (!me.loginAs) await markRead(ch.id, me.id);
   revalidatePath("/internal", "layout");
   return { ok: true, id };
 }
@@ -256,7 +256,7 @@ export async function postAttachmentMessage(
     return { ok: false, error: "Could not send the attachment. Try again." };
   }
 
-  await markRead(ch.id, me.id);
+  if (!me.loginAs) await markRead(ch.id, me.id);
   revalidatePath("/internal", "layout");
   return { ok: true, id: messageId };
 }
@@ -671,7 +671,8 @@ export async function findConversations(text: string): Promise<{ id: string; nam
 
 export async function markChannelRead(channelId: string): Promise<void> {
   const me = await ctx();
-  if (!me) return;
+  // Logged in as somebody else (lib/login-as.ts): they have not read it.
+  if (!me || me.loginAs) return;
   const ch = await channelInfo(me.companyId, channelId, me.id);
   if (ch) await markRead(ch.id, me.id);
 }

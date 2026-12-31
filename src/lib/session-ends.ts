@@ -110,8 +110,10 @@ type AccountRow = {
  * email, then by the ERP id the row was synced from. One query. "now": only whether
  * the account is in order at this moment (a password just checked, a code just
  * redeemed); it still notes a changed password, which ends what came before.
+ * "may sign in": only whether some account lets this person into the row at all,
+ * whoever's password opened it last (lib/login-as.ts: they have not signed in).
  */
-export type IssuedAt = number | null | "now";
+export type IssuedAt = number | null | "now" | "may sign in";
 
 /** erpAccountState for a yes / no question: fails closed. */
 export async function erpAccountAllows(db: DB, memberId: string, issuedAt: IssuedAt): Promise<boolean> {
@@ -142,6 +144,7 @@ export async function erpAccountState(db: DB, memberId: string, issuedAt: Issued
     if (!r) return "ended";
     const co = { companyCode: r.code, companyName: r.name };
     const opens = rowSystem({ houzsAccount: r.status === "active", ...co });
+    if (issuedAt === "may sign in") return opens !== "houzs" || r.status === "active" ? "ok" : "ended";
     if (opens !== signedBy({ loginSystem: r.login_system, ...co })) return "ended";
     if (opens !== "houzs") return "ok";
     if (r.erp_id == null || !r.mark || r.status !== "active") return "ended";
