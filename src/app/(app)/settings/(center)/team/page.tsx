@@ -68,6 +68,7 @@ export default async function TeamPage() {
             roles={t.role}
             canSuper={canSuper}
             canManage={canSuper}
+            canLogInAs={canSuper && !me.loginAs}
             requests={block}
           />
         )}

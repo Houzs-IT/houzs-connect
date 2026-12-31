@@ -17,6 +17,8 @@ export const MUST_NEVER_OPEN: Record<string, string> = {
   login: "Sign-in endpoint: credentials are never typed through the AI chat.",
   logout: "Sign-out endpoint: changes the browser session, not business data.",
   switch_company: "Changes the browser session (which company the person is in), not business data.",
+  log_in_as: "Opens Connect as another person: a Super Admin's own call on the Team page.",
+  back_to_my_account: "Changes the browser session (who it stands on), not business data.",
   create_company: "Creates another tenant outside the company the person connected from, and signs the creator in.",
   create_staging_login: "Staging / test endpoint that creates a sign-in.",
   submit_access_request: "Public sign-up request, made before sign-in.",

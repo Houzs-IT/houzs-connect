@@ -196,6 +196,7 @@ const TEAMPHOTO = "(app)/settings/(center)/team/photo-actions.ts";
 const STAGING = "(app)/settings/(center)/team/staging-login-actions.ts";
 const TEMPL = "(app)/templates/actions.ts";
 const COMPANY = "company-actions.ts";
+const LOGINAS = "login-as-actions.ts";
 const LOGIN = "login/actions.ts";
 const SECURITY = "(app)/settings/(center)/security/actions.ts";
 const LOGINREQ = "login/request-actions.ts";
@@ -455,6 +456,8 @@ export const WRITE_CATALOG: WriteEntry[] = [
   // ── Sign-in and company switching ──
   no(COMPANY, "switchCompany", "switch_company", "system", "Switch to another company.", SESSION),
   no(COMPANY, "createCompany", "create_company", "system", "Create a company and switch into it.", "Creates a new company (another tenant, outside the company the person connected from) and signs the creator into it: a sign-in / session change. A Super Admin does it from the company switcher."),
+  no(LOGINAS, "logInAs", "log_in_as", "system", "Open Connect as another person for up to an hour.", SIGN_IN_RULE),
+  no(LOGINAS, "backToMyAccount", "back_to_my_account", "system", "Leave \"Log in as\" and go back to my own account.", SESSION),
   no(LOGIN, "login", "login", "system", "Sign in.", "Sign-in endpoint."),
   no(LOGIN, "logout", "logout", "system", "Sign out.", "Sign-out endpoint."),
   no(SECURITY, "signOutAll", "sign_out_everywhere", "system", "Sign me out on every device and AI app.", "Sign-out endpoint."),

@@ -74,18 +74,31 @@ async function hmac(secret: string, data: string): Promise<string> {
   return bytesToB64Url(new Uint8Array(sig));
 }
 
+/** "Log in as" (lib/login-as.ts): the Super Admin's own member row behind a session that
+ *  stands on somebody else's, and when the session they left ends. */
+export type LoginAs = { by: string; byEndsAtMs: number };
+const loginAsPart = (a: LoginAs | null) => (a ? `.${a.by}.${a.byEndsAtMs}` : "");
+
 /** token = "<memberId>.<expiryMs>.<signedMs>.<hmac>" — memberId is a cuid (no dots).
+ *  "Log in as": "<memberId>.<expiryMs>.<signedMs>.<by>.<byEndsMs>.<hmac>".
  *  Without `expiresAtMs` the session is the shortest one. */
-export async function signSession(memberId: string, secret: string, expiresAtMs = Date.now() + PHONE_SESSION_TTL_MS): Promise<string> {
-  const payload = `${memberId}.${expiresAtMs}.${Date.now()}`;
+export async function signSession(memberId: string, secret: string, expiresAtMs = Date.now() + PHONE_SESSION_TTL_MS, loginAs: LoginAs | null = null): Promise<string> {
+  const payload = `${memberId}.${expiresAtMs}.${Date.now()}${loginAsPart(loginAs)}`;
   return `${payload}.${await hmac(secret, payload)}`;
+}
+
+/** Whose "Log in as" this session token (already verified) is; null = the person's own. A session
+ *  signed in its place carries it on, or it would become the other person's own session. */
+export function sessionLoginAs(token: string | undefined): LoginAs | null {
+  const parts = (token ?? "").split(".");
+  return parts.length === 6 && parts[0] !== "h" ? { by: parts[3], byEndsAtMs: Number(parts[4]) } : null;
 }
 
 export async function verifySession(token: string, secret: string): Promise<string | null> {
   const parts = token.split(".");
   // Three parts: signed before the sign-in time was carried; good until it expires.
   // "h" is a handoff pass, never a session.
-  if ((parts.length !== 3 && parts.length !== 4) || parts[0] === "h") return null;
+  if (![3, 4, 6].includes(parts.length) || parts[0] === "h") return null;
   const sig = parts[parts.length - 1];
   const expected = await hmac(secret, parts.slice(0, -1).join("."));
   // constant-time-ish compare
@@ -107,7 +120,7 @@ export function sessionExpiresAt(token: string): number | null {
 /** When a session token (already verified) was signed. Null when unreadable. */
 export function sessionIssuedAt(token: string): number | null {
   const parts = token.split(".");
-  const at = parts.length === 4 ? Number(parts[2]) : Number(parts[1]) - SESSION_TTL_MS;
+  const at = parts.length > 3 ? Number(parts[2]) : Number(parts[1]) - SESSION_TTL_MS;
   return Number.isFinite(at) ? at : null;
 }
 
@@ -183,12 +196,13 @@ export function sessionCookieOptions(expiresAtMs: number) {
 // ── Moving a session to another company's address (CONNECT-0003) ──
 // Each company has its own address (chat.hookka.com …) and a cookie belongs to
 // one address, so switching company carries the session over with a pass that
-// lives one minute: "h.<memberId>.<expiryMs>.<sessionEndMs>.<hmac>". It can
+// lives one minute: "h.<memberId>.<expiryMs>.<sessionEndMs>.<hmac>", with
+// ".<by>.<byEndsMs>" before the signature for "Log in as". It can
 // never pass verifySession; it is accepted only by /api/session/handoff.
 const HANDOFF_TTL_MS = 60 * 1000;
 
-export async function signHandoff(memberId: string, secret: string, sessionEndsAtMs = Date.now() + PHONE_SESSION_TTL_MS): Promise<string> {
-  const payload = `h.${memberId}.${Date.now() + HANDOFF_TTL_MS}.${sessionEndsAtMs}`;
+export async function signHandoff(memberId: string, secret: string, sessionEndsAtMs = Date.now() + PHONE_SESSION_TTL_MS, loginAs: LoginAs | null = null): Promise<string> {
+  const payload = `h.${memberId}.${Date.now() + HANDOFF_TTL_MS}.${sessionEndsAtMs}${loginAsPart(loginAs)}`;
   return `${payload}.${await hmac(secret, payload)}`;
 }
 
@@ -202,14 +216,20 @@ export function handoffIssuedAt(token: string): number | null {
  *  pass, from before the end was carried, gets what a session got then. */
 export function handoffSessionEnd(token: string): number | null {
   const parts = token.split(".");
-  if (parts.length === 5) return Number.isFinite(Number(parts[3])) ? Number(parts[3]) : null;
+  if (parts.length > 4) return Number.isFinite(Number(parts[3])) ? Number(parts[3]) : null;
   const signed = handoffIssuedAt(token);
   return signed === null ? null : signed + SESSION_TTL_MS;
 }
 
+/** sessionLoginAs for a handoff pass (already verified). */
+export function handoffLoginAs(token: string): LoginAs | null {
+  const parts = token.split(".");
+  return parts.length === 7 ? { by: parts[4], byEndsAtMs: Number(parts[5]) } : null;
+}
+
 export async function verifyHandoff(token: string, secret: string): Promise<string | null> {
   const parts = token.split(".");
-  if ((parts.length !== 4 && parts.length !== 5) || parts[0] !== "h") return null;
+  if (![4, 5, 7].includes(parts.length) || parts[0] !== "h") return null;
   const sig = parts[parts.length - 1];
   const expected = await hmac(secret, parts.slice(0, -1).join("."));
   if (sig.length !== expected.length) return null;

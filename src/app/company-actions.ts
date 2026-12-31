@@ -10,7 +10,7 @@ import { company, member } from "@/db/schema";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { companyChoices, isSuperAdmin } from "@/lib/companies";
 import { createConnectCompany } from "@/lib/whatsapp/number-assignment";
-import { heldSessionEnd, SESSION_COOKIE, sessionCookieOptions, signHandoff, signSession } from "@/lib/erp-auth";
+import { heldSessionEnd, SESSION_COOKIE, sessionCookieOptions, sessionLoginAs, signHandoff, signSession } from "@/lib/erp-auth";
 import { brandForCompany, companyOrigin } from "@/lib/company-brand";
 import { rowSystem, switchRefusal } from "@/lib/login-erp";
 import { retireSession } from "@/lib/session-ends";
@@ -27,7 +27,7 @@ async function setSessionCookie(memberId: string, secret: string) {
   const ends = await heldSessionEnd(held, secret);
   if (ends === null) return;
   await retireSession(getDb(), held, secret);
-  jar.set(SESSION_COOKIE, await signSession(memberId, secret, ends), sessionCookieOptions(ends));
+  jar.set(SESSION_COOKIE, await signSession(memberId, secret, ends, sessionLoginAs(held)), sessionCookieOptions(ends));
 }
 
 /**
@@ -84,7 +84,8 @@ export async function switchCompany(formData: FormData): Promise<{ go: string } 
 
   if (!row?.active) redirect("/");
   // The session signed below comes from here.system's password (lib/member-login.ts).
-  await claimRow(db, row.id, here.system);
+  // "Log in as" is nobody's password: the person's own sessions there go on.
+  if (!me.loginAs) await claimRow(db, row.id, here.system);
   await recordAuditEvent(db, { table: "auth", recordId: row.id, action: "switch_company", companyId: choice.id, detail: { from: me.companyId, to: choice.id, company: choice.name } });
 
   // Each company has its own address (CONNECT-0003): move there, carrying the
@@ -101,9 +102,10 @@ export async function switchCompany(formData: FormData): Promise<{ go: string } 
   // followed in the background and the page never moves (seen locally), so the
   // switcher sends the browser there itself (TopbarControls goToCompany).
   if (origin) {
-    const ends = await heldSessionEnd((await cookies()).get(SESSION_COOKIE)?.value, secret);
+    const held = (await cookies()).get(SESSION_COOKIE)?.value;
+    const ends = await heldSessionEnd(held, secret);
     if (ends === null) redirect("/login");
-    const t = await signHandoff(row.id, secret, ends);
+    const t = await signHandoff(row.id, secret, ends, sessionLoginAs(held));
     return { go: `${origin}/api/session/handoff?t=${encodeURIComponent(t)}&next=${encodeURIComponent(land)}` };
   }
 
@@ -158,7 +160,7 @@ export async function createCompany(rawName: string): Promise<{ ok: true } | { o
     .onConflictDoUpdate({ target: [member.companyId, member.email], set: { active: true } })
     .returning({ id: member.id });
   if (!row) return { ok: false, error: "Could not open the new company." };
-  await claimRow(db, row.id, rowSystem(from));
+  if (!me.loginAs) await claimRow(db, row.id, rowSystem(from));
 
   await setSessionCookie(row.id, secret);
   return { ok: true };

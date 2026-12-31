@@ -835,7 +835,7 @@ export async function mcpIdentity(db: DB, token: string, onUnknown?: () => void)
   if (!isMcpAdminRole(me.role) && !t.approved) return null;
   const modules = resolveModules(me.role, t.moduleChoices);
   await actAs(db, memberActor(me, "ai_connector"));
-  return { tokenId: t.tokenId, clientId: t.clientId, me, modules, memo: new Map() };
+  return { tokenId: t.tokenId, clientId: t.clientId, me: { ...me, loginAs: null }, modules, memo: new Map() };
 }
 
 export type ReadOutcome = { result: ToolResult; status: number; note: string; target: string; body: unknown; removed: string[] };

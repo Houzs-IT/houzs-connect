@@ -21,6 +21,7 @@ import { bypassReadCache } from "@/db/fresh";
 import { channel, company, member } from "@/db/schema";
 import { conversationCompanyWhere, conversationVisibilityWhere, getVisibility } from "@/lib/access";
 import { getCurrentMember, type CurrentMember } from "@/lib/current-member";
+import { companyChoices } from "@/lib/companies";
 import { can } from "@/lib/permissions";
 
 /**
@@ -86,10 +87,12 @@ export async function inboxScopes(db: DB, me: CurrentMember): Promise<InboxScope
     columns: { id: true, companyId: true, role: true, departmentId: true },
   });
   const rowOf = new Map(rows.map((r) => [r.companyId, r]));
+  // "Log in as": nothing from a company the Super Admin behind it may not open.
+  const open = me.loginAs ? new Set((await companyChoices(db, me)).map((c) => c.id)) : null;
   const others: InboxScope[] = [];
   for (const c of peers) {
     const r = rowOf.get(c.id);
-    if (!r) continue;
+    if (!r || (open && !open.has(c.id))) continue;
     others.push({
       companyId: c.id,
       companyName: c.name,

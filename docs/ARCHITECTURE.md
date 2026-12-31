@@ -177,6 +177,25 @@ account and removed access end it at once as before (`src/lib/session-ends.ts`),
 password reset inside Hookka or Conts does not reach a session here unless that ERP tells Connect
 (`api/erp/password-changed`).
 
+### Log in as
+
+Owner request 2026-12-30: the same as in the Houzs ERP. On Settings → Team & access, a person's ⋯
+menu lets a Super Admin open Connect as them (`src/lib/login-as.ts`, test `scripts/smoke-login-as.mjs`).
+
+- One hour, never past the end of the Super Admin's own session. The cookie is
+  `<member>.<ends>.<signed>.<by>.<own session ends>.<signature>`: `by` is the Super Admin's member
+  row. Every session signed in its place must carry that on (`sessionLoginAs(held)`), or it would
+  become the person's own.
+- Checked on every request: the Super Admin is still one and their own session would still count,
+  the person may still use Connect, and the company is one the Super Admin may open themselves.
+- Every change is written under the person's name with the Super Admin in
+  `audit_trail.on_behalf_of`; starting is refused when it cannot be recorded.
+- The person stays signed in, does not show as online (new chats go to who is online), and their
+  Internal messages stay unread.
+- Only the person themselves: signing out everywhere, connecting an AI app, AI Connector settings
+  and approvals, asking for the account's removal (`src/lib/own-only.ts`).
+- "Back to my account" in the bar on every page needs no password while the hour lasts.
+
 ## 6d. The store review account
 
 The App Store and Google Play reviewers sign in to a demo company that holds invented data

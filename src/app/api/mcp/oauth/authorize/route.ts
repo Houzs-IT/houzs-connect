@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getDb } from "@/db/client";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { MCP_RETURN_COOKIE, originFor } from "@/lib/mcp/core";
-import { consentPage, decideConsent, expiredPage, startAuthorize } from "@/lib/mcp/oauth";
+import { consentPage, decideConsent, expiredPage, notYourAccountPage, startAuthorize } from "@/lib/mcp/oauth";
 import { companyName } from "@/lib/mcp/reads";
 import { getAuthRequest, mcpDb } from "@/lib/mcp/store";
 
@@ -32,6 +32,7 @@ export async function GET(req: Request) {
     if (!(await getAuthRequest(db, resume))) return expiredPage();
     const me = await getCurrentMember();
     if (!me) return toLogin(origin, resume, 302);
+    if (me.loginAs) return notYourAccountPage();
     return consentPage(db, resume, me, await companyName(db, me.companyId));
   }
   const s = await startAuthorize(db, url);
@@ -58,5 +59,6 @@ export async function POST(req: Request) {
   if (!REQUEST_ID.test(requestId)) return expiredPage();
   const me = await getCurrentMember();
   if (!me) return toLogin(origin, requestId, 303);
+  if (me.loginAs) return notYourAccountPage();
   return decideConsent(db, requestId, decision === "allow", me);
 }
