@@ -354,6 +354,7 @@ export function Composer({
             {attachBtn("grid h-11 w-8 shrink-0 place-items-center text-[17px] text-[var(--color-ink)]")}
             <textarea
               ref={phoneArea}
+              data-kept
               rows={1}
               value={body}
               onChange={(e) => {
@@ -393,6 +394,7 @@ export function Composer({
         {items.length > 0 && <div className="px-2.5 pt-2.5">{previews}</div>}
         <textarea
           ref={area}
+          data-kept
           rows={thread ? 1 : 2}
           value={body}
           onChange={(e) => {

@@ -10,8 +10,12 @@ export const CHECK_MS = 60_000;
 export const AWAY_MS = 2 * 60_000;
 /** Untouched this long: a moment to take the new version. */
 export const IDLE_MS = 10 * 60_000;
-/** A page younger than this is never reloaded by itself. */
+/** A page younger than this is not reloaded by itself at a moment above. */
 export const MIN_AGE_MS = 2 * 60 * 60_000;
+/** The pollers (inbox, team chat, dashboard) stand still on a newer build, so for them this age is enough... */
+export const POLL_MIN_AGE_MS = 10 * 60_000;
+/** ...once nothing was touched, typed, scrolled or saved for this long. */
+export const POLL_QUIET_MS = 30_000;
 export const LATER_MS = 30 * 60_000;
 export const SAVE_SETTLE_MS = 10_000;
 /** After a page change or a return, how long to wait for the page to settle. */
@@ -24,11 +28,12 @@ const NOT_TYPED = ["button", "submit", "reset", "image", "checkbox", "radio", "f
 type Field = HTMLInputElement;
 
 /** Would a reload now lose something on this page? Any doubt is a yes. */
-export function pageBusy(doc: Document, touched: Set<Element>, picking: Set<Element>): boolean {
+export function pageBusy(doc: Document, touched: Set<Element>, picking: Set<Element>, before: WeakMap<Element, string>): boolean {
   // Screens mark what they hold in memory only: picked files, a recording, unsaved steps.
   if (doc.querySelector("[data-busy]")) return true;
   for (const d of doc.querySelectorAll('[role="dialog"], dialog[open]')) {
-    if (!d.closest('[aria-hidden="true"], [inert]')) return true;
+    // A dialog that CSS does not display (a phone slide-over on a wide screen) is not open.
+    if (!d.closest('[aria-hidden="true"], [inert]') && d.getClientRects().length) return true;
   }
   const at = doc.activeElement as (Field & { isContentEditable?: boolean }) | null;
   if (at && (at.isContentEditable || /^(TEXTAREA|SELECT)$/.test(at.tagName) || (at.tagName === "INPUT" && !NOT_TYPED.includes(at.type)))) return true;
@@ -40,7 +45,10 @@ export function pageBusy(doc: Document, touched: Set<Element>, picking: Set<Elem
     if (f.type === "file") {
       if (f.files?.length) return true;
     } else if (typeof f.value === "string") {
-      if (f.value !== "" || f.value !== f.defaultValue) return true;
+      if (f.value !== "") return true;
+      // Emptied. A controlled React field keeps defaultValue equal to value, so a saved value rubbed out
+      // shows only against what the field held at first focus. A data-kept box loses nothing when empty.
+      if (f.dataset?.kept === undefined && (f.defaultValue !== "" || before.get(f))) return true;
     } else if (f.textContent) return true;
   }
   return false;
@@ -100,6 +108,8 @@ export function createUpdater(env: {
   let hiddenAt: number | null = null;
   let arrivingUntil = 0;
   let reloading = false;
+  /** Something was done on this screen (not just scrolled or navigated): only leaving it clears this. */
+  let acted = false;
 
   async function check() {
     if (env.mine === "dev") return null;
@@ -109,10 +119,10 @@ export function createUpdater(env: {
   }
 
   /** Take the newer version now, if every rule allows it. */
-  function apply() {
+  function apply(minAge = MIN_AGE_MS) {
     const newer = state.newer;
     if (reloading) return true;
-    if (!newer || env.hidden() || env.age() < MIN_AGE_MS || env.busy()) return false;
+    if (!newer || env.hidden() || env.age() < minAge || acted || env.busy()) return false;
     try {
       const storage = env.storage();
       // One try for each version: a page still old afterwards only shows the bar.
@@ -127,9 +137,15 @@ export function createUpdater(env: {
     return true;
   }
 
+  const lastActive = () => Math.max(activeAt, env.savedAt());
+
   return {
     check,
     apply,
+    acted: () => acted,
+    touch() {
+      acted = true;
+    },
     state: () => state,
     subscribe(l: () => void) {
       listeners.add(l);
@@ -138,8 +154,9 @@ export function createUpdater(env: {
     /** For the pollers. With a newer build a refresh reloads the page, so it happens only as apply() allows. */
     async poll(refresh: () => void) {
       if (!(await check())) return refresh();
+      if (env.now() - lastActive() >= POLL_QUIET_MS && apply(POLL_MIN_AGE_MS)) return;
       // Skipped: the bar says so, and cannot be put off.
-      if (!apply()) set({ held: true });
+      set({ held: true });
     },
     active() {
       activeAt = env.now();
@@ -154,6 +171,7 @@ export function createUpdater(env: {
     },
     /** Another page was opened: whatever was skipped on the last one is moot. */
     moved() {
+      acted = false;
       arrivingUntil = env.now() + ARRIVE_MS;
       set({ held: false });
     },
@@ -161,7 +179,7 @@ export function createUpdater(env: {
     tick() {
       if (!state.newer) return;
       const now = env.now();
-      if (now < arrivingUntil || now - Math.max(activeAt, env.savedAt()) >= IDLE_MS) apply();
+      if (now < arrivingUntil || now - lastActive() >= IDLE_MS) apply();
     },
   };
 }
@@ -181,8 +199,10 @@ async function fetchBuild(): Promise<string | null> {
 const saves = createSaves(() => Date.now());
 const touched = new Set<Element>();
 const picking = new Set<Element>();
+const before = new WeakMap<Element, string>();
 
-export const busyNow = () => saves.busy() || pageBusy(document, touched, picking);
+/** Something could be lost. Refresh now asks on this; a screen that was merely touched is not asked about. */
+export const busyNow = () => saves.busy() || pageBusy(document, touched, picking, before);
 
 export const updater = createUpdater({
   mine: BUILD_ID,
@@ -190,7 +210,8 @@ export const updater = createUpdater({
   now: () => Date.now(),
   age: () => Date.now() - performance.timeOrigin,
   hidden: () => document.hidden,
-  busy: busyNow,
+  // data-hold: on screen and gone after a reload, but nothing to ask about (older chats loaded into a list).
+  busy: () => busyNow() || !!document.querySelector("[data-hold]"),
   savedAt: saves.savedAt,
   storage: () => sessionStorage,
   reload: () => window.location.reload(),
@@ -201,7 +222,13 @@ export function watchPage(): () => void {
   const off = new AbortController();
   const opts = { capture: true, passive: true, signal: off.signal };
   const isFile = (t: EventTarget | null): t is HTMLInputElement => t instanceof HTMLInputElement && t.type === "file";
+  const inLink = (t: EventTarget | null) => t instanceof Element && !!t.closest("a[href]");
+  const act = (e: Event) => {
+    if (!inLink(e.target)) updater.touch();
+  };
   const gesture = () => {
+    // The page is being touched, so no picker is open (iOS before 16.4 sends no cancel).
+    picking.clear();
     saves.gesture();
     updater.active();
   };
@@ -210,13 +237,39 @@ export function watchPage(): () => void {
       picking.delete(e.target);
       touched.add(e.target);
     }
+    updater.touch();
     updater.active();
   };
   for (const type of ["pointerdown", "keydown", "touchstart"]) document.addEventListener(type, gesture, opts);
   for (const type of ["wheel", "scroll"]) document.addEventListener(type, () => updater.active(), opts);
   document.addEventListener("input", changed, opts);
   document.addEventListener("change", changed, opts);
-  document.addEventListener("click", (e) => void (isFile(e.target) && picking.add(e.target)), opts);
+  document.addEventListener(
+    "click",
+    (e) => {
+      act(e);
+      if (isFile(e.target)) picking.add(e.target);
+    },
+    opts,
+  );
+  for (const type of ["paste", "drop"]) document.addEventListener(type, act, opts);
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      const at = e.target as Field & { isContentEditable?: boolean };
+      // A key in a field, or Enter anywhere but on a link (a pick from a list opened by keyboard).
+      if (at.isContentEditable || /^(TEXTAREA|SELECT)$/.test(at.tagName) || (at.tagName === "INPUT" && !NOT_TYPED.includes(at.type)) || (e as KeyboardEvent).key === "Enter") act(e);
+    },
+    opts,
+  );
+  document.addEventListener(
+    "focusin",
+    (e) => {
+      const f = e.target as Field;
+      if (typeof f.value === "string" && !before.has(f)) before.set(f, f.value);
+    },
+    opts,
+  );
   document.addEventListener("cancel", (e) => void (isFile(e.target) && picking.delete(e.target)), opts);
   document.addEventListener("visibilitychange", () => (document.hidden ? updater.hide() : updater.show()), opts);
 

@@ -12,6 +12,7 @@ import { PageTimer } from "@/components/shell/PageTimer";
 import { NotifyPoller } from "@/components/shell/NotifyPoller";
 import { ToastProvider } from "@/components/Toast";
 import { UpdateBanner } from "@/components/shell/UpdateBanner";
+import { DraftOwner } from "@/components/shell/DraftOwner";
 import { AccessAnswerBanner } from "@/components/shell/AccessAnswerBanner";
 import { requestAnswer } from "@/lib/access-requests";
 import { ACCESS_ANSWER_COOKIE } from "@/lib/i18n/dict";
@@ -97,6 +98,7 @@ export default async function AppLayout({
   // (PageChrome), so the two simply sit side by side.
   return (
     <ShellProvider lang={await getLang()} menuCollapsed={await getMenuCollapsed()} panelCollapsed={await getPanelCollapsed()} densityCompact={await getDensityCompact()} theme={await getTheme()} reviewer={reviewer}>
+      <DraftOwner who={me.email} />
       <PresencePing />
       <PageTimer />
       <NotifyPoller />

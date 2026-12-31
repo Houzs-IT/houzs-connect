@@ -45,7 +45,7 @@ import {
   voiceFormatOf,
   type VoiceSupport,
 } from "@/lib/whatsapp/voice";
-import { useDraft } from "@/lib/drafts";
+import { forgetMode, useDraft } from "@/lib/drafts";
 
 interface QuickReply {
   shortcut: string;
@@ -236,6 +236,7 @@ export function Composer({
   const [chosen, setChosen] = useState<Template | null>(null);
   const [params, setParams] = useState<string[]>([]);
   const [draft, setDraft] = useDraft(`inbox.${conversationId}`);
+  useEffect(() => forgetMode(`inbox.${conversationId}`, `inbox.${conversationId}.kind`), [conversationId]);
   // Desktop: px height the operator dragged the reply box to, or null for the
   // default — remembered across conversations (see readBoxHeight). Mobile keeps
   // its fixed pill — the drag handle is desktop-only.
@@ -1280,6 +1281,7 @@ export function Composer({
             unstable_rethrow(e); // a redirect (signed out) is Next's to handle
             // Nothing was sent: the text goes back, ahead of anything typed since.
             setDraft((now) => (now.trim() ? `${sent.body}\n${now}` : sent.body));
+            if (sent.kind === "note") setKind("note");
             if (sent.reply) setReplyTarget((now) => now ?? sent.reply);
             setSendError(s.sendFailed);
           }
@@ -1345,6 +1347,7 @@ export function Composer({
         <textarea
           ref={textRef}
           name="body"
+          data-kept
           rows={2}
           value={draft}
           onChange={(e) => {

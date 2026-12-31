@@ -15,7 +15,10 @@ function assert(cond, msg) {
 }
 const read = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
-const { createUpdater, createSaves, pageBusy, AWAY_MS, IDLE_MS, MIN_AGE_MS } = await import("../src/lib/new-version.ts");
+const nv = await import("../src/lib/new-version.ts");
+const { createUpdater, createSaves, pageBusy, watchPage, busyNow, updater, AWAY_MS, IDLE_MS, MIN_AGE_MS } = nv;
+const POLL_AGE = 10 * 60_000;
+const QUIET = 30_000;
 
 // ── A page with a clock, a server build and a tab's storage ──
 function page({ server = "b", stored = new Map(), age = MIN_AGE_MS, refuses = false } = {}) {
@@ -60,28 +63,74 @@ await p.poll();
 assert(p.refreshes === 1 && !p.u.state().held && !p.u.state().newer, "rolled back: all as before");
 
 p = page();
+p.clock += QUIET;
 await p.poll();
-assert(p.reloads === 1 && p.refreshes === 0, "newer build and free: one reload");
+assert(p.reloads === 1 && p.refreshes === 0, "newer build, free and quiet: one reload");
 assert(p.address === "/inbox/c1", "the reload names no address, so the screen is the same one");
 
-// ── No second reload within 2 hours, one try for each version ──
-p = page({ age: MIN_AGE_MS - 1 });
+// ── The pollers: 10 minutes old, free, quiet for 30 seconds, one try for each version ──
+const quiet = (o) => {
+  const p = page(o);
+  p.clock += QUIET;
+  return p;
+};
+p = quiet({ age: POLL_AGE - 1 });
 await p.poll();
-p.u.tick();
-assert(p.reloads === 0 && p.refreshes === 0 && p.u.state().held, "a page younger than 2 hours is not reloaded");
+assert(p.reloads === 0 && p.refreshes === 0 && p.u.state().held, "a page younger than 10 minutes is not reloaded");
+p = quiet({ age: POLL_AGE });
+await p.poll();
+assert(p.reloads === 1, "10 minutes old, free and quiet: the poller takes it");
+p = page();
+p.clock += QUIET - 1;
+await p.poll();
+assert(p.reloads === 0 && p.u.state().held, "scrolled or touched in the last 30 seconds: waits");
+p.clock += 1;
+await p.poll();
+assert(p.reloads === 1, "quiet again: taken");
+p = quiet();
+p.savedAt = p.clock - QUIET + 1;
+await p.poll();
+assert(p.reloads === 0, "saved in the last 30 seconds: waits");
 
 const tab = new Map();
-p = page({ stored: tab });
+p = quiet({ stored: tab });
 await p.poll();
-p = page({ stored: tab }); // the load that followed, still the old build
+p = quiet({ stored: tab }); // the load that followed, still the old build
 await p.poll();
 assert(p.reloads === 0 && p.u.state().held, "still old after trying: not tried again, the bar shows");
 p.server = "c";
 await p.poll();
 assert(p.reloads === 1, "a later version gets its own try");
-p = page({ refuses: true });
+p = quiet({ refuses: true });
 await p.poll();
 assert(p.reloads === 0 && p.u.state().held, "storage refused: never by itself");
+
+// ── The other moments keep 2 hours ──
+p = page({ age: MIN_AGE_MS - 1 });
+await p.u.check();
+p.clock += IDLE_MS;
+p.u.tick();
+p.u.moved();
+p.u.tick();
+assert(p.reloads === 0, "idle or a page change under 2 hours: waits");
+
+// ── Once something was done on this screen, it is left only by a page change ──
+p = quiet();
+p.u.touch();
+await p.poll();
+p.clock += IDLE_MS;
+p.u.tick();
+assert(p.reloads === 0 && p.u.state().held, "something done on this screen: neither a poll nor 10 idle minutes reloads");
+p.hidden = true;
+p.u.hide();
+p.clock += AWAY_MS;
+p.hidden = false;
+p.u.show();
+p.u.tick();
+assert(p.reloads === 0, "nor a return");
+p.u.moved();
+p.u.tick();
+assert(p.reloads === 1, "another page was opened: taken there");
 
 // ── (b) back after 2 minutes away ──
 const comeBack = async (away) => {
@@ -140,16 +189,17 @@ assert(p.reloads === 0, "a touch after arriving ends that moment");
 
 // ── What counts as busy ──
 const el = (tagName, props = {}) => ({ tagName, isConnected: true, value: "", defaultValue: "", ...props });
-const doc = ({ marked = false, dialogs = [], focus = null } = {}) => ({
+const doc = ({ marked = false, dialogs = [], focus = null, shown = 1 } = {}) => ({
   querySelector: () => (marked ? {} : null),
-  querySelectorAll: () => dialogs.map((shut) => ({ closest: () => (shut ? {} : null) })),
+  querySelectorAll: () => dialogs.map((shut) => ({ closest: () => (shut ? {} : null), getClientRects: () => ({ length: shown }) })),
   activeElement: focus,
 });
-const busy = (d, touched = [], picking = []) => pageBusy(d, new Set(touched), new Set(picking));
+const busy = (d, touched = [], picking = []) => pageBusy(d, new Set(touched), new Set(picking), new WeakMap());
 assert(!busy(doc({ focus: el("BODY") })), "an untouched page is free");
 assert(busy(doc({ marked: true })), "a picked file or a recording a screen holds (data-busy)");
 assert(busy(doc({ dialogs: [false] })), "an open dialog");
 assert(!busy(doc({ dialogs: [true] })), "the phone's closed More sheet is not an open dialog");
+assert(!busy(doc({ dialogs: [false], shown: 0 })), "a phone slide-over hidden by CSS on a wide screen is not an open dialog");
 assert(busy(doc({ focus: el("TEXTAREA") })) && busy(doc({ focus: el("INPUT", { type: "text" }) })), "the cursor in a field");
 assert(!busy(doc({ focus: el("INPUT", { type: "button" }) })), "a button is not a field");
 assert(busy(doc(), [el("TEXTAREA", { value: "hello" })]), "typed text");
@@ -160,6 +210,88 @@ assert(busy(doc(), [el("INPUT", { type: "file", files: [{}] })]), "a picked file
 assert(!busy(doc(), [el("INPUT", { type: "file", files: [] })]), "a file field already handed on");
 assert(busy(doc(), [], [el("INPUT", { type: "file" })]), "the camera or file picker is open");
 assert(!busy(doc(), [el("TEXTAREA", { value: "gone", isConnected: false })]), "a field no longer on the page");
+
+// ── The page's own listeners, fed what a browser feeds them ──
+class FakeElement {
+  constructor(tagName, props = {}) {
+    Object.assign(this, { tagName, isConnected: true, value: "", defaultValue: "", dataset: {}, link: false }, props);
+  }
+  closest(sel) {
+    return this.link && sel.includes("a[href]") ? this : null;
+  }
+}
+class FakeInput extends FakeElement {
+  constructor(props = {}) {
+    super("INPUT", { type: "text", ...props });
+  }
+}
+const heard = new Map();
+const fire = (type, target, more = {}) => {
+  for (const f of heard.get(type) ?? []) f({ type, target, ...more });
+};
+globalThis.Element = FakeElement;
+globalThis.HTMLInputElement = FakeInput;
+globalThis.document = {
+  hidden: false,
+  activeElement: null,
+  addEventListener: (type, f) => heard.set(type, [...(heard.get(type) ?? []), f]),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+};
+globalThis.window = { fetch: async () => ({}), location: { reload() {} } };
+watchPage();
+
+// A controlled React field keeps defaultValue equal to value, also when it is rubbed out.
+const type = (field, value) => {
+  field.value = field.defaultValue = value;
+  fire("input", field);
+};
+const remark = new FakeElement("TEXTAREA", { value: "gate code", defaultValue: "gate code" });
+fire("focusin", remark);
+type(remark, "");
+assert(busyNow(), "a saved remark rubbed out and not saved");
+remark.isConnected = false;
+assert(!busyNow(), "gone with its screen");
+const reply = new FakeElement("TEXTAREA", { value: "kept words", defaultValue: "kept words", dataset: { kept: "" } });
+fire("focusin", reply);
+type(reply, "");
+assert(!busyNow(), "a box whose text is kept is free once empty");
+reply.isConnected = false;
+
+updater.moved();
+fire("click", new FakeElement("A", { link: true }));
+fire("scroll", new FakeElement("DIV"));
+fire("wheel", new FakeElement("DIV"));
+fire("pointerdown", new FakeElement("DIV"));
+fire("keydown", new FakeElement("BODY"), { key: "ArrowDown" });
+assert(!updater.acted(), "scrolling, moving and following a link change nothing");
+for (const [what, act] of [
+  ["a click on a drop-down choice, a switch or a chip", () => fire("click", new FakeElement("BUTTON"))],
+  ["typing", () => fire("input", new FakeElement("TEXTAREA"))],
+  ["a choice", () => fire("change", new FakeElement("SELECT", { isConnected: false }))],
+  ["a paste", () => fire("paste", new FakeElement("DIV"))],
+  ["a drop", () => fire("drop", new FakeElement("DIV"))],
+  ["a key in a field", () => fire("keydown", new FakeElement("TEXTAREA"), { key: "a" })],
+  ["Enter on a list", () => fire("keydown", new FakeElement("DIV"), { key: "Enter" })],
+]) {
+  updater.moved();
+  fire("focusin", new FakeElement("DIV"));
+  act();
+  assert(updater.acted(), `done on this screen: ${what}`);
+}
+// Refresh now does not ask just because the screen was touched.
+updater.moved();
+fire("click", new FakeElement("BUTTON"));
+assert(updater.acted() && !busyNow(), "a touched screen alone is nothing to ask about");
+
+// An iPhone before iOS 16.4 sends no cancel when the picker is backed out of.
+const file = new FakeInput({ type: "file", files: [] });
+fire("click", file);
+assert(busyNow(), "the picker is open");
+fire("pointerdown", new FakeElement("DIV"));
+assert(!busyNow(), "the page is touched again, so the picker is shut");
+delete globalThis.document;
+delete globalThis.window;
 
 // ── A save or upload is not cut ──
 let clock = 100_000;
@@ -200,6 +332,18 @@ d.writeDraft("inbox.c1", (now) => `${now}!`);
 assert(d.readDraft("inbox.c1") === "half a reply!", "an update builds on what is there");
 d.writeDraft("inbox.c1", "");
 assert(!kept.has("hc.draft.inbox.c1"), "sent: cleared");
+d.writeDraft("inbox.c1.kind", "note");
+d.forgetMode("inbox.c1", "inbox.c1.kind");
+assert(d.readDraft("inbox.c1.kind") === "" && !kept.has("hc.draft.inbox.c1.kind"), "a sent note does not leave the chat in note mode");
+d.writeDraft("inbox.c4", "half a note");
+d.writeDraft("inbox.c4.kind", "note");
+d.forgetMode("inbox.c4", "inbox.c4.kind");
+assert(d.readDraft("inbox.c4.kind") === "note", "an unsent note stays a note");
+d.claimDrafts("Ann@example.test");
+d.claimDrafts("ann@example.test");
+assert(d.readDraft("inbox.c4") === "half a note", "the same person keeps their text");
+d.claimDrafts("ben@example.test");
+assert(d.readDraft("inbox.c4") === "" && !kept.has("hc.draft.inbox.c2"), "another person in the same tab gets none of it");
 d.clearDrafts();
 assert([...kept.keys()].join() === "hc.inbox.search" && d.readDraft("team.thread9") === "", "signed out: every kept text goes, nothing else");
 
@@ -210,6 +354,14 @@ assert(/data-busy=\{[^}]*files\.length \|\| voiceState !== "idle" \|\| clip \|\|
 const team = read("src/app/(app)/internal/Composer.tsx");
 assert(team.includes("useDraft(`team.${parentId ?? channelId}`)") && /data-busy=\{[^}]*items\.length/.test(team), "team chat keeps text and holds for files");
 assert(read("src/app/login/LoginView.tsx").includes("useEffect(() => clearDrafts(), []);"), "the sign-in page clears kept text");
+assert(composer.includes("forgetMode(`inbox.${conversationId}`, `inbox.${conversationId}.kind`)"), "opening a chat with an empty box forgets note mode");
+assert(composer.includes('if (sent.kind === "note") setKind("note");'), "a note that failed to send comes back as a note");
+assert(composer.includes("data-kept") && team.includes("data-kept"), "kept boxes are marked");
+assert(read("src/app/(app)/layout.tsx").includes("<DraftOwner who={me.email} />"), "kept text is tied to the signed-in person");
+const list = read("src/components/inbox/ConversationList.tsx");
+assert(list.includes('useDraft("list.filters")') && !list.includes("useState<Filters>"), "list filters survive a reload");
+assert(list.includes("data-hold={older.length > 0 || overdueLimit > OVERDUE_PAGE || undefined}"), "older chats loaded into the list hold the reload");
+assert(read("src/lib/new-version.ts").includes('busy: () => busyNow() || !!document.querySelector("[data-hold]")'), "held by itself, not asked about");
 const banner = read("src/components/shell/UpdateBanner.tsx");
 assert(banner.includes("(later && !held)) return null") && /\{!held && \(\s*<button[^]*?s\.updateLater/.test(banner), "skipped refreshes: the bar cannot be put off");
 assert(banner.includes("busyNow() ? setAsking(true) : reload()"), "Refresh now asks first when something could be lost");

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { unstable_rethrow, useParams, useSearchParams } from "next/navigation";
 import { initials, listTime, previewText, shortDay, tint } from "@/lib/format";
 import { fmt } from "@/lib/i18n/dict";
+import { useDraft } from "@/lib/drafts";
 import { PersonAvatar } from "@/components/PersonAvatar";
 import { IconClose, IconSearch } from "@/components/icons";
 import { SearchableSelect } from "@/components/SearchableSelect";
@@ -193,6 +194,15 @@ function subscribeDept(l: () => void) {
   return () => deptListeners.delete(l);
 }
 
+/** The funnel filters, kept with the typed drafts so a reload does not drop them (lib/drafts.ts). */
+function parseFilters(raw: string): Filters {
+  try {
+    return { ...NO_FILTERS, ...(JSON.parse(raw || "{}") as Partial<Filters>) };
+  } catch {
+    return NO_FILTERS;
+  }
+}
+
 function activeFilterCount(f: Filters) {
   return (
     Number(f.starred) +
@@ -267,7 +277,9 @@ export function ConversationList({
   const setDept = writeDept;
   const q = useSyncExternalStore(subscribeSearch, readSearch, () => "");
   const setQ = writeSearch;
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [keptFilters, setKeptFilters] = useDraft("list.filters");
+  const filters = useMemo(() => parseFilters(keptFilters), [keptFilters]);
+  const setFilters = (f: Filters) => setKeptFilters(activeFilterCount(f) ? JSON.stringify(f) : "");
   const [filterOpen, setFilterOpen] = useState(false);
   const savedViews = useSyncExternalStore(subscribeViews, readViews, () => NO_VIEWS);
   const applyView = (v: SavedView) => {
@@ -557,12 +569,16 @@ export function ConversationList({
   };
 
   return (
-    <div className="relative flex w-full shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)] md:w-[320px] touch-tablet:w-[280px]">
+    <div
+      data-hold={older.length > 0 || overdueLimit > OVERDUE_PAGE || undefined}
+      className="relative flex w-full shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)] md:w-[320px] touch-tablet:w-[280px]"
+    >
       {/* Search · density · filters */}
       <div className="flex gap-1.5 px-3 pt-3">
         <label className="flex min-w-0 flex-1 items-center gap-2 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2.5 py-[7px] focus-within:border-[var(--color-accent)] focus-within:shadow-[0_0_0_3px_var(--color-accent-ring)]">
           <IconSearch width={15} height={15} className="shrink-0 text-[var(--color-faint)]" />
           <input
+            data-kept
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder={s.search}

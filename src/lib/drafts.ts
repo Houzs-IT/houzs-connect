@@ -1,6 +1,6 @@
 // Typed reply, note and team-chat text, kept in this tab so that a reload or a
-// move to another chat does not lose it. Cleared when sent (the box empties) and
-// at sign-out (the sign-in page clears them all).
+// move to another chat does not lose it. Cleared when sent (the box empties), at
+// sign-out (the sign-in page clears them all) and when another person signs in.
 
 import { useCallback, useSyncExternalStore } from "react";
 
@@ -41,6 +41,21 @@ export function clearDrafts() {
     for (const k of Object.keys(sessionStorage)) if (k.startsWith(PREFIX)) sessionStorage.removeItem(k);
   } catch {}
   tell();
+}
+
+/** Kept text belongs to one person: whoever else is signed in to this tab gets none of it. */
+export function claimDrafts(who: string) {
+  const owner = who.toLowerCase();
+  try {
+    const was = sessionStorage.getItem(`${PREFIX}owner`);
+    if (was && was !== owner) clearDrafts();
+    sessionStorage.setItem(`${PREFIX}owner`, owner);
+  } catch {}
+}
+
+/** Reply or note is remembered only while the box holds text, so a sent note does not leave the chat in note mode. */
+export function forgetMode(textKey: string, modeKey: string) {
+  if (!readDraft(textKey)) writeDraft(modeKey, "");
 }
 
 const subscribe = (l: () => void) => {
