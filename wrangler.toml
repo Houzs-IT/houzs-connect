@@ -1,13 +1,14 @@
 name = "houzs-connect"
 # Next.js on Cloudflare Workers via OpenNext. `wrangler deploy` uploads the
-# adapter build (.open-next/worker.js) produced by `opennextjs-cloudflare build`.
-main = ".open-next/worker.js"
+# adapter build (.open-next/worker.js) produced by `opennextjs-cloudflare build`,
+# with the maintenance gate in front of it.
+main = "edge/worker.js"
 
-# The scheduler lives in a DEDICATED worker (cron-worker/), not here: OpenNext
-# 1.20.2 exposes no scheduled() handler, and wrapping .open-next/worker.js to add
-# one makes wrangler re-bundle OpenNext's server function and fail to resolve
-# node built-ins (perf_hooks/net/http). The cron worker fires every 2 min and
-# POSTs this Worker's /api/cron. See cron-worker/wrangler.toml.
+# The scheduler lives in a DEDICATED worker (cron-worker/), not here: with OpenNext
+# 1.20.2, wrapping .open-next/worker.js to add a scheduled() handler made wrangler
+# fail to resolve node built-ins (perf_hooks/net/http). With 1.21.2 the wrapper
+# above bundles and runs; ci.yml bundles it on every pull request. The cron worker
+# fires every 2 min and POSTs this Worker's /api/cron. See cron-worker/wrangler.toml.
 
 # Pin the COMPANY account (hello@houzscentury.com) — the same account the ERP
 # (autocount-sync-api) deploys to, so Connect lives beside it. The account id is
@@ -78,6 +79,9 @@ binding = "FILES"
 bucket_name = "houzs-connect-files"
 
 [vars]
+# This system's code at the IT Hub's maintenance switch (src/lib/system-upgrade/).
+# Missing = the gate is off. A test copy has its own code, never this one.
+SYSTEM_UPGRADE_CODE = "CONNECT"
 # LIVE since 2026-08-15: the Meta app, WABA and number are set up and the four
 # WHATSAPP_* secrets are on the Worker, so sends go out over the Cloud API for
 # real. DEMO stubs Meta entirely and only records message rows — put it back to
@@ -143,6 +147,7 @@ routes = []
 workers_dev = true
 
 [env.staging.vars]
+SYSTEM_UPGRADE_CODE = "CONNECT-TEST"
 # DEMO stubs every WhatsApp send. CONNECT_PREVIEW=1 additionally withholds the
 # Meta token (src/lib/whatsapp/token.ts) and stops automations' call_rest_api
 # nodes from reaching the ERP or any other outside address.
@@ -153,6 +158,11 @@ CONNECT_STAGING = "1"
 # the keys are secrets HOOKKA_LOGIN_KEY / CONTS_LOGIN_KEY on this Worker.
 HOOKKA_LOGIN_URL = "https://staging.hookka-erp-testing.pages.dev"
 CONTS_LOGIN_URL = "https://staging-preview.theconts-os.pages.dev"
+
+# WhatsApp messages kept during a maintenance rehearsal go back by themselves (stagingTimer in
+# src/lib/system-upgrade/held.ts). It does nothing while none are waiting.
+[env.staging.triggers]
+crons = ["*/2 * * * *"]
 
 [env.staging.observability]
 enabled = true

@@ -357,6 +357,7 @@ async function execNode(
         limit: 20,
       });
       const reply = await generateAgentReply({
+        companyId: ctx.companyId,
         systemPrompt: d.message,
         contactName: ctx.contactName,
         attributes: attrs(varCtx.attributes),

@@ -1,6 +1,6 @@
 import { beginSend } from "./send-receipt";
 import { isReviewChannel } from "@/lib/store-review";
-import { and, desc, eq, ne, sql } from "drizzle-orm";
+import { and, desc, eq, ne, sql, type AnyColumn } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
 import { conversation, message } from "@/db/schema";
 import type { FlowButton } from "@/lib/automation/types";
@@ -462,6 +462,9 @@ export async function sendOutboundContacts(
   return ended(null);
 }
 
+/** The later of the two: a message put back late does not move a chat's times back. */
+const latest = (saved: AnyColumn, at: Date) => sql`greatest(${saved}, ${at.toISOString()}::timestamptz)`;
+
 /** Record an inbound message (real WA webhook in LIVE; simulator in DEMO). */
 export async function recordInbound(
   conversationId: string,
@@ -472,6 +475,8 @@ export async function recordInbound(
     /** Meta's id for the inbound message (`messages[].id`). Stored so a
      *  redelivery of the same message is recognised, never processed twice. */
     waMessageId?: string | null;
+    /** When it arrived, for a message kept during maintenance. Now otherwise. */
+    at?: Date;
   }
 ) {
   const db = getDb();
@@ -485,14 +490,15 @@ export async function recordInbound(
       status: "READ",
       interactivePayload: (meta?.interactivePayload as object) ?? null,
       waMessageId: meta?.waMessageId ?? null,
+      ...(meta?.at ? { createdAt: meta.at } : {}),
     })
     .returning();
   await db
     .update(conversation)
     .set({
-      lastMessageAt: new Date(),
+      lastMessageAt: meta?.at ? latest(conversation.lastMessageAt, meta.at) : new Date(),
       unreadCount: sql`${conversation.unreadCount} + 1`,
-      windowExpiresAt: new Date(Date.now() + 24 * 3600 * 1000),
+      windowExpiresAt: meta?.at ? latest(conversation.windowExpiresAt, new Date(meta.at.getTime() + 24 * 3600 * 1000)) : new Date(Date.now() + 24 * 3600 * 1000),
     })
     .where(eq(conversation.id, conversationId));
   return msg;

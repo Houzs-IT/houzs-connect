@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { screenCovered } from "@/lib/system-upgrade/screen";
 import { useEffect } from "react";
 import { markChannelRead } from "./actions";
 
@@ -16,6 +17,7 @@ export function LiveRefresh({ channelId, count, everyMs = 8000 }: { channelId: s
   }, [channelId, count]);
   useEffect(() => {
     const timer = setInterval(() => {
+      if (screenCovered()) return;
       // Offline, a refresh would become a full page load and end on the browser's error page.
       if (document.visibilityState === "visible" && navigator.onLine) router.refresh();
     }, everyMs);

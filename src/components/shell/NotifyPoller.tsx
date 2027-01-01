@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef } from "react";
 import { checkNotices } from "@/app/notify-actions";
+import { screenCovered } from "@/lib/system-upgrade/screen";
 
 const SINCE_KEY = "hc.notices.since";
 
@@ -21,6 +22,7 @@ export function NotifyPoller() {
     if (typeof Notification === "undefined") return;
     const tick = async () => {
       if (Notification.permission !== "granted") return;
+      if (screenCovered()) return; // asked again from this moment once Connect is open
       const from = since.current;
       since.current = new Date().toISOString();
       try {
