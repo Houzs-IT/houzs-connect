@@ -265,7 +265,7 @@ function forcedOpen(env: UpgradeEnv, now: number): number | null {
 
 /**
  * `trusts` is how old an "open" may be that this request takes without asking: for ever for reading,
- * SAVE_TRUSTS_MS for a save, 0 for WhatsApp and the scheduler, where nobody is waiting.
+ * SAVE_TRUSTS_MS for a save, 0 for WhatsApp, the scheduler and the status address, where nobody is waiting.
  */
 export async function upgradeStatus(env: UpgradeEnv, code: string, keepAlive: KeepAlive | null, trusts = Infinity): Promise<UpgradeStatus> {
   const until = forcedOpen(env, Date.now());

@@ -14,7 +14,7 @@ registerEsm();
 const load = (p) => import(p).then((m) => (Object.keys(m).length === 1 && m.default ? m.default : m));
 const { forgetUpgradeState, upgradeStatus } = await load("../src/lib/system-upgrade/state.ts");
 const { systemUpgradeGate } = await load("../src/lib/system-upgrade/gate.ts");
-const { REFUSED_WORDS, backAround, noticeClock, noticeSpan, noticeTime } = await load("../src/lib/system-upgrade/notice.ts");
+const { REFUSED_WORDS, backAround, noticeClock, noticePage, noticeSpan, noticeTime } = await load("../src/lib/system-upgrade/notice.ts");
 const { createScreen, plannedLine } = await load("../src/lib/system-upgrade/screen.ts");
 
 let checks = 0;
@@ -434,6 +434,44 @@ same(await phase({ ...env(), SYSTEM_UPGRADE_FORCE_OPEN_UNTIL: iso(now + 25 * 60 
 const forced = await (await gate("/api/system-upgrade", {}, { ...env(), SYSTEM_UPGRADE_FORCE_OPEN_UNTIL: iso(now + 60 * MIN) })).json();
 same([forced.state, forced.forcedOpen, forced.forcedOpenUntil], ["open", true, iso(now + 60 * MIN)], "and the hub can read until when");
 
+// A server nobody used for ten minutes, and a closing it never heard of.
+fresh();
+bucket = memoryBucket();
+hub.systems = { CONNECT: windowOf(now, { changedAt: now, on: false }) };
+same((await status()).state, "open");
+await settle();
+now += 10 * MIN;
+hub.systems = { CONNECT: windowOf(now - 2 * MIN) };
+same((await status()).state, "closed", "the status address never lifts a cover with an old 'open'");
+await settle();
+
+// ── The page for somebody who opens Connect while it is closed ───────────────
+{
+  const look = async (html, said) => {
+    const went = [];
+    const el = {};
+    const $ = (id) => (el[id] ??= { hidden: id !== "t", setAttribute() {}, focus() {} });
+    const doc = { getElementById: $, addEventListener() {}, hidden: false };
+    let tick;
+    new Function("document", "window", "location", "fetch", "setInterval", html.match(/<script>(.*)<\/script>/s)[1])(
+      doc, { addEventListener() {} }, { href: "here", replace: (to) => went.push(to) }, async () => ({ ok: true, json: async () => said }), (run) => (tick = run)
+    );
+    tick();
+    await new Promise((r) => setImmediate(r));
+    return { went: went.length, open: () => ((el.f.hidden = false), tick(), new Promise((r) => setImmediate(() => r(went.length)))) };
+  };
+  const end = iso(now + 30 * MIN);
+  const html = noticePage({ expectedEndAt: end, note: "" });
+  const still = { state: "closed", tester: false, now: iso(now), expectedEndAt: end };
+  same((await look(html, still)).went, 0, "nothing changed: the page stays");
+  same((await look(html, { ...still, expectedEndAt: iso(now + 90 * MIN) })).went, 1, "a longer maintenance shows its new time");
+  same((await look(html, { ...still, now: iso(now + 31 * MIN) })).went, 1, "past the end it says that it takes longer");
+  same((await look(noticePage({ expectedEndAt: iso(now - MIN), note: "" }), { ...still, expectedEndAt: iso(now - MIN) })).went, 0, "once, not every half minute");
+  same((await look(html, { ...still, state: "open" })).went, 1, "and it opens by itself");
+  const typing = await look(html, { ...still, expectedEndAt: iso(now + 90 * MIN) });
+  same(await typing.open(), 1, "not under a tester who is typing the code");
+}
+
 // ── An open page ─────────────────────────────────────────────────────────────
 function page() {
   const timers = [];
@@ -582,6 +620,38 @@ const closed = { state: "closed", startsAt: iso(now), serverClosesAt: iso(now) }
   await p.screen.fetch("/inbox?_rsc=1", { headers: { rsc: "1" } });
   same(p.show(), "nothing", "an ordinary error is not maintenance");
   await p.screen.fetch("https://elsewhere.example.test/x");
+}
+
+{
+  // Two servers: one knows of the closing, the other still remembers the "open" before it.
+  const p = page();
+  p.server.status = { ...closed, changedAt: 20 };
+  await p.screen.ask();
+  same(p.show(), "cover");
+  await p.pass(3_000);
+  p.server.status = { state: "open", changedAt: 10 };
+  await p.screen.ask();
+  same(p.show(), "cover", "an 'open' from before the closing does not lift the cover");
+  p.server.status = { state: "open", changedAt: 30 };
+  await p.screen.ask();
+  same(p.show(), "reopened", "the opening does, at once");
+}
+{
+  const p = page();
+  p.server.status = { ...closed, changedAt: 20 };
+  await p.screen.ask();
+  p.server.status = { state: "open", forcedOpen: true, changedAt: null };
+  await p.screen.ask();
+  same(p.show(), "reopened", "forced open on the server counts at once");
+}
+{
+  const p = page();
+  p.server.status = { ...closed, changedAt: 20 };
+  await p.screen.ask();
+  await p.pass(30_000);
+  p.server.status = { state: "open", changedAt: 10 };
+  await p.screen.ask();
+  same(p.show(), "reopened", "a switch that lost its count does not keep a page covered for ever");
 }
 
 // ── Wiring ───────────────────────────────────────────────────────────────────

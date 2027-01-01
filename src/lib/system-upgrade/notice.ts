@@ -117,9 +117,9 @@ ${opts.note ? `<p class="hzu-note">${esc(opts.note)}</p>` : ""}
 <form id="f" hidden><label>${NOTICE.testerCode}<input id="c" type="password" autocomplete="off" autocapitalize="none" spellcheck="false"></label><p class="hzu-wrong" id="w" role="alert" hidden></p><button>${NOTICE.testerGo}</button></form>
 </div></div>
 <script>(function(){
-var $=function(i){return document.getElementById(i)},path=${JSON.stringify(UPGRADE_STATUS_PATH)};
+var $=function(i){return document.getElementById(i)},path=${JSON.stringify(UPGRADE_STATUS_PATH)},end=${JSON.stringify(opts.expectedEndAt)},late=${back === "late"};
 function ask(pass){return fetch(path,{cache:"no-store",headers:pass?{${JSON.stringify(TESTER_HEADER)}:pass}:{}}).then(function(r){if(!r.ok)throw 0;return r.json()})}
-function look(){if(!document.hidden)ask().then(function(s){if(s.state!=="closed"||s.tester)location.replace(location.href)}).catch(function(){})}
+function look(){if(!document.hidden)ask().then(function(s){if(s.state!=="closed"||s.tester||($("f").hidden&&(s.expectedEndAt!==end||(!late&&end&&Date.parse(s.now)>Date.parse(end)))))location.replace(location.href)}).catch(function(){})}
 setInterval(look,30000);document.addEventListener("visibilitychange",look);window.addEventListener("online",look);
 $("t").onclick=function(){$("f").hidden=!$("f").hidden;this.setAttribute("aria-expanded",String(!$("f").hidden));if(!$("f").hidden)$("c").focus()};
 $("f").onsubmit=function(e){e.preventDefault();var pass=$("c").value.trim();if(!/^[\\x21-\\x7e]+$/.test(pass)){if(pass){$("w").textContent=${JSON.stringify(NOTICE.testerWrong)};$("w").hidden=false}return}
