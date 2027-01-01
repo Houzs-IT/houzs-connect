@@ -60,8 +60,8 @@ export const noticeTime = (at: number, now: number): string => (noticeDay(at) ==
 export function noticeSpan({ startsAt, expectedEndAt }: Dates): string {
   const from = Date.parse(startsAt);
   const to = expectedEndAt ? Date.parse(expectedEndAt) : NaN;
+  if (!(to > from)) return `${noticeDay(from)}, from ${noticeClock(from)}`;
   const start = `${noticeDay(from)}, ${noticeClock(from)}`;
-  if (!(to > from)) return start;
   return `${start} to ${to - from < 86_400_000 ? noticeClock(to) : `${noticeDay(to)}, ${noticeClock(to)}`}`;
 }
 
