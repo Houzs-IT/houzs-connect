@@ -56,6 +56,7 @@ const { systemUpgradeGate } = await load("../src/lib/system-upgrade/gate.ts");
 const { forgetUpgradeState } = await load("../src/lib/system-upgrade/state.ts");
 const { forgetHeld } = await load("../src/lib/system-upgrade/held.ts");
 const { putBackHeld } = await load("../src/lib/system-upgrade/put-back.ts");
+const { auditActorOf } = await load("../src/db/audit-actor.ts");
 
 // ── The switch ───────────────────────────────────────────────────────────────
 let systems = {};
@@ -500,6 +501,7 @@ try {
   assert((await call(ERP, order("60111115000", { attributes: { ref_1: "SMOKE-1" } }), "smoke-erp")).held, "an order update is kept");
   assert((await call(ERP, order("60111115000", { attributes: { ref_1: "SMOKE-2" } }), "smoke-erp")).held, "and a later one");
   assert((await call(ERP, order("60111115001", { automation: "Smoke no such automation" }), "smoke-erp")).held, "one whose automation does not exist");
+  assert((await call(ERP, order("60111115008", { automation: "Balance Paid" }), "smoke-erp")).held, "a signal that only moves a tag");
   assert((await call(DRIVER, { companySlug: SLUG, phone: "60111115000", event: "DELIVERED" }, "smoke-driver")).held, "a driver's news is kept");
   assert(!box().some((k) => new TextDecoder().decode(bucket.files.get(k).data).includes("60111115")), "nobody can read them in the file store");
   turn(false);
@@ -507,6 +509,8 @@ try {
   const [buyer] = await sql`select attributes from connect.contact where phone = '60111115000'`;
   assert(box().length === 0 && buyer.attributes.ref_1 === "SMOKE-2" && buyer.attributes.tms_status === "Delivered", `in the order they came: ${JSON.stringify(buyer)}`);
   assert((await notes("60111115000")).every((r) => r.processed && r.event_type === "kept:done" && r.source === "maintenance"), `and written down as done: ${JSON.stringify(await notes("60111115000"))}`);
+  assert((await notes("60111115008"))[0].event_type === "kept:done", "a tag nobody has is not a message for a person to send");
+  assert(auditActorOf(db) === null, "what the run does next is not written down under the last caller's name");
   assert((await notes("60111115001"))[0].event_type === "check:call-nothing-sent" && box("failed/").length > before, "a message that did not go out is for a person");
 
   // Broken off in the middle: never a second message.

@@ -8,6 +8,7 @@
 // One that was begun and not finished is not answered again: a person looks.
 
 import { sql } from "drizzle-orm";
+import { auditActorOf, setAuditActor } from "@/db/audit-actor";
 import type { DB } from "@/db/client";
 import { ensureContactColumns } from "@/db/ensure";
 import { recordAuditEvent } from "@/lib/audit-trail";
@@ -134,10 +135,13 @@ async function one(db: DB, env: HeldEnv, files: Store, code: string, name: strin
     // It may have sent a WhatsApp message before it broke off, so it is never run twice.
     if (row.payload._work?.call) return toPerson("check:call-maybe-done");
     await mark("call", "begun");
+    const before = auditActorOf(db);
     const outcome = await runKeptCall(call, arrival(name)).catch((e: unknown) => {
       console.error("[system-upgrade] a kept call of another system broke off", e);
       return "check:call-maybe-done";
     });
+    // The call named its sender on this client, which goes on with other people's messages.
+    setAuditActor(db, before);
     if (outcome.startsWith("check:")) return toPerson(outcome);
     await close(db, name, "maintenance", outcome, true);
     await files.delete(heldPrefix(code) + name);

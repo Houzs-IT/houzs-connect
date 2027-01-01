@@ -4,6 +4,7 @@
 import { keyOwner } from "@/lib/api-keys";
 import { sendApiMessage } from "@/lib/api-messages";
 import { handleDriverEvent, handleErpWebhook, type DriverEventPayload, type ErpWebhookPayload } from "@/lib/automation/dispatch";
+import { isStageSignal } from "@/lib/automation/stages";
 import type { KeptCall } from "./held";
 
 const TOO_LATE_MS = 30 * 60_000;
@@ -24,6 +25,7 @@ export async function runKeptCall(call: KeptCall, arrived: Date): Promise<string
     : await handleDriverEvent(call.body as unknown as DriverEventPayload);
   if (!result.ok) return "check:call-refused";
   const asked = call.kind === "erp" ? call.body.automation : null;
-  const nothingSent = typeof asked === "string" && !asked.startsWith("__") && !("triggered" in result && result.triggered?.length);
+  // A stage signal only moves a tag: with no chat to tag there is nothing for a person to send.
+  const nothingSent = typeof asked === "string" && !isStageSignal(asked) && !asked.startsWith("__") && !("triggered" in result && result.triggered?.length);
   return nothingSent ? "check:call-nothing-sent" : "kept:done";
 }
