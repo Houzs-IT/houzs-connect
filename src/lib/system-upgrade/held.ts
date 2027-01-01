@@ -4,15 +4,17 @@
 // upgraded.
 //
 //   system-upgrade/<CODE>/held/<arrival>-<id>    waiting, in order of arrival
+//                                                WhatsApp's, and the calls of other systems (holdCall)
 //   system-upgrade/<CODE>/failed/<arrival>-<id>  a person has to look (System Logs has the row)
 //   system-upgrade/<CODE>/signouts/<arrival>-<id>  Hookka or Conts says a password changed or an account
 //                                                ended; they say it once and do not send it again
 
 import { callingErp } from "../calling-erp";
+import { companyKeyRefusal, erpWebhookCaller, webhookAuth } from "../webhook-auth";
 import { mustRefuse, signatureState } from "../whatsapp/signature";
 import { onLiveFiles, upgradeCode, upgradeKey, type UpgradeEnv } from "./state";
 
-export type HeldEnv = UpgradeEnv & Pick<CloudflareEnv, "SYSTEM_UPGRADE_HOLD_KEYS" | "WHATSAPP_APP_SECRET" | "WHATSAPP_MODE" | "CRON_SECRET" | "HOOKKA_LOGIN_KEY" | "CONTS_LOGIN_KEY">;
+export type HeldEnv = UpgradeEnv & Pick<CloudflareEnv, "SYSTEM_UPGRADE_HOLD_KEYS" | "WHATSAPP_APP_SECRET" | "WHATSAPP_MODE" | "CRON_SECRET" | "HOOKKA_LOGIN_KEY" | "CONTS_LOGIN_KEY" | "ERP_WEBHOOK_SECRET" | "THECONTS_WEBHOOK_SECRET" | "DRIVER_WEBHOOK_SECRET">;
 
 export const HELD_PATH = "/api/webhooks/whatsapp";
 export const SIGN_OUT_PATH = "/api/erp/password-changed";
@@ -88,6 +90,72 @@ export async function holdDelivery(request: Request, env: HeldEnv, code: string)
     return answer(200, { ok: true, held: true });
   } catch (e) {
     console.error("[system-upgrade] a WhatsApp delivery could not be kept: WhatsApp is asked to send it again", e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
+/** A call of another system, as it lies in the box. Secrets are never stored: of an API key only its SHA-256, as in connect.api_key. */
+export type KeptCall =
+  | { kind: "erp" | "driver"; body: Record<string, unknown> }
+  | { kind: "message"; body: Record<string, unknown>; keyHash: string; onBehalf: string };
+
+const CALL_PATHS = { "/api/webhooks/erp": "erp", "/api/webhooks/driver": "driver", "/api/v1/messages": "message" } as const;
+export const callKind = (method: string, path: string): KeptCall["kind"] | null =>
+  method === "POST" && path in CALL_PATHS ? CALL_PATHS[path as keyof typeof CALL_PATHS] : null;
+
+const LARGEST_CALL = 256 * 1024;
+/** An API key can only be checked in the database, so strangers could fill the box: this is where it ends for them. */
+const MOST_UNCHECKED = 2_000;
+
+/**
+ * Takes a call of another system into the same box, behind what came before it. It says no to what the
+ * door itself says no to without the database. Null: it cannot be kept.
+ */
+export async function holdCall(request: Request, env: HeldEnv, code: string, kind: KeptCall["kind"]): Promise<Response | null> {
+  if (onLiveFiles(env)) return null;
+  try {
+    const arrived = new Date();
+    let onlyCompany: string | null = null;
+    let key = "";
+    if (kind === "erp") {
+      const caller = await erpWebhookCaller(request.headers, env.ERP_WEBHOOK_SECRET, [{ companySlug: "the-conts", secret: env.THECONTS_WEBHOOK_SECRET }], env.WHATSAPP_MODE);
+      if (caller.auth === "unconfigured") return null;
+      if (caller.auth !== "ok") return answer(401, { ok: false, error: "unauthorized" });
+      onlyCompany = caller.onlyCompany;
+    } else if (kind === "driver") {
+      const auth = await webhookAuth(request.headers, env.DRIVER_WEBHOOK_SECRET, env.WHATSAPP_MODE);
+      if (auth === "unconfigured") return null;
+      if (auth !== "ok") return answer(401, { ok: false, error: "unauthorized" });
+    } else {
+      key = /^Bearer (hc_[0-9a-f]{48})$/.exec(request.headers.get("authorization")?.trim() ?? "")?.[1] ?? "";
+      if (!key) return answer(401, { error: "Missing or invalid API key. Send Authorization: Bearer hc_…" });
+      const counts = await heldCounts(env, code);
+      if (!counts || counts.held >= MOST_UNCHECKED) return null;
+    }
+    const raw = await request.text();
+    if (raw.length > LARGEST_CALL) return null;
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return answer(400, { ok: false, error: "invalid json" });
+    }
+    const missing = kind === "erp" ? !body?.phone && "phone required" : kind === "driver" ? !(body?.phone && body?.event) && "phone and event required" : !(body?.phone && body?.template) && "phone and template are required.";
+    if (missing) return answer(400, { ok: false, error: missing });
+    const refusal = companyKeyRefusal(onlyCompany, body);
+    if (refusal) return answer(refusal === "automation required" ? 400 : 403, { ok: false, error: refusal });
+    if (!env.FILES) throw new Error("no file store");
+    const call: KeptCall = kind === "message"
+      ? { kind, body, keyHash: [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)))].map((b) => b.toString(16).padStart(2, "0")).join(""), onBehalf: request.headers.get("x-on-behalf-of") ?? "" }
+      : { kind, body };
+    const name = `${arrived.toISOString()}-${crypto.randomUUID()}`;
+    await env.FILES.put(heldPrefix(code) + name, await seal(env, name, JSON.stringify({ call })));
+    counted = null;
+    if (kind === "message") return answer(202, { ok: true, held: true, status: "HELD" });
+    // The Conts reads an empty or missing "triggered" as "not sent" and its staff would send again.
+    return answer(200, { ok: true, held: true, ...(typeof body.automation === "string" && body.automation ? { triggered: [body.automation], runs: [] } : {}) });
+  } catch (e) {
+    console.error("[system-upgrade] a call of another system could not be kept", e instanceof Error ? e.message : e);
     return null;
   }
 }

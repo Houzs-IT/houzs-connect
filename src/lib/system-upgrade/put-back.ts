@@ -15,7 +15,8 @@ import type { OtherErp } from "@/lib/erp-logins";
 import { endSessionsOpenedBy } from "@/lib/member-login";
 import { loadRoutingTable } from "@/lib/whatsapp/channels";
 import { processDelivery, type WaEntry } from "@/lib/whatsapp/process-inbound";
-import { MissingKey, PERSON_SOURCE, failedPrefix, heldPrefix, signOutPrefix, unseal, type HeldEnv } from "./held";
+import { MissingKey, PERSON_SOURCE, failedPrefix, heldPrefix, signOutPrefix, unseal, type HeldEnv, type KeptCall } from "./held";
+import { runKeptCall } from "./kept-calls";
 import { onLiveFiles, upgradeCode, upgradeKey, upgradeStatus } from "./state";
 
 /** The `source` of a row while its delivery is being put back. */
@@ -97,7 +98,7 @@ async function one(db: DB, env: HeldEnv, files: Store, code: string, name: strin
     return "person";
   };
 
-  let body: { entry?: WaEntry[] } | null = null;
+  let body: { entry?: WaEntry[]; call?: KeptCall } | null = null;
   let unreadable: string | null = null;
   try {
     const text = await unseal(env, name, sealed);
@@ -110,9 +111,10 @@ async function one(db: DB, env: HeldEnv, files: Store, code: string, name: strin
     if (e instanceof MissingKey) throw e;
     unreadable = "check:cannot-open";
   }
-  if (!unreadable && !Array.isArray(body?.entry)) unreadable = "check:unreadable";
+  const call = body?.call ?? null;
+  if (!unreadable && !call && !Array.isArray(body?.entry)) unreadable = "check:unreadable";
 
-  const row = await openRow(db, name, unreadable ? {} : body!);
+  const row = await openRow(db, name, unreadable ? {} : call ? call.body : body!);
   // Finished or given to a person by a run that broke off before it took the delivery out.
   if (row.source === PERSON_SOURCE) return toPersonAgain(files, code, name, sealed);
   if (row.processed) {
@@ -122,17 +124,32 @@ async function one(db: DB, env: HeldEnv, files: Store, code: string, name: strin
   if (unreadable) return toPerson(unreadable);
   if ((row.payload._held?.tries ?? 1) > MAX_TRIES) return toPerson("check:gave-up");
 
+  const mark = async (id: string, step: string) => {
+    await db.execute(sql`
+      update connect.webhook_event
+      set payload = payload || jsonb_build_object('_work', coalesce(payload->'_work', '{}'::jsonb) || ${JSON.stringify({ [id]: step })}::jsonb)
+      where id = ${rowId(name)}`);
+  };
+  if (call) {
+    // It may have sent a WhatsApp message before it broke off, so it is never run twice.
+    if (row.payload._work?.call) return toPerson("check:call-maybe-done");
+    await mark("call", "begun");
+    const outcome = await runKeptCall(call, arrival(name)).catch((e: unknown) => {
+      console.error("[system-upgrade] a kept call of another system broke off", e);
+      return "check:call-maybe-done";
+    });
+    if (outcome.startsWith("check:")) return toPerson(outcome);
+    await close(db, name, "maintenance", outcome, true);
+    await files.delete(heldPrefix(code) + name);
+    return "done";
+  }
+
   let result: { note: string; processed: boolean };
   try {
     result = await processDelivery(db, body!.entry!, routing, {
       at: arrival(name),
       marks: row.payload._work ?? {},
-      mark: async (messageId, step) => {
-        await db.execute(sql`
-          update connect.webhook_event
-          set payload = payload || jsonb_build_object('_work', coalesce(payload->'_work', '{}'::jsonb) || ${JSON.stringify({ [messageId]: step })}::jsonb)
-          where id = ${rowId(name)}`);
-      },
+      mark,
     });
   } catch (e) {
     console.error("[system-upgrade] a kept WhatsApp delivery did not go through: tried again on the next run", e);

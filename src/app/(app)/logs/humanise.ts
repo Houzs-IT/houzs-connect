@@ -58,6 +58,10 @@ const KEPT_FOR_PERSON: Record<string, string> = {
   "check:slip-not-read": "Kept during maintenance. The message is in the chat, but the picture could not be put into Payments. If it is a payment slip, record it by hand.",
   "check:gave-up": "Kept during maintenance. Connect tried several times and could not save it. Look for the customer in the inbox and write to them. Tell IT.",
   "check:number-not-assigned": "Kept during maintenance, but this WhatsApp number does not belong to a company. Set it in Settings, Phone numbers, then write to the customer.",
+  "check:call-maybe-done": "Kept during maintenance. It stopped in the middle, so nothing was sent again. Open the customer's chat and see whether the message is there.",
+  "check:call-nothing-sent": "Kept during maintenance, but no message went out: this automation is not set up or not switched on. Send it by hand if the customer still needs it.",
+  "check:call-too-late": "Kept during maintenance. A driver update that is no longer true was not sent to the customer. Call the customer if they still need to know.",
+  "check:call-refused": "Kept during maintenance, but it could not be done. Look for the customer in the inbox and send the message by hand if they still need it.",
   "check:unreadable": "Kept during maintenance, but what WhatsApp sent could not be read. Tell IT.",
   "check:cannot-open": "Kept during maintenance, but it could not be opened again. Tell IT at once: a customer may be waiting.",
 };
@@ -100,6 +104,8 @@ function describeOutcome(eventType: string | null, processed: boolean, say: Say)
       tone: "bad",
     };
   }
+  if (t === "kept:done") return { outcome: "Kept during maintenance and done after the opening.", tone: "ok" };
+  if (t === "kept:unknown-key") return { outcome: "Kept during maintenance, then thrown away: its API key is not valid.", tone: "warn" };
   const kept = KEPT_FOR_PERSON[t];
   if (kept) return { outcome: processed ? `A colleague has dealt with it. ${kept}` : kept, tone: processed ? "ok" : "bad" };
   if (t.startsWith("numbers:")) {
@@ -201,16 +207,19 @@ export function summarise(
     };
   }
 
-  if (source !== "whatsapp" && source !== "whatsapp-check" && source !== "whatsapp-held") {
+  const fromSystem = !!payload && typeof payload === "object" && "phone" in payload;
+  if (fromSystem || (source !== "whatsapp" && source !== "whatsapp-check" && source !== "whatsapp-held")) {
     // ERP / driver webhooks carry a flat payload with a phone and attributes.
-    const p = (payload ?? {}) as { phone?: string; name?: string; automation?: string; event?: string };
+    const p = (payload ?? {}) as { phone?: string; name?: string; automation?: string; event?: string; template?: string };
     const who = p.name ? `${p.name} (${p.phone ?? say("no number", "没有号码")})` : (p.phone ?? say("a customer", "某位顾客"));
-    const from = source === "driver" ? say("The driver app", "司机应用") : source === "erp-org" ? say("The ERP staff list", "ERP 员工名单") : source.toUpperCase();
+    const from = source === "driver" ? say("The driver app", "司机应用") : source === "erp-org" ? say("The ERP staff list", "ERP 员工名单") : source.startsWith("whatsapp-") || source === "maintenance" ? say("Another system", "另一个系统") : source.toUpperCase();
     return {
       headline: p.event
         ? say(`Driver update for ${who}: ${p.event.toLowerCase().replace(/_/g, " ")}`, `${who} 的送货更新：${p.event.toLowerCase().replace(/_/g, " ")}`)
         : source === "erp-org"
           ? say("Staff list copied from the ERP", "从 ERP 复制员工名单")
+          : p.template
+            ? `${from} asked to send the template ${p.template} to ${who}`
           : say(`${from} sent an order update for ${who}`, `${from} 发来 ${who} 的订单更新`),
       details: [p.automation ? say(`automation: ${p.automation}`, `自动化：${p.automation}`) : ""].filter(Boolean),
       outcome,

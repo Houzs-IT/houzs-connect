@@ -390,7 +390,11 @@ code `CONNECT`, and the hub's answer is `https://support.houzscentury.com/api/sy
   timer of its own that works only while something kept is waiting (`stagingTimer`).
 - `/api/erp/password-changed` is kept too (`signouts/`): Hookka and Conts say it once. The next scheduled run ends
   the sign-ins made before it (`endKeptSignIns`).
-- Everything else that arrives (`/api/webhooks/erp`, `/api/webhooks/driver`, `/api/v1`) is refused.
+- Calls of other systems are kept in the same box, in the same order: `/api/webhooks/erp` (the Houzs ERP, and
+  The Conts asking for a guest message), `/api/webhooks/driver` and `POST /api/v1/messages`. `holdCall` checks the sender; an
+  API key is checked at the put-back, as that needs the database. They are told it is accepted, and `kept-calls.ts`
+  runs each once. One that broke off, found no automation or was refused goes to a person in System Logs.
+- A new outside sender needs a line in `CALL_PATHS` (held.ts) and in `kept-calls.ts`, or it is refused. Reading through `/api/v1` is refused.
   Smoke: `smoke-held-deliveries.mjs`.
 
 ## 7. Build phases

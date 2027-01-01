@@ -8,7 +8,7 @@
 // LOCALHOST ONLY — it refuses any other DATABASE_URL, and WHATSAPP_MODE=LIVE.
 //   DATABASE_URL='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' node scripts/smoke-held-deliveries.mjs
 
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { register as registerCjs } from "tsx/cjs/api";
@@ -125,7 +125,7 @@ const stop = (name, when, on, cond = "") => sql.unsafe(`
   create or replace function connect.smoke_held_break() returns trigger language plpgsql as $$ begin raise exception 'smoke: stopped here'; end $$;
   create trigger ${name} before ${when} on connect.${on} for each row ${cond} execute function connect.smoke_held_break();`);
 const mend = (name, on) => sql.unsafe(`set client_min_messages = warning; drop trigger if exists ${name} on connect.${on}`);
-const TRIGGERS = [["smoke_held_row", "webhook_event"], ["smoke_held_step", "webhook_event"], ["smoke_held_end", "webhook_event"], ["smoke_held_msg", "message"], ["smoke_held_pay", "payment"]];
+const TRIGGERS = [["smoke_held_row", "webhook_event"], ["smoke_held_step", "webhook_event"], ["smoke_held_end", "webhook_event"], ["smoke_held_msg", "message"], ["smoke_held_pay", "payment"], ["smoke_held_contact", "contact"]];
 
 const cleanup = async () => {
   for (const [name, on] of TRIGGERS) await mend(name, on);
@@ -134,6 +134,8 @@ const cleanup = async () => {
   if (!co) return;
   const customers = sql`select id from connect.contact where company_id = ${co.id}`;
   const chats = sql`select id from connect.conversation where contact_id in (${customers})`;
+  await sql`delete from connect.driver_event where contact_id in (${customers})`;
+  await sql`delete from connect.api_key where company_id = ${co.id}`.catch(() => {});
   await sql`delete from connect.automation_run where contact_id in (${customers})`;
   await sql`delete from connect.automation where company_id = ${co.id}`;
   await sql`delete from connect.payment where contact_id in (${customers})`;
@@ -462,6 +464,89 @@ try {
   assert((await tick()).signOuts === 1 && box("signouts/").length === 0, "done on the first scheduled run");
   const [one, two] = (await ends()).map((t) => t && new Date(t));
   assert(one && one.getTime() >= said && one.getTime() < opened && two === null, `the sign-ins before it end, a later one and another ERP's stay: ${JSON.stringify([one, two])}`);
+
+  // ── Calls of other systems: kept, run once, in order, and doubtful ones to a person ──
+  const CALL = { ...env, ERP_WEBHOOK_SECRET: "smoke-erp", THECONTS_WEBHOOK_SECRET: "smoke-conts", DRIVER_WEBHOOK_SECRET: "smoke-driver" };
+  const call = async (path, body, key, e = CALL) => {
+    const auth = path.startsWith("/api/v1") ? { authorization: `Bearer ${key}` } : { "x-connect-key": key };
+    const res = await systemUpgradeGate(new Request(`http://localhost${path}`, { method: "POST", headers: auth, body: typeof body === "string" ? body : JSON.stringify(body) }), e, () => {});
+    await new Promise((r) => setTimeout(r, 3));
+    return res && { status: res.status, ...(await res.json()) };
+  };
+  const notes = async (phone) => (await sql`select source, event_type, processed from connect.webhook_event where payload->>'phone' = ${phone} and id like 'held-%' order by created_at, id`);
+  const ERP = "/api/webhooks/erp";
+  const DRIVER = "/api/webhooks/driver";
+  const V1 = "/api/v1/messages";
+  const order = (phone, more = {}) => ({ companySlug: SLUG, phone, name: "Smoke order", attributes: { ref_1: "SMOKE-1" }, automation: "__erp_contact_sync__", ...more });
+  turn(false);
+  await putBack();
+  const before = box("failed/").length;
+  assert((await call(ERP, order("60111115000"), "smoke-erp")) === null, "open: an order update goes straight to its address");
+  turn(true);
+  for (const [path, body, key, status, why] of [
+    [ERP, order("60111115000"), "wrong", 401, "a stranger"],
+    [ERP, order("60111115000"), "smoke-conts", 403, "The Conts for another company"],
+    [ERP, {}, "smoke-erp", 400, "no phone"],
+    [ERP, "{no", "smoke-erp", 400, "not JSON"],
+    [DRIVER, { phone: "1" }, "smoke-driver", 400, "no event"],
+    [DRIVER, { phone: "1", event: "ARRIVED" }, "smoke-erp", 401, "another system's key"],
+    [V1, { phone: "1", template: "t" }, "hc_short", 401, "not a key"],
+  ]) assert((await call(path, body, key)).status === status, `${why} is told ${status}, as when open`);
+  assert(box().length === 0, "and nothing of it is kept");
+  assert((await call(ERP, order("60111115000"), "smoke-erp", { ...CALL, SYSTEM_UPGRADE_HOLD_KEYS: undefined })).status === 503, "without the lock it is refused, not called kept");
+
+  const conts = await call(ERP, { companySlug: "the-conts", phone: "60111115009", automation: "Smoke guest", attributes: {} }, "smoke-conts");
+  assert(conts.ok && conts.held && conts.triggered[0] === "Smoke guest", "The Conts is told it is accepted, so its staff do not send it again");
+  assert((await call(ERP, order("60111115000", { attributes: { ref_1: "SMOKE-1" } }), "smoke-erp")).held, "an order update is kept");
+  assert((await call(ERP, order("60111115000", { attributes: { ref_1: "SMOKE-2" } }), "smoke-erp")).held, "and a later one");
+  assert((await call(ERP, order("60111115001", { automation: "Smoke no such automation" }), "smoke-erp")).held, "one whose automation does not exist");
+  assert((await call(DRIVER, { companySlug: SLUG, phone: "60111115000", event: "DELIVERED" }, "smoke-driver")).held, "a driver's news is kept");
+  assert(!box().some((k) => new TextDecoder().decode(bucket.files.get(k).data).includes("60111115")), "nobody can read them in the file store");
+  turn(false);
+  await putBack();
+  const [buyer] = await sql`select attributes from connect.contact where phone = '60111115000'`;
+  assert(box().length === 0 && buyer.attributes.ref_1 === "SMOKE-2" && buyer.attributes.tms_status === "Delivered", `in the order they came: ${JSON.stringify(buyer)}`);
+  assert((await notes("60111115000")).every((r) => r.processed && r.event_type === "kept:done" && r.source === "maintenance"), `and written down as done: ${JSON.stringify(await notes("60111115000"))}`);
+  assert((await notes("60111115001"))[0].event_type === "check:call-nothing-sent" && box("failed/").length > before, "a message that did not go out is for a person");
+
+  // Broken off in the middle: never a second message.
+  turn(true);
+  await call(ERP, order("60111115002"), "smoke-erp");
+  turn(false);
+  await stop("smoke_held_contact", "insert", "contact");
+  await putBack();
+  await mend("smoke_held_contact", "contact");
+  await putBack();
+  e = await notes("60111115002");
+  assert(e.length === 1 && e[0].event_type === "check:call-maybe-done" && !e[0].processed, `one that broke off is not run again: ${JSON.stringify(e)}`);
+  assert((await sql`select 1 from connect.contact where phone = '60111115002'`).length === 0, "really not");
+
+  // "The driver has arrived", hours later, is not true any more.
+  turn(true);
+  await call(DRIVER, { companySlug: SLUG, phone: "60111115000", event: "ARRIVED" }, "smoke-driver");
+  await ago(60);
+  turn(false);
+  await putBack();
+  assert((await notes("60111115000")).some((r) => r.event_type === "check:call-too-late" && !r.processed), "late driver news goes to a person");
+  assert((await sql`select attributes from connect.contact where phone = '60111115000'`)[0].attributes.tms_status === "Delivered", "and changes nothing");
+
+  // An outside program with an API key: the key is never stored, and is checked at the put-back.
+  const good = `hc_${"a1".repeat(24)}`;
+  const gone = `hc_${"b2".repeat(24)}`;
+  await (await load("../src/db/ensure-settings-extras.ts")).ensureSettingsExtras(db);
+  await sql`insert into connect.api_key (id, company_id, name, prefix, hash) values ('smoke-held-key', ${co.id}, 'Smoke', 'hc_a1a1', ${createHash("sha256").update(good).digest("hex")})`;
+  turn(true);
+  const v1 = await call(V1, { phone: "60111115000", template: "smoke_tpl", params: ["x"] }, good);
+  assert(v1.status === "HELD" || v1.held, `kept: ${JSON.stringify(v1)}`);
+  await call(V1, { phone: "60111115003", template: "smoke_tpl" }, gone);
+  await call(V1, { phone: "60111115004", template: "smoke_tpl" }, good);
+  turn(false);
+  await putBack();
+  const sent = await sql`select m.type from connect.message m join connect.conversation cv on cv.id = m.conversation_id join connect.contact ct on ct.id = cv.contact_id where ct.phone = '60111115000' and m.direction = 'OUT' and m.type = 'TEMPLATE'`;
+  assert(sent.length === 1, `one message, once: ${sent.length}`);
+  assert((await notes("60111115003"))[0].event_type === "kept:unknown-key", "a key that is not ours sends nothing");
+  assert((await notes("60111115004"))[0].event_type === "check:call-refused", "a customer Connect does not know is for a person");
+  assert((await sql`select 1 from connect.webhook_event where payload::text like '%a1a1a1%' or payload::text like ${`%${createHash("sha256").update(good).digest("hex")}%`}`).length === 0, "the key is in no log");
 
   // ── 9. What the IT Hub reads, and staging's own timer ──
   const read = async (more = {}) => {

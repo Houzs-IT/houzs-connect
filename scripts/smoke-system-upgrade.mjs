@@ -109,8 +109,8 @@ const refusedPaths = [
   ["/inbox/abc", { method: "POST", headers: { "next-action": "x" } }],
   ["/inbox/abc?_rsc=1", { headers: { rsc: "1" } }],
   ["/api/mcp", { method: "POST" }],
-  ["/api/v1/messages", { method: "POST" }],
-  ["/api/webhooks/erp", { method: "POST", body: "{}" }],
+  ["/api/v1/contacts", {}],
+  ["/api/webhooks/erp", { method: "POST", body: "{}" }], // no secret set here: not kept, so not called kept
   ["/api/webhooks/driver", { method: "POST", body: "{}" }],
   ["/api/cron", { method: "POST" }],
   ["/api/inbox/pulse", {}],

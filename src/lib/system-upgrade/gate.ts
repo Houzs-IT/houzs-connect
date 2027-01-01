@@ -4,7 +4,7 @@
 
 import { CORS_HEADERS } from "../mcp/core";
 import { NOTICE_PAGE_HEADERS, REFUSED_WORDS, TESTER_COOKIE, TESTER_HEADER, UPGRADE_HEADER, UPGRADE_STATUS_PATH, noticePage } from "./notice";
-import { HELD_PATH, SIGN_OUT_PATH, boxHasDeliveries, holdDelivery, holdSignOut, readiness, type HeldEnv } from "./held";
+import { HELD_PATH, SIGN_OUT_PATH, boxHasDeliveries, callKind, holdCall, holdDelivery, holdSignOut, readiness, type HeldEnv } from "./held";
 import { SAVE_TRUSTS_MS, announced, upgradeCode, upgradeStatus, type KeepAlive, type UpgradeStatus } from "./state";
 
 const isRead = (r: Request) => r.method === "GET" || r.method === "HEAD";
@@ -114,16 +114,18 @@ export async function systemUpgradeGate(request: Request, env: HeldEnv, keepAliv
   const code = upgradeCode(env);
   if (!code) return null;
   const fromWhatsApp = path === HELD_PATH && request.method === "POST";
-  // No person waits for the scheduler or for WhatsApp: they ask the hub instead of trusting an "open" from minutes ago.
-  const status = await upgradeStatus(env, code, keepAlive, path === "/api/cron" || fromWhatsApp ? 0 : isRead(request) ? Infinity : SAVE_TRUSTS_MS);
-  // WhatsApp does not wait for the end of the maintenance: its deliveries are kept (held.ts).
-  if (fromWhatsApp) {
-    if (status.phase === "closed") return (await holdDelivery(request, env, code)) ?? refuse(request, path, status);
+  const kind = callKind(request.method, path);
+  const keep = fromWhatsApp ? () => holdDelivery(request, env, code) : kind ? () => holdCall(request, env, code, kind) : null;
+  // No person waits for the scheduler, WhatsApp or another system: they ask the hub instead of trusting an "open" from minutes ago.
+  const status = await upgradeStatus(env, code, keepAlive, path === "/api/cron" || keep ? 0 : isRead(request) ? Infinity : SAVE_TRUSTS_MS);
+  // Outside senders do not wait for the end of the maintenance: what they bring is kept (held.ts).
+  if (keep) {
+    if (status.phase === "closed") return (await keep()) ?? refuse(request, path, status);
     // Open although its closing has begun (not confirmed here): other servers may be filling the box under the same number.
     const begun = status.window?.on && Date.now() >= (status.window.startsAt ?? 0);
     const reopenedAt = status.phase === "open" && status.window && !begun ? status.window.changedAt : null;
     if (reopenedAt === 0 || !(await boxHasDeliveries(env, code, reopenedAt))) return null;
-    return (await holdDelivery(request, env, code)) ?? refuse(request, path, status);
+    return (await keep()) ?? refuse(request, path, status);
   }
   if (status.phase === "open") return null;
   // The scheduler stops at the announced time, 90 seconds before the door closes, so that no run is cut by it. Testers do not start it.
