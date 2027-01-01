@@ -341,6 +341,7 @@ const NOT_AUDIENCE = {
   audit_trail: "the audit trail",
   chat_reminder: "a staff member's own \"Remind me\" on a chat (staff notices, never a customer)",
   conversation: "the chat a send goes into (status, assignment, unread); no sender filters on it",
+  ai_usage: "what calls to Claude used, in tokens (lib/ai-usage.ts); only written",
   conversation_member: "staff following a chat",
   department: "whether a department a person gives a chat to is the chat's own company's (lib/inbox-writes.ts); no sender reads it",
   driver_event: "the driver app's inbound log",
