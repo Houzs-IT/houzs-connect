@@ -29,13 +29,18 @@ export type HealthInput = {
   buildId: string;
   db: Probe;
   storage: { bound: boolean; ok: boolean; latency_ms: number };
-  /** unreachable24h: the part of failed24h that Meta refused because the customer's number cannot receive (131026). */
-  messages: { in24h: number; out24h: number; failed24h: number; unreachable24h: number; waiting: number } | null;
+  /**
+   * Parts of failed24h that are nobody's fault here: unreachable24h, the customer's number cannot receive (131026);
+   * held24h, WhatsApp held the message back itself (130472, 131049).
+   */
+  messages: { in24h: number; out24h: number; failed24h: number; unreachable24h: number; held24h: number; waiting: number } | null;
   size: { databaseBytes: number; connectBytes: number } | null;
   automations: { failedCalls24h: number; stuck: number; overdue: number } | null;
   drip: { overdue: number } | null;
   payments: { pending: number; manyTries: number; blocked: number } | null;
   ticks: { errors24h: number; errors1h: number } | null;
+  /** Errors counted in the last 24 hours (lib/screen-errors-store.ts). */
+  errors: { server: number; screen: number } | null;
   problems: HealthProblem[];
 };
 
@@ -82,9 +87,13 @@ function messageChecks(m: HealthInput["messages"]): HealthCheck[] {
   if (!m) return [unread("messages_failed", "Messages not delivered"), unread("messages_waiting", "Messages waiting to send")];
   // Half of everything failing, on more than a handful, is sending broken and not a few bad phone numbers.
   const broken = m.failed24h >= 20 && m.failed24h * 2 >= m.out24h;
-  // A number that cannot receive is not a fault of the system: nothing here or in Meta can be fixed, and
-  // the sender is told in the app. It is still said; only the other failures raise a warning.
-  const faults = m.failed24h - m.unreachable24h;
+  // A number that cannot receive, and a message WhatsApp holds back, are not faults of the system: nothing
+  // here can be fixed, and the sender is told in the app. They are still said; only the others raise a warning.
+  const faults = m.failed24h - m.unreachable24h - m.held24h;
+  const why = [
+    m.unreachable24h ? `${m.unreachable24h} because the customer's number cannot receive` : "",
+    m.held24h ? `${m.held24h} held back by WhatsApp` : "",
+  ].filter(Boolean);
   const failedOf = `${m.failed24h} of ${m.out24h} messages sent in 24 hours failed`;
   return [
     check(
@@ -94,9 +103,7 @@ function messageChecks(m: HealthInput["messages"]): HealthCheck[] {
       broken ? "critical" : faults ? "warning" : "ok",
       !m.failed24h
         ? `${plural(m.out24h, "message")} sent in 24 hours, none failed`
-        : !m.unreachable24h
-          ? failedOf
-          : `${failedOf}, ${m.unreachable24h} because the customer's number cannot receive`,
+        : [failedOf, ...why].join(", "),
       broken
         ? "Most messages are failing. Check the WhatsApp account and its payment in Meta, then System Logs."
         : "Open System Logs, Message history, filter Failed, and resend or call the customer."
@@ -216,6 +223,20 @@ function tickCheck(t: HealthInput["ticks"]): HealthCheck {
   );
 }
 
+// A server failure is something staff met; a few screen errors in a day can be a phone that lost its signal.
+function errorCheck(e: HealthInput["errors"]): HealthCheck {
+  if (!e) return unread("errors_24h", "Errors");
+  const total = e.server + e.screen;
+  return check(
+    "errors_24h",
+    "Errors",
+    String(total),
+    e.server || e.screen >= 10 ? "warning" : "ok",
+    total ? `${e.server} failed on the server, ${e.screen} seen on staff screens (24 hours)` : "No errors in 24 hours",
+    "IT: open System Logs, Webhook deliveries, source Screen errors."
+  );
+}
+
 export function buildHealthReport(i: HealthInput): HealthReport {
   const counts: Record<string, number> = {};
   if (i.messages) {
@@ -223,6 +244,7 @@ export function buildHealthReport(i: HealthInput): HealthReport {
     counts.messages_out_24h = i.messages.out24h;
     counts.messages_failed_24h = i.messages.failed24h;
     counts.messages_unreachable_24h = i.messages.unreachable24h;
+    counts.messages_held_by_whatsapp_24h = i.messages.held24h;
     counts.messages_waiting_over_15m = i.messages.waiting;
   }
   if (i.size) {
@@ -240,6 +262,7 @@ export function buildHealthReport(i: HealthInput): HealthReport {
     counts.payments_blocked_erp = i.payments.blocked;
   }
   if (i.ticks) counts.tick_errors_24h = i.ticks.errors24h;
+  if (i.errors) counts.errors_24h = i.errors.server + i.errors.screen;
 
   const database = check(
     "database",
@@ -259,7 +282,7 @@ export function buildHealthReport(i: HealthInput): HealthReport {
   );
   // With the database down the other reads were not tried: five "could not be checked" lines would bury the one fault.
   const checks = i.db.ok
-    ? [database, storage, trafficCheck(i.messages, i.now), sizeCheck(i.size), ...messageChecks(i.messages), ...automationChecks(i.automations, i.drip), paymentCheck(i.payments), tickCheck(i.ticks)]
+    ? [database, storage, trafficCheck(i.messages, i.now), sizeCheck(i.size), ...messageChecks(i.messages), ...automationChecks(i.automations, i.drip), paymentCheck(i.payments), tickCheck(i.ticks), errorCheck(i.errors)]
     : [database, storage];
 
   const published = publishedAt(i.buildId, i.now);

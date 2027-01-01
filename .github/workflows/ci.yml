@@ -185,6 +185,10 @@ jobs:
       - name: Health report smoke test (real Postgres)
         run: node scripts/smoke-health-report-db.mjs
 
+      # Screen and server errors are counted without messages, ids or queries.
+      - name: Screen errors smoke
+        run: node scripts/smoke-screen-errors.mjs
+
       # 2026-12-27: GET /api/health/db says only ok and a time, also when the database hangs.
       - name: Database address smoke test (pure, no DB)
         run: node scripts/smoke-db-ping.mjs

@@ -1,10 +1,15 @@
 "use client";
 
+import { useEffect } from "react";
+import { reportScreenError } from "@/lib/screen-errors-client";
+
 /**
  * A page whose data could not be read (the member, their permissions, the page's
  * own lists). Its own words: the dictionary comes from the layout that failed.
  */
 export default function PageError({ error }: { error: Error & { digest?: string } }) {
+  useEffect(() => reportScreenError(error), [error]);
+
   return (
     <main className="grid min-h-dvh place-items-center bg-[var(--color-canvas)] p-4">
       <div role="alert" data-testid="page-error" className="w-full max-w-[420px] rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
