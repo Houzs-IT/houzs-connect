@@ -69,6 +69,10 @@ jobs:
       - name: Paste files smoke test (pure, no DB)
         run: node scripts/smoke-paste-files.mjs
 
+      # 2027-01-01: the maintenance switch, in front of every address and on every open page.
+      - name: Maintenance switch smoke test (pure, no DB)
+        run: node scripts/smoke-system-upgrade.mjs
+
       - name: Notice groups smoke test (pure, no DB)
         run: node scripts/smoke-notice-groups.mjs
 
@@ -632,3 +636,7 @@ jobs:
         env:
           CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE: "postgresql://user:pass@localhost:5432/placeholder"
         run: pnpm run cf:build
+
+      # The Worker starts at edge/worker.js, which Cloudflare's own tool bundles. Nothing is sent.
+      - name: Worker bundle (dry run)
+        run: node node_modules/wrangler/bin/wrangler.js deploy --dry-run --outdir "$RUNNER_TEMP/worker"

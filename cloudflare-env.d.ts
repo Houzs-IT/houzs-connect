@@ -98,6 +98,11 @@ interface CloudflareEnv {
   // scheduler is off until the secret is set on BOTH this Worker and the cron one.
   CRON_SECRET?: string;
 
+  // The maintenance switch (src/lib/system-upgrade/). SYSTEM_UPGRADE_CODE is a [vars]
+  // entry; unset, the gate is off. SYSTEM_UPGRADE_FORCE_OPEN_UNTIL (an ISO time, at most
+  // 24 hours ahead) opens Connect whatever the IT Hub says; normally unset.
+  SYSTEM_UPGRADE_CODE?: string;
+  SYSTEM_UPGRADE_FORCE_OPEN_UNTIL?: string;
 
   // R2 bucket for Internal staff-chat attachments (images + files). prod ->
   // houzs-connect-files, staging -> houzs-connect-files-staging, and a local
@@ -108,6 +113,8 @@ interface CloudflareEnv {
 }
 
 interface R2ObjectLike {
+  readonly key: string;
+  readonly etag: string;
   readonly size: number;
   readonly httpMetadata?: { contentType?: string };
 }
@@ -122,5 +129,8 @@ interface R2BucketLike {
     value: ArrayBuffer | ArrayBufferView | ReadableStream | string,
     options?: { httpMetadata?: { contentType?: string }; customMetadata?: Record<string, string> }
   ): Promise<R2ObjectLike>;
+  /** Written only when the condition holds; null when it does not. */
+  put(key: string, value: string, options: { onlyIf: { etagMatches?: string; etagDoesNotMatch?: string } }): Promise<R2ObjectLike | null>;
+  list(options: { prefix: string; limit?: number; cursor?: string }): Promise<{ objects: R2ObjectLike[]; truncated: boolean; cursor?: string }>;
   delete(key: string | string[]): Promise<void>;
 }

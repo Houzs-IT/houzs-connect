@@ -344,6 +344,30 @@ migration 0048). Check `scripts/smoke-staff-safety.mjs`.
   reporter's or the reported person's company, never for the reported person.
 - The store review account sees and uses this inside its demo company only.
 
+## 6h. Maintenance switch
+
+The IT Hub says when a system closes; Connect asks it. Everything is off until the hub closes the
+code `CONNECT`, and the hub's answer is `https://support.houzscentury.com/api/system-upgrade/state`.
+
+| Where | What |
+| --- | --- |
+| `edge/worker.js` | What Cloudflare runs: the gate, then the app. Not a Next middleware file, which breaks the build (see the file) |
+| `src/lib/system-upgrade/state.ts` | Asks the hub, remembers the answer for 15 seconds, keeps a copy in the file store for when the hub is away |
+| `src/lib/system-upgrade/gate.ts` | The door: what stays open, the refusal (503 with `X-System-Upgrade: closed`), the notice page, the status address `GET /api/system-upgrade` |
+| `src/lib/system-upgrade/screen.ts`, `components/shell/SystemUpgrade.tsx` | An open page: a strip before the closing, then a cover. No reload, so typed text stays |
+
+- Two moments: pages cover at `startsAt` (after a save that is under way), the server refuses 90
+  seconds later. `/api/cron` stops at `startsAt`.
+- The same words go to everybody, signed in or not. A tester enters a code on the cover.
+- Settings: `SYSTEM_UPGRADE_CODE` in `wrangler.toml` (live `CONNECT`, staging `CONNECT-TEST`;
+  missing = the gate is off and says so in the log). `SYSTEM_UPGRADE_FORCE_OPEN_UNTIL`, an ISO time at
+  most 24 hours ahead, opens Connect whatever the hub says; normally unset.
+- While closed the scheduler does nothing. Its work is picked up by what is due, so delays, campaigns,
+  clean-ups and briefs follow on the next runs. A campaign that stood still longer than its resume
+  limit waits for a person to press Resume.
+- A new route is closed by itself. One that must stay open is added in `gate.ts` and in the list in
+  `scripts/smoke-system-upgrade.mjs`.
+
 ## 7. Build phases
 
 - **Phase 0 — Foundation (DONE):** repo, schema, DB, Houzs seed (8 members/org chart,

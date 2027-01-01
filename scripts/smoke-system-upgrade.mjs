@@ -1,0 +1,402 @@
+// Smoke for the maintenance switch (no DB, no network): what this server knows of it, the door in
+// front of everything, and what an open page does. The IT Hub, the clock and the file store are
+// stand-ins. The held WhatsApp deliveries have their own test.
+
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { register as registerCjs } from "tsx/cjs/api";
+import { register as registerEsm } from "tsx/esm/api";
+import { memoryBucket } from "./lib/memory-bucket.mjs";
+
+registerCjs();
+registerEsm();
+const load = (p) => import(p).then((m) => (Object.keys(m).length === 1 && m.default ? m.default : m));
+const { forgetUpgradeState, upgradeStatus } = await load("../src/lib/system-upgrade/state.ts");
+const { systemUpgradeGate } = await load("../src/lib/system-upgrade/gate.ts");
+const { REFUSED_WORDS } = await load("../src/lib/system-upgrade/notice.ts");
+const { createScreen } = await load("../src/lib/system-upgrade/screen.ts");
+
+let checks = 0;
+const ok = (cond, msg) => {
+  checks++;
+  assert.ok(cond, msg);
+};
+const same = (a, b, msg) => {
+  checks++;
+  assert.deepEqual(a, b, msg);
+};
+const errors = [];
+console.error = (...a) => errors.push(a.join(" "));
+
+// ── Stand-ins ────────────────────────────────────────────────────────────────
+const realNow = Date.now;
+let now = Date.UTC(2027, 0, 10, 14, 0, 0);
+Date.now = () => now;
+const iso = (at) => new Date(at).toISOString();
+const MIN = 60_000;
+const PASS = "a-tester-code-for-this-test-only";
+const windowOf = (startsAt, more = {}) => ({
+  changedAt: now, on: true, windowId: "w1", startsAt: iso(startsAt), serverClosesAt: iso(startsAt + 90_000), expectedEndAt: iso(startsAt + 30 * MIN), endedAt: null,
+  note: { en: "Back soon", zh: "很快回来" }, testerHash: createHash("sha256").update(PASS).digest("hex"), ...more,
+});
+const hub = { up: true, systems: {}, asked: 0, hold: null };
+globalThis.fetch = async (url) => {
+  assert.equal(String(url), "https://support.houzscentury.com/api/system-upgrade/state", "only the IT Hub is asked");
+  hub.asked++;
+  const systems = structuredClone(hub.systems);
+  const up = hub.up;
+  if (hub.hold) await hub.hold;
+  if (!up) throw new Error("unreachable");
+  return Response.json({ v: 1, now: iso(now), systems });
+};
+let bucket = memoryBucket();
+let work = [];
+const env = () => ({ SYSTEM_UPGRADE_CODE: "CONNECT", FILES: bucket });
+const keep = (p) => work.push(p.catch(() => {}));
+const settle = async () => {
+  while (work.length) await Promise.all(work.splice(0));
+};
+const fresh = () => {
+  forgetUpgradeState();
+  errors.length = 0;
+  hub.up = true;
+  hub.asked = 0;
+};
+const gate = (path, init = {}, e = env()) => systemUpgradeGate(new Request(`https://chat.example.test${path}`, init), e, keep);
+const phase = async (e = env()) => (await upgradeStatus(e, "CONNECT", keep)).phase;
+
+// ── No code, no gate ─────────────────────────────────────────────────────────
+fresh();
+hub.systems = { CONNECT: windowOf(now - 10 * MIN) };
+same(await gate("/inbox", {}, { FILES: bucket }), null, "without a code the gate is off");
+ok(hub.asked === 0 && errors.some((e) => e.includes("SYSTEM_UPGRADE_CODE")), "and it says so, without asking the hub");
+fresh();
+same(await gate("/inbox", {}, { ...env(), SYSTEM_UPGRADE_CODE: "CONNECT-TEST" }), null, "a test copy does not follow the live switch");
+
+// ── Open: nobody waits ───────────────────────────────────────────────────────
+fresh();
+hub.systems = {};
+same(await gate("/inbox"), null, "a system the hub has never switched is open");
+now += 16_000;
+let release;
+hub.hold = new Promise((r) => (release = r));
+hub.asked = 0;
+same(await gate("/inbox"), null, "open: answered at once while the hub is still thinking");
+same(await gate("/inbox"), null);
+ok(hub.asked === 1, "and only one question is on its way");
+release();
+hub.hold = null;
+await settle();
+
+// ── Soon, then closed ────────────────────────────────────────────────────────
+fresh();
+bucket = memoryBucket();
+const starts = now + 5 * MIN;
+hub.systems = { CONNECT: windowOf(starts) };
+same(await phase(), "soon", "before the start");
+same(await gate("/inbox", { method: "POST" }), null, "saves are taken before the start");
+same(await gate("/api/cron", { method: "POST" }), null, "the scheduler runs before the start");
+await settle();
+now = starts + 30_000;
+same(await gate("/inbox", { method: "POST", headers: { "next-action": "x" } }), null, "and for 90 seconds after it");
+same((await gate("/api/cron", { method: "POST" }))?.status, 503, "the scheduler stops at the start");
+now = starts + 90_000;
+await settle();
+
+const refusedPaths = [
+  ["/inbox/abc", { method: "POST", headers: { "next-action": "x" } }],
+  ["/inbox/abc?_rsc=1", { headers: { rsc: "1" } }],
+  ["/api/mcp", { method: "POST" }],
+  ["/api/v1/messages", { method: "POST" }],
+  ["/api/webhooks/whatsapp", { method: "POST", body: "{}" }],
+  ["/api/webhooks/erp", { method: "POST", body: "{}" }],
+  ["/api/webhooks/driver", { method: "POST", body: "{}" }],
+  ["/api/cron", { method: "POST" }],
+  ["/api/inbox/pulse", {}],
+  ["/inbox/abc/media/m1", { headers: { accept: "image/avif,image/webp", "sec-fetch-dest": "image" } }],
+  ["/.well-known/oauth-authorization-server", {}],
+];
+for (const [path, init] of refusedPaths) {
+  const res = await gate(path, init);
+  ok(res?.status === 503, `${path} is refused`);
+  ok(res.headers.get("x-system-upgrade") === "closed" && res.headers.get("retry-after") === "60" && res.headers.get("cache-control") === "no-store", `${path} carries the headers`);
+  const body = await res.json();
+  ok(body.code === "SYSTEM_UPGRADE" && body.error === REFUSED_WORDS, `${path} says why`);
+}
+ok(!/briefly unavailable|warming up|try again in a moment/i.test(REFUSED_WORDS), "none of the words that make a program try again");
+ok((await gate("/api/mcp", { method: "POST" })).headers.get("access-control-expose-headers").includes("X-System-Upgrade"), "the AI connector's own CORS headers are kept");
+
+// Every route and every page's server action is behind the door, unless it is on this list.
+const routes = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? routes(`${dir}/${e.name}`) : e.name === "route.ts" ? [dir] : []));
+const app = new URL("../src/app", import.meta.url).pathname;
+const open = [];
+for (const dir of routes(app)) {
+  const path = dir.slice(app.length).replace(/\/\([^)]*\)/g, "").replace(/\[+[^\]]*\]+/g, "x");
+  for (const method of ["GET", "POST"]) if (!(await gate(path, { method, headers: { "sec-fetch-dest": "empty" } }))) open.push(`${method} ${path}`);
+}
+same(open.sort(), ["GET /api/health/db", "GET /api/version", "GET /api/webhooks/whatsapp"], "a route that skips the door has to be added here on purpose");
+for (const path of ["/_next/static/chunks/a.js", "/api/health/db"]) same(await gate(path), null, `${path} is always open`);
+same(await gate("/inbox", { method: "OPTIONS" }), null, "a browser's preflight is always answered");
+
+for (const [path, init] of [
+  ["/login", {}],
+  ["/inbox", { headers: { "sec-fetch-dest": "document", cookie: "hc_theme=dark" } }],
+  ["/privacy", { headers: { accept: "text/html" } }],
+  ["/api/mcp/oauth/authorize", { method: "POST", headers: { "sec-fetch-dest": "document" } }],
+]) {
+  const res = await gate(path, init);
+  const html = await res.text();
+  ok(res.status === 200 && res.headers.get("content-type").startsWith("text/html") && html.includes("系统维护中"), `${path} opens as a page with status 200`);
+  ok(html.includes('data-theme="dark"') === (path === "/inbox"), `${path} keeps the theme`);
+}
+hub.systems.CONNECT.note = { en: "<script>alert(1)</script>", zh: "" };
+now += 16_000;
+ok(!(await (await gate("/login")).text()).includes("<script>alert"), "a note is shown as text");
+
+// ── The status address ───────────────────────────────────────────────────────
+const status = async (init) => (await gate("/api/system-upgrade", init)).json();
+bucket.files.delete("system-upgrade/CONNECT/state.json");
+fresh();
+same((await status()).state, "closed");
+ok(JSON.parse(new TextDecoder().decode(bucket.files.get("system-upgrade/CONNECT/state.json").data)).window.on, "the saved copy is written before the status says closed");
+
+// ── Testers ──────────────────────────────────────────────────────────────────
+same(await gate("/inbox", { headers: { cookie: `a=1; hz_tester=${PASS}` } }), null, "the code in the cookie opens the door");
+same(await gate("/inbox", { headers: { "x-tester-pass": PASS } }), null, "and in the header");
+same((await status({ headers: { "x-tester-pass": PASS } })).tester, true);
+ok((await gate("/inbox", { headers: { "x-tester-pass": `${PASS}x` } })).status === 200 && (await status({ headers: { "x-tester-pass": "x" } })).tester === false, "a wrong code does not");
+same((await gate("/api/cron", { method: "POST", headers: { "x-tester-pass": PASS } }))?.status, 503, "and it does not start the scheduler");
+
+// ── The hub goes away ────────────────────────────────────────────────────────
+hub.up = false;
+now += 16_000;
+same(await phase(), "closed", "hub down: closed stays closed");
+fresh();
+hub.up = false;
+same(await phase(), "closed", "and on a server that has just started, from the saved copy");
+fresh();
+hub.up = false;
+same(await phase({ ...env(), FILES: memoryBucket() }), "open", "neither the hub nor a copy: open");
+ok(errors.some((e) => e.includes("open")), "and it is logged");
+
+// Another server learned of the closing; this one cannot reach the hub.
+fresh();
+const shared = memoryBucket();
+hub.systems = {};
+const one = { ...env(), FILES: shared };
+same(await phase(one), "open");
+await shared.put("system-upgrade/CONNECT/state.json", JSON.stringify({ window: windowOf(now - 5 * MIN), confirmedAt: now }));
+hub.up = false;
+now += 16_000;
+await phase(one);
+await settle();
+same(await phase(one), "closed", "a server that cannot ask takes the newer saved copy");
+
+// A planned closing that was cancelled while nobody here could hear it.
+fresh();
+const planned = memoryBucket();
+await planned.put("system-upgrade/CONNECT/state.json", JSON.stringify({ window: windowOf(now - 90_000, { changedAt: 1 }), confirmedAt: now - 20 * MIN }));
+hub.up = false;
+same(await phase({ ...env(), FILES: planned }), "open", "an old plan alone does not close");
+// Confirmed while it was closed: it still counts an hour later.
+fresh();
+await planned.put("system-upgrade/CONNECT/state.json", JSON.stringify({ window: windowOf(now - 70 * MIN, { changedAt: 2 }), confirmedAt: now - 60 * MIN }));
+hub.up = false;
+same(await phase({ ...env(), FILES: planned }), "closed", "a closing the hub confirmed stays closed");
+
+// ── Reopening ────────────────────────────────────────────────────────────────
+fresh();
+bucket = memoryBucket();
+hub.systems = { CONNECT: windowOf(now - 5 * MIN) };
+same(await phase(), "closed");
+hub.systems = { CONNECT: { ...windowOf(now - 5 * MIN), on: false, endedAt: iso(now), changedAt: 3 } };
+now += 16_000;
+same(await phase(), "open", "the hub's newest answer counts, even with a lower number after its store was rebuilt");
+await settle();
+// A slow server finishing an old write.
+fresh();
+await bucket.put("system-upgrade/CONNECT/state.json", JSON.stringify({ window: windowOf(now, { changedAt: now + 1000, on: false }), confirmedAt: now }));
+hub.systems = { CONNECT: windowOf(now - 5 * MIN) };
+await phase();
+await settle();
+ok(!JSON.parse(new TextDecoder().decode(bucket.files.get("system-upgrade/CONNECT/state.json").data)).window.on, "an older state never replaces a newer saved copy");
+
+// A pull request's preview shares the live file store.
+fresh();
+const live = memoryBucket();
+hub.systems = { CONNECT: windowOf(now - 5 * MIN) };
+same(await phase({ ...env(), FILES: live, CONNECT_PREVIEW: "1" }), "closed", "a preview closes too");
+await settle();
+ok(live.files.size === 0, "but never writes to the live file store");
+
+// The store fails: the door still closes.
+fresh();
+bucket = memoryBucket();
+bucket.fail = () => {
+  throw new Error("store down");
+};
+hub.systems = { CONNECT: windowOf(now - 5 * MIN) };
+same(await phase(), "closed", "a broken file store does not open the door");
+bucket.fail = null;
+
+// ── The local override ───────────────────────────────────────────────────────
+same(await phase({ ...env(), SYSTEM_UPGRADE_FORCE_OPEN_UNTIL: iso(now + 60 * MIN) }), "open", "forced open for an hour");
+same(await phase({ ...env(), SYSTEM_UPGRADE_FORCE_OPEN_UNTIL: iso(now - 1) }), "closed", "not after that hour");
+same(await phase({ ...env(), SYSTEM_UPGRADE_FORCE_OPEN_UNTIL: iso(now + 25 * 60 * MIN) }), "closed", "more than 24 hours ahead is ignored");
+
+// ── An open page ─────────────────────────────────────────────────────────────
+function page() {
+  const timers = [];
+  const server = { status: { state: "open" }, answer: () => new Response("fine"), sent: [] };
+  const screen = createScreen({
+    origin: "https://chat.example.test",
+    now: () => now,
+    visible: () => true,
+    setTimer: (run, ms) => {
+      const t = { at: now + ms, run };
+      timers.push(t);
+      return t;
+    },
+    clearTimer: (t) => timers.splice(timers.indexOf(t) >>> 0, 1),
+    fetch: async (input, init) => {
+      const path = String(input);
+      if (path === "/api/system-upgrade") {
+        if (!server.status) throw new Error("offline");
+        return Response.json({ now: iso(now), startsAt: null, serverClosesAt: null, expectedEndAt: null, note: null, tester: init?.headers?.["x-tester-pass"] === PASS, ...server.status });
+      }
+      server.sent.push(path);
+      return server.answer(path);
+    },
+  });
+  const pass = async (ms) => {
+    const end = now + ms;
+    for (;;) {
+      await new Promise((r) => setImmediate(r));
+      const next = timers.filter((t) => t.at <= end).sort((a, b) => a.at - b.at)[0];
+      if (!next) break;
+      now = Math.max(now, next.at);
+      timers.splice(timers.indexOf(next), 1);
+      next.run();
+    }
+    now = end;
+    await new Promise((r) => setImmediate(r));
+  };
+  return { screen, server, pass, show: () => screen.view().show };
+}
+const refusal = () => new Response("{}", { status: 503, headers: { "x-system-upgrade": "closed" } });
+const planOf = (ms) => ({ state: "soon", startsAt: iso(now + ms), serverClosesAt: iso(now + ms + 90_000) });
+const closed = { state: "closed", startsAt: iso(now), serverClosesAt: iso(now) };
+
+{
+  const p = page();
+  p.server.status = planOf(60_000);
+  await p.screen.ask();
+  same(p.show(), "soon", "the strip before the start");
+  await p.pass(59_000);
+  same(p.show(), "soon");
+  await p.pass(1_100);
+  same(p.show(), "cover", "the cover at the announced time, without asking again");
+  p.server.status = null;
+  await p.screen.ask();
+  same(p.show(), "cover", "no answer changes nothing");
+  p.server.status = { state: "open" };
+  await p.screen.ask();
+  same(p.show(), "nothing", "and it goes away by itself");
+}
+{
+  // An order, its payment and its photo are three requests.
+  const p = page();
+  p.server.status = planOf(10_000);
+  await p.screen.ask();
+  await p.pass(9_000);
+  const slow = [];
+  p.server.answer = () => new Promise((r) => slow.push(() => r(new Response("fine"))));
+  let save = p.screen.fetch("/inbox", { method: "POST", headers: { "next-action": "x" } });
+  await p.pass(4_000);
+  same(p.show(), "soon", "the cover waits while a save is running");
+  slow.shift()();
+  await save;
+  await p.pass(500);
+  save = p.screen.fetch("/inbox", { method: "POST" });
+  await p.pass(4_000);
+  same(p.show(), "soon", "and for the one that follows it");
+  slow.shift()();
+  await save;
+  await p.pass(2_500);
+  same(p.show(), "cover");
+}
+{
+  const p = page();
+  p.server.status = planOf(1_000);
+  await p.screen.ask();
+  p.server.answer = () => new Promise(() => {});
+  void p.screen.fetch("/inbox", { method: "POST" });
+  await p.pass(95_000);
+  same(p.show(), "soon");
+  await p.pass(10_000);
+  same(p.show(), "cover", "a save that never ends does not keep the cover away for ever");
+}
+{
+  const p = page();
+  p.server.answer = refusal;
+  p.server.status = { ...closed };
+  p.screen.noteInput();
+  const res = await p.screen.fetch("/inbox", { method: "POST", headers: { "next-action": "x" } });
+  ok(res.status === 503 && (await res.text()) === REFUSED_WORDS && res.headers.get("content-type") === "text/plain", "a refused press says so in words");
+  await p.pass(10);
+  ok(p.show() === "cover" && p.screen.view().refused, "the cover comes at once, and says the press was not accepted");
+  same(p.server.sent.length, 1, "and the press is not sent again");
+  // A page part asked for in that moment.
+  let part = null;
+  void p.screen.fetch("/inbox?_rsc=1", { headers: { rsc: "1" } }).then((r) => (part = r));
+  await p.pass(25_000);
+  ok(part === null, "a page part waits, so Next.js does not load the page again");
+  p.server.answer = () => new Response("part");
+  p.server.status = { state: "open" };
+  await p.screen.ask();
+  await p.pass(1_000);
+  ok(p.show() === "nothing" && (await part.text()) === "part", "and is fetched once Connect is open");
+  ok(!p.screen.view().refused);
+}
+{
+  const p = page();
+  p.server.answer = refusal;
+  p.server.status = { state: "open" }; // another server, still answering from memory
+  await p.screen.fetch("/api/inbox/pulse");
+  await p.pass(1_000);
+  await p.screen.ask();
+  same(p.show(), "cover", "an 'open' just after a refusal is not believed yet");
+  await p.pass(30_000);
+  await p.screen.ask();
+  same(p.show(), "nothing");
+}
+{
+  const p = page();
+  p.server.status = { ...closed };
+  await p.screen.ask();
+  const kept = [];
+  same(await p.screen.tryPass("wrong", (c) => kept.push(c)), "no");
+  ok(p.show() === "cover" && !kept.length);
+  same(await p.screen.tryPass(PASS, (c) => kept.push(c)), "yes");
+  ok(p.show() === "testing" && kept[0] === PASS, "a tester works on the same page, without a reload");
+}
+{
+  const p = page();
+  p.server.answer = () => new Response("x", { status: 503 });
+  await p.screen.fetch("/inbox?_rsc=1", { headers: { rsc: "1" } });
+  same(p.show(), "nothing", "an ordinary error is not maintenance");
+  await p.screen.fetch("https://elsewhere.example.test/x");
+}
+
+// ── Wiring ───────────────────────────────────────────────────────────────────
+const src = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
+const toml = src("wrangler.toml");
+ok(/^main = "edge\/worker\.js"$/m.test(toml), "Cloudflare runs the gate first");
+same([...toml.matchAll(/^SYSTEM_UPGRADE_CODE = "(.*)"$/gm)].map((m) => m[1]), ["CONNECT", "CONNECT-TEST"], "live and staging have their own codes");
+ok(/<SystemUpgrade \/>\s*\{children\}/.test(src("src/app/layout.tsx")), "the notice is on every page, sign-in included");
+ok(src("src/instrumentation-client.ts").includes("startUpgradeScreen()"));
+for (const f of ["src/components/inbox/LiveRefresh.tsx", "src/app/(app)/internal/LiveRefresh.tsx", "src/components/shell/NotifyPoller.tsx"]) ok(src(f).includes("if (screenCovered()) return;"), `${f} rests under the cover`);
+
+Date.now = realNow;
+console.log(`smoke-system-upgrade: all ${checks} checks passed`);

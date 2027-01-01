@@ -110,7 +110,7 @@ export default async function AppLayout({
       {theme ? <style>{theme}</style> : null}
       <ToastProvider>
       {reviewer ? <DemoNotice /> : null}
-      <div data-shell className="flex h-dvh flex-col overflow-hidden">
+      <div data-shell className="flex h-[calc(100dvh-var(--upgrade-strip,0px))] flex-col overflow-hidden">
         {staging ? (
           <div className="shrink-0 bg-amber-400 px-3 py-0.5 text-center text-xs font-semibold text-amber-950">
             STAGING - test data only, WhatsApp is off
