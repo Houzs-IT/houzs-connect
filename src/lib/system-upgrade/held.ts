@@ -157,7 +157,7 @@ export async function stagingTimer(env: HeldEnv, send: (request: Request, env: H
   // Made up for this one call: staging needs no secret of its own for it.
   const key = crypto.randomUUID();
   const res = await send(new Request("https://staging.invalid/api/cron", { method: "POST", headers: { "x-cron-key": key } }), { ...env, CRON_SECRET: key });
-  await res.body?.cancel();
+  await res.arrayBuffer();
   return res.status;
 }
 
