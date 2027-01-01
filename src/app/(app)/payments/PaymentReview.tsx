@@ -8,10 +8,13 @@ import { useAppViewer } from "@/components/useAppViewer";
 import { displayName, formatPhone, initials, tint } from "@/lib/format";
 import { fmt } from "@/lib/i18n/dict";
 import { RECEIPT_LIMIT_NOTE, RECEIPT_READS_PER_DAY } from "@/lib/receipt-limit";
-import { reviewPayment, updatePaymentFields } from "./actions";
-import { erpLockReason, PUSH_STUCK_AFTER } from "@/lib/sync/erp-payments-core";
+import { markPaymentKeyed, reviewPayment, updatePaymentFields } from "./actions";
+import { erpLockReason, needsPerson, PUSH_STUCK_AFTER } from "@/lib/sync/erp-payments-core";
 import { money } from "./util";
 import type { ErpSyncState } from "@/lib/sync/erp-payments";
+
+const smallButton =
+  "h-[44px] rounded-[8px] border border-[var(--color-border)] px-3 text-[12.5px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)] disabled:opacity-40 md:h-[34px]";
 
 export interface ReviewPayment {
   id: string;
@@ -109,6 +112,16 @@ export function PaymentReview({
       if (!res.ok) return setMsg({ ok: false, text: res.error ?? "Could not save." });
       setHeldAt(null);
       router.push(status === "PENDING" ? backHref : nextHref);
+      router.refresh();
+    });
+
+  const [asking, setAsking] = useState(false);
+  const markIt = (keyed: boolean) =>
+    start(async () => {
+      const res = await markPaymentKeyed(p.id, keyed);
+      setAsking(false);
+      if (!res.ok) return setMsg({ ok: false, text: res.error ?? "Could not save." });
+      setMsg(null);
       router.refresh();
     });
 
@@ -339,6 +352,8 @@ export function PaymentReview({
                 const [dot, label, tone] =
                   needsManual
                     ? ["bg-[var(--color-pastel-orange-ink)]", L.erpNeedsManual, "text-[var(--color-pastel-orange-ink)]"]
+                    : erpSync?.keyed
+                      ? ["bg-[var(--color-success)]", fmt(L.erpKeyed, { who: erpSync.keyed.by }), "text-[var(--color-success)]"]
                     : st === "SYNCED"
                       ? ["bg-[var(--color-success)]", L.erpSynced, "text-[var(--color-success)]"]
                       : st === "BLOCKED"
@@ -358,6 +373,27 @@ export function PaymentReview({
                     {(st !== "PENDING" || stuck) && erpSync?.reason && (
                       <p className="mt-1 text-[11.5px] text-[var(--color-faint)]">{erpSync.reason}</p>
                     )}
+                    {asking ? (
+                      <div className="mt-2.5">
+                        <p className="text-[12px] text-[var(--color-ink)]">{L.erpKeyedAsk}</p>
+                        <div className="mt-2 flex gap-2">
+                          <button type="button" disabled={pending} onClick={() => setAsking(false)} className={smallButton}>
+                            {L.cancel}
+                          </button>
+                          <button type="button" disabled={pending} onClick={() => markIt(true)} className={smallButton}>
+                            {L.erpKeyedYes}
+                          </button>
+                        </div>
+                      </div>
+                    ) : needsPerson(erpSync) ? (
+                      <button type="button" disabled={pending} onClick={() => setAsking(true)} className={`mt-2.5 ${smallButton}`}>
+                        {L.erpKeyedMark}
+                      </button>
+                    ) : erpSync?.keyed ? (
+                      <button type="button" disabled={pending} onClick={() => markIt(false)} className={`mt-2.5 ${smallButton}`}>
+                        {L.erpKeyedUndo}
+                      </button>
+                    ) : null}
                   </div>
                 );
               })()

@@ -138,6 +138,7 @@ function route(method: WriteEntry["method"], path: string, id: string, module: W
 
 const READ_ONLY = "Reads only (a server action that changes nothing); reads go through the connector's read catalogue.";
 const OWN_CHOICE = "A person's own safety step (agreeing to the chat rules, reporting, blocking, closing a report): done by them on the screen.";
+const LOOKED = "A person says they have looked for themselves (at the chat, or at the order in the ERP): done by them on the screen.";
 const UPLOAD = "File upload not offered through the connector: no use of it was found in the 90 days to 25 Dec 2026. attach_file covers files to customers, internal chat and profile photos.";
 const CONNECTOR = "The AI Connector's own access and settings: never changed through the connector itself.";
 const SESSION = "Changes the browser session (sign-in cookie / company switch), not business data.";
@@ -343,10 +344,12 @@ export const WRITE_CATALOG: WriteEntry[] = [
 
   // ── System Logs ──
   act(LOGS, "resendMessage", "resend_message", "logs", "normal", "send", "Send a failed outgoing WhatsApp message again (text or template), to the same customer.", "Signed in; message in the person's company; only a FAILED outgoing message.", { messageId: "id!" }, { target: "messageId", openWorld: true }),
+  no(LOGS, "closeForPerson", "close_webhook_event", "logs", "Close a delivery a person has dealt with.", LOOKED),
 
   // ── Payments (money: all high) ──
   act(PAY, "updatePaymentFields", "update_payment_fields", "payments", "high", "update", "Correct a payment slip's amount, reference, method or order number (only while it is To check). Give only what changes; \"\" clears a reference, method or order number.", "\"Confirm payments\"; payment in the person's company; not ERP-locked.", { paymentId: "id!", amount: "str", referenceNo: "str", method: "str", orderRef: "str" }, { target: "paymentId", read: "/payments/:paymentId", caps: ["payments"] }),
   act(PAY, "reviewPayment", "review_payment", "payments", "high", "update", "Confirm, reject or reopen a payment; confirming then sends it to the ERP Sales Order, which can still refuse it.", "\"Confirm payments\"; payment in the person's company; an ERP-locked payment cannot be reopened or rejected.", { paymentId: "id!", status: "enum:VERIFIED|REJECTED|PENDING!" }, { target: "paymentId", read: "/payments/:paymentId", caps: ["payments"], openWorld: true }),
+  no(PAY, "markPaymentKeyed", "mark_payment_keyed", "payments", "Mark a payment as keyed in the ERP by hand, or take the mark back.", LOOKED),
   no(PAY, "findPaymentContacts", "find_payment_contacts", "payments", "Contacts for the Record payment picker.", READ_ONLY),
   act(PAY, "recordPayment", "record_payment", "payments", "high", "create", "Record a payment by hand (bank transfer, cash); it is saved in Connect only: without a slip image it does not reach the ERP.", "\"Confirm payments\"; the contact in the person's company.", { contactId: "id!", amount: "str!", method: "str", referenceNo: "str", orderRef: "str", confirmed: "bool" }, { target: "contactId", caps: ["payments"], openWorld: true }),
 

@@ -40,6 +40,21 @@ export interface ErpWebhookPayload {
   name?: string;
   automation?: string; // trigger a specific automation by name (optional)
   attributes?: Record<string, string>;
+  /** The ERP's own number for this event, the same when it is sent again (erp-once.ts). */
+  requestId?: string;
+  /** When the ERP sent it (ISO time). Details older than the saved ones are left out. */
+  sentAt?: string;
+}
+
+/** The ERP event that only brings a customer's order details up to date and messages nobody. */
+const DETAILS_ONLY = "__erp_contact_sync__";
+/** Contact attribute: the `sentAt` of the newest details saved. ISO, UTC, so it compares as text. */
+export const ERP_DETAILS_AT_KEY = "__erp_details_at";
+
+/** `sentAt` as ISO UTC; null when there is none to go by. A clock that runs ahead must not shut later details out. */
+export function detailsTime(sentAt: unknown, now = Date.now()): string | null {
+  const t = typeof sentAt === "string" ? Date.parse(sentAt) : NaN;
+  return Number.isNaN(t) ? null : new Date(Math.min(t, now)).toISOString();
 }
 
 async function resolveCompany(companySlug?: string) {
@@ -100,7 +115,11 @@ export async function resolveErpCompany(payload: ErpWebhookPayload) {
  * matching WEBHOOK-triggered automation, which sends the first WhatsApp message.
  * This is the core seam that replaces Seampify's webhook + Google Apps Script.
  */
-export async function handleErpWebhook(payload: ErpWebhookPayload) {
+export async function handleErpWebhook(
+  payload: ErpWebhookPayload,
+  /** From erp-once.ts: the event's row exists already; and a last check before anything goes to the customer. */
+  once?: { logged: true; beforeSending: () => Promise<void> }
+) {
   const db = getDb();
   const company = await resolveErpCompany(payload);
   if (!company) return { ok: false, error: "no company" as const };
@@ -113,7 +132,7 @@ export async function handleErpWebhook(payload: ErpWebhookPayload) {
   // A stage signal only moves a tag on a conversation that already exists: no
   // contact upsert, no attribute merge, no run, no new conversation.
   if (isStageSignal(payload.automation)) {
-    await db.insert(webhookEvent).values({ source: "erp", eventType: payload.automation ?? "stage_signal", payload: payload as object });
+    if (!once) await db.insert(webhookEvent).values({ source: "erp", eventType: payload.automation ?? "stage_signal", payload: payload as object });
     const applied = await applyStageSignal({ companyId: company.id, phone, automation: String(payload.automation).trim() });
     return { ok: true as const, ...applied, runs: [] as string[] };
   }
@@ -144,12 +163,24 @@ export async function handleErpWebhook(payload: ErpWebhookPayload) {
   });
   if (dateEffects.clientDeliveryDate) mergedAttrs.client_delivery_date = dateEffects.clientDeliveryDate;
   if (dateEffects.history) mergedAttrs[DELIVERY_DATE_HISTORY_KEY] = dateEffects.history;
+  // Late details (held up on the way, or sent again) never replace newer ones. A real send
+  // still writes its own, as its message names them, but does not turn the time back.
+  const sentAt = detailsTime(payload.sentAt);
+  const savedAt = prevAttrs[ERP_DETAILS_AT_KEY] ?? "";
+  const detailsOnly = payload.automation?.trim() === DETAILS_ONLY;
+  if (sentAt && sentAt > savedAt) mergedAttrs[ERP_DETAILS_AT_KEY] = sentAt;
   const contact = existing
     ? (
         await db
           .update(contactTable)
           .set({ attributes: mergedAttrs, name: payload.name ?? existing.name })
-          .where(eq(contactTable.id, existing.id))
+          .where(
+            and(
+              eq(contactTable.id, existing.id),
+              // Asked of the row itself: two of them can arrive in the same moment.
+              detailsOnly && sentAt ? sql`coalesce(${contactTable.attributes} ->> ${ERP_DETAILS_AT_KEY}::text, '') <= ${sentAt}` : undefined
+            )
+          )
           .returning()
       )[0]
     : (
@@ -165,11 +196,16 @@ export async function handleErpWebhook(payload: ErpWebhookPayload) {
           .returning()
       )[0];
 
-  await db.insert(webhookEvent).values({
-    source: "erp",
-    eventType: payload.automation ?? "order_event",
-    payload: payload as object,
-  });
+  if (!once) {
+    await db.insert(webhookEvent).values({
+      source: "erp",
+      eventType: payload.automation ?? "order_event",
+      payload: payload as object,
+    });
+  }
+  if (!contact && existing && detailsOnly) {
+    return { ok: true as const, contactId: existing.id, conversationId: null, triggered: [] as string[], runs: [] as string[], skipped: "newer details are saved already" };
+  }
 
   // The "Action Callback Id" the Sheet/ERP sends: `automation` is the canonical
   // field, but the live Apps Script sometimes flattens it as `attributes.status`.
@@ -250,6 +286,7 @@ export async function handleErpWebhook(payload: ErpWebhookPayload) {
   };
 
   const runs: string[] = [];
+  if (automations.length) await once?.beforeSending();
   for (const a of webhookAutomations) {
     await supersedeRuns(a.id, contact.id, "new ERP send");
     const run = await startRun(a.id, contact.id, { sentByMemberId, pinned: pinnedFor(a.name) });

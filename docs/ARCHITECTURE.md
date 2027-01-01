@@ -344,6 +344,24 @@ migration 0048). Check `scripts/smoke-staff-safety.mjs`.
   reporter's or the reported person's company, never for the reported person.
 - The store review account sees and uses this inside its demo company only.
 
+## 6h. Work that stopped halfway
+
+`webhook_event` is the list of what arrived; `processed = false` means "not finished". No
+table or column was added for any of this.
+
+| What | How it is finished | Where a person sees it |
+| --- | --- | --- |
+| A WhatsApp delivery (`source = whatsapp`) | `src/lib/whatsapp/process-inbound.ts` marks each step in the row; `pick-up.ts` (every scheduled run) goes on from there for 3 days. Nothing that may have answered the customer is run again | `source = whatsapp-check` |
+| The same delivery twice at once | the message's row id is made from WhatsApp's id, so the second copy saves nothing and answers nothing (`transport.ts` `recordInboundOnce`) | |
+| An ERP event sent twice | optional `requestId` and `sentAt` on `POST /api/webhooks/erp` (`src/lib/automation/erp-once.ts`). Without them nothing changes | |
+| A customer's answer the ERP did not take | `src/lib/automation/answer-retry.ts` sends the same body with the same `callback_id` for a day. A newer answer takes its place | `source = erp-answer` |
+| A payment the ERP took but could not put on the order | Payments, "Already keyed in the ERP" (a mark in Connect only; `erp-payments-core.ts` `withKeyed`) | Payments |
+
+A person closes the first and fourth in System Logs, Webhook deliveries ("I have dealt with it",
+Super Admin). Each has its own light in the health report. Older ERP events are also
+`processed = false`; they are only a log and must never be run again. Smokes:
+`smoke-unfinished-deliveries.mjs`, `smoke-erp-repeats.mjs`.
+
 ## 7. Build phases
 
 - **Phase 0 — Foundation (DONE):** repo, schema, DB, Houzs seed (8 members/org chart,
