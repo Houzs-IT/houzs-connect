@@ -4,7 +4,8 @@
 
 import { CORS_HEADERS } from "../mcp/core";
 import { NOTICE_PAGE_HEADERS, REFUSED_WORDS, TESTER_COOKIE, TESTER_HEADER, UPGRADE_HEADER, UPGRADE_STATUS_PATH, noticePage } from "./notice";
-import { upgradeCode, upgradeStatus, type KeepAlive, type UpgradeEnv, type UpgradeStatus } from "./state";
+import { HELD_PATH, boxHasDeliveries, heldCounts, holdDelivery, type HeldEnv } from "./held";
+import { upgradeCode, upgradeStatus, type KeepAlive, type UpgradeStatus } from "./state";
 
 const isRead = (r: Request) => r.method === "GET" || r.method === "HEAD";
 
@@ -63,10 +64,11 @@ const json = (request: Request, status: number, body: unknown, extra: Record<str
 
 const iso = (at: number | null | undefined) => (at == null ? null : new Date(at).toISOString());
 
-async function ownStatus(request: Request, env: UpgradeEnv, keepAlive: KeepAlive | null): Promise<Response> {
+async function ownStatus(request: Request, env: HeldEnv, keepAlive: KeepAlive | null): Promise<Response> {
   const code = upgradeCode(env);
   const status: UpgradeStatus = code ? await upgradeStatus(env, code, keepAlive) : { phase: "open", window: null, forcedOpen: false };
   const shown = status.phase === "open" ? null : status.window;
+  const counts = code && new URL(request.url).searchParams.get("detail") === "1" ? { known: status.window !== null, ...(await heldCounts(env, code)) } : {};
   return json(request, 200, {
     state: status.phase,
     covered: code !== null,
@@ -79,6 +81,7 @@ async function ownStatus(request: Request, env: UpgradeEnv, keepAlive: KeepAlive
     expectedEndAt: shown?.expectedEndAt ?? null,
     note: shown?.note ?? null,
     tester: await isTester(request, status),
+    ...counts,
   });
 }
 
@@ -100,13 +103,20 @@ function refuse(request: Request, path: string, status: UpgradeStatus): Response
 }
 
 /** Answers the request itself, or null to let it through. */
-export async function systemUpgradeGate(request: Request, env: UpgradeEnv, keepAlive: KeepAlive | null): Promise<Response | null> {
+export async function systemUpgradeGate(request: Request, env: HeldEnv, keepAlive: KeepAlive | null): Promise<Response | null> {
   const path = new URL(request.url).pathname;
   if (path === UPGRADE_STATUS_PATH && isRead(request)) return ownStatus(request, env, keepAlive);
   if (alwaysOpen(request, path)) return null;
   const code = upgradeCode(env);
   if (!code) return null;
   const status = await upgradeStatus(env, code, keepAlive);
+  // WhatsApp does not wait for the end of the maintenance: its deliveries are kept (held.ts).
+  if (path === HELD_PATH && request.method === "POST") {
+    if (status.phase === "closed") return (await holdDelivery(request, env, code)) ?? refuse(request, path, status);
+    const reopenedAt = status.phase === "open" && status.window ? status.window.changedAt : null;
+    if (reopenedAt === 0 || !(await boxHasDeliveries(env, code, reopenedAt))) return null;
+    return (await holdDelivery(request, env, code)) ?? refuse(request, path, status);
+  }
   if (status.phase === "open") return null;
   // The scheduler stops at the announced time, 90 seconds before the door closes, so that no run is cut by it. Testers do not start it.
   if (path === "/api/cron") {

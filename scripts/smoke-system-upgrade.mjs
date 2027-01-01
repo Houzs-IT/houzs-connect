@@ -109,7 +109,6 @@ const refusedPaths = [
   ["/inbox/abc?_rsc=1", { headers: { rsc: "1" } }],
   ["/api/mcp", { method: "POST" }],
   ["/api/v1/messages", { method: "POST" }],
-  ["/api/webhooks/whatsapp", { method: "POST", body: "{}" }],
   ["/api/webhooks/erp", { method: "POST", body: "{}" }],
   ["/api/webhooks/driver", { method: "POST", body: "{}" }],
   ["/api/cron", { method: "POST" }],

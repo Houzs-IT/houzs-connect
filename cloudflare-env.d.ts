@@ -31,6 +31,7 @@ interface CloudflareEnv {
 
   // WhatsApp transport (see src/lib/whatsapp/cloud-api.ts).
   WHATSAPP_MODE?: string;
+  WHATSAPP_APP_SECRET?: string;
   WHATSAPP_TOKEN?: string;
   WHATSAPP_PHONE_NUMBER_ID?: string;
   WHATSAPP_VERIFY_TOKEN?: string;
@@ -103,6 +104,9 @@ interface CloudflareEnv {
   // 24 hours ahead) opens Connect whatever the IT Hub says; normally unset.
   SYSTEM_UPGRADE_CODE?: string;
   SYSTEM_UPGRADE_FORCE_OPEN_UNTIL?: string;
+  // Secret. Locks the WhatsApp deliveries kept while Connect is closed (held.ts): "1:<base64 of
+  // 32 random bytes>". Add a second key as "1:...,2:..."; drop the old one only with the box empty.
+  SYSTEM_UPGRADE_HOLD_KEYS?: string;
 
   // R2 bucket for Internal staff-chat attachments (images + files). prod ->
   // houzs-connect-files, staging -> houzs-connect-files-staging, and a local

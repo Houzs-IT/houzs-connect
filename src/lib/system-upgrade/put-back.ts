@@ -1,0 +1,188 @@
+// Puts the WhatsApp deliveries kept during maintenance (held.ts) through the same handling as any
+// other, from the scheduled run: one at a time, in order of arrival, waiting for each. Never
+// through the public webhook, which answers before the work is done.
+//
+// A delivery leaves the box only when its handling ended well, or when it lies in failed/ and
+// System Logs has a row for a person. Everything before that may be repeated: the row's id is made
+// from the delivery's name, and process-inbound.ts marks every step in the row.
+
+import { sql } from "drizzle-orm";
+import type { DB } from "@/db/client";
+import { loadRoutingTable } from "@/lib/whatsapp/channels";
+import { PERSON_SOURCE } from "@/lib/whatsapp/pick-up";
+import { processDelivery, type WaEntry } from "@/lib/whatsapp/process-inbound";
+import { MissingKey, failedPrefix, heldPrefix, unseal, type HeldEnv } from "./held";
+import { upgradeCode, upgradeKey, upgradeStatus } from "./state";
+
+/** The `source` of a row while its delivery is being put back. pick-up.ts leaves these alone. */
+export const HELD_SOURCE = "whatsapp-held";
+const BUDGET_MS = 60_000;
+/** Longer than any delivery takes; after it a run that was cut off no longer stands in the way. */
+const LEASE_MS = 5 * 60_000;
+const MAX_TRIES = 5;
+const FAILED_LOOKED_AT = 20;
+
+type Store = NonNullable<HeldEnv["FILES"]>;
+type Row = { source: string; event_type: string | null; processed: boolean; payload: { entry?: WaEntry[]; _work?: Record<string, string>; _held?: { tries?: number } } };
+
+export interface PutBack {
+  done: number;
+  toPerson: number;
+  /** Deliveries still waiting. What the clock starts (reminders, campaigns) waits for them. */
+  waiting: boolean;
+  stopped?: string;
+}
+
+/** One run at a time. Null: another one is at work. */
+async function takeLease(files: Store, key: string) {
+  const until = () => JSON.stringify({ until: Date.now() + LEASE_MS });
+  const had = await files.get(key);
+  if (had) {
+    const was = (await new Response(had.body).json().catch(() => null)) as { until?: number } | null;
+    if ((was?.until ?? 0) > Date.now()) return null;
+  }
+  let held = await files.put(key, until(), { onlyIf: had ? { etagMatches: had.etag } : { etagDoesNotMatch: "*" } });
+  if (!held) return null;
+  return {
+    async renew(): Promise<boolean> {
+      held = held && (await files.put(key, until(), { onlyIf: { etagMatches: held.etag } }));
+      return held !== null;
+    },
+    async giveUp(): Promise<void> {
+      if (held) await files.put(key, JSON.stringify({ until: 0 }), { onlyIf: { etagMatches: held.etag } });
+    },
+  };
+}
+
+const rowId = (name: string) => `held-${name.slice(-36)}`;
+const arrival = (name: string) => new Date(name.slice(0, 24));
+
+/** The delivery's own row, made once, with one more try counted. */
+async function openRow(db: DB, name: string, payload: object): Promise<Row> {
+  await db.execute(sql`
+    insert into connect.webhook_event (id, source, event_type, payload, processed, created_at)
+    values (${rowId(name)}, ${HELD_SOURCE}, 'message', ${JSON.stringify(payload)}::jsonb, false, ${arrival(name).toISOString()}::timestamptz)
+    on conflict (id) do nothing`);
+  const [row] = (await db.execute(sql`
+    update connect.webhook_event
+    set payload = payload || jsonb_build_object('_held', jsonb_build_object('tries', coalesce((payload->'_held'->>'tries')::int, 0) + 1))
+    where id = ${rowId(name)} returning source, event_type, processed, payload`)) as unknown as Row[];
+  if (!row) throw new Error("the delivery's row could not be written");
+  return row;
+}
+
+const close = (db: DB, name: string, source: string, note: string, processed: boolean) =>
+  db.execute(sql`update connect.webhook_event set source = ${source}, event_type = ${note}, processed = ${processed} where id = ${rowId(name)}`);
+
+async function one(db: DB, env: HeldEnv, files: Store, code: string, name: string, routing: Awaited<ReturnType<typeof loadRoutingTable>>): Promise<"done" | "person" | "again"> {
+  const object = await files.get(heldPrefix(code) + name);
+  if (!object) return "done";
+  const sealed = await new Response(object.body).text();
+
+  /** The row first: a person sees it even if the rest breaks off, and the next run goes on from it. */
+  const toPerson = async (note: string): Promise<"person"> => {
+    await close(db, name, PERSON_SOURCE, note, false);
+    await files.put(failedPrefix(code) + name, sealed);
+    await files.delete(heldPrefix(code) + name);
+    return "person";
+  };
+
+  let body: { entry?: WaEntry[] } | null = null;
+  let unreadable: string | null = null;
+  try {
+    const text = await unseal(env, name, sealed);
+    try {
+      body = JSON.parse(text);
+    } catch {
+      unreadable = "check:unreadable";
+    }
+  } catch (e) {
+    if (e instanceof MissingKey) throw e;
+    unreadable = "check:cannot-open";
+  }
+  if (!unreadable && !Array.isArray(body?.entry)) unreadable = "check:unreadable";
+
+  const row = await openRow(db, name, unreadable ? {} : body!);
+  // Finished or given to a person by a run that broke off before it took the delivery out.
+  if (row.source === PERSON_SOURCE) return toPersonAgain(files, code, name, sealed);
+  if (row.processed) {
+    await files.delete(heldPrefix(code) + name);
+    return "done";
+  }
+  if (unreadable) return toPerson(unreadable);
+  if ((row.payload._held?.tries ?? 1) > MAX_TRIES) return toPerson("check:gave-up");
+
+  let result: { note: string; processed: boolean };
+  try {
+    result = await processDelivery(db, {
+      eventId: rowId(name),
+      entries: body!.entry!,
+      routing,
+      again: { at: arrival(name), marks: row.payload._work ?? {}, held: true },
+    });
+  } catch (e) {
+    console.error("[system-upgrade] a kept WhatsApp delivery did not go through: tried again on the next run", e);
+    await db.execute(sql`update connect.webhook_event set event_type = ${`failed:${String((e as Error)?.message ?? e).slice(0, 120)}`} where id = ${rowId(name)}`).catch(() => {});
+    return "again";
+  }
+  if (!result.processed) return toPerson(result.note.startsWith("dropped:number-not-assigned") ? "check:number-not-assigned" : result.note);
+  await close(db, name, "whatsapp", result.note, true);
+  await files.delete(heldPrefix(code) + name);
+  return "done";
+}
+
+async function toPersonAgain(files: Store, code: string, name: string, sealed: string): Promise<"person"> {
+  await files.put(failedPrefix(code) + name, sealed);
+  await files.delete(heldPrefix(code) + name);
+  return "person";
+}
+
+/** The copies in failed/ that a person has dealt with ("I have dealt with it" in System Logs). */
+async function clearLookedAt(db: DB, files: Store, code: string): Promise<void> {
+  const { objects } = await files.list({ prefix: failedPrefix(code), limit: FAILED_LOOKED_AT });
+  for (const o of objects) {
+    const name = o.key.slice(failedPrefix(code).length);
+    const [row] = (await db.execute(sql`select processed from connect.webhook_event where id = ${rowId(name)} and now() is not null`)) as unknown as { processed: boolean }[];
+    if (row?.processed) await files.delete(o.key);
+  }
+}
+
+/** One scheduled run's share. `waiting` is true whenever it is not certain that the box is empty. */
+export async function putBackHeld(db: DB, env: HeldEnv): Promise<PutBack> {
+  const out: PutBack = { done: 0, toPerson: 0, waiting: false };
+  const code = upgradeCode(env);
+  const files = env.FILES;
+  if (!code || !files || env.CONNECT_PREVIEW === "1") return out;
+  const first = () => files.list({ prefix: heldPrefix(code), limit: 1000 });
+
+  let page = await first();
+  if (!page.objects.length) {
+    await clearLookedAt(db, files, code);
+    return out;
+  }
+  out.waiting = true;
+  const lease = await takeLease(files, upgradeKey(code, "put-back.json"));
+  if (!lease) return { ...out, stopped: "another run is at work" };
+  const end = Date.now() + BUDGET_MS;
+  try {
+    const routing = await loadRoutingTable(db);
+    for (;;) {
+      for (const { key } of page.objects) {
+        if (Date.now() > end) return { ...out, stopped: "more on the next run" };
+        const now = await upgradeStatus(env, code, null);
+        if (now.phase === "closed" || (now.phase === "soon" && Date.now() >= (now.window?.startsAt ?? 0))) return { ...out, stopped: "closed again" };
+        if (!(await lease.renew())) return { ...out, stopped: "another run is at work" };
+        const went = await one(db, env, files, code, key.slice(heldPrefix(code).length), routing);
+        // The ones behind it wait: a customer's second answer must not pass the first.
+        if (went === "again") return { ...out, stopped: "one did not go through" };
+        if (went === "done") out.done++;
+        else out.toPerson++;
+      }
+      // What arrived meanwhile joined the box.
+      page = await first();
+      if (!page.objects.length) return { ...out, waiting: false };
+    }
+  } finally {
+    await lease.giveUp().catch(() => {});
+  }
+}

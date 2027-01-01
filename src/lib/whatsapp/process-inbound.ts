@@ -99,7 +99,12 @@ export type Delivery = {
   entries: WaEntry[];
   routing: Awaited<ReturnType<typeof loadRoutingTable>>;
   /** Set when an unfinished delivery is run again: when it arrived, and the marks it left. */
-  again?: { at: Date; marks: Record<string, string> };
+  again?: {
+    at: Date;
+    marks: Record<string, string>;
+    /** Kept while Connect was closed (system-upgrade/put-back.ts): in order, so its taps still count however late. */
+    held?: boolean;
+  };
 };
 
 const mark = (db: Pick<DB, "execute">, eventId: string | null, waId: string, step: Step) =>
@@ -127,7 +132,7 @@ async function ownedByAnother(db: DB, eventId: string, waId: string, at: Date): 
   const has = JSON.stringify({ entry: [{ changes: [{ value: { messages: [{ id: waId }] } }] }] });
   const rows = (await db.execute(sql`
     select 1 from connect.webhook_event
-    where source in ('whatsapp', 'whatsapp-check') and id <> ${eventId} and now() is not null
+    where source in ('whatsapp', 'whatsapp-check', 'whatsapp-held') and id <> ${eventId} and now() is not null
       and created_at between ${at.toISOString()}::timestamptz - interval '1 day' and ${at.toISOString()}::timestamptz + interval '2 days'
       and payload @> ${has}::jsonb
       and (payload->'_work'->>${waId}::text is not null or event_type like 'handled:%message(s)%')
@@ -324,7 +329,7 @@ async function giveOwner(db: DB, s: Saved, companyId: string): Promise<void> {
 }
 
 /** The flows, then the automatic reply and an owner for what no flow took. Once per message, see takeFlows. */
-async function answerMessage(db: DB, s: Saved, m: WaMessage, p: Parts, channel: { id: string; companyId: string }): Promise<void> {
+async function answerMessage(db: DB, s: Saved, m: WaMessage, p: Parts, channel: { id: string; companyId: string }, late: boolean): Promise<void> {
   const reaction = m.type === "reaction";
   const flows = await handleInboundMessage(
     s.contact.id,
@@ -362,7 +367,7 @@ async function answerMessage(db: DB, s: Saved, m: WaMessage, p: Parts, channel: 
       console.error("ASK_TO_TYPE_FAIL", e);
       return false;
     });
-    if (!reaction && !askedToType) {
+    if (!reaction && !askedToType && !late) {
       await maybeAutoReply(db, {
         conversationId: s.convo.id,
         companyId: channel.companyId,
@@ -467,7 +472,7 @@ export async function processDelivery(db: DB, d: Delivery): Promise<{ note: stri
           continue;
         }
         const { slip } = await keepFile(db, s, p, channel.companyId, !!d.again);
-        if (d.again && !(await stillCurrent(db, s, d.again.at, allIds))) {
+        if (d.again && !d.again.held && !(await stillCurrent(db, s, d.again.at, allIds))) {
           await slip;
           checks.add("not-answered");
           await giveOwner(db, s, channel.companyId);
@@ -478,7 +483,9 @@ export async function processDelivery(db: DB, d: Delivery): Promise<{ note: stri
           duplicates++;
           continue;
         }
-        await answerMessage(db, s, m, p, channel);
+        // A welcome or away message this late would surprise the customer: a person answers.
+        const late = !!d.again && Date.now() - d.again.at.getTime() > ANSWER_WITHIN_MS;
+        await answerMessage(db, s, m, p, channel, late);
         if (m.id && p.isMedia) await mark(db, d.eventId, m.id, "answered");
         await slip;
         if (m.id) await mark(db, d.eventId, m.id, "done");
@@ -487,7 +494,7 @@ export async function processDelivery(db: DB, d: Delivery): Promise<{ note: stri
     }
   }
   const dup = duplicates ? `;duplicate:${duplicates}` : "";
-  const later = d.again ? ";picked-up" : "";
+  const later = d.again ? (d.again.held ? ";kept-during-maintenance" : ";picked-up") : "";
   const answered = `handled:${handled}-message(s)${dup}${later}`;
   if (refused.length) {
     return { note: `dropped:number-not-assigned:${[...new Set(refused)].join(",")}${handled ? `;handled:${handled}-message(s)` : ""}${dup}`, processed: false };

@@ -5,6 +5,7 @@ import { webhookEvent } from "@/db/schema";
 import { resumeDueDelays, sendDueScheduledCampaigns } from "@/lib/automation/sweeper";
 import { resendAnswers } from "@/lib/automation/answer-retry";
 import { pickUpUnfinished } from "@/lib/whatsapp/pick-up";
+import { putBackHeld } from "@/lib/system-upgrade/put-back";
 import { sweepStageClock } from "@/lib/automation/stage-sweep";
 import { sendWhatsAppUsageToHub } from "@/lib/billing-hub";
 import { advanceDueDripEnrollments } from "@/lib/drip";
@@ -61,36 +62,47 @@ export async function POST(req: NextRequest) {
   const summary: Record<string, unknown> = {};
   const errors: Record<string, string> = {};
 
-  try {
-    summary.delays = await withEgressCaller("cron:delays", () => resumeDueDelays());
-  } catch (e) {
-    errors.delays = tickError(e);
-  }
   // WhatsApp deliveries that broke off halfway: finished, or handed to a person (lib/whatsapp/pick-up.ts).
   try {
     summary.pickUp = await withEgressCaller("cron:pickUp", () => pickUpUnfinished(getDb()));
   } catch (e) {
     errors.pickUp = tickError(e);
   }
+  // WhatsApp deliveries kept during maintenance (lib/system-upgrade/put-back.ts). Until the last one
+  // is through, nothing below that the clock starts may run: a reminder or the ERP must not act
+  // on "no answer yet" while the customer's answer lies in the box.
+  let boxWaits = true;
+  try {
+    const kept = await withEgressCaller("cron:held", () => putBackHeld(getDb(), env));
+    boxWaits = kept.waiting;
+    if (kept.waiting || kept.done || kept.toPerson) summary.held = kept;
+  } catch (e) {
+    errors.held = tickError(e);
+  }
+  try {
+    if (!boxWaits) summary.delays = await withEgressCaller("cron:delays", () => resumeDueDelays());
+  } catch (e) {
+    errors.delays = tickError(e);
+  }
   // Customers' answers the ERP did not take, sent to it again (lib/automation/answer-retry.ts).
   try {
-    summary.erpAnswers = await withEgressCaller("cron:erpAnswers", () => resendAnswers(getDb()));
+    if (!boxWaits) summary.erpAnswers = await withEgressCaller("cron:erpAnswers", () => resendAnswers(getDb()));
   } catch (e) {
     errors.erpAnswers = tickError(e);
   }
   try {
-    summary.campaigns = await withEgressCaller("cron:campaigns", () => sendDueScheduledCampaigns());
+    if (!boxWaits) summary.campaigns = await withEgressCaller("cron:campaigns", () => sendDueScheduledCampaigns());
   } catch (e) {
     errors.campaigns = tickError(e);
   }
   // Stage tags the clock moves: Out Today on the confirmed day, Not Completed after it.
   try {
-    summary.stages = await withEgressCaller("cron:stages", () => sweepStageClock());
+    if (!boxWaits) summary.stages = await withEgressCaller("cron:stages", () => sweepStageClock());
   } catch (e) {
     errors.stages = tickError(e);
   }
   try {
-    summary.drip = await withEgressCaller("cron:drip", () => advanceDueDripEnrollments());
+    if (!boxWaits) summary.drip = await withEgressCaller("cron:drip", () => advanceDueDripEnrollments());
   } catch (e) {
     errors.drip = tickError(e);
   }
@@ -163,6 +175,7 @@ export async function POST(req: NextRequest) {
     (summary.delays as { resumed?: number })?.resumed ||
     (summary.campaigns as { campaigns?: number })?.campaigns ||
     (summary.pickUp as { picked?: number })?.picked ||
+    summary.held ||
     (summary.erpAnswers as { tried?: number })?.tried ||
     (summary.drip as { sent?: number })?.sent ||
     (summary.erpPayments as { attempted?: number })?.attempted ||

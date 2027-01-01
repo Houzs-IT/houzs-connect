@@ -180,6 +180,11 @@ jobs:
       - name: Unfinished deliveries smoke test (real Postgres, real webhook)
         run: node scripts/smoke-unfinished-deliveries.mjs
 
+      # 2027-01-01: WhatsApp messages that arrive during maintenance are kept and put back in
+      # order, and a stop at any step loses none of them.
+      - name: Deliveries kept during maintenance smoke test (real Postgres, real gate)
+        run: node scripts/smoke-held-deliveries.mjs
+
       # 2027-01-01: an ERP event that arrives twice messages the customer once; a customer's
       # answer the ERP did not take is sent again; payments a person keyed in by hand.
       - name: ERP repeats smoke test (real Postgres, real engine)
