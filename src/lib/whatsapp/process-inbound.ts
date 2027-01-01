@@ -32,6 +32,8 @@ export interface WaValue {
     from?: string;
     from_user_id?: string;
     id: string;
+    /** When the customer sent it, in whole seconds. */
+    timestamp?: string;
     type: string;
     text?: { body: string };
     // A customer sending a payment slip arrives as an image: no text, just a
@@ -69,9 +71,18 @@ export type WaEntry = { changes?: { value?: WaValue }[] };
 /** Automatic words later than this would surprise the customer. */
 const AUTOMATIC_WITHIN_MS = 20 * 60_000;
 
+/**
+ * The time the chat shows for a kept message: when it arrived, or when the customer wrote it if WhatsApp
+ * brought it much later. `place` keeps the messages of one delivery in their order.
+ */
+function keptAt(arrived: Date, timestamp: string | undefined, place: number): Date {
+  const wrote = Number(timestamp) * 1000;
+  return new Date((wrote > 0 && arrived.getTime() - wrote > 60_000 ? wrote : arrived.getTime()) + place);
+}
+
 /** A delivery that was kept during maintenance, and may be run again after it broke off. */
 export interface Kept {
-  /** When it arrived: the time the chat shows. */
+  /** When it arrived. */
   at: Date;
   /** What an earlier run left, by WhatsApp's id of the message. */
   marks: Record<string, string>;
@@ -234,7 +245,7 @@ export async function processDelivery(
                 ? // Which message it is on: the thread draws it there (whatsapp/reactions.ts).
                   { reactsTo: m.reaction.message_id, emoji: m.reaction.emoji ?? null }
                 : mediaPayload ?? (replyTo ? { replyTo } : undefined),
-          at: held?.at,
+          at: held ? keptAt(held.at, m.timestamp, handled + duplicates) : undefined,
         });
 
         // Keep our own copy of the customer's media so the thread can still show

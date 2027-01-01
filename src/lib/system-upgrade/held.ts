@@ -5,13 +5,17 @@
 //
 //   system-upgrade/<CODE>/held/<arrival>-<id>    waiting, in order of arrival
 //   system-upgrade/<CODE>/failed/<arrival>-<id>  a person has to look (System Logs has the row)
+//   system-upgrade/<CODE>/signouts/<arrival>-<id>  Hookka or Conts says a password changed or an account
+//                                                ended; they say it once and do not send it again
 
+import { callingErp } from "../calling-erp";
 import { mustRefuse, signatureState } from "../whatsapp/signature";
 import { onLiveFiles, upgradeCode, upgradeKey, type UpgradeEnv } from "./state";
 
-export type HeldEnv = UpgradeEnv & Pick<CloudflareEnv, "SYSTEM_UPGRADE_HOLD_KEYS" | "WHATSAPP_APP_SECRET" | "WHATSAPP_MODE" | "CRON_SECRET">;
+export type HeldEnv = UpgradeEnv & Pick<CloudflareEnv, "SYSTEM_UPGRADE_HOLD_KEYS" | "WHATSAPP_APP_SECRET" | "WHATSAPP_MODE" | "CRON_SECRET" | "HOOKKA_LOGIN_KEY" | "CONTS_LOGIN_KEY">;
 
 export const HELD_PATH = "/api/webhooks/whatsapp";
+export const SIGN_OUT_PATH = "/api/erp/password-changed";
 /** The `source` of a delivery's row in System Logs that a person has to look at. */
 export const PERSON_SOURCE = "whatsapp-check";
 const LARGEST = 10 * 1024 * 1024;
@@ -20,6 +24,7 @@ const LATE_MS = 5 * 60_000;
 
 export const heldPrefix = (code: string) => upgradeKey(code, "held/");
 export const failedPrefix = (code: string) => upgradeKey(code, "failed/");
+export const signOutPrefix = (code: string) => upgradeKey(code, "signouts/");
 
 const bytesOf = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 function textOf(bytes: Uint8Array): string {
@@ -87,6 +92,26 @@ export async function holdDelivery(request: Request, env: HeldEnv, code: string)
   }
 }
 
+/** Keeps "this account's password changed". Null: it cannot be kept, and the caller is refused like anybody else. */
+export async function holdSignOut(request: Request, env: HeldEnv, code: string): Promise<Response | null> {
+  if (onLiveFiles(env)) return null;
+  try {
+    const system = await callingErp(request.headers, env);
+    if (!system) return answer(401, { error: "Not allowed." });
+    const said = (await request.json().catch(() => null)) as { email?: unknown } | null;
+    const email = typeof said?.email === "string" ? said.email.trim().toLowerCase().slice(0, 200) : "";
+    if (!email.includes("@")) return answer(400, { error: "email is required." });
+    if (!env.FILES) throw new Error("no file store");
+    const name = `${new Date().toISOString()}-${crypto.randomUUID()}`;
+    await env.FILES.put(signOutPrefix(code) + name, await seal(env, name, JSON.stringify({ system, email })));
+    counted = null;
+    return answer(200, { ok: true, held: true });
+  } catch (e) {
+    console.error("[system-upgrade] a changed password could not be kept", e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
 let emptySince: number | null = null;
 
 /**
@@ -123,7 +148,7 @@ export async function heldCounts(env: HeldEnv, code: string): Promise<{ held: nu
         cursor = page.cursor;
       }
     };
-    counted = { at: Date.now(), held: await count(heldPrefix(code)), failed: await count(failedPrefix(code)) };
+    counted = { at: Date.now(), held: (await count(heldPrefix(code))) + (await count(signOutPrefix(code))), failed: await count(failedPrefix(code)) };
     return { held: counted.held, failed: counted.failed };
   } catch {
     return null;

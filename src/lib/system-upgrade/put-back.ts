@@ -9,9 +9,13 @@
 
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
+import { ensureContactColumns } from "@/db/ensure";
+import { recordAuditEvent } from "@/lib/audit-trail";
+import type { OtherErp } from "@/lib/erp-logins";
+import { endSessionsOpenedBy } from "@/lib/member-login";
 import { loadRoutingTable } from "@/lib/whatsapp/channels";
 import { processDelivery, type WaEntry } from "@/lib/whatsapp/process-inbound";
-import { MissingKey, PERSON_SOURCE, failedPrefix, heldPrefix, unseal, type HeldEnv } from "./held";
+import { MissingKey, PERSON_SOURCE, failedPrefix, heldPrefix, signOutPrefix, unseal, type HeldEnv } from "./held";
 import { onLiveFiles, upgradeCode, upgradeKey, upgradeStatus } from "./state";
 
 /** The `source` of a row while its delivery is being put back. */
@@ -176,6 +180,8 @@ export async function putBackHeld(db: DB, env: HeldEnv): Promise<PutBack> {
   if (!lease) return { ...out, stopped: "another run is at work" };
   const end = Date.now() + BUDGET_MS;
   try {
+    // As the webhook does: the release this maintenance was for may have brought new columns.
+    await ensureContactColumns(db).catch(() => {});
     const routing = await loadRoutingTable(db);
     for (;;) {
       for (const { key } of page.objects) {
@@ -196,4 +202,31 @@ export async function putBackHeld(db: DB, env: HeldEnv): Promise<PutBack> {
   } finally {
     await lease.giveUp().catch(() => {});
   }
+}
+
+/** Ends the sign-ins of accounts that changed while Connect was closed. Doing one twice changes nothing. */
+export async function endKeptSignIns(db: DB, env: HeldEnv): Promise<number> {
+  const code = upgradeCode(env);
+  const files = env.FILES;
+  if (!code || !files || onLiveFiles(env)) return 0;
+  const { objects } = await files.list({ prefix: signOutPrefix(code), limit: 1000 });
+  let done = 0;
+  let wrong: unknown = null;
+  for (const { key } of objects) {
+    try {
+      const object = await files.get(key);
+      if (!object) continue;
+      const name = key.slice(signOutPrefix(code).length);
+      const { system, email } = JSON.parse(await unseal(env, name, await new Response(object.body).text())) as { system: OtherErp; email: string };
+      const ended = await endSessionsOpenedBy(db, system, email, arrival(name));
+      if (ended) await recordAuditEvent(db, { table: "auth", recordId: email, action: "sessions_ended", actor: { kind: "system", email, via: "erp" }, detail: { reason: "password changed in the ERP during maintenance", system } });
+      await files.delete(key);
+      done++;
+    } catch (e) {
+      wrong = e;
+    }
+  }
+  // It stays for the next run, and the run says so in System Logs.
+  if (wrong) throw wrong;
+  return done;
 }

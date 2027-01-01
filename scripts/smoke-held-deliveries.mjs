@@ -141,6 +141,7 @@ const cleanup = async () => {
   await sql`delete from connect.conversation where contact_id in (${customers})`;
   await sql`delete from connect.contact where company_id = ${co.id}`;
   await sql`delete from connect.channel where company_id = ${co.id}`;
+  await sql`delete from connect.member where company_id = ${co.id}`;
   await sql`delete from connect.auto_reply where company_id = ${co.id}`;
   await sql`delete from connect.company where id = ${co.id}`;
 };
@@ -352,6 +353,16 @@ try {
   const [line] = await sql`select cv.channel_id from connect.conversation cv join connect.contact ct on ct.id = cv.contact_id where ct.phone = '60111114500'`;
   assert(line.channel_id === "smoke-held-line1", "on the number it was sent to");
 
+  // WhatsApp brings a message hours after it was written, two in one delivery: their own time, in their order.
+  turn(true);
+  const wrote = Math.floor(Date.now() / 1000) - 7_200;
+  const pair = ["first", "second"].map((body, i) => ({ from: "60111114501", id: `wamid.smoke-held-pair${i}`, type: "text", timestamp: String(wrote), text: { body } }));
+  await arrive(wrap({ metadata: { phone_number_id: PN[1] }, contacts: [{ wa_id: "60111114501" }], messages: pair }));
+  turn(false);
+  await putBack();
+  c = await chat("60111114501");
+  assert(c.in.map((m) => m.body).join() === "first,second" && c.in[0].created_at < c.in[1].created_at && Math.floor(new Date(c.in[0].created_at).getTime() / 1000) === wrote, `the chat shows when the customer wrote: ${JSON.stringify(c.in)}`);
+
   // ── 6. Delivery receipts, a payment slip, a number nobody has ──
   const [msg] = await sql`select m.id from connect.message m join connect.conversation cv on cv.id = m.conversation_id join connect.contact ct on ct.id = cv.contact_id where ct.phone = '60111114400' and m.direction = 'OUT' limit 1`;
   await sql`update connect.message set status = 'SENT', wa_message_id = 'wamid.smoke-held-out' where id = ${msg.id}`;
@@ -431,6 +442,26 @@ try {
   assert((await putBack()).stopped === "another run is at work" && box().length === 1, "two runs never work at once");
   await bucket.put(`${PREFIX}put-back.json`, JSON.stringify({ until: Date.now() - 1 }));
   assert((await putBack()).done === 1, "a run that was cut off does not block it for ever");
+
+  // ── A password changed at Hookka or Conts: said once, so it is kept ──
+  const HK = "smoke-held-hookka-key";
+  const signedOut = async (key, email, e = { ...env, HOOKKA_LOGIN_KEY: HK }) => systemUpgradeGate(new Request("http://localhost/api/erp/password-changed", { method: "POST", headers: { authorization: `Bearer ${key}` }, body: JSON.stringify({ email }) }), e, () => {});
+  await (await load("../src/lib/member-login.ts")).ensureMemberLoginColumns(db);
+  await sql`insert into connect.member (id, company_id, name, email, role, login_system) values ('smoke-held-m1', ${co.id}, 'Smoke one', 'one@smoke-held.test', 'SALES', 'hookka'), ('smoke-held-m2', ${co.id}, 'Smoke two', 'ONE@smoke-held.test', 'SALES', 'conts')`;
+  const ends = async () => (await sql`select sessions_valid_after as t from connect.member where id in ('smoke-held-m1', 'smoke-held-m2') order by id`).map((x) => x.t);
+  turn(true);
+  assert((await signedOut("wrong", "one@smoke-held.test")).status === 401 && box("signouts/").length === 0, "only an ERP's own key");
+  assert((await signedOut(HK, "one@smoke-held.test", { ...env, HOOKKA_LOGIN_KEY: HK, SYSTEM_UPGRADE_HOLD_KEYS: undefined })).status === 503, "without the key it is refused, not called kept");
+  const said = Date.now();
+  assert((await signedOut(HK, "one@smoke-held.test")).status === 200 && box("signouts/").length === 1, "kept while closed");
+  assert(!new TextDecoder().decode(bucket.files.get(box("signouts/")[0]).data).includes("smoke-held.test"), "and nobody can read it in the file store");
+  turn(false);
+  assert((await signedOut(HK, "one@smoke-held.test")) === null, "open: handled at once as always");
+  await new Promise((done) => setTimeout(done, 50));
+  const opened = Date.now();
+  assert((await tick()).signOuts === 1 && box("signouts/").length === 0, "done on the first scheduled run");
+  const [one, two] = (await ends()).map((t) => t && new Date(t));
+  assert(one && one.getTime() >= said && one.getTime() < opened && two === null, `the sign-ins before it end, a later one and another ERP's stay: ${JSON.stringify([one, two])}`);
 
   // ── 9. What the IT Hub reads, and staging's own timer ──
   const read = async (more = {}) => {

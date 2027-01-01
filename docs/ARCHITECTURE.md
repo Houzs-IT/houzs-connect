@@ -388,6 +388,8 @@ code `CONNECT`, and the hub's answer is `https://support.houzscentury.com/api/sy
   (`whatsapp-check`), who closes it with "I have dealt with it" (Super Admin).
 - Staging keeps messages too (a pull request's preview does not). It has no scheduler, so its Worker has a
   timer of its own that works only while something kept is waiting (`stagingTimer`).
+- `/api/erp/password-changed` is kept too (`signouts/`): Hookka and Conts say it once. The next scheduled run ends
+  the sign-ins made before it (`endKeptSignIns`).
 - Everything else that arrives (`/api/webhooks/erp`, `/api/webhooks/driver`, `/api/v1`) is refused.
   Smoke: `smoke-held-deliveries.mjs`.
 

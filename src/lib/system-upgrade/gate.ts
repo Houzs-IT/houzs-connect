@@ -4,7 +4,7 @@
 
 import { CORS_HEADERS } from "../mcp/core";
 import { NOTICE_PAGE_HEADERS, REFUSED_WORDS, TESTER_COOKIE, TESTER_HEADER, UPGRADE_HEADER, UPGRADE_STATUS_PATH, noticePage } from "./notice";
-import { HELD_PATH, boxHasDeliveries, holdDelivery, readiness, type HeldEnv } from "./held";
+import { HELD_PATH, SIGN_OUT_PATH, boxHasDeliveries, holdDelivery, holdSignOut, readiness, type HeldEnv } from "./held";
 import { SAVE_TRUSTS_MS, announced, upgradeCode, upgradeStatus, type KeepAlive, type UpgradeStatus } from "./state";
 
 const isRead = (r: Request) => r.method === "GET" || r.method === "HEAD";
@@ -131,5 +131,7 @@ export async function systemUpgradeGate(request: Request, env: HeldEnv, keepAliv
     return status.phase === "closed" || Date.now() >= (status.window?.startsAt ?? Infinity) ? refuse(request, path, status) : null;
   }
   if (status.phase !== "closed" || (await isTester(request, status))) return null;
+  // Said once and not sent again: without it, a person whose account ended would still be signed in here afterwards.
+  if (path === SIGN_OUT_PATH && request.method === "POST") return (await holdSignOut(request, env, code)) ?? refuse(request, path, status);
   return refuse(request, path, status);
 }
