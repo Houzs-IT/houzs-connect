@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { apiKey, rawFetch } from "@/lib/raw-fetch";
+import { recordedFetch } from "@/lib/ai-usage";
+import { apiKey } from "@/lib/raw-fetch";
 
 export const AGENT_MODEL = "claude-haiku-5-5";
 
@@ -22,6 +23,8 @@ export function personNeeded(text: string): boolean {
 }
 
 export interface AgentContext {
+  /** Whose chat it is: what the reply used is recorded for this company. */
+  companyId: string;
   systemPrompt?: string;
   contactName?: string | null;
   attributes?: Record<string, string>;
@@ -30,7 +33,7 @@ export interface AgentContext {
 }
 
 /** System prompt and turns for Claude; null when there is nothing to answer (no customer message, or a person already replied after it). */
-export function buildAgentRequest(ctx: AgentContext): { system: string; messages: Anthropic.MessageParam[] } | null {
+export function buildAgentRequest(ctx: Omit<AgentContext, "companyId">): { system: string; messages: Anthropic.MessageParam[] } | null {
   const lastIn = ctx.history.findLastIndex((m) => m.direction === "IN");
   if (lastIn < 0 || ctx.history.slice(lastIn + 1).some((m) => !m.isBot)) return null;
   const turns: Anthropic.MessageParam[] = ctx.history.map((m) => ({
@@ -68,7 +71,7 @@ export async function generateAgentReply(ctx: AgentContext): Promise<string | nu
     return fallback;
   }
   try {
-    const client = new Anthropic({ apiKey: key, timeout: 20_000, maxRetries: 0, fetch: rawFetch() });
+    const client = new Anthropic({ apiKey: key, timeout: 20_000, maxRetries: 0, fetch: recordedFetch({ feature: "agent_reply", model: AGENT_MODEL, whose: { companyId: ctx.companyId } }) });
     const res = await client.messages.create({
       model: AGENT_MODEL,
       max_tokens: 400,
