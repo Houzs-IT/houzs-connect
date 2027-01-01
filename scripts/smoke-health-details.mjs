@@ -50,6 +50,12 @@ assert(row(off, JOBS.erpOrg.label).status === "off", "a job that is not set up i
 const blind = jobs(quiet, null);
 assert(blind.status === "not_measured" && blind.rows.every((r) => r.status === "not_measured"), "with the log unread no job is called fine");
 
+const held = { summary: { held: { done: 1, toPerson: 0, waiting: true } }, errors: {} };
+const kept = jobs(held, reads, goodRuns({ drip: ago(3) }, held, now));
+assert(row(kept, JOBS.drip.label).status === "not_measured" && row(kept, JOBS.drip.label).last_good_at === ago(3), "a job the tick left out is not said to have run");
+assert(row(kept, JOBS.erpPayments.label).status === "ok" && kept.status === "not_measured" && /waiting/.test(kept.summary), kept.summary);
+assert(!("campaigns" in goodRuns({}, { summary: {}, errors: { held: "boom" } }, now)), "nor when putting back failed");
+
 // ── WhatsApp numbers ─────────────────────────────────────────────
 const number = { name: "Demo Shop", display: "+60 12-345 6789", connection: "CONNECTED", qualityRating: "GREEN", limitTier: "TIER_1K" };
 const read = (over = {}, at = ago(2)) => ({ at, numbers: [{ ...number, ...over }] });

@@ -18,11 +18,13 @@ const unread = (summary: string): DetailSection => ({ status: "not_measured", su
  * The jobs of /api/cron, by the names it uses. `log`: once a day, and its real runs are its own System Logs rows of
  * that source; on every other tick it only finds that it is not due.
  */
-export const JOBS: Record<string, { label: string; log?: string }> = {
-  delays: { label: "Automation steps that wait" },
-  campaigns: { label: "Scheduled campaigns" },
-  stages: { label: "Delivery day tags" },
-  drip: { label: "Follow-up messages" },
+export const JOBS: Record<string, { label: string; log?: string; waitsForKept?: boolean }> = {
+  signOuts: { label: "Sign-outs kept during maintenance" },
+  held: { label: "Messages kept during maintenance, put back" },
+  delays: { label: "Automation steps that wait", waitsForKept: true },
+  campaigns: { label: "Scheduled campaigns", waitsForKept: true },
+  stages: { label: "Delivery day tags", waitsForKept: true },
+  drip: { label: "Follow-up messages", waitsForKept: true },
   erpPayments: { label: "Confirmed payments to the ERP" },
   hubUsage: { label: "WhatsApp cost to IT Support, once a day", log: "hub" },
   proactive: { label: "AI morning briefs and alerts" },
@@ -39,11 +41,17 @@ export type JobReads = { failed24h: Record<string, number>; daily: DayRun[] };
 
 const DAY_MS = 86_400_000;
 
+/** The tick leaves these out while messages kept during maintenance are not all back (api/cron/route.ts). */
+function leftOut(job: string, tick: Tick): boolean {
+  const held = tick.summary.held as { waiting?: boolean } | undefined;
+  return Boolean(JOBS[job].waitsForKept && (tick.errors.held || held?.waiting));
+}
+
 /** The last good run of each job of every tick, kept between sends for the day one starts failing. */
 export function goodRuns(before: Record<string, string>, tick: Tick, now: Date): Record<string, string> {
   return Object.fromEntries(
     Object.keys(JOBS).flatMap((job) => {
-      const at = job in tick.errors ? before[job] : now.toISOString();
+      const at = job in tick.errors || leftOut(job, tick) ? before[job] : now.toISOString();
       return at ? [[job, at]] : [];
     })
   );
@@ -51,6 +59,10 @@ export function goodRuns(before: Record<string, string>, tick: Tick, now: Date):
 
 export function jobsSection(tick: Tick, good: Record<string, string>, reads: JobReads | null, now: Date): DetailSection {
   const rows = Object.entries(JOBS).map(([job, { label, log }]): Row => {
+    if (leftOut(job, tick)) {
+      const note = "Did not run: messages kept during maintenance are still being put back";
+      return { name: label, status: "not_measured", note, last_at: null, last_good_at: good[job] ?? null };
+    }
     const error = tick.errors[job];
     const skipped = (tick.summary[job] as { skipped?: unknown } | undefined)?.skipped;
     if (!error && typeof skipped === "string" && /configured|not connected/.test(skipped)) {
@@ -77,9 +89,11 @@ export function jobsSection(tick: Tick, good: Record<string, string>, reads: Job
     };
   });
   const wrong = rows.filter(isWrong);
+  const waiting = Object.keys(JOBS).filter((job) => leftOut(job, tick)).length;
+  const fine = waiting ? `${plural(waiting, "job")} waiting for the messages kept during maintenance` : `${plural(rows.length, "job")}, none failed in 24 hours`;
   return {
     status: worst(rows),
-    summary: wrong.length ? `${wrong.length} of ${plural(rows.length, "job")} failed or late` : reads ? `${plural(rows.length, "job")}, none failed in 24 hours` : "The failures of today could not be read",
+    summary: wrong.length ? `${wrong.length} of ${plural(rows.length, "job")} failed or late` : reads ? fine : "The failures of today could not be read",
     read_at: now.toISOString(),
     total: rows.length,
     rows: rows.sort((a, b) => RANKS[b.status ?? "off"] - RANKS[a.status ?? "off"]),
