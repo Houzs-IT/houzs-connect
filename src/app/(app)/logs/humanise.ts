@@ -96,6 +96,7 @@ function describeOutcome(eventType: string | null, processed: boolean, say: Say)
     "check:gave-up": ["Connect tried several times and could not save it. Look for the customer in the inbox and write to them. Tell IT.", "系统试了几次都存不进去。请在收件箱找这位顾客并联系他，同时告诉 IT。"],
     "check:too-old": ["It broke off days ago and was never finished. Look for the customer in the inbox and check that they were answered.", "几天前中断了，一直没有处理完。请在收件箱找这位顾客，看有没有人回复过。"],
     "person:answered-again": ["The customer answered again for some of these orders, so the older answer was not sent. Check every order in the ERP.", "顾客对其中几张订单又答复了一次，所以旧的答复没有发。请到 ERP 逐张核对。"],
+    "person:asked-again": ["The customer was asked about this order again before the ERP took the older answer, so it was not sent. Check in the chat and in the ERP which answer counts.", "ERP 还没收到旧的答复，系统就又问了顾客一次，所以旧的答复没有发。请看对话和 ERP，确认以哪个答复为准。"],
     "person:no-answer": ["The ERP could not be reached for a day. Enter the customer's answer in the ERP by hand.", "一整天都连不上 ERP。请人手把顾客的答复输入 ERP。"],
   };
   const person = forPerson[t] ?? (t.startsWith("person:refused") ? ["The ERP refused the customer's answer. Enter it in the ERP by hand.", "ERP 拒收顾客的答复。请人手输入 ERP。"] : null);

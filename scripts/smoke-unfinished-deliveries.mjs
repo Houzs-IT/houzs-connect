@@ -5,6 +5,7 @@
 //   - a delivery that broke off is finished by the sweep, and the customer is answered once;
 //   - one that broke off while answering is never answered again: a person looks;
 //   - a late tap is kept in the chat and goes to a person, not to the flow;
+//   - a payment slip whose reading broke off becomes a payment all the same, once;
 //   - the ERP's events and refused deliveries are never touched.
 // LOCALHOST ONLY — it refuses any other DATABASE_URL, and WHATSAPP_MODE=LIVE.
 //   DATABASE_URL='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' node scripts/smoke-unfinished-deliveries.mjs
@@ -59,6 +60,7 @@ const cleanup = async () => {
   const [co] = await sql`select id from connect.company where slug = ${SLUG}`;
   if (!co) return;
   const chats = sql`select cv.id from connect.conversation cv join connect.contact ct on ct.id = cv.contact_id where ct.company_id = ${co.id}`;
+  await sql`delete from connect.payment where contact_id in (select id from connect.contact where company_id = ${co.id})`;
   await sql`delete from connect.message where conversation_id in (${chats})`;
   await sql`delete from connect.conversation where id in (${chats})`;
   await sql`delete from connect.contact where company_id = ${co.id}`;
@@ -211,7 +213,38 @@ try {
   r = await sweep();
   assert(r.picked === 0 && r.toPerson === 1 && (await event(h)).event_type === "check:gave-up", "then a person is asked");
 
-  // ── 8. What is not work to do ──
+  // ── 8. A payment slip that could not be written down the first time ──
+  const slip = delivery("60111113213", { type: "image", image: { id: "smoke-unfinished-slip", mime_type: "image/jpeg" } });
+  const slips = async () => (await sql`select count(*)::int as n from connect.payment where receipt_media_url = 'whatsapp-media:smoke-unfinished-slip'`)[0].n;
+  await sql.unsafe("create trigger smoke_break_pay before insert on connect.payment for each row execute function connect.smoke_break();");
+  try {
+    await post(slip.body);
+  } finally {
+    await sql`drop trigger smoke_break_pay on connect.payment`;
+  }
+  assert((await slips()) === 0 && !(await eventOf(slip.wamid)).processed, `the delivery is not called finished without its payment, got ${JSON.stringify(await eventOf(slip.wamid))}`);
+  await older(slip.wamid, 30);
+  await sweep();
+  c = await chat("60111113213");
+  assert((await slips()) === 1 && (await eventOf(slip.wamid)).processed, "the payment is there to check");
+  assert(c.in.length === 1 && c.out.join() === WELCOME, `and the customer was answered once, got ${JSON.stringify(c.out)}`);
+
+  // Stopped while answering as well: the payment is still written down, the customer is left to a person.
+  const mid = delivery("60111113214", { type: "image", image: { id: "smoke-unfinished-slip2", mime_type: "image/jpeg" } });
+  await breakAt("answered");
+  await sql.unsafe("create trigger smoke_break_pay before insert on connect.payment for each row execute function connect.smoke_break();");
+  try {
+    await post(mid.body);
+  } finally {
+    await sql`drop trigger smoke_break_pay on connect.payment`;
+    await mend();
+  }
+  await older(mid.wamid);
+  await sweep();
+  const paid = (await sql`select count(*)::int as n from connect.payment where receipt_media_url = 'whatsapp-media:smoke-unfinished-slip2'`)[0].n;
+  assert(paid === 1 && (await eventOf(mid.wamid)).event_type === "check:maybe-answered" && (await chat("60111113214")).out.length === 1, `one payment, a person, no second answer: ${paid}, ${JSON.stringify(await eventOf(mid.wamid))}`);
+
+  // ── 9. What is not work to do ──
   const erp = await left({ phone: "60111113210", automation: "Smoke" }, { source: "erp", type: "Smoke" });
   const refused = await left({ bytes: 3 }, { type: "rejected:signature-invalid" });
   const unassigned = await left(delivery("60111113211").body, { type: "dropped:number-not-assigned:x" });

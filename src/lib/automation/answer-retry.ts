@@ -6,8 +6,8 @@
 //
 // Rows are webhook_event, source ANSWER_SOURCE. Not processed = still owed to the ERP:
 //   waiting         tried again with longer and longer pauses, for a day;
-//   person:<why>    the ERP refuses it, or the day is over. Somebody enters it in the ERP and
-//                   closes it (System Logs).
+//   person:<why>    the ERP refuses it, the day is over, or the ERP has asked about the order
+//                   again since. Somebody enters it in the ERP and closes it (System Logs).
 // Processed: sent, superseded (the customer has answered the same question again since), closed.
 // A Google Sheet step is never repeated: a sheet would get the line twice.
 
@@ -15,6 +15,7 @@ import { eq, sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { company } from "@/db/schema";
 import { recordAuditEvent } from "@/lib/audit-trail";
+import { PROPOSED_DATE_KEY, readPinned } from "./order-pin";
 import { callRestApi, restPolicy, secretAllowedFor, secretsForCompany, type RestCallResult } from "./rest";
 import { erpBindings, extraRestHosts, isPreview } from "./rest-env";
 
@@ -98,19 +99,33 @@ export async function keepAnswer(
 type Row = { id: string; payload: Kept };
 type LogEntry = { type?: string; ok?: boolean; at?: string; resentAt?: string; callId?: string; answer?: About };
 
-/** Newer answers of this customer that the ERP has, or that wait here themselves. */
-async function newerAnswers(db: DB, row: Row): Promise<About[]> {
-  const logs = (await db.execute(sql`
-    select log from connect.automation_run
-    where contact_id = ${row.payload.contactId} and updated_at >= ${row.payload.firstAt}::timestamptz and now() is not null`)) as unknown as { log: LogEntry[] | null }[];
+/**
+ * What came after this answer. newer: later answers of this customer that the ERP has, or that
+ * wait here themselves. askedAgain: the ERP sent the same question about one of these orders
+ * again (another date, say), so this answer would stand for a question it was not given to.
+ */
+async function since(db: DB, row: Row): Promise<{ newer: About[]; askedAgain: boolean }> {
+  const runs = (await db.execute(sql`
+    select id, log, context, created_at > ${row.payload.firstAt}::timestamptz as "startedSince",
+      automation_id = (select automation_id from connect.automation_run where id = ${row.payload.runId}) as "sameFlow"
+    from connect.automation_run
+    where contact_id = ${row.payload.contactId} and updated_at >= ${row.payload.firstAt}::timestamptz and now() is not null`)) as unknown as { id: string; log: LogEntry[] | null; context: unknown; startedSince: boolean; sameFlow: boolean | null }[];
   const waiting = (await db.execute(sql`
     select payload->'about' as about from connect.webhook_event
     where source = ${ANSWER_SOURCE} and not processed and id <> ${row.id} and payload->>'contactId' = ${row.payload.contactId}
       and payload->>'firstAt' > ${row.payload.firstAt} and now() is not null`)) as unknown as { about: About }[];
-  const sent = logs
+  const sent = runs
     .flatMap((l) => (Array.isArray(l.log) ? l.log : []))
     .filter((e) => e.type === "call_rest_api" && e.answer && e.callId !== row.id && (e.ok === true || !!e.resentAt) && (e.at ?? "") > row.payload.firstAt);
-  return [...sent.map((e) => e.answer!), ...waiting.map((w) => w.about)];
+  const { question, refs } = row.payload.about;
+  const askedAgain = runs.some((r) => {
+    if (!r.startedSince || r.id === row.payload.runId) return false;
+    const { [PROPOSED_DATE_KEY]: date, refs_all, ...pinned } = readPinned(r.context);
+    if (!r.sameFlow && !(question === "date" && date)) return false;
+    const about = [refs_all ?? "", ...Object.entries(pinned).filter(([k]) => k.startsWith("ref_")).map(([, v]) => v)].join(",").split(",").map((v) => v.trim());
+    return refs.some((ref) => about.includes(ref));
+  });
+  return { newer: [...sent.map((e) => e.answer!), ...waiting.map((w) => w.about)], askedAgain };
 }
 
 const close = (db: DB, id: string, eventType: string, processed: boolean, more: Partial<Kept> & Record<string, unknown> = {}) =>
@@ -142,15 +157,16 @@ export async function resendAnswers(db: DB): Promise<{ tried: number; sent: numb
   for (const row of rows.sort((a, b) => a.payload.firstAt.localeCompare(b.payload.firstAt))) {
     const p = row.payload;
     // Sent now, an old answer would stand in the ERP as the customer's latest word.
-    const newer = (await newerAnswers(db, row)).map((a) => covers(a, p.about));
+    const after = await since(db, row);
+    const newer = after.newer.map((a) => covers(a, p.about));
     if (newer.includes("all")) {
       await close(db, row.id, "superseded", true);
       await stampLog(db, row);
       out.superseded++;
       continue;
     }
-    if (newer.includes("some")) {
-      await close(db, row.id, "person:answered-again", false);
+    if (newer.includes("some") || after.askedAgain) {
+      await close(db, row.id, newer.includes("some") ? "person:answered-again" : "person:asked-again", false);
       out.toPerson++;
       continue;
     }

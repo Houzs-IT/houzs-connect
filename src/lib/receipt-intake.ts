@@ -102,14 +102,17 @@ async function intake(p: Intake): Promise<void> {
 
 /**
  * Run the intake after the webhook has answered (reading an image takes a few
- * seconds and Meta wants its 200 quickly). Outside the Worker runtime it just
- * runs inline.
+ * seconds and Meta wants its 200 quickly). The promise settles when the payment
+ * is written down, and fails when it could not be: the caller then keeps the
+ * delivery unfinished, so that it is tried again.
  */
-export async function intakeReceipt(p: Intake): Promise<void> {
-  const job = intake(p).catch((e) => console.error("RECEIPT_INTAKE_FAIL", e));
+export function intakeReceipt(p: Intake): Promise<void> {
+  const job = intake(p);
+  const logged = job.catch((e) => console.error("RECEIPT_INTAKE_FAIL", e));
   try {
-    getCloudflareContext().ctx.waitUntil(job);
+    getCloudflareContext().ctx.waitUntil(logged);
   } catch {
-    await job;
+    // Not inside the Worker (tests, scripts): the caller waits for it.
   }
+  return job;
 }

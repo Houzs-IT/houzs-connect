@@ -354,7 +354,7 @@ table or column was added for any of this.
 | A WhatsApp delivery (`source = whatsapp`) | `src/lib/whatsapp/process-inbound.ts` marks each step in the row; `pick-up.ts` (every scheduled run) goes on from there for 3 days. Nothing that may have answered the customer is run again | `source = whatsapp-check` |
 | The same delivery twice at once | the message's row id is made from WhatsApp's id, so the second copy saves nothing and answers nothing (`transport.ts` `recordInboundOnce`) | |
 | An ERP event sent twice | optional `requestId` and `sentAt` on `POST /api/webhooks/erp` (`src/lib/automation/erp-once.ts`). Without them nothing changes | |
-| A customer's answer the ERP did not take | `src/lib/automation/answer-retry.ts` sends the same body with the same `callback_id` for a day. A newer answer takes its place | `source = erp-answer` |
+| A customer's answer the ERP did not take | `src/lib/automation/answer-retry.ts` sends the same body with the same `callback_id` for a day. A newer answer takes its place; if the ERP has asked about the order again since, a person decides | `source = erp-answer` |
 | A payment the ERP took but could not put on the order | Payments, "Already keyed in the ERP" (a mark in Connect only; `erp-payments-core.ts` `withKeyed`) | Payments |
 
 A person closes the first and fourth in System Logs, Webhook deliveries ("I have dealt with it",

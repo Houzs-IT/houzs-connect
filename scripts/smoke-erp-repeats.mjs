@@ -4,6 +4,7 @@
 //   - details sent earlier never replace details sent later;
 //   - a customer's answer the ERP did not take is kept and sent again as it was, same callback id;
 //   - a refused one, and one without luck for a day, go to a person; a newer answer wins;
+//   - once the ERP has asked about the order again, an older answer is not sent by itself;
 //   - "already keyed in the ERP" marks a payment that waits for a person, and can be taken back.
 // LOCALHOST ONLY — it refuses any other DATABASE_URL, and WHATSAPP_MODE=LIVE.
 //   DATABASE_URL='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' node scripts/smoke-erp-repeats.mjs
@@ -171,6 +172,18 @@ const turned = await resendAnswers(db);
 const type = async (id) => (await sql`select event_type from connect.webhook_event where id = ${id}`)[0].event_type;
 assert(calls.length === 0 && turned.superseded === 1 && (await type(before.id)) === "superseded", `the newer answer stands: ${JSON.stringify(turned)}`);
 assert((await type(part.id)) === "person:answered-again", "a newer answer for only some of its orders: a person");
+
+// The ERP has asked about the order again (another date, say) and has no answer to that yet.
+const asked = await fail(503, order("SMK8"));
+const other = await fail(503, order("SMK9"));
+answer = () => new Response('{"ok":true}', { status: 200 });
+await post({ attributes: order("SMK8", { smoke_event: "" }) });
+await post({ attributes: order("SMK10", { smoke_event: "" }) });
+calls.length = 0;
+await due();
+await resendAnswers(db);
+assert((await type(asked.id)) === "person:asked-again", `the old answer does not stand for the new question: ${await type(asked.id)}`);
+assert((await type(other.id)) === "sent" && calls.length === 1, `a message about another order changes nothing: ${await type(other.id)}, ${calls.length}`);
 
 // What System Logs says about them, and about a delivery and a staff list that stopped.
 const words = (source, type, processed, payload = {}) => summarise(source, type, processed, payload);

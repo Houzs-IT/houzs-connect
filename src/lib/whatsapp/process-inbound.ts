@@ -7,6 +7,8 @@
 //   saved  the message and its unread count are in the chat (same transaction as the mark);
 //   flows  set just BEFORE the flows and the automatic reply run, by one process only. Whoever
 //          finds it set does not run them: the customer may have been answered;
+//   answered  (pictures and documents) the customer's part is over; only reading the file as a
+//          payment slip is left, which sends nothing and may be run again;
 //   done   all of it ran.
 
 import { and, eq, gt, notInArray, or, sql } from "drizzle-orm";
@@ -75,7 +77,7 @@ export interface WaValue {
 type WaMessage = NonNullable<WaValue["messages"]>[number];
 export type WaEntry = { changes?: { value?: WaValue }[] };
 
-type Step = "saved" | "flows" | "done";
+type Step = "saved" | "flows" | "answered" | "done";
 
 /** Why a person has to look at a delivery, as stored after "check:" on its row. */
 export type CheckReason =
@@ -249,8 +251,11 @@ async function savedMessage(db: DB, waId: string) {
 
 type Saved = { inbound: typeof messageTable.$inferSelect; convo: typeof conversationTable.$inferSelect; contact: typeof contactTable.$inferSelect };
 
-/** Our own copy of the file, and the payment a slip becomes. Run again, only what is missing is done. */
-async function keepFile(db: DB, s: Saved, p: Parts, companyId: string, again: boolean): Promise<void> {
+/**
+ * Our own copy of the file, and the payment a slip becomes. Run again, only what is missing is done.
+ * `slip` is the reading, still going on: the customer's answer does not wait for it, "done" does.
+ */
+async function keepFile(db: DB, s: Saved, p: Parts, companyId: string, again: boolean): Promise<{ slip: Promise<void> }> {
   // Keep our own copy of the customer's media so the thread can still show
   // it after Meta drops the original (~30-day retention). Best-effort: a
   // failure leaves the message with its Meta mediaId, which the serve route
@@ -274,24 +279,27 @@ async function keepFile(db: DB, s: Saved, p: Parts, companyId: string, again: bo
       console.error("INBOUND_MEDIA_PERSIST_FAIL", e);
     }
   }
-  if (!p.isMedia) return;
+  if (!p.isMedia) return { slip: Promise.resolve() };
   if (again && p.media?.id) {
     const known = await db.query.payment.findFirst({
       columns: { id: true },
       where: and(eq(paymentTable.receiptMediaUrl, `whatsapp-media:${p.media.id}`), bypassReadCache()),
     });
-    if (known) return;
+    if (known) return { slip: Promise.resolve() };
   }
   // An image may be a payment slip — or a poster, a product photo, a
   // chat screenshot. Claude reads it and only a picture showing a paid
   // amount becomes a payment to check (lib/receipt-intake.ts).
-  await intakeReceipt({
+  const slip = intakeReceipt({
     contactId: s.contact.id,
     conversationId: s.convo.id,
     orderRef: (attrs(s.contact.attributes).ref_1 as string) ?? null,
     mediaId: p.media?.id ?? null,
     caption: p.caption ?? null,
   });
+  // Failing before anybody waits for it is no crash: whoever waits below still gets the error.
+  slip.catch(() => {});
+  return { slip };
 }
 
 /** Whether a message picked up late may still be answered automatically. */
@@ -416,14 +424,24 @@ export async function processDelivery(db: DB, d: Delivery): Promise<{ note: stri
           handled++;
           continue;
         }
+        const p = readMessage(m);
         if (step === "flows") {
           checks.add("maybe-answered");
           const was = await savedMessage(db, m.id);
-          if (was) await giveOwner(db, was, channel.companyId);
+          if (was) {
+            await giveOwner(db, was, channel.companyId);
+            await (await keepFile(db, was, p, channel.companyId, true)).slip;
+          }
           continue;
         }
-        const p = readMessage(m);
         let s: Saved | null = null;
+        if (step === "answered") {
+          s = await savedMessage(db, m.id);
+          if (s) await (await keepFile(db, s, p, channel.companyId, true)).slip;
+          await mark(db, d.eventId, m.id, "done");
+          handled++;
+          continue;
+        }
         if (step === "saved") s = await savedMessage(db, m.id);
         else {
           // Meta REDELIVERS a message whenever it does not get a 2xx fast enough
@@ -448,8 +466,9 @@ export async function processDelivery(db: DB, d: Delivery): Promise<{ note: stri
           duplicates++;
           continue;
         }
-        await keepFile(db, s, p, channel.companyId, !!d.again);
+        const { slip } = await keepFile(db, s, p, channel.companyId, !!d.again);
         if (d.again && !(await stillCurrent(db, s, d.again.at, allIds))) {
+          await slip;
           checks.add("not-answered");
           await giveOwner(db, s, channel.companyId);
           continue;
@@ -460,6 +479,8 @@ export async function processDelivery(db: DB, d: Delivery): Promise<{ note: stri
           continue;
         }
         await answerMessage(db, s, m, p, channel);
+        if (m.id && p.isMedia) await mark(db, d.eventId, m.id, "answered");
+        await slip;
         if (m.id) await mark(db, d.eventId, m.id, "done");
         handled++;
       }
