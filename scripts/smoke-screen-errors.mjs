@@ -3,6 +3,7 @@
 //   node scripts/smoke-screen-errors.mjs
 
 import { readFileSync } from "node:fs";
+import { createServer } from "node:net";
 import assert from "node:assert/strict";
 import { register as registerCjs } from "tsx/cjs/api";
 import { register as registerEsm } from "tsx/esm/api";
@@ -55,4 +56,33 @@ const src = (p) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8")
 for (const p of ["app/error.tsx", "app/(app)/dashboard/error.tsx"]) assert.match(src(p), /reportScreenError\(error\)/, p);
 assert.match(src("instrumentation-client.ts"), /watchScreenErrors\(window\)/);
 
+// A database that takes the connection and never answers: the failed request is answered at once, and the errors
+// that follow do not queue up behind the first.
+let connections = 0;
+const sockets = [];
+const stuck = createServer((socket) => {
+  connections++;
+  sockets.push(socket.on("error", () => undefined));
+});
+await new Promise((done) => stuck.listen(0, "127.0.0.1", done));
+const env = { DATABASE_URL: `postgres://x:x@127.0.0.1:${stuck.address().port}/x?sslmode=disable` };
+const { onRequestError } = await load("../src/instrumentation.ts");
+const after = [];
+const fail = async () => {
+  // Each request has its own context, and so its own connection.
+  globalThis[Symbol.for("__cloudflare-context__")] = { env, ctx: { waitUntil: (work) => after.push(work) } };
+  const answered = onRequestError(new Error("private"), { path: "/inbox" }, { routePath: "/inbox/page" }).then(() => true);
+  return Promise.race([answered, new Promise((done) => setTimeout(done, 1_500, false))]);
+};
+assert.equal(await fail(), true, "the answer does not wait for the database");
+await new Promise((done) => setTimeout(done, 200));
+assert.equal(connections, 1, "the error is being written after the answer");
+for (let i = 0; i < 5; i++) assert.equal(await fail(), true);
+await new Promise((done) => setTimeout(done, 200));
+assert.equal(after.length, 6);
+assert.equal(connections, 1, "one write at a time");
+for (const socket of sockets) socket.destroy();
+stuck.close();
+
 console.log("screen errors smoke: passed");
+process.exit(0);

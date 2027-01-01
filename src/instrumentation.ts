@@ -15,8 +15,10 @@ export async function onRequestError(error: unknown, request: { path: string }, 
       version: process.env.NEXT_PUBLIC_BUILD_ID ?? "dev",
       status: 500,
     }).catch(() => undefined);
-    getCloudflareContext().ctx?.waitUntil(work);
-    await work;
+    // Next waits for this function before it answers, so a slow database must not hold the answer back.
+    const { ctx } = getCloudflareContext();
+    if (ctx) ctx.waitUntil(work);
+    else await work;
   } catch {
     // Reporting an error must never make another one.
   }
