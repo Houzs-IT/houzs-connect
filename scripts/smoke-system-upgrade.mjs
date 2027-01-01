@@ -14,8 +14,8 @@ registerEsm();
 const load = (p) => import(p).then((m) => (Object.keys(m).length === 1 && m.default ? m.default : m));
 const { forgetUpgradeState, upgradeStatus } = await load("../src/lib/system-upgrade/state.ts");
 const { systemUpgradeGate } = await load("../src/lib/system-upgrade/gate.ts");
-const { REFUSED_WORDS } = await load("../src/lib/system-upgrade/notice.ts");
-const { createScreen } = await load("../src/lib/system-upgrade/screen.ts");
+const { REFUSED_WORDS, backAround, noticeClock, noticeSpan, noticeTime } = await load("../src/lib/system-upgrade/notice.ts");
+const { createScreen, plannedLine } = await load("../src/lib/system-upgrade/screen.ts");
 
 let checks = 0;
 const ok = (cond, msg) => {
@@ -24,6 +24,7 @@ const ok = (cond, msg) => {
 };
 const same = (a, b, msg) => {
   checks++;
+  if (a instanceof Response) a = `a ${a.status}`;
   assert.deepEqual(a, b, msg);
 };
 const errors = [];
@@ -38,7 +39,7 @@ const MIN = 60_000;
 const PASS = "a-tester-code-for-this-test-only";
 const windowOf = (startsAt, more = {}) => ({
   changedAt: now, on: true, windowId: "w1", startsAt: iso(startsAt), serverClosesAt: iso(startsAt + 90_000), expectedEndAt: iso(startsAt + 30 * MIN), endedAt: null,
-  note: { en: "Back soon", zh: "很快回来" }, testerHash: createHash("sha256").update(PASS).digest("hex"), ...more,
+  note: { en: "New prices go in tonight", zh: "" }, testerHash: createHash("sha256").update(PASS).digest("hex"), ...more,
 });
 const hub = { up: true, systems: {}, asked: 0, hold: null };
 globalThis.fetch = async (url) => {
@@ -147,19 +148,78 @@ for (const [path, init] of [
 ]) {
   const res = await gate(path, init);
   const html = await res.text();
-  ok(res.status === 200 && res.headers.get("content-type").startsWith("text/html") && html.includes("系统维护中"), `${path} opens as a page with status 200`);
-  ok(html.includes('data-theme="dark"') === (path === "/inbox"), `${path} keeps the theme`);
+  ok(res.status === 200 && res.headers.get("content-type").startsWith("text/html") && html.includes("Under maintenance") && html.includes("New prices go in tonight"), `${path} opens as a page with status 200`);
+  ok(html.includes("Houzs Connect") && html.includes(noticeClock(Date.parse(hub.systems.CONNECT.expectedEndAt))), `${path} says which system and when it is back`);
 }
 hub.systems.CONNECT.note = { en: "<script>alert(1)</script>", zh: "" };
 now += 16_000;
 ok(!(await (await gate("/login")).text()).includes("<script>alert"), "a note is shown as text");
 
 // ── The status address ───────────────────────────────────────────────────────
-const status = async (init) => (await gate("/api/system-upgrade", init)).json();
+const status = async (init, query = "") => (await gate(`/api/system-upgrade${query}`, init)).json();
 bucket.files.delete("system-upgrade/CONNECT/state.json");
 fresh();
 same((await status()).state, "closed");
 ok(JSON.parse(new TextDecoder().decode(bucket.files.get("system-upgrade/CONNECT/state.json").data)).window.on, "the saved copy is written before the status says closed");
+
+// ── A save on an old "open" ──────────────────────────────────────────────────
+fresh();
+hub.systems = {};
+same(await gate("/inbox"), null);
+await settle();
+hub.systems = { CONNECT: windowOf(now - 2 * MIN) };
+now += 89_000;
+same(await gate("/inbox", { method: "POST" }), null, "an open of 89 seconds ago still counts for a save");
+await settle();
+fresh();
+hub.systems = {};
+same(await gate("/inbox"), null);
+await settle();
+hub.systems = { CONNECT: windowOf(now - 2 * MIN) };
+now += 10 * MIN;
+same(await gate("/inbox", { headers: { rsc: "1" } }), null, "reading after ten quiet minutes is answered at once");
+same((await gate("/inbox", { method: "POST" }))?.status, 503, "a save asks the hub first and is refused");
+await settle();
+for (const up of [true, false]) {
+  fresh();
+  const own = { ...env(), FILES: memoryBucket() };
+  hub.systems = {};
+  await gate("/inbox", {}, own);
+  await settle();
+  now += 10 * MIN;
+  hub.up = up;
+  same(await gate("/inbox", { method: "POST" }, own), null, `after ten quiet minutes a save still goes through while open, hub ${up ? "there" : "away"}`);
+  await settle();
+}
+
+// ── Just restarted, closed, hub away ─────────────────────────────────────────
+fresh();
+hub.up = false;
+const slowStore = memoryBucket();
+await slowStore.put("system-upgrade/CONNECT/state.json", JSON.stringify({ window: windowOf(now - 5 * MIN), confirmedAt: now }));
+const realGet = slowStore.get;
+let give;
+const given = new Promise((r) => (give = r));
+slowStore.get = async (...a) => (await given, realGet.apply(slowStore, a));
+const crowd = [];
+for (let i = 0; i < 60; i++) {
+  crowd.push(gate("/api/inbox/pulse", {}, { ...env(), FILES: slowStore }));
+  await new Promise((r) => setImmediate(r));
+}
+give();
+same((await Promise.all(crowd)).filter((res) => res?.status !== 503).length, 0, "nobody slips in while the saved copy is being read");
+await settle();
+hub.systems = { CONNECT: windowOf(now - 5 * MIN) };
+fresh();
+
+// ── What the IT Hub reads ────────────────────────────────────────────────────
+{
+  const d = await status({}, "?detail=1");
+  ok(d.ready === false && d.missing.length === 1 && d.missing[0].startsWith("WhatsApp messages"), "not ready until WhatsApp messages can be kept, and it says so");
+  ok(d.held === null && d.failed === null, "no count is not a count of nothing");
+  same(d.note, { en: "New prices go in tonight", zh: "" });
+  ok(!("ready" in (await status())), "only with detail");
+}
 
 // ── Testers ──────────────────────────────────────────────────────────────────
 same(await gate("/inbox", { headers: { cookie: `a=1; hz_tester=${PASS}` } }), null, "the code in the cookie opens the door");
@@ -270,6 +330,72 @@ hub.up = false;
 now = planAt + 90_000;
 same(await phase(), "open", "a plan the hub did not confirm near its time does not close");
 
+// ── Told days ahead ──────────────────────────────────────────────────────────
+fresh();
+bucket = memoryBucket();
+const from = now + 3 * 24 * 60 * MIN;
+const plan = (more = {}) => ({ ...windowOf(from), expectedEndAt: iso(from + 180 * MIN), announceFrom: iso(now - 1000), note: { en: "", zh: "" }, ...more });
+const dates = { startsAt: iso(from), expectedEndAt: iso(from + 180 * MIN) };
+hub.systems = { CONNECT: plan() };
+let told = await status();
+ok(told.state === "open" && told.startsAt === null, "an announced plan leaves Connect open");
+same([told.planned, told.cancelled], [dates, null], "and the status address passes its dates on");
+now += 16_000;
+hub.hold = new Promise((r) => (release = r));
+same(await gate("/inbox", { method: "POST" }), null, "a save does not wait because of it");
+release();
+hub.hold = null;
+await settle();
+for (const [why, more] of [["before its notice day", { announceFrom: iso(now + MIN) }], ["without a notice day", { announceFrom: undefined }]]) {
+  fresh();
+  hub.systems = { CONNECT: plan(more) };
+  same((await status()).planned, null, `${why} nobody is told`);
+}
+fresh();
+hub.systems = { CONNECT: plan({ changedAt: now + 1, on: false, startsAt: null, serverClosesAt: null, cancelled: dates }) };
+told = await status();
+same([told.state, told.planned, told.cancelled], ["open", null, dates], "a plan that was called off is passed on");
+await settle();
+fresh();
+hub.up = false;
+same((await status()).cancelled, dates, "also from the saved copy");
+await settle();
+now = from + 1000;
+same((await status()).cancelled, null, "until its old start");
+fresh();
+hub.systems = { CONNECT: plan() };
+now = from - 15 * MIN;
+told = await status();
+same([told.state, told.planned], ["soon", null], "from 15 minutes before, the strip takes over");
+
+same(noticeClock(Date.UTC(2027, 0, 9, 14, 0)), "10:00 pm");
+same(noticeClock(Date.UTC(2027, 0, 9, 16, 5)), "12:05 am");
+same(noticeClock(Date.UTC(2027, 0, 9, 4, 0)), "12:00 pm");
+same(noticeSpan({ startsAt: "2027-01-09T14:00:00Z", expectedEndAt: "2027-01-09T17:00:00Z" }), "Sat 9 Jan, 10:00 pm to 1:00 am");
+same(noticeSpan({ startsAt: "2027-01-09T14:00:00Z", expectedEndAt: "2027-01-10T15:00:00Z" }), "Sat 9 Jan, 10:00 pm to Sun 10 Jan, 11:00 pm");
+same(noticeTime(Date.UTC(2027, 0, 9, 17, 0), Date.UTC(2027, 0, 9, 15, 0)), "Sun 10 Jan, 1:00 am", "the day is named when it is not today");
+same(backAround("2027-01-09T17:00:00Z", Date.UTC(2027, 0, 9, 15, 0)), { day: "Sun 10 Jan", clock: "1:00 am" });
+same(backAround("2027-01-09T17:00:00Z", Date.UTC(2027, 0, 9, 16, 30)), { day: null, clock: "1:00 am" });
+same(backAround("2027-01-09T17:00:00Z", Date.UTC(2027, 0, 9, 18, 0)), "late");
+same(backAround(null, 0), null);
+{
+  const at = Date.UTC(2027, 0, 6, 2, 0);
+  const planned = { startsAt: "2027-01-09T14:00:00.000Z", expectedEndAt: "2027-01-09T17:00:00.000Z" };
+  const st = { state: "open", planned };
+  const line = plannedLine(st, null, at);
+  same([line.kind, line.dates], ["planned", planned]);
+  same(plannedLine(st, line.key, at + 5 * 60 * MIN), null, "OK closes it for the day");
+  ok(plannedLine(st, line.key, at + 24 * 60 * MIN), "it comes back the next day");
+  const last = plannedLine(st, null, Date.parse(planned.startsAt) - 3 * 60 * MIN);
+  ok(plannedLine(st, last.key, Date.parse(planned.startsAt) - 59 * MIN), "and in the last hour");
+  ok(plannedLine({ ...st, planned: { ...planned, expectedEndAt: "2027-01-09T18:00:00.000Z" } }, line.key, at), "new dates are shown again");
+  const off = plannedLine({ state: "open", cancelled: planned }, line.key, at);
+  same(off.kind, "cancelled");
+  same(plannedLine({ state: "open", cancelled: planned }, off.key, at + 24 * 60 * MIN), null, "a cancelled one is closed once");
+  same(plannedLine({ state: "soon", planned }, null, at), null);
+  same(plannedLine({ state: "open", planned: null, cancelled: null }, null, at), null);
+}
+
 // A pull request's preview shares the live file store.
 fresh();
 const live = memoryBucket();
@@ -296,6 +422,8 @@ bucket.fail = null;
 same(await phase({ ...env(), SYSTEM_UPGRADE_FORCE_OPEN_UNTIL: iso(now + 60 * MIN) }), "open", "forced open for an hour");
 same(await phase({ ...env(), SYSTEM_UPGRADE_FORCE_OPEN_UNTIL: iso(now - 1) }), "closed", "not after that hour");
 same(await phase({ ...env(), SYSTEM_UPGRADE_FORCE_OPEN_UNTIL: iso(now + 25 * 60 * MIN) }), "closed", "more than 24 hours ahead is ignored");
+const forced = await (await gate("/api/system-upgrade", {}, { ...env(), SYSTEM_UPGRADE_FORCE_OPEN_UNTIL: iso(now + 60 * MIN) })).json();
+same([forced.state, forced.forcedOpen, forced.forcedOpenUntil], ["open", true, iso(now + 60 * MIN)], "and the hub can read until when");
 
 // ── An open page ─────────────────────────────────────────────────────────────
 function page() {
@@ -354,7 +482,9 @@ const closed = { state: "closed", startsAt: iso(now), serverClosesAt: iso(now) }
   same(p.show(), "cover", "no answer changes nothing");
   p.server.status = { state: "open" };
   await p.screen.ask();
-  same(p.show(), "nothing", "and it goes away by itself");
+  same(p.show(), "reopened", "and it goes away by itself, and says so");
+  await p.pass(31_000);
+  same(p.show(), "nothing", "for half a minute");
 }
 {
   // An order, its payment and its photo are three requests.
@@ -408,7 +538,7 @@ const closed = { state: "closed", startsAt: iso(now), serverClosesAt: iso(now) }
   p.server.status = { state: "open" };
   await p.screen.ask();
   await p.pass(1_000);
-  ok(p.show() === "nothing" && (await part.text()) === "part", "and is fetched once Connect is open");
+  ok(p.show() === "reopened" && (await part.text()) === "part", "and is fetched once Connect is open");
   ok(!p.screen.view().refused);
 }
 {
@@ -421,7 +551,7 @@ const closed = { state: "closed", startsAt: iso(now), serverClosesAt: iso(now) }
   same(p.show(), "cover", "an 'open' just after a refusal is not believed yet");
   await p.pass(30_000);
   await p.screen.ask();
-  same(p.show(), "nothing");
+  same(p.show(), "reopened");
 }
 {
   const p = page();
@@ -452,6 +582,10 @@ ok(/^main = "edge\/worker\.js"$/m.test(toml), "Cloudflare runs the gate first");
 same([...toml.matchAll(/^SYSTEM_UPGRADE_CODE = "(.*)"$/gm)].map((m) => m[1]), ["CONNECT", "CONNECT-TEST"], "live and staging have their own codes");
 ok(/<SystemUpgrade \/>\s*\{children\}/.test(src("src/app/layout.tsx")), "the notice is on every page, sign-in included");
 ok(src("src/instrumentation-client.ts").includes("startUpgradeScreen()"));
+const shell = src("src/app/(app)/layout.tsx");
+ok(shell.includes("{reviewer ? null : <PlannedMaintenance />}"), "the line days ahead is for signed-in staff");
+ok(!["src/app/layout.tsx", "src/app/login/page.tsx", "src/app/privacy/page.tsx"].some((f) => src(f).includes("PlannedMaintenance")), "and on no page a customer can open");
+for (const f of [...readdirSync(new URL("../src/lib/system-upgrade", import.meta.url)).map((f) => `src/lib/system-upgrade/${f}`), "src/components/shell/SystemUpgrade.tsx"]) ok(!/\p{Script=Han}/u.test(src(f)), `${f} is in English only`);
 for (const f of ["src/components/inbox/LiveRefresh.tsx", "src/app/(app)/internal/LiveRefresh.tsx", "src/components/shell/NotifyPoller.tsx"]) ok(src(f).includes("if (screenCovered()) return;"), `${f} rests under the cover`);
 
 Date.now = realNow;

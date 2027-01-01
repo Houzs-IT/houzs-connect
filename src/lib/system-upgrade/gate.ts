@@ -4,7 +4,7 @@
 
 import { CORS_HEADERS } from "../mcp/core";
 import { NOTICE_PAGE_HEADERS, REFUSED_WORDS, TESTER_COOKIE, TESTER_HEADER, UPGRADE_HEADER, UPGRADE_STATUS_PATH, noticePage } from "./notice";
-import { upgradeCode, upgradeStatus, type KeepAlive, type UpgradeEnv, type UpgradeStatus } from "./state";
+import { SAVE_TRUSTS_MS, announced, upgradeCode, upgradeStatus, type KeepAlive, type UpgradeEnv, type UpgradeStatus } from "./state";
 
 const isRead = (r: Request) => r.method === "GET" || r.method === "HEAD";
 
@@ -61,31 +61,42 @@ const json = (request: Request, status: number, body: unknown, extra: Record<str
     headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra },
   });
 
+/** For the IT Hub, which closes only a system that is ready. "missing" is shown there as it stands. */
+function readiness(code: string | null): { ready: boolean; missing: string[]; held: null; failed: null } {
+  const missing = ["WhatsApp messages that arrive during maintenance would not be kept: that part of Houzs Connect is not released yet."];
+  if (!code) missing.push("The setting SYSTEM_UPGRADE_CODE is missing, so the switch does nothing here.");
+  return { ready: false, missing, held: null, failed: null };
+}
+
 const iso = (at: number | null | undefined) => (at == null ? null : new Date(at).toISOString());
 
 async function ownStatus(request: Request, env: UpgradeEnv, keepAlive: KeepAlive | null): Promise<Response> {
   const code = upgradeCode(env);
-  const status: UpgradeStatus = code ? await upgradeStatus(env, code, keepAlive) : { phase: "open", window: null, forcedOpen: false };
+  const status: UpgradeStatus = code ? await upgradeStatus(env, code, keepAlive) : { phase: "open", window: null, forcedOpen: false, forcedOpenUntil: null };
   const shown = status.phase === "open" ? null : status.window;
+  const detail = new URL(request.url).searchParams.get("detail") === "1" ? { known: status.window !== null, ...readiness(code) } : {};
   return json(request, 200, {
     state: status.phase,
     covered: code !== null,
     forcedOpen: status.forcedOpen,
+    forcedOpenUntil: iso(status.forcedOpenUntil),
     changedAt: status.window?.changedAt ?? null,
     windowId: shown?.windowId ?? null,
     now: new Date().toISOString(),
     startsAt: iso(shown?.startsAt),
     serverClosesAt: iso(shown?.serverClosesAt),
     expectedEndAt: shown?.expectedEndAt ?? null,
-    note: shown?.note ?? null,
+    note: shown ? { en: shown.note, zh: "" } : null,
+    ...announced(status, Date.now()),
     tester: await isTester(request, status),
+    ...detail,
   });
 }
 
 function refuse(request: Request, path: string, status: UpgradeStatus): Response {
   const window = status.window;
   if (opensPage(request, path)) {
-    const page = noticePage({ dark: cookie(request, "hc_theme") === "dark", expectedEndAt: window?.expectedEndAt ?? null, note: window?.note ?? null });
+    const page = noticePage({ expectedEndAt: window?.expectedEndAt ?? null, note: window?.note ?? "" });
     return new Response(request.method === "HEAD" ? null : page, { status: 200, headers: { ...NOTICE_PAGE_HEADERS, "cache-control": "no-store", [UPGRADE_HEADER]: "closed" } });
   }
   const cors: Record<string, string> = path.startsWith("/api/mcp") || path.startsWith("/.well-known/")
@@ -107,7 +118,7 @@ export async function systemUpgradeGate(request: Request, env: UpgradeEnv, keepA
   const code = upgradeCode(env);
   if (!code) return null;
   // Nobody waits for the scheduler: it asks the hub instead of trusting an "open" from two minutes ago.
-  const status = await upgradeStatus(env, code, keepAlive, path === "/api/cron");
+  const status = await upgradeStatus(env, code, keepAlive, path === "/api/cron" ? 0 : isRead(request) ? Infinity : SAVE_TRUSTS_MS);
   if (status.phase === "open") return null;
   // The scheduler stops at the announced time, 90 seconds before the door closes, so that no run is cut by it. Testers do not start it.
   if (path === "/api/cron") {

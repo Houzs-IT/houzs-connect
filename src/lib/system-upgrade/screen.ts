@@ -9,7 +9,8 @@
 //   - a refused press gets its refusal, and is never sent again by itself;
 //   - saves under way are counted: the cover waits for them, and for what follows them.
 
-import { REFUSED_WORDS, TESTER_COOKIE, TESTER_HEADER, UPGRADE_HEADER, UPGRADE_STATUS_PATH } from "./notice";
+import type { Dates } from "./state";
+import { REFUSED_WORDS, TESTER_COOKIE, TESTER_HEADER, UPGRADE_HEADER, UPGRADE_STATUS_PATH, noticeDay } from "./notice";
 
 const ASK_MS = 30_000;
 /** A save is often several requests, one after the other. */
@@ -19,17 +20,22 @@ const CAP_MS = 10_000;
 /** Another server may still answer "open" from memory for a moment after one has refused. */
 const OPEN_COUNTS_AFTER_MS = 20_000;
 const PRESS_MS = 5_000;
+/** How long "open again" stays after the cover has gone. */
+const REOPENED_MS = 30_000;
+const HOUR_MS = 3_600_000;
 
 export interface ScreenStatus {
   state: "open" | "soon" | "closed";
   startsAt: string | null;
   serverClosesAt: string | null;
   expectedEndAt: string | null;
-  note: { en: string; zh: string } | null;
+  note: { en: string } | null;
+  planned?: Dates | null;
+  cancelled?: Dates | null;
   tester: boolean;
 }
 export interface ScreenView {
-  show: "nothing" | "soon" | "cover" | "testing";
+  show: "nothing" | "soon" | "cover" | "testing" | "reopened";
   status: ScreenStatus | null;
   /** A press was refused: the cover says so. */
   refused: boolean;
@@ -48,6 +54,20 @@ const NOTHING: ScreenView = { show: "nothing", status: null, refused: false };
 /** Counting pages and errors is nobody's save. */
 const NOT_A_SAVE = new Set(["/api/page-speed", "/api/screen-errors"]);
 
+/**
+ * The line days ahead, or null. `closed` is what this person last pressed OK on: a plan comes back
+ * the next day, in its last hour and with new dates; a cancelled one does not.
+ */
+export function plannedLine(status: ScreenStatus | null, closed: string | null, now: number): { kind: "planned" | "cancelled"; dates: Dates; key: string } | null {
+  const kind = status?.planned ? "planned" : "cancelled";
+  const dates = status?.planned ?? status?.cancelled;
+  if (!dates || status?.state !== "open") return null;
+  const left = Date.parse(dates.startsAt) - now;
+  if (left <= 0) return null;
+  const key = [kind, dates.startsAt, dates.expectedEndAt, kind === "cancelled" ? "" : left <= HOUR_MS ? "last hour" : noticeDay(now)].join("|");
+  return key === closed ? null : { kind, dates, key };
+}
+
 export function createScreen(deps: ScreenDeps) {
   let view = NOTHING;
   let status: ScreenStatus | null = null;
@@ -58,6 +78,7 @@ export function createScreen(deps: ScreenDeps) {
   let saving = 0;
   let savedAt = -Infinity;
   let inputAt = -Infinity;
+  let reopenedAt = -Infinity;
   let asking: Promise<void> | null = null;
   let wake: unknown = null;
   const listeners = new Set<() => void>();
@@ -83,6 +104,11 @@ export function createScreen(deps: ScreenDeps) {
         show = "soon";
         again = Math.min(quiet, 500);
       } else show = "cover";
+    }
+    if (show === "nothing" && view.show === "cover") reopenedAt = now;
+    if (show === "nothing" && now < reopenedAt + REOPENED_MS) {
+      show = "reopened";
+      again = reopenedAt + REOPENED_MS - now;
     }
     if (wake !== null) deps.clearTimer(wake);
     wake = again === Infinity ? null : deps.setTimer(update, Math.min(again, 60_000) + 20);
@@ -110,8 +136,8 @@ export function createScreen(deps: ScreenDeps) {
       if (said.state === "open" && askedAt < refusedAt + OPEN_COUNTS_AFTER_MS) return said;
       if (said.now) skew = at(said.now) - (askedAt + deps.now()) / 2;
       if (said.state === "open" || said.tester) refusedAt = -Infinity;
-      const { state, startsAt, serverClosesAt, expectedEndAt, note, tester } = said;
-      status = { state, startsAt, serverClosesAt, expectedEndAt, note, tester };
+      const { state, startsAt, serverClosesAt, expectedEndAt, note, planned, cancelled, tester } = said;
+      status = { state, startsAt, serverClosesAt, expectedEndAt, note, planned, cancelled, tester };
       update();
       return said;
     } catch {
@@ -167,6 +193,7 @@ export function createScreen(deps: ScreenDeps) {
     ask,
     update,
     view: () => view,
+    serverNow: () => deps.now() + skew,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);
@@ -216,6 +243,8 @@ export function startUpgradeScreen(): void {
 }
 
 export const upgradeView = (): ScreenView => screen?.view() ?? NOTHING;
+/** The server's time as this page knows it. */
+export const upgradeNow = (): number => screen?.serverNow() ?? Date.now();
 export const noUpgradeView = (): ScreenView => NOTHING;
 export const watchUpgrade = (listener: () => void): (() => void) => screen?.subscribe(listener) ?? (() => {});
 export const tryTesterPass = async (pass: string) =>

@@ -2,17 +2,20 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { usePathname } from "next/navigation";
-import { NOTICE, NOTICE_CSS, REFUSED_WORDS, noticeTime } from "@/lib/system-upgrade/notice";
-import { noUpgradeView, tryTesterPass, upgradeView, watchUpgrade, type ScreenView } from "@/lib/system-upgrade/screen";
+import { NOTICE, NOTICE_CSS, backAround, noticeDay, noticeSpan, noticeTime } from "@/lib/system-upgrade/notice";
+import { noUpgradeView, plannedLine, tryTesterPass, upgradeNow, upgradeView, watchUpgrade, type ScreenView } from "@/lib/system-upgrade/screen";
 
 const SIGNED_OUT = ["/login", "/privacy"];
 
-const Two = ({ en, zh }: { en: string; zh: string }) => (
-  <>
-    {en}
-    <span lang="zh">{zh}</span>
-  </>
-);
+/** The clock on a notice: drawn again every few seconds, without waiting for the next answer. */
+function useNoticeClock(): number {
+  const [now, setNow] = useState(upgradeNow);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(upgradeNow()), 5_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return now;
+}
 
 /** The way in for somebody who tests during maintenance. They still sign in with their own account. */
 function TesterEntry() {
@@ -23,7 +26,7 @@ function TesterEntry() {
   return (
     <>
       <button type="button" className="hzu-link" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {NOTICE.tester} <span lang="zh">{NOTICE.testerZh}</span>
+        {NOTICE.tester}
       </button>
       {open && (
         <form
@@ -51,13 +54,7 @@ function TesterEntry() {
 function Cover({ view, signedIn }: { view: ScreenView; signedIn: boolean }) {
   const box = useRef<HTMLDialogElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
-  const end = view.status?.expectedEndAt ?? null;
-  // "A little longer than expected" appears without waiting for the next answer.
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const back = backAround(view.status?.expectedEndAt ?? null, useNoticeClock());
 
   useEffect(() => {
     const el = box.current;
@@ -94,31 +91,30 @@ function Cover({ view, signedIn }: { view: ScreenView; signedIn: boolean }) {
     };
   }, []);
 
-  const note = [view.status?.note?.en, view.status?.note?.zh].filter(Boolean).join("\n");
+  const note = view.status?.note?.en;
   return (
     // data-busy: a newer version must not reload the page from under the cover.
     <dialog ref={box} className="hzu" data-upgrade-cover data-busy aria-labelledby="hzu-title">
-      <div className="hzu-card">
-        {/* eslint-disable-next-line @next/next/no-img-element -- a static file, the same one the served notice page uses */}
-        <img src="/favicon.svg" alt="Houzs Connect" />
+      <div className="hzu-name">{NOTICE.system}</div>
+      <div className="hzu-main">
         <h1 id="hzu-title" ref={title} tabIndex={-1}>
-          <Two en={NOTICE.title} zh={NOTICE.titleZh} />
+          {NOTICE.title}
         </h1>
-        <p>
-          <Two en={NOTICE.text} zh={NOTICE.textZh} />
-        </p>
-        {end && (
-          <p>
-            {Date.parse(end) < now ? <Two en={NOTICE.late} zh={NOTICE.lateZh} /> : <Two en={NOTICE.end(noticeTime(end, now))} zh={NOTICE.endZh(noticeTime(end, now))} />}
-          </p>
-        )}
+        {back === "late" ? (
+          <p className="hzu-back">{NOTICE.late}</p>
+        ) : back ? (
+          <div className="hzu-back">
+            {NOTICE.back}
+            {back.day && <b>{back.day}</b>}
+            <strong>{back.clock}</strong>
+          </div>
+        ) : null}
+        {view.refused && <p className="hzu-refused" role="alert">{NOTICE.refused}</p>}
+        <p>{NOTICE.text}</p>
         {note && <p className="hzu-note">{note}</p>}
-        {view.refused && <p className="hzu-strong" role="alert">{REFUSED_WORDS}</p>}
-        {signedIn && (
-          <p className="hzu-strong">
-            <Two en={NOTICE.typed} zh={NOTICE.typedZh} />
-          </p>
-        )}
+        {signedIn && <p className="hzu-strong">{NOTICE.typed}</p>}
+      </div>
+      <div>
         <TesterEntry />
       </div>
     </dialog>
@@ -138,16 +134,61 @@ function Strip({ view }: { view: ScreenView }) {
       root.style.removeProperty("--upgrade-strip");
     };
   }, []);
-  const soon = view.show === "soon" && view.status?.startsAt;
-  const time = soon ? noticeTime(soon) : "";
+  const now = useNoticeClock();
+  const startsAt = view.show === "soon" && view.status?.startsAt ? Date.parse(view.status.startsAt) : null;
+  const look = view.show === "testing" ? "bg-[#f6efd9] text-[#4f370d]" : view.show === "reopened" ? "bg-[#16695f] text-white" : "bg-[#8f3d19] text-white";
   return (
-    <div
-      ref={bar}
-      role={soon ? "alert" : "status"}
-      data-upgrade-strip
-      className="sticky top-0 z-[200] bg-amber-400 px-3 pb-1.5 pt-[calc(env(safe-area-inset-top)+6px)] text-center text-[12.5px] font-semibold leading-snug text-amber-950"
-    >
-      {soon ? NOTICE.soon(time) : NOTICE.testing} <span lang="zh">{soon ? NOTICE.soonZh(time) : NOTICE.testingZh}</span>
+    <div ref={bar} data-upgrade-strip className={`sticky top-0 z-[200] flex items-center justify-between gap-4 px-4 pb-2 pt-[calc(env(safe-area-inset-top)+8px)] text-[14px] leading-snug md:px-5 ${look}`}>
+      {startsAt === null ? (
+        <p role="status" className="font-semibold">{view.show === "testing" ? NOTICE.testing : NOTICE.reopened}</p>
+      ) : (
+        <>
+          <p role="alert">
+            <strong className="block text-[16px] font-semibold">{NOTICE.soon}</strong>
+            {NOTICE.soonText(noticeTime(startsAt, now))}
+          </p>
+          {/* Not read out every minute: the time is in the words beside it. */}
+          <span aria-hidden className="shrink-0 text-[24px] font-semibold">{Math.max(1, Math.ceil((startsAt - now) / 60_000))} min</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+const CLOSED_LINE_KEY = "hc.maintenance.ok";
+
+/** Days ahead: one line for people who are signed in, closed with OK. Drawn by the (app) layout only. */
+export function PlannedMaintenance() {
+  const view = useSyncExternalStore(watchUpgrade, upgradeView, noUpgradeView);
+  return view.show === "nothing" && (view.status?.planned || view.status?.cancelled) ? <PlannedLine view={view} /> : null;
+}
+
+function PlannedLine({ view }: { view: ScreenView }) {
+  const now = useNoticeClock();
+  const [pressed, setPressed] = useState<string | null>(null);
+  let closed = pressed;
+  try {
+    closed = localStorage.getItem(CLOSED_LINE_KEY) ?? pressed;
+  } catch {
+    // No storage in this browser: closed until the page is loaded again.
+  }
+  const line = plannedLine(view.status, closed, now);
+  if (!line) return null;
+  const ok = () => {
+    setPressed(line.key);
+    try {
+      localStorage.setItem(CLOSED_LINE_KEY, line.key);
+    } catch {}
+  };
+  return (
+    <div data-maintenance-line className="flex shrink-0 items-center justify-between gap-3 bg-[#f6efd9] px-4 pb-2 pt-[calc(env(safe-area-inset-top)+8px)] text-[13.5px] leading-snug text-[#4f370d] md:px-5">
+      <p role="status">
+        <strong className="block font-semibold">{line.kind === "planned" ? NOTICE.planned(noticeSpan(line.dates)) : NOTICE.cancelled(noticeDay(Date.parse(line.dates.startsAt)))}</strong>
+        {line.kind === "planned" ? NOTICE.plannedText : NOTICE.cancelledText}
+      </p>
+      <button type="button" onClick={ok} className="h-[44px] shrink-0 rounded-[8px] border border-[#8a6a2a] px-4 text-[14px] font-semibold text-[#4f370d]">
+        {NOTICE.ok}
+      </button>
     </div>
   );
 }
@@ -157,11 +198,13 @@ export function SystemUpgrade() {
   const view = useSyncExternalStore(watchUpgrade, upgradeView, noUpgradeView);
   const path = usePathname();
   if (view.show === "nothing") return null;
+  const signedIn = !SIGNED_OUT.some((p) => path.startsWith(p));
+  if (view.show === "reopened" && !signedIn) return null;
   if (view.show !== "cover") return <Strip view={view} />;
   return (
     <>
       <style>{NOTICE_CSS}</style>
-      <Cover view={view} signedIn={!SIGNED_OUT.some((p) => path.startsWith(p))} />
+      <Cover view={view} signedIn={signedIn} />
     </>
   );
 }

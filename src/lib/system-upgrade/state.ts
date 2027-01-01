@@ -2,8 +2,9 @@
 // asks it and remembers the answer. Nothing here uses the database, which may be what is
 // being upgraded.
 //
-// A last answer of "open" is used at once and asked again behind the request. Without an
-// answer, or with a closing ahead or in force, the hub is asked first, 1.5 seconds at most.
+// A last answer of "open" is used at once and asked again behind the request; a save does so only
+// while that answer is younger than 90 seconds. Without an answer, or with a closing ahead or in
+// force, the hub is asked first, 1.5 seconds at most.
 // When the hub does not answer, the copy in the file store is read too and the newer one counts.
 
 import { rawFetch } from "../raw-fetch";
@@ -12,10 +13,14 @@ const HUB_STATE_URL = "https://support.houzscentury.com/api/system-upgrade/state
 const FRESH_MS = 15_000;
 const HUB_LIMIT_MS = 1_500;
 const SAVED_LIMIT_MS = 1_000;
+/** A server that has only just started and knows nothing waits this long before it takes "open" for granted. */
+const FIRST_LIMIT_MS = 5_000;
 /** The screens close at startsAt; the server takes saves this much longer. */
 export const CLOSING_MS = 90_000;
 /** A planned closing changes nothing until this long before it starts. */
 const SOON_MS = 15 * 60_000;
+/** A save is taken on an "open" the hub confirmed at most this long ago. */
+export const SAVE_TRUSTS_MS = 90_000;
 const CONFIRMED_WITHIN_MS = 5 * 60_000;
 const SAVE_SOON_AGAIN_MS = 60_000;
 const LONGEST_OVERRIDE_MS = 24 * 60 * 60_000;
@@ -24,6 +29,11 @@ const CODE = /^[A-Z0-9]{2,12}(-TEST)?$/;
 export type UpgradeEnv = Pick<CloudflareEnv, "SYSTEM_UPGRADE_CODE" | "SYSTEM_UPGRADE_FORCE_OPEN_UNTIL" | "FILES" | "CONNECT_PREVIEW" | "CONNECT_STAGING">;
 export type UpgradePhase = "open" | "soon" | "closed";
 
+/** From and to, as the line for staff names them. */
+export interface Dates {
+  startsAt: string;
+  expectedEndAt: string | null;
+}
 export interface UpgradeWindow {
   changedAt: number;
   on: boolean;
@@ -31,8 +41,12 @@ export interface UpgradeWindow {
   startsAt: number | null;
   serverClosesAt: number | null;
   expectedEndAt: string | null;
-  note: { en: string; zh: string };
+  note: string;
   testerHash: string | null;
+  /** From when staff may be told of a plan; null for a closing within minutes. */
+  announceFrom: number | null;
+  /** An announced plan that was called off, until the time it would have started. */
+  cancelled: Dates | null;
 }
 /** `confirmedAt` is when the hub itself last said so, never when a copy was read. */
 interface Known {
@@ -43,6 +57,7 @@ export interface UpgradeStatus {
   phase: UpgradePhase;
   window: UpgradeWindow | null;
   forcedOpen: boolean;
+  forcedOpenUntil: number | null;
 }
 export type KeepAlive = (work: Promise<unknown>) => void;
 
@@ -77,7 +92,12 @@ const instant = (v: unknown): number | null => {
   const at = typeof v === "number" ? v : typeof v === "string" ? Date.parse(v) : NaN;
   return Number.isFinite(at) ? at : null;
 };
-const words = (v: unknown): string => (typeof v === "string" ? v.slice(0, 500) : "");
+function datesOf(v: unknown): Dates | null {
+  const r = v as { startsAt?: unknown; expectedEndAt?: unknown } | null | undefined;
+  const startsAt = instant(r?.startsAt);
+  const end = instant(r?.expectedEndAt);
+  return startsAt === null ? null : { startsAt: new Date(startsAt).toISOString(), expectedEndAt: end === null ? null : new Date(end).toISOString() };
+}
 
 function readWindow(raw: unknown): UpgradeWindow | null {
   if (typeof raw !== "object" || raw === null) return null;
@@ -85,7 +105,8 @@ function readWindow(raw: unknown): UpgradeWindow | null {
   if (typeof r.changedAt !== "number" || !Number.isFinite(r.changedAt) || typeof r.on !== "boolean") return null;
   const startsAt = instant(r.startsAt);
   if (r.on && startsAt === null) return null;
-  const note = (r.note ?? {}) as Record<string, unknown>;
+  // The hub sends {"en": "...", "zh": ""}; the saved copy holds the words alone.
+  const note = typeof r.note === "string" ? r.note : (r.note as { en?: unknown } | null | undefined)?.en;
   const end = instant(r.expectedEndAt);
   return {
     changedAt: r.changedAt,
@@ -94,17 +115,28 @@ function readWindow(raw: unknown): UpgradeWindow | null {
     startsAt,
     serverClosesAt: startsAt === null ? null : Math.max(instant(r.serverClosesAt) ?? 0, startsAt + CLOSING_MS),
     expectedEndAt: end === null ? null : new Date(end).toISOString(),
-    note: { en: words(note.en), zh: words(note.zh) },
+    note: typeof note === "string" ? note.slice(0, 500) : "",
     testerHash: typeof r.testerHash === "string" && /^[0-9a-f]{64}$/i.test(r.testerHash) ? r.testerHash.toLowerCase() : null,
+    announceFrom: r.on ? instant(r.announceFrom) : null,
+    cancelled: r.on ? null : datesOf(r.cancelled),
   };
 }
 
 const NEVER_CLOSED: UpgradeWindow = {
-  changedAt: 0, on: false, windowId: null, startsAt: null, serverClosesAt: null, expectedEndAt: null, note: { en: "", zh: "" }, testerHash: null,
+  changedAt: 0, on: false, windowId: null, startsAt: null, serverClosesAt: null, expectedEndAt: null, note: "", testerHash: null, announceFrom: null, cancelled: null,
 };
 
 /** A closing is near or in force as far as this server knows, confirmed or not. */
 const closingDue = ({ on, startsAt }: UpgradeWindow, now: number): boolean => on && startsAt !== null && now >= startsAt - SOON_MS;
+
+/** What staff are told days ahead. Only said, never acted on: the phase is still "open". */
+export function announced({ phase, window }: UpgradeStatus, now: number): { planned: Dates | null; cancelled: Dates | null } {
+  const none = { planned: null, cancelled: null };
+  if (phase !== "open" || !window) return none;
+  const { on, startsAt, expectedEndAt, announceFrom, cancelled } = window;
+  if (on) return startsAt !== null && now < startsAt && announceFrom !== null && now >= announceFrom ? { ...none, planned: { startsAt: new Date(startsAt).toISOString(), expectedEndAt } } : none;
+  return cancelled && now < Date.parse(cancelled.startsAt) ? { ...none, cancelled } : none;
+}
 
 function phaseOf(known: Known, now: number): UpgradePhase {
   const { serverClosesAt } = known.window;
@@ -175,8 +207,8 @@ function worthSaving(known: Known, saved: Known | null): boolean {
 async function learn(env: UpgradeEnv, code: string, memory: Memory, keepAlive: KeepAlive | null): Promise<void> {
   const askedAt = Date.now();
   const live = await askHub(code);
-  memory.checkedAt = Date.now();
   if (live) {
+    memory.checkedAt = Date.now();
     if (askedAt < memory.acceptedAskedAt) return;
     memory.acceptedAskedAt = askedAt;
     const known = { window: live, confirmedAt: askedAt };
@@ -197,6 +229,8 @@ async function learn(env: UpgradeEnv, code: string, memory: Memory, keepAlive: K
   } catch (e) {
     console.error("[system-upgrade] the hub and the saved copy could not be read", e instanceof Error ? e.message : e);
   }
+  // Only now: until the copy is read, whoever comes next has to wait for it too.
+  memory.checkedAt = Date.now();
 }
 
 /** One question at a time, shared by everybody waiting. */
@@ -218,30 +252,35 @@ function atMost(work: Promise<void>, ms: number): Promise<void> {
 }
 
 /** SYSTEM_UPGRADE_FORCE_OPEN_UNTIL opens this system whatever the hub says, for 24 hours at most. */
-function forcedOpen(env: UpgradeEnv, now: number): boolean {
+function forcedOpen(env: UpgradeEnv, now: number): number | null {
   const raw = (env.SYSTEM_UPGRADE_FORCE_OPEN_UNTIL ?? "").trim();
-  if (!raw) return false;
+  if (!raw) return null;
   const until = instant(raw);
   if (until === null || until - now > LONGEST_OVERRIDE_MS) {
     logOnce(`override:${raw}`, "SYSTEM_UPGRADE_FORCE_OPEN_UNTIL is not a time within the next 24 hours: ignored");
-    return false;
+    return null;
   }
-  return until > now;
+  return until > now ? until : null;
 }
 
-/** `sure` true also waits for the hub when the last answer, older than 15 seconds, was "open". */
-export async function upgradeStatus(env: UpgradeEnv, code: string, keepAlive: KeepAlive | null, sure = false): Promise<UpgradeStatus> {
-  if (forcedOpen(env, Date.now())) return { phase: "open", window: null, forcedOpen: true };
+/**
+ * `trusts` is how old an "open" may be that this request takes without asking: for ever for reading,
+ * SAVE_TRUSTS_MS for a save, 0 for WhatsApp and the scheduler, where nobody is waiting.
+ */
+export async function upgradeStatus(env: UpgradeEnv, code: string, keepAlive: KeepAlive | null, trusts = Infinity): Promise<UpgradeStatus> {
+  const until = forcedOpen(env, Date.now());
+  if (until !== null) return { phase: "open", window: null, forcedOpen: true, forcedOpenUntil: until };
   let memory = memories.get(code);
   if (!memory) memories.set(code, (memory = { known: null, saved: null, checkedAt: 0, acceptedAskedAt: 0, asking: null }));
+  const before = memory.known;
   if (Date.now() - memory.checkedAt >= FRESH_MS) {
     const asking = ask(env, code, memory, keepAlive);
     // A server nobody used for a while may hold a plan it never heard confirmed: that is not "open".
-    const openNow = memory.known !== null && !closingDue(memory.known.window, Date.now());
-    if (!openNow || sure || !keepAlive) await atMost(asking, HUB_LIMIT_MS + SAVED_LIMIT_MS);
+    const openNow = before !== null && !closingDue(before.window, Date.now()) && Date.now() - before.confirmedAt <= trusts;
+    if (!openNow || !keepAlive) await atMost(asking, before ? HUB_LIMIT_MS + SAVED_LIMIT_MS : FIRST_LIMIT_MS);
   }
   const { known } = memory;
-  return { phase: known ? phaseOf(known, Date.now()) : "open", window: known?.window ?? null, forcedOpen: false };
+  return { phase: known ? phaseOf(known, Date.now()) : "open", window: known?.window ?? null, forcedOpen: false, forcedOpenUntil: null };
 }
 
 /** For tests: a server that has just started. */
