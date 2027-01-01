@@ -106,7 +106,8 @@ export async function systemUpgradeGate(request: Request, env: UpgradeEnv, keepA
   if (alwaysOpen(request, path)) return null;
   const code = upgradeCode(env);
   if (!code) return null;
-  const status = await upgradeStatus(env, code, keepAlive);
+  // Nobody waits for the scheduler: it asks the hub instead of trusting an "open" from two minutes ago.
+  const status = await upgradeStatus(env, code, keepAlive, path === "/api/cron");
   if (status.phase === "open") return null;
   // The scheduler stops at the announced time, 90 seconds before the door closes, so that no run is cut by it. Testers do not start it.
   if (path === "/api/cron") {

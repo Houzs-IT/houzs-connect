@@ -14,12 +14,14 @@ const HUB_LIMIT_MS = 1_500;
 const SAVED_LIMIT_MS = 1_000;
 /** The screens close at startsAt; the server takes saves this much longer. */
 export const CLOSING_MS = 90_000;
+/** A planned closing changes nothing until this long before it starts. */
+const SOON_MS = 15 * 60_000;
 const CONFIRMED_WITHIN_MS = 5 * 60_000;
 const SAVE_SOON_AGAIN_MS = 60_000;
 const LONGEST_OVERRIDE_MS = 24 * 60 * 60_000;
 const CODE = /^[A-Z0-9]{2,12}(-TEST)?$/;
 
-export type UpgradeEnv = Pick<CloudflareEnv, "SYSTEM_UPGRADE_CODE" | "SYSTEM_UPGRADE_FORCE_OPEN_UNTIL" | "FILES" | "CONNECT_PREVIEW">;
+export type UpgradeEnv = Pick<CloudflareEnv, "SYSTEM_UPGRADE_CODE" | "SYSTEM_UPGRADE_FORCE_OPEN_UNTIL" | "FILES" | "CONNECT_PREVIEW" | "CONNECT_STAGING">;
 export type UpgradePhase = "open" | "soon" | "closed";
 
 export interface UpgradeWindow {
@@ -101,9 +103,12 @@ const NEVER_CLOSED: UpgradeWindow = {
   changedAt: 0, on: false, windowId: null, startsAt: null, serverClosesAt: null, expectedEndAt: null, note: { en: "", zh: "" }, testerHash: null,
 };
 
+/** A closing is near or in force as far as this server knows, confirmed or not. */
+const closingDue = ({ on, startsAt }: UpgradeWindow, now: number): boolean => on && startsAt !== null && now >= startsAt - SOON_MS;
+
 function phaseOf(known: Known, now: number): UpgradePhase {
-  const { on, serverClosesAt } = known.window;
-  if (!on || serverClosesAt === null) return "open";
+  const { serverClosesAt } = known.window;
+  if (!closingDue(known.window, now) || serverClosesAt === null) return "open";
   if (now < serverClosesAt) return "soon";
   // A closing that was only planned when the hub was last heard may have been cancelled since.
   if (serverClosesAt - known.confirmedAt > CONFIRMED_WITHIN_MS) {
@@ -140,13 +145,16 @@ const store = (env: UpgradeEnv) => {
   return env.FILES;
 };
 
+/** A pull request's preview uses the live file store and only reads it. Staging is marked as a preview too, but has its own. */
+export const onLiveFiles = (env: UpgradeEnv): boolean => env.CONNECT_PREVIEW === "1" && env.CONNECT_STAGING !== "1";
+
 /** Written only over an older copy, so a slow server can never put an old "closed" back. */
 async function save(env: UpgradeEnv, code: string, known: Known): Promise<Known> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const object = await store(env).get(stateKey(code));
     const stored = object && readKnown(await new Response(object.body).json().catch(() => null));
     if (stored && !newer(known, stored)) return stored;
-    if (env.CONNECT_PREVIEW === "1") return known; // a preview shares the live file store and only reads it
+    if (onLiveFiles(env)) return known;
     const wrote = await store(env).put(stateKey(code), JSON.stringify(known), {
       onlyIf: object ? { etagMatches: object.etag } : { etagDoesNotMatch: "*" },
     });
@@ -155,12 +163,12 @@ async function save(env: UpgradeEnv, code: string, known: Known): Promise<Known>
   throw new Error("another server kept changing the saved copy");
 }
 
-/** Each change once; a closing ahead also as time passes, so that the copy still counts when it comes. */
+/** Each change once; a closing about to come also as time passes, so that the copy still counts when it comes. */
 function worthSaving(known: Known, saved: Known | null): boolean {
   if (known.window.changedAt === 0) return false;
   if (!saved || known.window.changedAt !== saved.window.changedAt) return true;
   const closesAt = known.window.serverClosesAt;
-  if (!known.window.on || closesAt === null || saved.confirmedAt >= closesAt) return false;
+  if (!closingDue(known.window, known.confirmedAt) || closesAt === null || saved.confirmedAt >= closesAt) return false;
   return known.confirmedAt >= closesAt || known.confirmedAt - saved.confirmedAt >= SAVE_SOON_AGAIN_MS;
 }
 
@@ -228,7 +236,8 @@ export async function upgradeStatus(env: UpgradeEnv, code: string, keepAlive: Ke
   if (!memory) memories.set(code, (memory = { known: null, saved: null, checkedAt: 0, acceptedAskedAt: 0, asking: null }));
   if (Date.now() - memory.checkedAt >= FRESH_MS) {
     const asking = ask(env, code, memory, keepAlive);
-    const openNow = memory.known !== null && phaseOf(memory.known, Date.now()) === "open";
+    // A server nobody used for a while may hold a plan it never heard confirmed: that is not "open".
+    const openNow = memory.known !== null && !closingDue(memory.known.window, Date.now());
     if (!openNow || sure || !keepAlive) await atMost(asking, HUB_LIMIT_MS + SAVED_LIMIT_MS);
   }
   const { known } = memory;
