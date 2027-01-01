@@ -261,6 +261,14 @@ now += 2 * MIN;
 hub.systems = { CONNECT: windowOf(now - 2 * MIN) };
 same((await gate("/api/cron", { method: "POST" }))?.status, 503, "the scheduler asks before it runs");
 
+// The IT Hub asks whether Connect has closed: not an answer of two minutes ago.
+fresh();
+hub.systems = {};
+same((await status({}, "?detail=1")).state, "open");
+now += 2 * MIN;
+hub.systems = { CONNECT: windowOf(now - 2 * MIN) };
+same((await status({}, "?detail=1")).state, "closed", "the hub sees the closing at its first question");
+
 // A planned closing that was cancelled while nobody here could hear it.
 fresh();
 const planned = memoryBucket();
@@ -372,6 +380,7 @@ same(noticeClock(Date.UTC(2027, 0, 9, 14, 0)), "10:00 pm");
 same(noticeClock(Date.UTC(2027, 0, 9, 16, 5)), "12:05 am");
 same(noticeClock(Date.UTC(2027, 0, 9, 4, 0)), "12:00 pm");
 same(noticeSpan({ startsAt: "2027-01-09T14:00:00Z", expectedEndAt: "2027-01-09T17:00:00Z" }), "Sat 9 Jan, 10:00 pm to 1:00 am");
+same(noticeSpan({ startsAt: "2027-01-09T14:00:00Z", expectedEndAt: null }), "Sat 9 Jan, from 10:00 pm", "no end given");
 same(noticeSpan({ startsAt: "2027-01-09T14:00:00Z", expectedEndAt: "2027-01-10T15:00:00Z" }), "Sat 9 Jan, 10:00 pm to Sun 10 Jan, 11:00 pm");
 same(noticeTime(Date.UTC(2027, 0, 9, 17, 0), Date.UTC(2027, 0, 9, 15, 0)), "Sun 10 Jan, 1:00 am", "the day is named when it is not today");
 same(backAround("2027-01-09T17:00:00Z", Date.UTC(2027, 0, 9, 15, 0)), { day: "Sun 10 Jan", clock: "1:00 am" });

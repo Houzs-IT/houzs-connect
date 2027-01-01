@@ -72,9 +72,11 @@ const iso = (at: number | null | undefined) => (at == null ? null : new Date(at)
 
 async function ownStatus(request: Request, env: UpgradeEnv, keepAlive: KeepAlive | null): Promise<Response> {
   const code = upgradeCode(env);
-  const status: UpgradeStatus = code ? await upgradeStatus(env, code, keepAlive) : { phase: "open", window: null, forcedOpen: false, forcedOpenUntil: null };
+  const detailed = new URL(request.url).searchParams.get("detail") === "1";
+  // The IT Hub waits for this answer to see that Connect has closed or opened.
+  const status: UpgradeStatus = code ? await upgradeStatus(env, code, keepAlive, detailed ? 10_000 : Infinity) : { phase: "open", window: null, forcedOpen: false, forcedOpenUntil: null };
   const shown = status.phase === "open" ? null : status.window;
-  const detail = new URL(request.url).searchParams.get("detail") === "1" ? { known: status.window !== null, ...readiness(code) } : {};
+  const detail = detailed ? { known: status.window !== null, ...readiness(code) } : {};
   return json(request, 200, {
     state: status.phase,
     covered: code !== null,
