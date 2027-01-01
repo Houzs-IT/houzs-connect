@@ -75,6 +75,7 @@ export function BriefSettings({ s }: { s: MyBriefSettings }) {
       title="Morning brief & alerts"
       sub="Shown in your notifications (the bell). Off until you turn it on. Built as you, so it shows only what you can see in Houzs Connect."
     >
+      {dirty || pending ? <span data-busy hidden /> : null}
       {flash && (
         <div
           role="status"

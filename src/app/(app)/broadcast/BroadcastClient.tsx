@@ -181,7 +181,7 @@ export function BroadcastClient({
   }
 
   return (
-    <div className="mx-auto flex min-h-0 w-full max-w-[1180px] flex-col gap-4 px-5 py-5">
+    <div data-busy={selected.size > 0 || !!tplKey || sending || undefined} className="mx-auto flex min-h-0 w-full max-w-[1180px] flex-col gap-4 px-5 py-5">
       <header>
         <h1 className="text-[18px] font-semibold text-[var(--color-ink)]">{T.title}</h1>
         <p className="mt-0.5 text-[13px] text-[var(--color-faint)]">{T.sub}</p>

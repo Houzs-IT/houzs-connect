@@ -222,7 +222,7 @@ function NewRequest({ onSent, onCancel }: { onSent: (code: string) => void; onCa
   };
 
   return (
-    <form onSubmit={send} className={`${CARD} flex flex-col gap-4 p-4 sm:p-6`}>
+    <form data-busy={busy || files.length > 0 || undefined} onSubmit={send} className={`${CARD} flex flex-col gap-4 p-4 sm:p-6`}>
       <label>
         <span className={LABEL}>{t.it.fTitle}</span>
         <input className={`${FIELD} h-[36px]`} value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} placeholder={t.it.fTitlePh} />
@@ -341,7 +341,7 @@ function OneRequest({ code }: { code: string }) {
   };
 
   return (
-    <div className="flex flex-col gap-3">
+    <div data-busy={!!busy || files.length > 0 || undefined} className="flex flex-col gap-3">
       {loadError && <p role="alert" className={ERROR_BOX}>{t.it.stale} {loadError}</p>}
       <section className={`${CARD} flex flex-col gap-2.5 p-4 sm:p-5`}>
         <div className="flex flex-wrap items-center gap-2">

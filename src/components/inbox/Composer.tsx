@@ -21,7 +21,8 @@ import { EmojiPicker } from "@/components/inbox/EmojiPicker";
 import { fmt } from "@/lib/i18n/dict";
 import { REPLY_EVENT, type ReplyTarget } from "@/components/inbox/ReplyButton";
 import { useAddPendingSend } from "@/components/inbox/PendingSends";
-import { unstable_rethrow } from "next/navigation";
+import { unstable_isUnrecognizedActionError, unstable_rethrow } from "next/navigation";
+import { updater } from "@/lib/new-version";
 import { enterSends, touchKeyboard } from "@/lib/enter-key";
 import { signInDevice } from "@/lib/sign-in-device";
 import {
@@ -45,6 +46,7 @@ import {
   voiceFormatOf,
   type VoiceSupport,
 } from "@/lib/whatsapp/voice";
+import { forgetMode, useDraft } from "@/lib/drafts";
 
 interface QuickReply {
   shortcut: string;
@@ -214,7 +216,9 @@ export function Composer({
     );
     return () => clearInterval(id);
   }, [windowExpiresAt]);
-  const [kind, setKind] = useState<"reply" | "note">(canReply ? "reply" : "note");
+  // Which box the kept text was typed in comes back with it, so a note is never offered as a reply.
+  const [savedKind, setKind] = useDraft(`inbox.${conversationId}.kind`);
+  const kind: "reply" | "note" = !canReply || savedKind === "note" ? "note" : "reply";
   // Phone layout: the tool row is behind "+", and the placeholder is short.
   const [tools, setTools] = useState(false);
   const isPhone = useSyncExternalStore(subscribeNarrow, () => window.matchMedia("(max-width: 767px)").matches, () => false);
@@ -232,7 +236,12 @@ export function Composer({
   const [loadFailed, setLoadFailed] = useState(false);
   const [chosen, setChosen] = useState<Template | null>(null);
   const [params, setParams] = useState<string[]>([]);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useDraft(`inbox.${conversationId}`);
+  useEffect(() => forgetMode(`inbox.${conversationId}`, `inbox.${conversationId}.kind`), [conversationId]);
+  // Words typed without the reply right are stored as a note, so getting the right later cannot send them to the customer.
+  useEffect(() => {
+    if (!canReply && draft) setKind("note");
+  }, [canReply, draft, setKind]);
   // Desktop: px height the operator dragged the reply box to, or null for the
   // default — remembered across conversations (see readBoxHeight). Mobile keeps
   // its fixed pill — the drag handle is desktop-only.
@@ -314,9 +323,15 @@ export function Composer({
     };
     window.addEventListener(REPLY_EVENT, onReply);
     return () => window.removeEventListener(REPLY_EVENT, onReply);
-  }, [canReply]);
+  }, [canReply, setKind]);
   const { t } = useShell();
   const s = t.service;
+  /** The new release no longer has the action this page asked for: only a refresh helps. */
+  const staleSend = (e: unknown) => {
+    if (!unstable_isUnrecognizedActionError(e)) return false;
+    void updater.stale();
+    return true;
+  };
 
   // ── Voice notes ────────────────────────────────────────────────────────────
   const voiceSupport = useSyncExternalStore(
@@ -447,7 +462,7 @@ export function Composer({
         res = await sendAttachment(fd);
       } catch (e) {
         unstable_rethrow(e); // a redirect (signed out) is Next's to handle
-        res = { ok: false };
+        res = { ok: false, error: staleSend(e) ? s.staleOther : undefined };
       }
       if (!res.ok) {
         // What already went out has left the list, so Send again repeats nothing.
@@ -614,7 +629,13 @@ export function Composer({
     fd.set("conversationId", conversationId);
     fd.set("durationMs", String(clip.ms));
     fd.set("audio", clip.blob, voiceFormatOf(clip.blob.type)!.fileName);
-    const res = await sendVoiceNote(fd);
+    let res: { ok: boolean; error?: string };
+    try {
+      res = await sendVoiceNote(fd);
+    } catch (e) {
+      unstable_rethrow(e); // a redirect (signed out) is Next's to handle
+      res = { ok: false, error: staleSend(e) ? s.staleOther : undefined };
+    }
     setBusy(false);
     if (!res.ok) {
       // Keep the recording: the failure may be temporary and re-recording it
@@ -717,7 +738,13 @@ export function Composer({
     const fd = new FormData();
     fd.set("conversationId", conversationId);
     fd.set("contactId", contactId);
-    const res = await sendContactCard(fd);
+    let res: { ok: boolean; error?: string };
+    try {
+      res = await sendContactCard(fd);
+    } catch (e) {
+      unstable_rethrow(e); // a redirect (signed out) is Next's to handle
+      res = { ok: false, error: staleSend(e) ? s.staleOther : undefined };
+    }
     setBusy(false);
     if (!res.ok) {
       setError(res.error ?? "The contact could not be sent.");
@@ -743,7 +770,11 @@ export function Composer({
     templateVars.reduce((text, v) => text.replaceAll(`{{${v.key}}}`, v.value).replaceAll(`{${v.key}}`, v.value), body);
 
   return (
-    <div onPaste={onPaste} className="relative shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3 pb-3.5 pt-2.5 md:px-4">
+    <div
+      onPaste={onPaste}
+      // Read by lib/new-version.ts: no reload by itself while this box holds anything.
+      data-busy={!!(draft.trim() || files.length || voiceState !== "idle" || clip || busy || templateBusy || chosen || replying) || undefined}
+      className="relative shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3 pb-3.5 pt-2.5 md:px-4">
       {/* ── Quick replies ── */}
       {panel === "quick" && (
         <Panel title="Quick replies" onClose={() => setPanel(null)}>
@@ -851,7 +882,7 @@ export function Composer({
                   setPanel((now) => (now === "template" ? null : now));
                 } catch (e) {
                   unstable_rethrow(e); // a redirect (signed out) is Next's to handle
-                  setError("The template was not sent. Try again in a moment.");
+                  setError(staleSend(e) ? s.staleOther : "The template was not sent. Try again in a moment.");
                 } finally {
                   setTemplateBusy(false);
                 }
@@ -1273,8 +1304,9 @@ export function Composer({
             unstable_rethrow(e); // a redirect (signed out) is Next's to handle
             // Nothing was sent: the text goes back, ahead of anything typed since.
             setDraft((now) => (now.trim() ? `${sent.body}\n${now}` : sent.body));
+            if (sent.kind === "note") setKind("note");
             if (sent.reply) setReplyTarget((now) => now ?? sent.reply);
-            setSendError(s.sendFailed);
+            setSendError(staleSend(e) ? s.staleText : s.sendFailed);
           }
         }}
         // Phone: "+", a pill input and a round send on one line; the tools
@@ -1338,6 +1370,7 @@ export function Composer({
         <textarea
           ref={textRef}
           name="body"
+          data-kept
           rows={2}
           value={draft}
           onChange={(e) => {

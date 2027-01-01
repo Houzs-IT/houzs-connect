@@ -36,7 +36,7 @@ export async function LiveTab({ companyId, s }: { companyId: string; s: S }) {
 
   return (
     <div className="flex flex-col gap-4">
-      <LiveRefresh seconds={10} />
+      <LiveRefresh seconds={10} keepsNothing />
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         {kpis.map((k) => (
           <section

@@ -37,6 +37,7 @@ export function ThreadScroll({
     const el = box.current;
     if (!el) return;
     stick.current = true;
+    el.removeAttribute("data-hold");
     el.scrollTop = el.scrollHeight;
   }, [conversationId]);
 
@@ -53,6 +54,8 @@ export function ThreadScroll({
       // "At the bottom" with a little slack, so a sub-pixel rounding or a
       // half-visible last bubble still counts as following the conversation.
       stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+      // Reading older messages: a new release must not reload back to the newest (lib/new-version.ts).
+      el.toggleAttribute("data-hold", !stick.current);
     };
     // Content that grows after render (images, lazy media) while we are pinned.
     const ro = new ResizeObserver(() => {

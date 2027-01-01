@@ -280,7 +280,11 @@ export function CampaignComposer({
   const sampleName = sample?.name || (sample ? formatPhone(sample.phone) : null);
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col bg-[var(--color-canvas)]">
+    <div
+      // The step and the choices live here only, so any of them holds the reload.
+      data-busy={step !== 0 || busy || JSON.stringify(spec) !== JSON.stringify(initial?.spec ?? emptySpec()) || undefined}
+      className="flex min-w-0 flex-1 flex-col bg-[var(--color-canvas)]"
+    >
       {/* ── Header ── */}
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4">
         <Link

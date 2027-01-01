@@ -12,6 +12,7 @@ import { PageTimer } from "@/components/shell/PageTimer";
 import { NotifyPoller } from "@/components/shell/NotifyPoller";
 import { ToastProvider } from "@/components/Toast";
 import { UpdateBanner } from "@/components/shell/UpdateBanner";
+import { DraftOwner } from "@/components/shell/DraftOwner";
 import { AccessAnswerBanner } from "@/components/shell/AccessAnswerBanner";
 import { requestAnswer } from "@/lib/access-requests";
 import { ACCESS_ANSWER_COOKIE } from "@/lib/i18n/dict";
@@ -99,10 +100,10 @@ export default async function AppLayout({
   // (PageChrome), so the two simply sit side by side.
   return (
     <ShellProvider lang={await getLang()} menuCollapsed={await getMenuCollapsed()} panelCollapsed={await getPanelCollapsed()} densityCompact={await getDensityCompact()} theme={await getTheme()} reviewer={reviewer}>
+      <DraftOwner who={me.email} />
       <PresencePing />
       <PageTimer />
       <NotifyPoller />
-      <UpdateBanner />
       <CommandPalette />
       {/* AI Connector round 5: ?highlight=<label> outlines that button for a few seconds. */}
       <HighlightFromUrl />
@@ -119,6 +120,8 @@ export default async function AppLayout({
         {answer && answer.status !== "waiting" ? <AccessAnswerBanner status={answer.status} reason={answer.reason} /> : null}
         {reviewer ? <DemoLabel /> : null}
         {me.loginAs ? <LoginAsBar name={me.name} until={me.loginAs.endsAtMs} /> : null}
+        {/* In the column, not floating: it stays while it must, so it may cover nothing. */}
+        <UpdateBanner />
         <div className="flex min-h-0 flex-1">
           <Sidebar unread={unread} internalUnread={internalUnread} live={live} itSupport={itSupport} logo={brand.key === "houzs" ? null : brand.mark} modules={menu} me={{ name: me.name, photo: await getMyPhotoSrc() }} />
           <div className="flex min-w-0 flex-1">{children}</div>

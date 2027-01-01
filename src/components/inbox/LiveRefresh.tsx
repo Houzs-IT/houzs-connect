@@ -18,22 +18,29 @@
 // a full page load, which offline is the browser's own error page, and a
 // half-typed reply is gone. The first poll that gets through catches up.
 //
+// With a newer build live, a re-render is a full page load too, so each one is
+// asked of lib/new-version.ts first.
+//
 // It backs off when the tab is hidden, because a background tab polling the
 // database every few seconds is pure cost for nobody's benefit.
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { updater } from "@/lib/new-version";
 
 export function LiveRefresh({
   seconds = 5,
   pulse,
   quietSeconds = 60,
+  keepsNothing = false,
 }: {
   seconds?: number;
   /** URL answering `{ v: string }`, a value that differs when the page may show something new. */
   pulse?: string;
   /** With `pulse`: re-render at least this often even when nothing looks changed. */
   quietSeconds?: number;
+  /** Every choice on the screen is in its address, so a newer build may reload it after a touch too. */
+  keepsNothing?: boolean;
 }) {
   const router = useRouter();
 
@@ -51,7 +58,7 @@ export function LiveRefresh({
         return;
       }
       refreshedAt = Date.now();
-      router.refresh();
+      void updater.poll(() => router.refresh(), keepsNothing);
     };
 
     const tick = async () => {
@@ -107,7 +114,7 @@ export function LiveRefresh({
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("online", onOnline);
     };
-  }, [router, seconds, pulse, quietSeconds]);
+  }, [router, seconds, pulse, quietSeconds, keepsNothing]);
 
   return null;
 }

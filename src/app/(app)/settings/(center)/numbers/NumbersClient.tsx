@@ -117,7 +117,7 @@ function AddWizard({ onDone }: { onDone: () => void }) {
   const stage = finished ? 4 : verified ? 3 : newId ? 2 : 1;
 
   return (
-    <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-4">
+    <div data-busy={pending || (!finished && (!!newId || codeSent)) || undefined} className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-4">
       <h3 className="text-[13px] font-semibold text-[var(--color-ink)]">Add a number</h3>
       <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--color-faint)]">
         The number must not be in use on the WhatsApp Business app — a number can be on the phone app or connected to a system like this one, never both. Delete it there first, or use a fresh SIM.

@@ -125,7 +125,7 @@ export function FormBuilder({
   const preview = rows.filter((r) => r.label.trim() || r.key.trim());
 
   return (
-    <div className="flex min-h-full flex-1 flex-col">
+    <div data-busy={dirty || pending || undefined} className="flex min-h-full flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-5 py-3.5">
         <div className="min-w-0 flex-1">
           {canEdit ? (

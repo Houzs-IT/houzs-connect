@@ -1,6 +1,7 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { unstable_isUnrecognizedActionError, unstable_rethrow, useRouter } from "next/navigation";
+import { updater } from "@/lib/new-version";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { ActionDialog } from "@/components/ActionConfirm";
 import { EmojiPicker } from "@/components/inbox/EmojiPicker";
@@ -10,6 +11,7 @@ import { formatPhone } from "@/lib/format";
 import { MAX_ATTACHMENTS, MAX_FILE_BYTES, kindFor, type AttachmentKind } from "@/lib/internal-media";
 import { findConversations, postAttachmentMessage, postMessage } from "./actions";
 import { agreeChatRules } from "./safety-actions";
+import { useDraft } from "@/lib/drafts";
 
 type Convo = { id: string; name: string; phone: string; orderRef: string | null };
 /** A file staged in the composer, before send. `url` is a preview object URL (images only). */
@@ -42,7 +44,13 @@ export function Composer({
   const router = useRouter();
   const { t } = useShell();
   const L = t.internal;
-  const [body, setBody] = useState("");
+  /** The new release no longer has the action this page asked for: only a refresh helps. */
+  const staleSend = (e: unknown) => {
+    if (!unstable_isUnrecognizedActionError(e)) return false;
+    void updater.stale();
+    return true;
+  };
+  const [body, setBody] = useDraft(`team.${parentId ?? channelId}`);
   const [also, setAlso] = useState(false);
   const [convo, setConvo] = useState<Convo | null>(null);
   const [picker, setPicker] = useState<"none" | "mention" | "link" | "emoji">("none");
@@ -179,12 +187,20 @@ export function Composer({
     deliver();
   };
 
+  // Files and a linked conversation are not kept over a refresh; the typed message is.
+  const staleWords = () => (items.length || convo ? t.service.staleOther : t.service.staleText);
+
   const agree = () => {
     setAsking(false);
     setError(null);
     start(async () => {
-      const r = await agreeChatRules().catch(() => ({ ok: false }));
-      if (!r.ok) return setError(t.safety.failed);
+      let stale = false;
+      const r = await agreeChatRules().catch((e) => {
+        unstable_rethrow(e); // signed out: the redirect to /login is Next's to handle
+        stale = staleSend(e);
+        return { ok: false };
+      });
+      if (!r.ok) return setError(stale ? staleWords() : t.safety.failed);
       setAccepted(true);
       deliver();
     });
@@ -194,18 +210,23 @@ export function Composer({
     setError(null);
     start(async () => {
       let res: { ok: boolean; error?: string };
-      if (items.length > 0) {
-        const fd = new FormData();
-        fd.set("channelId", channelId);
-        fd.set("body", body);
-        if (parentId) fd.set("parentId", parentId);
-        if (also) fd.set("alsoInChannel", "1");
-        if (convo) fd.set("conversationId", convo.id);
-        fd.set("dims", JSON.stringify(items.map((a) => (a.kind === "image" && a.w && a.h ? { w: a.w, h: a.h } : null))));
-        for (const a of items) fd.append("files", a.file, a.file.name);
-        res = await postAttachmentMessage(fd);
-      } else {
-        res = await postMessage({ channelId, body, parentId, alsoInChannel: also, conversationId: convo?.id ?? null });
+      try {
+        if (items.length > 0) {
+          const fd = new FormData();
+          fd.set("channelId", channelId);
+          fd.set("body", body);
+          if (parentId) fd.set("parentId", parentId);
+          if (also) fd.set("alsoInChannel", "1");
+          if (convo) fd.set("conversationId", convo.id);
+          fd.set("dims", JSON.stringify(items.map((a) => (a.kind === "image" && a.w && a.h ? { w: a.w, h: a.h } : null))));
+          for (const a of items) fd.append("files", a.file, a.file.name);
+          res = await postAttachmentMessage(fd);
+        } else {
+          res = await postMessage({ channelId, body, parentId, alsoInChannel: also, conversationId: convo?.id ?? null });
+        }
+      } catch (e) {
+        unstable_rethrow(e);
+        return setError(staleSend(e) ? staleWords() : items.length ? L.attachFailed : t.safety.failed);
       }
       if (!res.ok) return setError(res.error ?? L.attachFailed);
       for (const a of items) if (a.url) URL.revokeObjectURL(a.url);
@@ -259,7 +280,7 @@ export function Composer({
   );
 
   return (
-    <div className="relative" onDragOver={(e) => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={onDrop}>
+    <div data-busy={!!(body.trim() || items.length || convo || pending || asking) || undefined} className="relative" onDragOver={(e) => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={onDrop}>
       <input
         ref={fileInput}
         type="file"
@@ -353,6 +374,7 @@ export function Composer({
             {attachBtn("grid h-11 w-8 shrink-0 place-items-center text-[17px] text-[var(--color-ink)]")}
             <textarea
               ref={phoneArea}
+              data-kept
               rows={1}
               value={body}
               onChange={(e) => {
@@ -392,6 +414,7 @@ export function Composer({
         {items.length > 0 && <div className="px-2.5 pt-2.5">{previews}</div>}
         <textarea
           ref={area}
+          data-kept
           rows={thread ? 1 : 2}
           value={body}
           onChange={(e) => {

@@ -89,7 +89,10 @@ export function DripBuilder({
   }
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col">
+    <div
+      data-busy={busy || (!saved && JSON.stringify([name, steps]) !== JSON.stringify([initialName, initialSteps])) || undefined}
+      className="flex min-w-0 flex-1 flex-col"
+    >
       <div className="flex flex-wrap items-center gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-5 py-3.5">
         <input
           value={name}

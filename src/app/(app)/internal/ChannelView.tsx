@@ -169,7 +169,7 @@ export async function ChannelView({ channelId, threadId, info = false }: { chann
           )}
         </header>
 
-        <div className="scroll-thin flex min-h-0 flex-1 flex-col-reverse overflow-y-auto bg-[var(--color-surface)]">
+        <div data-scroll-hold className="scroll-thin flex min-h-0 flex-1 flex-col-reverse overflow-y-auto bg-[var(--color-surface)]">
           <div className="py-3">
             {block.byMe && dmId && <BlockedNotice dmId={dmId} />}
             {msgs.length === 0 && !block.byMe && <p className="px-5 py-16 text-center text-[13px] text-[var(--color-faint)]">{L.empty}</p>}
@@ -232,7 +232,7 @@ export async function ChannelView({ channelId, threadId, info = false }: { chann
               ×
             </Link>
           </div>
-          <div className="scroll-thin min-h-0 flex-1 overflow-y-auto py-2">
+          <div data-scroll-hold className="scroll-thin min-h-0 flex-1 overflow-y-auto py-2">
             <MessageRow m={root} meId={me.id} dmId={dmId} names={names} L={L} compactCard />
             <div className="mx-5 my-2 border-t border-[var(--color-border-subtle)] pt-2 text-[12px] text-[var(--color-faint)]">
               {thread.length - 1 === 1 ? L.oneReply : fmt(L.replies, { n: thread.length - 1 })}

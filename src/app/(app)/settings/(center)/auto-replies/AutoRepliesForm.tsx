@@ -103,7 +103,7 @@ export function AutoRepliesForm({
   };
 
   return (
-    <div className="flex flex-col gap-4 xl:flex-row xl:items-start">
+    <div data-busy={pending || JSON.stringify(s) !== JSON.stringify(initial) || undefined} className="flex flex-col gap-4 xl:flex-row xl:items-start">
       <div className="flex min-w-0 flex-1 flex-col gap-4">
         {draft && (
           <p className="rounded-[12px] border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface)] px-4 py-3 text-[12.5px] text-[var(--color-muted)]">

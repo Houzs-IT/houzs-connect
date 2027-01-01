@@ -22,6 +22,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Every build must use the same key. Without it Next.js makes a new one each time,
+      # and the buttons of a page opened before the release stop working.
+      - name: Server actions key is set
+        env:
+          NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${{ secrets.STAGING_NEXT_SERVER_ACTIONS_ENCRYPTION_KEY }}
+        run: |
+          if [ -z "$NEXT_SERVER_ACTIONS_ENCRYPTION_KEY" ]; then
+            echo "::error::Nothing was published. The repository secret STAGING_NEXT_SERVER_ACTIONS_ENCRYPTION_KEY is empty. Add it once (Settings, Secrets and variables, Actions) with the value printed by: openssl rand -base64 32"
+            exit 1
+          fi
+
       - name: Staging database configured
         run: |
           if grep -q '"STAGING_HYPERDRIVE_ID"' wrangler.toml; then
@@ -53,8 +64,11 @@ jobs:
 
       - name: Build (OpenNext, Linux)
         run: pnpm run cf:build
+        env:
+          NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${{ secrets.STAGING_NEXT_SERVER_ACTIONS_ENCRYPTION_KEY }}
       - name: Deploy to Cloudflare (staging)
         run: node node_modules/@opennextjs/cloudflare/dist/cli/index.js deploy --env staging
         env:
+          NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${{ secrets.STAGING_NEXT_SERVER_ACTIONS_ENCRYPTION_KEY }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: "816e457307d7fa0491c2a08a72ad5dcd"

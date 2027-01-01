@@ -10,6 +10,7 @@ import { fmt } from "@/lib/i18n/dict";
 import { signInDevice, type SignInDevice } from "@/lib/sign-in-device";
 import { login } from "./actions";
 import { submitAccessRequest } from "./request-actions";
+import { clearDrafts } from "@/lib/drafts";
 
 /*
   Sign in with a Houzs, Hookka or Conts ERP account, on the Connect palette: deep ink-blue sky,
@@ -90,6 +91,8 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
   };
   const plainInput =
     "h-[44px] w-full rounded-[10px] border border-[var(--color-border)] bg-white px-3.5 text-[14px] text-[var(--color-ink)] outline-none placeholder:text-[var(--color-faint)] focus:border-[var(--color-accent)] focus:shadow-[0_0_0_3px_var(--color-accent-ring)]";
+  // Signed out, by whichever door: the text kept in this tab goes with the session.
+  useEffect(() => clearDrafts(), []);
   const error = state.error ?? (signOutUnfinished && !state.answer ? SIGN_OUT_UNFINISHED : null);
 
   const input = `h-[44px] w-full rounded-[10px] border bg-white px-3.5 text-[14px] text-[var(--color-ink)] outline-none transition-shadow placeholder:text-[var(--color-faint)] focus:shadow-[0_0_0_3px_var(--color-accent-ring)] ${
