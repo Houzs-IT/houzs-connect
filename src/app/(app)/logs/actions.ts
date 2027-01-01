@@ -1,12 +1,14 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { message } from "@/db/schema";
+import { message, webhookEvent } from "@/db/schema";
 import { bypassReadCache } from "@/db/fresh";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
+import { isSuperAdmin } from "@/lib/companies";
 import { nothingSent, reviewer } from "@/lib/review-writes";
+import { PERSON_SOURCE } from "@/lib/system-upgrade/held";
 import { WINDOW_CLOSED, windowOpen } from "@/lib/whatsapp/window";
 import { myModules } from "@/lib/full-access";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
@@ -76,4 +78,20 @@ export async function resendMessage(messageId: string): Promise<{ ok: boolean; i
     return { ok: false, error: `WhatsApp refused it again${why ? `: ${why}` : "."}` };
   }
   return { ok: true, id: sent.id };
+}
+
+/** A person has dealt with a kept WhatsApp message. It only closes the row: nothing is sent to the customer. */
+export async function closeForPerson(eventId: string): Promise<{ ok: boolean; error?: string }> {
+  if (await reviewer()) return nothingSent;
+  const me = await getCurrentMember();
+  // The same people as the tab itself: the rows are of every company.
+  if (!me || !isSuperAdmin(me.role)) return { ok: false, error: "Only a Super Admin can do this." };
+  const closed = { closedBy: me.name, closedAt: new Date().toISOString() };
+  const rows = await getDb()
+    .update(webhookEvent)
+    .set({ processed: true, payload: sql`${webhookEvent.payload} || ${JSON.stringify(closed)}::jsonb` })
+    .where(and(eq(webhookEvent.id, eventId), eq(webhookEvent.processed, false), eq(webhookEvent.source, PERSON_SOURCE)))
+    .returning({ id: webhookEvent.id });
+  revalidatePath("/logs/webhooks");
+  return rows.length ? { ok: true } : { ok: false, error: "This one is closed already." };
 }

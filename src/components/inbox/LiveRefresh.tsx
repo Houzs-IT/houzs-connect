@@ -23,6 +23,7 @@
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { screenCovered } from "@/lib/system-upgrade/screen";
 
 export function LiveRefresh({
   seconds = 5,
@@ -55,6 +56,7 @@ export function LiveRefresh({
     };
 
     const tick = async () => {
+      if (screenCovered()) return; // closed for maintenance: the page under the cover stays as it is
       if (!pulse) return refresh();
       if (asking) return;
       asking = true;

@@ -344,6 +344,59 @@ migration 0048). Check `scripts/smoke-staff-safety.mjs`.
   reporter's or the reported person's company, never for the reported person.
 - The store review account sees and uses this inside its demo company only.
 
+## 6h. Maintenance switch
+
+The IT Hub says when a system closes; Connect asks it. Everything is off until the hub closes the
+code `CONNECT`, and the hub's answer is `https://support.houzscentury.com/api/system-upgrade/state`.
+
+| Where | What |
+| --- | --- |
+| `edge/worker.js` | What Cloudflare runs: the gate, then the app. Not a Next middleware file, which breaks the build (see the file) |
+| `src/lib/system-upgrade/state.ts` | Asks the hub, remembers the answer for 15 seconds, keeps a copy in the file store for when the hub is away |
+| `src/lib/system-upgrade/gate.ts` | The door: what stays open, the refusal (503 with `X-System-Upgrade: closed`), the notice page, the status address `GET /api/system-upgrade` |
+| `src/lib/system-upgrade/screen.ts`, `components/shell/SystemUpgrade.tsx` | An open page: a strip before the closing, then a cover. No reload, so typed text stays |
+
+- Two moments: pages cover at `startsAt` (after a save that is under way), the server refuses 90
+  seconds later. `/api/cron` stops at `startsAt`.
+- A closing planned for later changes nothing until 15 minutes before it starts: no request waits for
+  the hub. From the notice day the hub names (`announceFrom`) signed-in staff see one line with the dates
+  (`PlannedMaintenance`, in the (app) layout only). OK closes it until the next day and its last hour. A plan
+  that was called off is said once.
+- A save on an "open" the hub confirmed more than 90 seconds ago asks the hub first. Reading never waits.
+- `GET /api/system-upgrade?detail=1` is for the hub: `ready` and `missing` (why Connect must not be closed yet),
+  `held` and `failed` (null = could not be counted).
+- English only, and the same words as in Houzs ERP. The same words go to everybody, signed in or not. A tester enters a code on the cover.
+- Settings: `SYSTEM_UPGRADE_CODE` in `wrangler.toml` (live `CONNECT`, staging `CONNECT-TEST`;
+  missing = the gate is off and says so in the log). `SYSTEM_UPGRADE_FORCE_OPEN_UNTIL`, an ISO time at
+  most 24 hours ahead, opens Connect whatever the hub says; normally unset.
+- While closed the scheduler does nothing. Its work is picked up by what is due, so delays, campaigns,
+  clean-ups and briefs follow on the next runs. A campaign that stood still longer than its resume
+  limit waits for a person to press Resume.
+- A new route is closed by itself. One that must stay open is added in `gate.ts` and in the list in
+  `scripts/smoke-system-upgrade.mjs`.
+- WhatsApp deliveries are kept, not refused, as WhatsApp may stop sending them again: messages, button
+  answers and delivery receipts of every number. `held.ts` checks that WhatsApp sent them and puts them
+  in the file store, encrypted with the secret `SYSTEM_UPGRADE_HOLD_KEYS`; without the secret WhatsApp gets
+  a 503 and sends again. `put-back.ts` is part of the scheduled run: in order of arrival, one at
+  a time, each waited for. New deliveries join the box until it is empty, and delays, campaigns,
+  stages and drips wait for that too.
+- `process-inbound.ts` is what the webhook did inside its route before, now shared by both. For a kept
+  delivery it also marks each message `begun` and `done` in the delivery's row (`payload._work`). One that was
+  begun and not finished is never answered again: a person looks.
+- Flows run for a kept message however late; a welcome or away message only within 20 minutes. What
+  did not clearly end well goes to `failed/` and to a person in System Logs, Webhook deliveries
+  (`whatsapp-check`), who closes it with "I have dealt with it" (Super Admin).
+- Staging keeps messages too (a pull request's preview does not). It has no scheduler, so its Worker has a
+  timer of its own that works only while something kept is waiting (`stagingTimer`).
+- `/api/erp/password-changed` is kept too (`signouts/`): Hookka and Conts say it once. The next scheduled run ends
+  the sign-ins made before it (`endKeptSignIns`).
+- Calls of other systems are kept in the same box, in the same order: `/api/webhooks/erp` (the Houzs ERP, and
+  The Conts asking for a guest message), `/api/webhooks/driver` and `POST /api/v1/messages`. `holdCall` checks the sender; an
+  API key is checked at the put-back, as that needs the database. They are told it is accepted, and `kept-calls.ts`
+  runs each once. One that broke off, found no automation or was refused goes to a person in System Logs.
+- A new outside sender needs a line in `CALL_PATHS` (held.ts) and in `kept-calls.ts`, or it is refused. Reading through `/api/v1` is refused.
+  Smoke: `smoke-held-deliveries.mjs`.
+
 ## 7. Build phases
 
 - **Phase 0 — Foundation (DONE):** repo, schema, DB, Houzs seed (8 members/org chart,
