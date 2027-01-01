@@ -76,7 +76,7 @@ async function intake(p: Intake): Promise<void> {
     await blank();
     return;
   }
-  const res = await readReceipt(file.bytes, file.mimeType);
+  const res = await readReceipt(file.bytes, file.mimeType, { contactId: p.contactId });
   if (res.status === "unavailable") {
     console.warn("RECEIPT_READ_UNAVAILABLE", res.error);
     await blank();

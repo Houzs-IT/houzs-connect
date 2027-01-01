@@ -12,5 +12,5 @@ export async function testReceiptAi(): Promise<ProbeResult | string | null> {
   if (await reviewer()) return DEMO_NOTHING_SENT;
   const me = await getCurrentMember();
   if (!me || !isAdminRole(me.role) || !(await myModules()).includes("settings")) return null;
-  return probeReceiptAi();
+  return probeReceiptAi(me.companyId);
 }

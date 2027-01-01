@@ -69,11 +69,11 @@ assert(buildAgentRequest({ history: [...staffAnswered, { direction: "OUT", body:
 
 // --- no key ----------------------------------------------------------------
 delete process.env.ANTHROPIC_API_KEY;
-assert((await generateAgentReply({ contactName: "Ali", history: staffAnswered })) === null, "a person already replied: no reply at all, not the hand-off line");
-const noKey = await generateAgentReply({ contactName: "Ali", history: [IN("how do I pay?")] });
+assert((await generateAgentReply({ companyId: "co", contactName: "Ali", history: staffAnswered })) === null, "a person already replied: no reply at all, not the hand-off line");
+const noKey = await generateAgentReply({ companyId: "co", contactName: "Ali", history: [IN("how do I pay?")] });
 assert(noKey === "Thanks Ali, noted. A team member will get back to you.", `no key: hand-off line (got "${noKey}")`);
 assert(!/\d{4} \d{4}/.test(noKey), "no bank account number in any reply");
-const noName = await generateAgentReply({ contactName: null, history: [IN("hi")] });
+const noName = await generateAgentReply({ companyId: "co", contactName: null, history: [IN("hi")] });
 assert(noName === "Thanks, noted. A team member will get back to you.", `no name: hand-off line without a name (got "${noName}")`);
 assert(personNeeded("I want a refund for this") && personNeeded("我要退款") && !personNeeded("when is my sofa coming?"), "a refund, complaint or ask for a person goes to a person; a plain question does not");
 
@@ -110,7 +110,7 @@ const claude = await serve((r, res) => {
 });
 process.env.ANTHROPIC_BASE_URL = claude.url;
 process.env.ANTHROPIC_API_KEY = "sk-ant-test-key-for-loopback-only-0000";
-const ctx = { systemPrompt: "Be kind.", contactName: "Ali", history: [IN("when?")] };
+const ctx = { companyId: "co", systemPrompt: "Be kind.", contactName: "Ali", history: [IN("when?")] };
 try {
   const ok = await generateAgentReply(ctx);
   assert(ok === "Your sofa is due on 2026-12-20.", `Claude's text is the reply (got "${ok}")`);
@@ -125,7 +125,7 @@ try {
     assert(r === "Thanks Ali, noted. A team member will get back to you.", `${m}: hand-off line (got "${r}")`);
   }
   seen = null;
-  const refund = await generateAgentReply({ contactName: "Ali", history: [IN("I want a refund")] });
+  const refund = await generateAgentReply({ companyId: "co", contactName: "Ali", history: [IN("I want a refund")] });
   assert(refund === "Thanks Ali, noted. A team member will get back to you.", `refund: hand-off line (got "${refund}")`);
   assert(seen === null, "refund: Claude is not called at all");
 } finally {

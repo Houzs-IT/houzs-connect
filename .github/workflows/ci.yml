@@ -547,6 +547,11 @@ jobs:
       - name: Receipt limit smoke test (real Postgres)
         run: node scripts/smoke-receipt-limit.mjs
 
+      # Every call to Claude leaves one row of what it used, for the right
+      # company; a new call that is not recorded fails here.
+      - name: AI usage smoke test (real Postgres, loopback Claude)
+        run: node scripts/smoke-ai-usage.mjs
+
       # Browser headers on every page, and a log row for every export.
       - name: Browser headers and export log smoke test (real Postgres)
         run: node scripts/smoke-browser-headers.mjs
