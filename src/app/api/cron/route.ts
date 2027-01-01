@@ -136,7 +136,7 @@ export async function POST(req: NextRequest) {
 
   // Last, so it sees what this tick did. About every 4 minutes; nothing without the hub key (lib/health-report.ts).
   try {
-    summary.health = await withEgressCaller("cron:health", () => sendHealthReportToHub());
+    summary.health = await withEgressCaller("cron:health", () => sendHealthReportToHub({ summary, errors }));
   } catch (e) {
     errors.health = tickError(e);
   }

@@ -182,6 +182,9 @@ jobs:
       - name: Health report smoke test (pure, no DB)
         run: node scripts/smoke-health-report.mjs
 
+      - name: Health details smoke test (pure, no DB)
+        run: node scripts/smoke-health-details.mjs
+
       - name: Health report smoke test (real Postgres)
         run: node scripts/smoke-health-report-db.mjs
 

@@ -1,0 +1,110 @@
+// The lists behind the health report, sent to the IT Hub right after it with the same key. Nothing here may stop the
+// report or the cron tick: a read that fails is said as not measured, a send that fails is one log line.
+
+import { sql, type SQL } from "drizzle-orm";
+import { getDb } from "@/db/client";
+import {
+  databaseSection,
+  errorsSection,
+  JOBS,
+  jobsSection,
+  NOT_COUNTED,
+  servicesSection,
+  type DayRun,
+  type ErrorRead,
+  type JobReads,
+  type NumberRead,
+  type Tick,
+} from "@/lib/health-details-core";
+import type { HealthReport } from "@/lib/health-report-core";
+import { errorForLog } from "@/lib/safe-error";
+
+/** A database that answers slower than this gets no questions beyond the report's own. */
+const CALM_MS = 1_000;
+
+/** Postgres itself stops a read after 2 seconds, so a slow one does not go on behind our back. */
+async function rows<T>(query: SQL): Promise<T[]> {
+  return getDb().transaction(async (tx) => {
+    await tx.execute(sql`set local statement_timeout = '2s'`);
+    return (await tx.execute(query)) as unknown as T[];
+  });
+}
+
+async function read<T>(name: string, run: () => Promise<T>): Promise<T | null> {
+  try {
+    return await run();
+  } catch (e) {
+    console.error("HEALTH_DETAILS", name, errorForLog(e));
+    return null;
+  }
+}
+
+const iso = (v: string | Date) => new Date(v).toISOString();
+
+/** What Meta last answered about the numbers (lib/whatsapp/number-events.ts keeps it). Meta is not asked again. */
+export const readNumbers = (): Promise<NumberRead | null> =>
+  read("numbers", async () => {
+    const [last] = await rows<{ at: string | Date; numbers: NumberRead["numbers"] | null }>(sql`
+      select created_at as at, payload->'numbers' as numbers from connect.webhook_event
+      where source = 'numbers' and event_type = 'numbers:status:ok' and created_at >= now() - interval '30 days'
+      order by created_at desc limit 1
+    `);
+    return last ? { at: iso(last.at), numbers: Array.isArray(last.numbers) ? last.numbers : [] } : null;
+  });
+
+const readJobs = (): Promise<JobReads | null> =>
+  read("jobs", async () => {
+    const failed = await rows<{ job: string; n: number }>(sql`
+      select job, count(*)::int as n
+      from connect.webhook_event, jsonb_object_keys(case when jsonb_typeof(payload->'errors') = 'object' then payload->'errors' else '{}'::jsonb end) job
+      where source = 'cron' and event_type = 'cron:tick:error' and created_at >= now() - interval '24 hours'
+      group by job
+    `);
+    const sources = Object.values(JOBS).flatMap((j) => (j.log ? [j.log] : []));
+    const daily = await rows<{ source: string; lastAt: string | Date; lastGoodAt: string | Date | null; lastType: string }>(sql`
+      select source, max(created_at) as "lastAt", max(created_at) filter (where event_type like '%:ok') as "lastGoodAt",
+        (array_agg(event_type order by created_at desc))[1] as "lastType"
+      from connect.webhook_event
+      where source in (${sql.join(sources.map((s) => sql`${s}`), sql`, `)}) and created_at >= now() - interval '7 days'
+      group by source
+    `);
+    return {
+      failed24h: Object.fromEntries(failed.map((f) => [f.job, f.n])),
+      daily: daily.map((d): DayRun => ({ source: d.source, lastAt: iso(d.lastAt), lastGoodAt: d.lastGoodAt ? iso(d.lastGoodAt) : null, lastType: d.lastType })),
+    };
+  });
+
+const readErrors = (): Promise<ErrorRead[] | null> =>
+  read("errors", () =>
+    rows<ErrorRead>(sql`
+      select payload->>'kind' as kind, payload->>'path' as path, payload->>'name' as name, max(payload->>'version') as version,
+        sum((payload->>'n')::int)::int as n, max(payload->>'last') as last, count(*) over ()::int as total
+      from connect.webhook_event
+      where source = 'screen' and created_at >= now() - interval '24 hours'
+      group by 1, 2, 3 order by (payload->>'kind' = 'server') desc, n desc limit 100
+    `)
+  );
+
+export async function sendHealthDetails(
+  post: (path: string, body: unknown) => Promise<Response>,
+  i: { report: HealthReport; numbers: NumberRead | null; tick: Tick; good: Record<string, string> }
+): Promise<void> {
+  try {
+    const now = new Date(i.report.time);
+    const calm = i.report.db.ok && i.report.db.latency_ms < CALM_MS;
+    const [jobs, errors] = calm ? [await readJobs(), await readErrors()] : [null, null];
+    const res = await post("/details", {
+      time: i.report.time,
+      sections: {
+        jobs: jobsSection(i.tick, i.good, jobs, now),
+        errors: errorsSection(errors, i.report.checks.find((c) => c.key === "errors_24h"), now, calm ? "Could not be read" : "Not read: the database is busy"),
+        database: databaseSection(i.report, now),
+        services: servicesSection(i.numbers, i.report, now),
+        ...NOT_COUNTED,
+      },
+    });
+    if (!res.ok) console.error("HEALTH_DETAILS not taken", res.status);
+  } catch (e) {
+    console.error("HEALTH_DETAILS", errorForLog(e));
+  }
+}
