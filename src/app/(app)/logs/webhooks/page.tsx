@@ -10,6 +10,7 @@ import { isLive } from "@/lib/whatsapp/cloud-api";
 import { shortWhen } from "@/app/(app)/contacts/queries";
 import { summarise } from "../humanise";
 import { LiveChip, LogsTabs } from "../LogsTabs";
+import { DealtWith } from "./DealtWith";
 import { reviewWebhooks } from "@/lib/review-examples";
 import { isReviewEmail } from "@/lib/store-review";
 
@@ -141,6 +142,7 @@ export default async function WebhookDeliveriesPage({ searchParams }: { searchPa
                         {shortWhen(e.createdAt, t.pay.yesterday)}
                       </span>
                     </div>
+                    {!demo && !e.processed && /^(check|person):/.test(e.eventType ?? "") && <DealtWith id={e.id} />}
                     <details className="mt-1.5">
                       <summary className="cursor-pointer text-[11.5px] font-semibold text-[var(--color-faint)] hover:text-[var(--color-muted)]">{L.rawJson}</summary>
                       <pre className="mt-1.5 max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-[8px] bg-[var(--color-surface-2)] p-2.5 font-code text-[11px] leading-relaxed text-[var(--color-muted)]">

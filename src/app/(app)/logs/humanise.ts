@@ -90,6 +90,20 @@ function describeOutcome(eventType: string | null, processed: boolean, say: Say)
       tone: "bad",
     };
   }
+  const forPerson: Record<string, [string, string]> = {
+    "check:maybe-answered": ["It broke off while the customer was being answered, so nothing was sent again. Open the chat and see whether they got an answer.", "回复顾客的途中中断了，系统没有再发。请打开对话看顾客有没有收到回复。"],
+    "check:not-answered": ["It broke off and was saved late. Nothing was answered automatically. Open the chat and answer the customer.", "中途断了，消息是后来才存进去的，没有自动回复。请打开对话回复顾客。"],
+    "check:gave-up": ["Connect tried several times and could not save it. Look for the customer in the inbox and write to them. Tell IT.", "系统试了几次都存不进去。请在收件箱找这位顾客并联系他，同时告诉 IT。"],
+    "check:too-old": ["It broke off days ago and was never finished. Look for the customer in the inbox and check that they were answered.", "几天前中断了，一直没有处理完。请在收件箱找这位顾客，看有没有人回复过。"],
+    "person:answered-again": ["The customer answered again for some of these orders, so the older answer was not sent. Check every order in the ERP.", "顾客对其中几张订单又答复了一次，所以旧的答复没有发。请到 ERP 逐张核对。"],
+    "person:asked-again": ["The customer was asked about this order again before the ERP took the older answer, so it was not sent. Check in the chat and in the ERP which answer counts.", "ERP 还没收到旧的答复，系统就又问了顾客一次，所以旧的答复没有发。请看对话和 ERP，确认以哪个答复为准。"],
+    "person:no-answer": ["The ERP could not be reached for a day. Enter the customer's answer in the ERP by hand.", "一整天都连不上 ERP。请人手把顾客的答复输入 ERP。"],
+  };
+  const person = forPerson[t] ?? (t.startsWith("person:refused") ? ["The ERP refused the customer's answer. Enter it in the ERP by hand.", "ERP 拒收顾客的答复。请人手输入 ERP。"] : null);
+  if (person) {
+    const [en, zh] = person;
+    return processed ? { outcome: `${say("A colleague has dealt with it.", "同事已处理。")} ${say(en, zh)}`, tone: "ok" } : { outcome: say(en, zh), tone: "bad" };
+  }
   if (t.startsWith("numbers:")) {
     const ok = t.endsWith(":ok");
     return {
@@ -126,7 +140,7 @@ export function summarise(
   lang: Lang = "en"
 ): WebhookSummary {
   const say = sayIn(lang);
-  const { outcome, tone } = describeOutcome(eventType, processed, say);
+  let { outcome, tone } = describeOutcome(eventType, processed, say);
 
   if (source === "numbers") {
     // What an owner or admin did to a number on Settings → Phone numbers, and
@@ -189,21 +203,57 @@ export function summarise(
     };
   }
 
-  if (source !== "whatsapp") {
+  if (source === "erp-answer") {
+    // lib/automation/answer-retry.ts
+    const p = (payload ?? {}) as { about?: { question?: string; refs?: string[] }; tries?: number; closedBy?: string };
+    const t = eventType ?? "";
+    const own: Pick<WebhookSummary, "outcome" | "tone"> | null =
+      t === "waiting"
+        ? { outcome: say("The ERP has not taken it yet. Connect keeps trying.", "ERP 还没收到，系统会继续试。"), tone: "warn" }
+        : t === "sent"
+          ? { outcome: say("The ERP has it now.", "ERP 已收到。"), tone: "ok" }
+          : t === "superseded"
+            ? { outcome: say("Not needed any more: the customer answered again since.", "不用再发：顾客之后又答复了一次。"), tone: "ok" }
+            : null;
+    return {
+      headline: say(`A customer's answer for order ${p.about?.refs?.join(", ") || "?"}`, `顾客对订单 ${p.about?.refs?.join("、") || "?"} 的答复`),
+      details: [say(`tried ${p.tries ?? 1} times`, `试了 ${p.tries ?? 1} 次`), p.closedBy ? say(`closed by ${p.closedBy}`, `由 ${p.closedBy} 处理`) : ""].filter(Boolean),
+      ...(own ?? { outcome, tone }),
+    };
+  }
+
+  if (source === "erp-org" || source === "erp-directory") {
+    // The daily copies of the staff lists (lib/sync/erp-org-run.ts, other-erp-run.ts).
+    const result = (eventType ?? "").split(":")[1];
+    return {
+      headline: source === "erp-org" ? say("Staff list copied from the Houzs ERP", "从 Houzs ERP 复制员工名单") : say("Staff lists copied from Hookka and The Conts", "从 Hookka 和 The Conts 复制员工名单"),
+      details: [],
+      ...(result === "blocked"
+        ? { outcome: say("Stopped for safety: too many people would have been switched off. Check the ERP's list.", "为安全起见停下了：会有太多人被停用。请检查 ERP 的名单。"), tone: "bad" as const }
+        : result === "error"
+          ? { outcome: say("It did not work. Connect tries again by itself.", "没有成功，系统会自己再试。"), tone: "bad" as const }
+          : { outcome, tone }),
+    };
+  }
+
+  if (source !== "whatsapp" && source !== "whatsapp-check") {
     // ERP / driver webhooks carry a flat payload with a phone and attributes.
     const p = (payload ?? {}) as { phone?: string; name?: string; automation?: string; event?: string };
     const who = p.name ? `${p.name} (${p.phone ?? say("no number", "没有号码")})` : (p.phone ?? say("a customer", "某位顾客"));
-    const from = source === "driver" ? say("The driver app", "司机应用") : source === "erp-org" ? say("The ERP staff list", "ERP 员工名单") : source.toUpperCase();
+    const from = source === "driver" ? say("The driver app", "司机应用") : source.toUpperCase();
     return {
       headline: p.event
         ? say(`Driver update for ${who}: ${p.event.toLowerCase().replace(/_/g, " ")}`, `${who} 的送货更新：${p.event.toLowerCase().replace(/_/g, " ")}`)
-        : source === "erp-org"
-          ? say("Staff list copied from the ERP", "从 ERP 复制员工名单")
-          : say(`${from} sent an order update for ${who}`, `${from} 发来 ${who} 的订单更新`),
+        : say(`${from} sent an order update for ${who}`, `${from} 发来 ${who} 的订单更新`),
       details: [p.automation ? say(`automation: ${p.automation}`, `自动化：${p.automation}`) : ""].filter(Boolean),
       outcome,
       tone,
     };
+  }
+
+  if (source === "whatsapp" && !processed && /^(message|status)?$|^failed:/.test((eventType ?? "").split("|sig:")[0]) && eventType !== "failed:routing-table-unreadable") {
+    outcome = say("Received, but not finished yet. Connect tries again by itself. Still here after 10 minutes: tell IT.", "已收到，但还没处理完。系统会自己再试。如果 10 分钟后还在这里，请告诉 IT。");
+    tone = "warn";
   }
 
   const value = (

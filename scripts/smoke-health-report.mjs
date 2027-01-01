@@ -20,7 +20,7 @@ function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERT FAILED: ${msg}`);
 }
 
-const { buildHealthReport, publishedAt, scrub, MAX_COUNTS, MAX_CHECKS, MAX_PROBLEMS } = await load("../src/lib/health-report-core.ts");
+const { buildHealthReport, oneWorkingDayBefore, publishedAt, scrub, MAX_COUNTS, MAX_CHECKS, MAX_PROBLEMS } = await load("../src/lib/health-report-core.ts");
 
 const now = new Date("2026-12-26T04:00:00Z");
 const quiet = {
@@ -28,12 +28,16 @@ const quiet = {
   buildId: "1a2b3c4d5e6f",
   db: { ok: true, latency_ms: 12 },
   storage: { bound: true, ok: true, latency_ms: 20 },
-  messages: { in24h: 139, out24h: 100, failed24h: 0, unreachable24h: 0, held24h: 0, waiting: 0 },
+  messages: { in24h: 139, out24h: 100, failed24h: 0, unreachable24h: 0, held24h: 0, unknown24h: 0, waiting: 0 },
   size: { databaseBytes: 1.25 * 1024 ** 3, connectBytes: 300 * 1024 ** 2 },
   automations: { failedCalls24h: 0, stuck: 0, overdue: 0 },
   drip: { overdue: 0 },
-  payments: { pending: 0, manyTries: 0, blocked: 0 },
-  ticks: { errors24h: 0, errors1h: 0 },
+  payments: { pending: 0, manyTries: 0, blocked: 0, manual: 0 },
+  slips: { waiting: 0, late: 0 },
+  deliveries: { unfinished: 0, person: 0 },
+  answers: { waiting: 0, person: 0 },
+  staffLists: [{ name: "Houzs ERP", last: "ok", goodHours: 5 }, { name: "Hookka and The Conts", last: "ok", goodHours: 25 }],
+  ticks: { errors24h: 0, errors2h: 0, errors1h: 0, errors11m: 0 },
   errors: { server: 0, screen: 0 },
   problems: [],
 };
@@ -63,29 +67,63 @@ assert(full.checks.every((c) => c.value.length <= 40 && c.summary.length <= 200 
 assert(JSON.stringify(full).length < 64 * 1024, "under the 64 KB body limit");
 
 // ── levels ───────────────────────────────────────────────────────
-assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 3, unreachable24h: 0, held24h: 0, waiting: 2 } }, "messages_failed") === "warning", "a few failures warn");
-const gone = get({ messages: { in24h: 0, out24h: 438, failed24h: 1, unreachable24h: 1, held24h: 0, waiting: 0 } }, "messages_failed");
+assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 3, unreachable24h: 0, held24h: 0, unknown24h: 0, waiting: 2 } }, "messages_failed") === "warning", "a few failures warn");
+const gone = get({ messages: { in24h: 0, out24h: 438, failed24h: 1, unreachable24h: 1, held24h: 0, unknown24h: 0, waiting: 0 } }, "messages_failed");
 assert(gone.status === "ok" && gone.summary === "1 of 438 messages sent in 24 hours failed, 1 because the customer's number cannot receive", `a number that cannot receive is said, not warned: ${JSON.stringify(gone)}`);
-assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 3, unreachable24h: 2, held24h: 0, waiting: 0 } }, "messages_failed") === "warning", "one failure of ours among them still warns");
-assert(level({ messages: { in24h: 0, out24h: 30, failed24h: 20, unreachable24h: 20, held24h: 0, waiting: 0 } }, "messages_failed") === "critical", "most messages failing still pages IT");
-assert(level({ messages: { in24h: 0, out24h: 30, failed24h: 19, unreachable24h: 0, held24h: 0, waiting: 0 } }, "messages_failed") === "warning", "too few to call sending broken");
-assert(level({ messages: { in24h: 0, out24h: 30, failed24h: 20, unreachable24h: 0, held24h: 0, waiting: 0 } }, "messages_failed") === "critical", "most messages failing pages IT");
-assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 0, unreachable24h: 0, held24h: 0, waiting: 1 } }, "messages_waiting") === "warning", "a backlog is a warning");
-assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 0, unreachable24h: 0, held24h: 0, waiting: 50 } }, "messages_waiting") === "critical", "a large one pages");
+assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 3, unreachable24h: 2, held24h: 0, unknown24h: 0, waiting: 0 } }, "messages_failed") === "warning", "one failure of ours among them still warns");
+assert(level({ messages: { in24h: 0, out24h: 30, failed24h: 20, unreachable24h: 20, held24h: 0, unknown24h: 0, waiting: 0 } }, "messages_failed") === "critical", "most messages failing still pages IT");
+assert(level({ messages: { in24h: 0, out24h: 30, failed24h: 19, unreachable24h: 0, held24h: 0, unknown24h: 0, waiting: 0 } }, "messages_failed") === "warning", "too few to call sending broken");
+assert(level({ messages: { in24h: 0, out24h: 30, failed24h: 20, unreachable24h: 0, held24h: 0, unknown24h: 0, waiting: 0 } }, "messages_failed") === "critical", "most messages failing pages IT");
+assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 0, unreachable24h: 0, held24h: 0, unknown24h: 0, waiting: 1 } }, "messages_waiting") === "warning", "a backlog is a warning");
+assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 0, unreachable24h: 0, held24h: 0, unknown24h: 0, waiting: 50 } }, "messages_waiting") === "critical", "a large one pages");
 assert(level({ automations: { failedCalls24h: 500, stuck: 9, overdue: 0 } }, "automation_failed") === "warning", "automation errors never page");
 assert(level({ automations: { failedCalls24h: 0, stuck: 0, overdue: 3 } }, "automation_overdue") === "warning", "late steps warn");
 assert(level({ drip: { overdue: 50 } }, "drip_overdue") === "critical", "follow-ups stopped pages");
-assert(level({ payments: { pending: 2, manyTries: 0, blocked: 0 } }, "erp_payments") === "ok", "a payment on its way is normal");
-assert(level({ payments: { pending: 0, manyTries: 0, blocked: 1 } }, "erp_payments") === "warning", "a blocked one needs a person");
-const refused = get({ payments: { pending: 0, manyTries: 0, blocked: 1 } }, "erp_payments");
-assert(refused.detail.includes("First check the order in the ERP. If the payment was already keyed in there by hand, do not send it again. To send it again"), `check before sending again: ${refused.detail}`);
-assert(level({ ticks: { errors24h: 40, errors1h: 2 } }, "scheduled_jobs") === "warning", "old errors warn");
-assert(level({ ticks: { errors24h: 40, errors1h: 15 } }, "scheduled_jobs") === "critical", "failing all hour pages");
+assert(level({ payments: { pending: 2, manyTries: 0, blocked: 0, manual: 0 } }, "erp_payments") === "ok", "a payment on its way is normal");
+assert(level({ payments: { pending: 0, manyTries: 0, blocked: 1, manual: 0 } }, "erp_payments") === "warning", "a blocked one needs a person");
+const refused = get({ payments: { pending: 0, manyTries: 0, blocked: 1, manual: 0 } }, "erp_payments");
+assert(/check the order in the ERP\. Already there: press Already keyed in the ERP\. Not there/.test(refused.detail), `look in the ERP first: ${refused.detail}`);
+// The ERP took it, but a person must put it on the order: not done.
+const byHand = get({ payments: { pending: 0, manyTries: 0, blocked: 0, manual: 43 } }, "erp_payments");
+assert(byHand.status === "warning" && byHand.value === "43" && byHand.summary.startsWith("43 not on the order until a person finishes them in the ERP"), `payments that need a person are not shown as done: ${JSON.stringify(byHand)}`);
+assert(!/every|took/i.test(byHand.summary), "and nothing says that all is well");
+// A run comes every 2 minutes. One that fails is listed and mends itself; the light is for work that is not done.
+const ticks = (errors24h, errors2h, errors1h, errors11m) => level({ ticks: { errors24h, errors2h, errors1h, errors11m } }, "scheduled_jobs");
+assert(ticks(4, 2, 2, 2) === "ok", "single failures do not warn");
+assert(get({ ticks: { errors24h: 2, errors2h: 0, errors1h: 0, errors11m: 0 } }, "scheduled_jobs").summary.startsWith("2 runs had an error"), "but they are said");
+assert(ticks(3, 3, 1, 0) === "warning", "3 in 2 hours warn");
+assert(ticks(5, 0, 0, 0) === "warning", "5 in a day warn");
+assert(ticks(4, 4, 4, 4) === "warning", "4 in a row do not page yet");
+assert(ticks(5, 5, 5, 5) === "critical", "5 in a row page");
+assert(ticks(40, 20, 15, 2) === "critical", "half of an hour's runs still pages");
+
+// ── work that waits for a person ─────────────────────────────────
+assert(level({ deliveries: { unfinished: 1, person: 0 } }, "messages_unfinished") === "critical", "a customer message not finished after 10 minutes pages");
+assert(level({ deliveries: { unfinished: 0, person: 2 } }, "messages_unfinished") === "warning", "one a person must look at warns until it is closed");
+assert(level({ answers: { waiting: 1, person: 0 } }, "erp_answers") === "warning" && level({ answers: { waiting: 0, person: 1 } }, "erp_answers") === "warning", "an answer the ERP does not have warns");
+assert(level({ slips: { waiting: 9, late: 0 } }, "slips_waiting") === "ok" && level({ slips: { waiting: 9, late: 1 } }, "slips_waiting") === "warning", "a slip left for over a working day warns");
+const unsure = get({ messages: { in24h: 0, out24h: 9, failed24h: 1, unreachable24h: 0, held24h: 0, unknown24h: 1, waiting: 0 } }, "messages_failed");
+assert(unsure.status === "warning" && /1 not known if delivered/.test(unsure.summary) && /ask the customer first/.test(unsure.detail), `not known is said apart: ${JSON.stringify(unsure)}`);
+
+const list = (last, goodHours) => get({ staffLists: [{ name: "Houzs ERP", last: "ok", goodHours: 1 }, { name: "Hookka and The Conts", last, goodHours }] }, "staff_lists");
+assert(list("ok", 26).status === "ok" && list("ok", 27).status === "warning", "no good copy in 26 hours warns");
+assert(list("blocked", 2).status === "warning" && /Hookka and The Conts: stopped for safety/.test(list("blocked", 2).summary), "a copy stopped for safety warns at once");
+assert(list("error", 2).status === "warning" && list(null, null).status === "warning", "a failed one, or none at all, warns");
+assert(list("blocked", 200).summary.length <= 200, "fits");
+assert(level({ staffLists: [] }, "staff_lists") === "off", "not set up is off, never green");
+
+// One working day: Malaysia time, Saturday and Sunday left out. 2026-12-28 is a Monday.
+for (const [nowAt, from] of [
+  ["2026-12-30T04:00:00Z", "2026-12-29T04:00:00Z"], // Wednesday noon -> Tuesday noon
+  ["2026-12-28T04:00:00Z", "2026-12-25T04:00:00Z"], // Monday noon -> Friday noon
+  ["2026-12-27T04:00:00Z", "2026-12-24T16:00:00Z"], // Sunday -> the start of Friday
+  ["2026-12-27T16:00:00Z", "2026-12-24T16:00:00Z"], // Monday 00:00 -> the same
+]) assert(oneWorkingDayBefore(new Date(nowAt)).toISOString() === new Date(from).toISOString(), `a working day before ${nowAt}: ${oneWorkingDayBefore(new Date(nowAt)).toISOString()}`);
 
 // Meta's own holds (130472, 131049) are said and counted, and do not warn.
-const held = get({ messages: { in24h: 0, out24h: 100, failed24h: 6, unreachable24h: 1, held24h: 5, waiting: 0 } }, "messages_failed");
+const held = get({ messages: { in24h: 0, out24h: 100, failed24h: 6, unreachable24h: 1, held24h: 5, unknown24h: 0, waiting: 0 } }, "messages_failed");
 assert(held.status === "ok" && held.value === "6" && held.summary === "6 of 100 messages sent in 24 hours failed, 1 because the customer's number cannot receive, 5 held back by WhatsApp", `held by WhatsApp: ${JSON.stringify(held)}`);
-assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 6, unreachable24h: 0, held24h: 5, waiting: 0 } }, "messages_failed") === "warning", "one of ours among them still warns");
+assert(level({ messages: { in24h: 0, out24h: 100, failed24h: 6, unreachable24h: 0, held24h: 5, unknown24h: 0, waiting: 0 } }, "messages_failed") === "warning", "one of ours among them still warns");
 assert(get({}, "errors_24h").value === "0" && level({}, "errors_24h") === "ok", "no errors is ok");
 const errs = get({ errors: { server: 1, screen: 2 } }, "errors_24h");
 assert(errs.status === "warning" && errs.value === "3" && errs.summary === "1 failed on the server, 2 seen on staff screens (24 hours)", `errors: ${JSON.stringify(errs)}`);
@@ -96,7 +134,7 @@ assert(buildHealthReport({ ...quiet, errors: { server: 1, screen: 2 } }).counts.
 const traffic = get({}, "traffic");
 assert(traffic.value === "239" && traffic.summary === "239 messages in 24 h" && traffic.status === "ok", `load: ${JSON.stringify(traffic)}`);
 assert(r.counts.messages_in_24h === 139 && r.counts.messages_out_24h === 100, "received and sent counted apart");
-const none = { in24h: 0, out24h: 0, failed24h: 0, unreachable24h: 0, held24h: 0, waiting: 0 };
+const none = { in24h: 0, out24h: 0, failed24h: 0, unreachable24h: 0, held24h: 0, unknown24h: 0, waiting: 0 };
 const at = (iso) => get({ now: new Date(iso), messages: none }, "traffic");
 // 2026-12-22 is a Tuesday; times are UTC, Malaysia is 8 hours ahead.
 assert(at("2026-12-22T04:00:00Z").status === "warning" && /intake may be broken/.test(at("2026-12-22T04:00:00Z").summary), "a silent weekday warns");
@@ -111,9 +149,9 @@ assert(db.value === "1.3 GB" && db.status === "ok" && db.summary.includes("300 M
 assert(r.counts.database_size_mb === 1280 && r.counts.connect_size_mb === 300, "sizes counted in MB");
 
 // ── honest when something could not be read ──────────────────────
-const blind = buildHealthReport({ ...quiet, messages: null, size: null, automations: null, drip: null, payments: null, ticks: null, errors: null });
+const blind = buildHealthReport({ ...quiet, messages: null, size: null, automations: null, drip: null, payments: null, slips: null, deliveries: null, answers: null, staffLists: null, ticks: null, errors: null });
 assert(blind.ok === true, "only the database check makes ok false");
-assert(blind.checks.filter((c) => c.value === "?" && c.status === "warning").length === 10, `unread is a warning: ${JSON.stringify(blind.checks)}`);
+assert(blind.checks.filter((c) => c.value === "?" && c.status === "warning").length === 14, `unread is a warning: ${JSON.stringify(blind.checks)}`);
 assert(Object.keys(blind.counts).length === 0, "no zero is invented");
 
 const down = buildHealthReport({ ...quiet, db: { ok: false, latency_ms: 10000, error: "no answer" }, messages: null });

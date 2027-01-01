@@ -62,7 +62,7 @@ export async function logRows(companyId: string, f: LogFilter, limit = 200, offs
   const rows = (await getDb().execute(sql`
     select m.id, m.conversation_id, ct.name, ct.phone, m.body, m.type, m.direction, m.status,
       m.wa_message_id, m.created_at, m.interactive_payload->>'fileName' as file_name,
-      case when m.interactive_payload->>'kind' = 'send_error' then m.interactive_payload->>'reason' end as send_error
+      coalesce(m.interactive_payload->'failed'->>'reason', case when m.interactive_payload->>'kind' = 'send_error' then m.interactive_payload->>'reason' end) as send_error
     from connect.message m
     join connect.conversation c on c.id = m.conversation_id
     join connect.contact ct on ct.id = c.contact_id

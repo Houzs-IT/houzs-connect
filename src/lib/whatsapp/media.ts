@@ -12,7 +12,7 @@
 //   messages https://developers.facebook.com/docs/whatsapp/cloud-api/reference/messages
 
 import { MAX_CAPTION_CHARS, type AttachmentKind } from "./media-limits";
-import { NO_ANSWER } from "./window";
+import { NO_ANSWER, notKnown } from "./window";
 import { addressing } from "./cloud-api";
 import { metaToken } from "./token";
 
@@ -150,6 +150,8 @@ async function postMessage(
     return { ok: false, error: NO_ANSWER, unknown: true };
   }
   const text = await res.text().catch(() => "");
+  // A fault on Meta's side: it may have taken the message before it failed.
+  if (res.status >= 500) return { ok: false, error: notKnown(graphError(text, res.status)), unknown: true };
   if (!res.ok) return { ok: false, error: graphError(text, res.status) };
   let id: string | undefined;
   try {
@@ -157,7 +159,7 @@ async function postMessage(
   } catch {
     id = undefined;
   }
-  if (!id) return { ok: false, error: "Meta returned no message id." };
+  if (!id) return { ok: false, error: notKnown("accepted, without a message number."), unknown: true };
   return { ok: true, data: id };
 }
 

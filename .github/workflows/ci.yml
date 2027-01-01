@@ -175,6 +175,16 @@ jobs:
       - name: Inbound flows smoke test (real Postgres, real engine)
         run: node scripts/smoke-inbound-flows.mjs
 
+      # 2027-01-01: a WhatsApp delivery that broke off halfway is finished by the next
+      # scheduled run or given to a person, and the customer is never answered twice.
+      - name: Unfinished deliveries smoke test (real Postgres, real webhook)
+        run: node scripts/smoke-unfinished-deliveries.mjs
+
+      # 2027-01-01: an ERP event that arrives twice messages the customer once; a customer's
+      # answer the ERP did not take is sent again; payments a person keyed in by hand.
+      - name: ERP repeats smoke test (real Postgres, real engine)
+        run: node scripts/smoke-erp-repeats.mjs
+
       # Shared Pooler egress count (@houzs-it/egress-tracking): every query through getDb()
       # writes one pooler-bytes line with its table and caller, audited writes and
       # cron labels included, and results come back unchanged.

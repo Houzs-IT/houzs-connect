@@ -52,6 +52,7 @@ import {
   type ErpPaymentBody,
   type ErpResponseJson,
   slipIsPastWhatsApp,
+  withKeyed,
   type ErpSyncState,
 } from "./erp-payments-core";
 
@@ -334,6 +335,26 @@ export async function paymentErpLock(db: DB, paymentId: string): Promise<string 
   } catch {
     return null;
   }
+}
+
+/**
+ * "Already keyed in the ERP", set or taken back (erp-payments-core.ts withKeyed). Only
+ * Connect's own mark: nothing is sent to the ERP and no amount changes. False: this
+ * payment is not one that waits for a person, or it changed in the meantime.
+ */
+export async function markKeyed(db: DB, paymentId: string, by: string | null): Promise<boolean> {
+  await ensurePaymentErpColumns(db);
+  const [row] = (await db.execute(sql`
+    select erp_sync from connect.payment where id = ${paymentId} and status = 'VERIFIED' and now() is not null`)) as unknown as { erp_sync: ErpSyncState | null }[];
+  const next = withKeyed(row?.erp_sync ?? null, by, new Date());
+  if (!next) return false;
+  const done = (await db.execute(sql`
+    update connect.payment set erp_sync = ${JSON.stringify(next)}::jsonb
+    where id = ${paymentId} and status = 'VERIFIED' and erp_sync = ${JSON.stringify(row.erp_sync)}::jsonb
+    returning id`)) as unknown as { id: string }[];
+  if (!done.length) return false;
+  await logPush(db, paymentId, by ? "keyed" : "keyed-undone", { erpStatus: next.erpStatus ?? null });
+  return true;
 }
 
 /**
