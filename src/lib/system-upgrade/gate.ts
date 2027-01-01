@@ -109,11 +109,14 @@ export async function systemUpgradeGate(request: Request, env: HeldEnv, keepAliv
   if (alwaysOpen(request, path)) return null;
   const code = upgradeCode(env);
   if (!code) return null;
-  const status = await upgradeStatus(env, code, keepAlive);
+  // No person waits for the scheduler or for WhatsApp: they ask the hub instead of trusting an "open" from minutes ago.
+  const status = await upgradeStatus(env, code, keepAlive, path === "/api/cron" || (path === HELD_PATH && request.method === "POST"));
   // WhatsApp does not wait for the end of the maintenance: its deliveries are kept (held.ts).
   if (path === HELD_PATH && request.method === "POST") {
     if (status.phase === "closed") return (await holdDelivery(request, env, code)) ?? refuse(request, path, status);
-    const reopenedAt = status.phase === "open" && status.window ? status.window.changedAt : null;
+    // Open although its closing has begun (not confirmed here): other servers may be filling the box under the same number.
+    const begun = status.window?.on && Date.now() >= (status.window.startsAt ?? 0);
+    const reopenedAt = status.phase === "open" && status.window && !begun ? status.window.changedAt : null;
     if (reopenedAt === 0 || !(await boxHasDeliveries(env, code, reopenedAt))) return null;
     return (await holdDelivery(request, env, code)) ?? refuse(request, path, status);
   }

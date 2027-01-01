@@ -12,15 +12,17 @@ import { loadRoutingTable } from "@/lib/whatsapp/channels";
 import { PERSON_SOURCE } from "@/lib/whatsapp/pick-up";
 import { processDelivery, type WaEntry } from "@/lib/whatsapp/process-inbound";
 import { MissingKey, failedPrefix, heldPrefix, unseal, type HeldEnv } from "./held";
-import { upgradeCode, upgradeKey, upgradeStatus } from "./state";
+import { onLiveFiles, upgradeCode, upgradeKey, upgradeStatus } from "./state";
 
 /** The `source` of a row while its delivery is being put back. pick-up.ts leaves these alone. */
 export const HELD_SOURCE = "whatsapp-held";
 const BUDGET_MS = 60_000;
 /** Longer than any delivery takes; after it a run that was cut off no longer stands in the way. */
 const LEASE_MS = 5 * 60_000;
+/** The file store refuses a second write to the same file within a second. */
+const RENEW_MS = 30_000;
+const WRITE_GAP_MS = 1_200;
 const MAX_TRIES = 5;
-const FAILED_LOOKED_AT = 20;
 
 type Store = NonNullable<HeldEnv["FILES"]>;
 type Row = { source: string; event_type: string | null; processed: boolean; payload: { entry?: WaEntry[]; _work?: Record<string, string>; _held?: { tries?: number } } };
@@ -43,12 +45,16 @@ async function takeLease(files: Store, key: string) {
   }
   let held = await files.put(key, until(), { onlyIf: had ? { etagMatches: had.etag } : { etagDoesNotMatch: "*" } });
   if (!held) return null;
+  let wroteAt = Date.now();
   return {
     async renew(): Promise<boolean> {
+      if (Date.now() - wroteAt < RENEW_MS) return true;
+      wroteAt = Date.now();
       held = held && (await files.put(key, until(), { onlyIf: { etagMatches: held.etag } }));
       return held !== null;
     },
     async giveUp(): Promise<void> {
+      await new Promise((done) => setTimeout(done, Math.max(0, wroteAt + WRITE_GAP_MS - Date.now())));
       if (held) await files.put(key, JSON.stringify({ until: 0 }), { onlyIf: { etagMatches: held.etag } });
     },
   };
@@ -139,12 +145,13 @@ async function toPersonAgain(files: Store, code: string, name: string, sealed: s
 
 /** The copies in failed/ that a person has dealt with ("I have dealt with it" in System Logs). */
 async function clearLookedAt(db: DB, files: Store, code: string): Promise<void> {
-  const { objects } = await files.list({ prefix: failedPrefix(code), limit: FAILED_LOOKED_AT });
-  for (const o of objects) {
-    const name = o.key.slice(failedPrefix(code).length);
-    const [row] = (await db.execute(sql`select processed from connect.webhook_event where id = ${rowId(name)} and now() is not null`)) as unknown as { processed: boolean }[];
-    if (row?.processed) await files.delete(o.key);
-  }
+  const { objects } = await files.list({ prefix: failedPrefix(code), limit: 1000 });
+  if (!objects.length) return;
+  const keyOf = new Map(objects.map(({ key }) => [rowId(key), key]));
+  const rows = (await db.execute(sql`
+    select id from connect.webhook_event
+    where processed and now() is not null and id in (${sql.join([...keyOf.keys()].map((id) => sql`${id}`), sql`, `)})`)) as unknown as { id: string }[];
+  if (rows.length) await files.delete(rows.map((r) => keyOf.get(r.id)!));
 }
 
 /** One scheduled run's share. `waiting` is true whenever it is not certain that the box is empty. */
@@ -152,7 +159,7 @@ export async function putBackHeld(db: DB, env: HeldEnv): Promise<PutBack> {
   const out: PutBack = { done: 0, toPerson: 0, waiting: false };
   const code = upgradeCode(env);
   const files = env.FILES;
-  if (!code || !files || env.CONNECT_PREVIEW === "1") return out;
+  if (!code || !files || onLiveFiles(env)) return out;
   const first = () => files.list({ prefix: heldPrefix(code), limit: 1000 });
 
   let page = await first();

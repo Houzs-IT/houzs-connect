@@ -7,7 +7,7 @@
 //   system-upgrade/<CODE>/failed/<arrival>-<id>  a person has to look (System Logs has the row)
 
 import { mustRefuse, signatureState } from "../whatsapp/signature";
-import { upgradeKey, type UpgradeEnv } from "./state";
+import { onLiveFiles, upgradeKey, type UpgradeEnv } from "./state";
 
 export type HeldEnv = UpgradeEnv & Pick<CloudflareEnv, "SYSTEM_UPGRADE_HOLD_KEYS" | "WHATSAPP_APP_SECRET" | "WHATSAPP_MODE">;
 
@@ -64,7 +64,7 @@ const answer = (status: number, body: unknown, extra: Record<string, string> = {
 /** Takes a delivery into the box. Null: it cannot be kept, and the sender has to send it again. */
 export async function holdDelivery(request: Request, env: HeldEnv, code: string): Promise<Response | null> {
   // A preview shares the live file store and must not touch a customer's message.
-  if (env.CONNECT_PREVIEW === "1") return null;
+  if (onLiveFiles(env)) return null;
   try {
     const arrived = new Date();
     if (Number(request.headers.get("content-length") ?? 0) > LARGEST) return null;
@@ -92,7 +92,7 @@ let emptySince: number | null = null;
  * the hub last changed the switch, null when that is not known.
  */
 export async function boxHasDeliveries(env: HeldEnv, code: string, reopenedAt: number | null): Promise<boolean> {
-  if (!env.FILES || env.CONNECT_PREVIEW === "1" || (reopenedAt !== null && emptySince === reopenedAt)) return false;
+  if (!env.FILES || onLiveFiles(env) || (reopenedAt !== null && emptySince === reopenedAt)) return false;
   try {
     const { objects } = await env.FILES.list({ prefix: heldPrefix(code), limit: 1 });
     if (!objects.length && reopenedAt !== null && Date.now() > reopenedAt + LATE_MS) emptySince = reopenedAt;

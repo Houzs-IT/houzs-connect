@@ -376,6 +376,8 @@ code `CONNECT`, and the hub's answer is `https://support.houzscentury.com/api/sy
 
 - Two moments: pages cover at `startsAt` (after a save that is under way), the server refuses 90
   seconds later. `/api/cron` stops at `startsAt`.
+- A closing planned for later changes nothing until 15 minutes before it starts: no strip, and no request
+  waits for the hub.
 - The same words go to everybody, signed in or not. A tester enters a code on the cover.
 - Settings: `SYSTEM_UPGRADE_CODE` in `wrangler.toml` (live `CONNECT`, staging `CONNECT-TEST`;
   missing = the gate is off and says so in the log). `SYSTEM_UPGRADE_FORCE_OPEN_UNTIL`, an ISO time at
@@ -393,6 +395,8 @@ code `CONNECT`, and the hub's answer is `https://support.houzscentury.com/api/sy
   campaigns, stages and drips wait for that too.
 - Flows run for a kept message however late; a welcome or away message only within 20 minutes. What
   did not clearly end well goes to `failed/` and to a person in System Logs (`whatsapp-check`).
+- Staging keeps messages too (a pull request's preview does not), but has no scheduler: after a rehearsal
+  there, `POST /api/cron` with its `x-cron-key` puts them back.
 - Everything else that arrives (`/api/webhooks/erp`, `/api/webhooks/driver`, `/api/v1`) is refused.
   Smoke: `smoke-held-deliveries.mjs`.
 

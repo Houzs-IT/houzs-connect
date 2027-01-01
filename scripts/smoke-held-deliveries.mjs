@@ -96,6 +96,15 @@ const arrive = async (body, { sign = APP_SECRET, e = env } = {}) => {
   return { status: res.status, held: (await res.json()).held === true };
 };
 const putBack = () => putBackHeld(db, env);
+/** The real store refuses a second write to one file within a second. */
+const oneWriteASecond = () => {
+  const last = new Map();
+  bucket.fail = (op, key) => {
+    if (op !== "put") return;
+    if (Date.now() - (last.get(key) ?? 0) < 1_000) throw new Error("429");
+    last.set(key, Date.now());
+  };
+};
 /** As if the box had been filled that long ago. */
 const ago = async (minutes) => {
   const { seal, unseal } = await load("../src/lib/system-upgrade/held.ts");
@@ -296,6 +305,15 @@ try {
   assert(out.done === 2 && (await chat("60111114401")).out.join("|") === ORDER, `so the order holds: ${JSON.stringify((await chat("60111114401")).out)}`);
   r = await arrive(delivery("60111114402").body);
   assert(r.status === 200 && !r.held && (await chat("60111114402")).in.length === 1, "with the box empty, messages are handled at once again");
+  // A server that last heard "open" a while ago does not hand a message to a database that may be moving.
+  systems = { CONNECT: { ...systems.CONNECT, on: true, changedAt: Date.now() } };
+  const clock = Date.now;
+  Date.now = () => clock() + 20_000;
+  r = await arrive(delivery("60111114404").body);
+  Date.now = clock;
+  assert(r.held && box().length === 1, "kept, although this server still remembered open");
+  turn(false);
+  await putBack();
   // The store does not answer whether the box is empty: a message is never lost over that.
   bucket.fail = (op) => {
     if (op === "list") throw new Error("down");
@@ -304,6 +322,25 @@ try {
   r = await arrive(delivery("60111114403").body);
   bucket.fail = null;
   assert(!r.held && (await chat("60111114403")).in.length === 1, "handled at once instead");
+
+  // Many at once: the store's limit does not stop the run, nor lock out the next one.
+  turn(true);
+  const many = Array.from({ length: 8 }, (_, i) => `6011111445${i}`);
+  for (const p of many) await arrive(delivery(p).body);
+  turn(false);
+  oneWriteASecond();
+  out = await putBack();
+  bucket.fail = null;
+  assert(out.done === 8 && !out.waiting, `eight in one run: ${JSON.stringify(out)}`);
+  assert(JSON.parse(new TextDecoder().decode(bucket.files.get(`${PREFIX}put-back.json`).data)).until === 0, "and the next run may start");
+
+  // Staging is marked as a preview, but has its own file store: the rehearsal needs it to keep messages.
+  const staging = { ...env, CONNECT_PREVIEW: "1", CONNECT_STAGING: "1" };
+  turn(true);
+  const rehearsed = delivery("60111114470");
+  assert((await arrive(rehearsed.body, { e: staging })).held, "staging keeps messages");
+  turn(false);
+  assert((await putBackHeld(db, staging)).done === 1 && (await chat("60111114470")).in.length === 1, "and puts them back");
 
   // ── 5. Late words: in the chat, no welcome hours later ──
   await sql`update connect.automation set enabled = false where id = 'smoke-held-flow'`;

@@ -171,7 +171,10 @@ export function createScreen(deps: ScreenDeps) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    noteInput: () => void (inputAt = deps.now()),
+    /** Not under the cover: typing a tester code there is no press that was refused. */
+    noteInput: () => {
+      if (view.show !== "cover") inputAt = deps.now();
+    },
     /** Asked on the clock: every 30 seconds while somebody can see the page. */
     tick: () => {
       if (deps.visible()) void ask();

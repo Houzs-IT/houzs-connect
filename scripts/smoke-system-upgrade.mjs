@@ -192,6 +192,14 @@ await phase(one);
 await settle();
 same(await phase(one), "closed", "a server that cannot ask takes the newer saved copy");
 
+// Closed between two runs of the scheduler: it does not start on an old "open".
+fresh();
+hub.systems = {};
+same(await gate("/api/cron", { method: "POST" }), null);
+now += 2 * MIN;
+hub.systems = { CONNECT: windowOf(now - 2 * MIN) };
+same((await gate("/api/cron", { method: "POST" }))?.status, 503, "the scheduler asks before it runs");
+
 // A planned closing that was cancelled while nobody here could hear it.
 fresh();
 const planned = memoryBucket();
@@ -221,6 +229,46 @@ await phase();
 await settle();
 ok(!JSON.parse(new TextDecoder().decode(bucket.files.get("system-upgrade/CONNECT/state.json").data)).window.on, "an older state never replaces a newer saved copy");
 
+// Planned days ahead: exactly as open until 15 minutes before.
+fresh();
+bucket = memoryBucket();
+const planAt = now + 30 * 24 * 60 * MIN;
+hub.systems = { CONNECT: windowOf(planAt) };
+same(await phase(), "open", "a date a month ahead changes nothing");
+same((await (await gate("/api/system-upgrade")).json()).startsAt, null, "and no page shows a strip");
+await settle();
+const writes = () => bucket.calls.filter((c) => c.startsWith("put")).length;
+const wrote = writes();
+for (let i = 0; i < 5; i++) {
+  now += 2 * MIN;
+  await phase();
+  await settle();
+}
+same(writes(), wrote, "the plan is saved once, not every minute for a month");
+now = planAt - 16 * MIN;
+hub.hold = new Promise((r) => (release = r));
+same(await gate("/inbox", { method: "POST" }), null, "16 minutes before: answered without waiting for the hub");
+release();
+hub.hold = null;
+await settle();
+now = planAt - 15 * MIN;
+same(await phase(), "soon", "15 minutes before: the strip");
+await settle();
+ok(writes() > wrote, "and the saved copy is kept fresh from then on");
+now = planAt + 90_000;
+same(await phase(), "closed", "it closes by itself at the planned time");
+fresh();
+hub.up = false;
+same(await phase({ ...env(), FILES: memoryBucket() }), "open");
+// Planned, then the hub goes away for good before anybody could confirm it.
+fresh();
+now = planAt - 60 * MIN;
+hub.systems = { CONNECT: windowOf(planAt) };
+same(await phase(), "open");
+hub.up = false;
+now = planAt + 90_000;
+same(await phase(), "open", "a plan the hub did not confirm near its time does not close");
+
 // A pull request's preview shares the live file store.
 fresh();
 const live = memoryBucket();
@@ -228,6 +276,10 @@ hub.systems = { CONNECT: windowOf(now - 5 * MIN) };
 same(await phase({ ...env(), FILES: live, CONNECT_PREVIEW: "1" }), "closed", "a preview closes too");
 await settle();
 ok(live.files.size === 0, "but never writes to the live file store");
+fresh();
+await phase({ ...env(), FILES: live, CONNECT_PREVIEW: "1", CONNECT_STAGING: "1" });
+await settle();
+ok(live.files.size === 1, "staging has its own file store and keeps the copy there");
 
 // The store fails: the door still closes.
 fresh();
@@ -375,6 +427,10 @@ const closed = { state: "closed", startsAt: iso(now), serverClosesAt: iso(now) }
   p.server.status = { ...closed };
   await p.screen.ask();
   const kept = [];
+  p.screen.noteInput();
+  p.server.answer = refusal;
+  await p.screen.fetch("/inbox", { method: "POST" });
+  ok(!p.screen.view().refused, "a page's own clock refused while a code is typed is nobody's press");
   same(await p.screen.tryPass("wrong", (c) => kept.push(c)), "no");
   ok(p.show() === "cover" && !kept.length);
   same(await p.screen.tryPass(PASS, (c) => kept.push(c)), "yes");
