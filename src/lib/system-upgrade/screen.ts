@@ -26,6 +26,8 @@ const HOUR_MS = 3_600_000;
 
 export interface ScreenStatus {
   state: "open" | "soon" | "closed";
+  /** Grows with every change at the hub. Missing while this server is forced open. */
+  changedAt?: number | null;
   startsAt: string | null;
   serverClosesAt: string | null;
   expectedEndAt: string | null;
@@ -74,6 +76,8 @@ export function createScreen(deps: ScreenDeps) {
   /** Server time minus this device's: a phone with a wrong clock closes at the right moment. */
   let skew = 0;
   let refusedAt = -Infinity;
+  /** When this page first heard of the change it now shows. */
+  let changeHeardAt = -Infinity;
   let pressRefused = false;
   let saving = 0;
   let savedAt = -Infinity;
@@ -134,10 +138,14 @@ export function createScreen(deps: ScreenDeps) {
       if (!["open", "soon", "closed"].includes(said.state)) return null;
       if (pass && !said.tester) return said;
       if (said.state === "open" && askedAt < refusedAt + OPEN_COUNTS_AFTER_MS) return said;
+      // The same for a server that has not heard of the closing yet: it must not lift the cover of one that has.
+      const known = status?.changedAt ?? 0;
+      if (said.state === "open" && said.changedAt != null && said.changedAt < known && askedAt < changeHeardAt + OPEN_COUNTS_AFTER_MS) return said;
+      if (said.changedAt !== status?.changedAt) changeHeardAt = askedAt;
       if (said.now) skew = at(said.now) - (askedAt + deps.now()) / 2;
       if (said.state === "open" || said.tester) refusedAt = -Infinity;
-      const { state, startsAt, serverClosesAt, expectedEndAt, note, planned, cancelled, tester } = said;
-      status = { state, startsAt, serverClosesAt, expectedEndAt, note, planned, cancelled, tester };
+      const { state, changedAt, startsAt, serverClosesAt, expectedEndAt, note, planned, cancelled, tester } = said;
+      status = { state, changedAt, startsAt, serverClosesAt, expectedEndAt, note, planned, cancelled, tester };
       update();
       return said;
     } catch {
