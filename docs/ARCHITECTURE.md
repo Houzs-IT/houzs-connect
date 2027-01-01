@@ -355,7 +355,8 @@ table or column was added for any of this.
 | The same delivery twice at once | the message's row id is made from WhatsApp's id, so the second copy saves nothing and answers nothing (`transport.ts` `recordInboundOnce`) | |
 | An ERP event sent twice | optional `requestId` and `sentAt` on `POST /api/webhooks/erp` (`src/lib/automation/erp-once.ts`). Without them nothing changes | |
 | A customer's answer the ERP did not take | `src/lib/automation/answer-retry.ts` sends the same body with the same `callback_id` for a day. A newer answer takes its place; if the ERP has asked about the order again since, a person decides | `source = erp-answer` |
-| A payment the ERP took but could not put on the order | Payments, "Already keyed in the ERP" (a mark in Connect only; `erp-payments-core.ts` `withKeyed`) | Payments |
+| A payment the ERP took but could not put on the order | Finance finishes it in Houzs ERP (Finance, To do, "Already entered"). Every scheduled run asks the ERP (`POST /api/connect/payments/marks`) and copies the mark or its undo here (`erp-payments.ts` `copyErpMarks`). Connect has no button for it | Payments |
+| A payment the ERP never took | Payments, "Already keyed in the ERP" (a mark in Connect only; `erp-payments-core.ts` `withKeyed`), or reopen, correct and confirm again | Payments |
 
 A person closes the first and fourth in System Logs, Webhook deliveries ("I have dealt with it",
 Super Admin). Each has its own light in the health report. Older ERP events are also

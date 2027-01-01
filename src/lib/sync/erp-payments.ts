@@ -52,7 +52,9 @@ import {
   type ErpPaymentBody,
   type ErpResponseJson,
   slipIsPastWhatsApp,
+  withErpMark,
   withKeyed,
+  type ErpMark,
   type ErpSyncState,
 } from "./erp-payments-core";
 
@@ -101,10 +103,10 @@ interface ErpHttpResult {
   transportError?: string;
 }
 
-async function postToErp(cfg: ErpConfig, body: ErpPaymentBody): Promise<ErpHttpResult> {
+async function postToErp(cfg: ErpConfig, body: ErpPaymentBody | { ids: string[] }, path: "" | "/marks" = ""): Promise<ErpHttpResult> {
   const doFetch = cfg.binding ? cfg.binding.fetch.bind(cfg.binding) : rawFetch();
   try {
-    const res = await doFetch(cfg.url, {
+    const res = await doFetch(`${cfg.url}${path}`, {
       method: "POST",
       headers: { Authorization: `Bearer ${cfg.token}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -355,6 +357,47 @@ export async function markKeyed(db: DB, paymentId: string, by: string | null): P
   if (!done.length) return false;
   await logPush(db, paymentId, by ? "keyed" : "keyed-undone", { erpStatus: next.erpStatus ?? null });
   return true;
+}
+
+/**
+ * Cron: ask the ERP which payments it holds Finance has entered there ("Already entered" in
+ * Houzs ERP, Finance, To do) and copy that here, so one press closes it in both. Payments
+ * marked in the last three days are asked about too: the press can be undone the same day.
+ * Reads from the ERP, changes nothing there. Throws when the ERP does not answer.
+ */
+export async function copyErpMarks(db: DB = getDb()): Promise<{ asked: number; changed: number }> {
+  await ensurePaymentErpColumns(db);
+  const rows = (await db.execute(sql`
+    select id, erp_sync from connect.payment
+    where status = 'VERIFIED' and erp_sync->>'status' = 'SYNCED'
+      and (erp_sync->>'erpStatus' = 'needs_manual'
+           or (erp_sync->'keyed'->>'from' = 'erp' and (erp_sync->'keyed'->>'at')::timestamptz > now() - interval '3 days'))
+    order by id limit 1000`)) as unknown as { id: string; erp_sync: ErpSyncState }[];
+  const counts = { asked: rows.length, changed: 0 };
+  if (!rows.length) return counts;
+  const cfg = erpConfig();
+  if ("error" in cfg) return counts;
+  for (let i = 0; i < rows.length; i += 100) {
+    const part = rows.slice(i, i + 100);
+    const res = await postToErp(cfg, { ids: part.map((r) => r.id) }, "/marks");
+    const items = (res.json as { items?: ErpMark[] } | null)?.items;
+    if (res.httpStatus !== 200 || !Array.isArray(items)) {
+      throw new Error(res.transportError ?? `The ERP did not say which payments Finance entered (status ${res.httpStatus}).`);
+    }
+    for (const { id, erp_sync } of part) {
+      const mark = items.find((m) => m.id === id);
+      const next = mark ? withErpMark(erp_sync, mark, new Date()) : null;
+      if (!next) continue;
+      const done = (await db.execute(sql`
+        update connect.payment set erp_sync = ${JSON.stringify(next)}::jsonb
+        where id = ${id} and status = 'VERIFIED' and erp_sync = ${JSON.stringify(erp_sync)}::jsonb
+        returning id`)) as unknown as { id: string }[];
+      if (!done.length) continue;
+      counts.changed++;
+      await logPush(db, id, next.keyed ? "keyed" : "keyed-undone", { erpStatus: next.erpStatus ?? null, from: "erp" });
+    }
+  }
+  return counts;
 }
 
 /**

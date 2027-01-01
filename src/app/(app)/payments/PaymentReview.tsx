@@ -9,7 +9,7 @@ import { displayName, formatPhone, initials, tint } from "@/lib/format";
 import { fmt } from "@/lib/i18n/dict";
 import { RECEIPT_LIMIT_NOTE, RECEIPT_READS_PER_DAY } from "@/lib/receipt-limit";
 import { markPaymentKeyed, reviewPayment, updatePaymentFields } from "./actions";
-import { erpLockReason, needsPerson, PUSH_STUCK_AFTER } from "@/lib/sync/erp-payments-core";
+import { erpLockReason, finishedInErp, needsPerson, PUSH_STUCK_AFTER } from "@/lib/sync/erp-payments-core";
 import { money } from "./util";
 import type { ErpSyncState } from "@/lib/sync/erp-payments";
 
@@ -346,7 +346,7 @@ export function PaymentReview({
                 const st = erpSync?.status ?? "PENDING";
                 // needs_manual lands in the ERP's manual queue — NOT booked onto
                 // the order yet — so it must not read as "Recorded in the ERP".
-                const needsManual = st === "SYNCED" && erpSync?.erpStatus === "needs_manual";
+                const needsManual = finishedInErp(erpSync);
                 const stuck = st === "PENDING" && (erpSync?.attempts ?? 0) >= PUSH_STUCK_AFTER;
                 const ref = erpSync?.soNo || erpSync?.erpPaymentRef || null;
                 const [dot, label, tone] =
@@ -385,11 +385,13 @@ export function PaymentReview({
                           </button>
                         </div>
                       </div>
+                    ) : needsManual ? (
+                      <p className="mt-2 text-[12px] text-[var(--color-ink)]">{L.erpFinishThere}</p>
                     ) : needsPerson(erpSync) ? (
                       <button type="button" disabled={pending} onClick={() => setAsking(true)} className={`mt-2.5 ${smallButton}`}>
                         {L.erpKeyedMark}
                       </button>
-                    ) : erpSync?.keyed ? (
+                    ) : erpSync?.keyed && erpSync.keyed.from !== "erp" ? (
                       <button type="button" disabled={pending} onClick={() => markIt(false)} className={`mt-2.5 ${smallButton}`}>
                         {L.erpKeyedUndo}
                       </button>
