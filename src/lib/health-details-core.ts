@@ -143,31 +143,40 @@ function numberRow(n: NumberRead["numbers"][number], i: number, at: string): Row
 }
 const isLow = (quality: string | null) => quality === "RED" || quality === "YELLOW";
 
-/** Meta is not asked: this is what it answered when somebody last opened Settings, Phone numbers. Good for a day. */
-const freshNumbers = (read: NumberRead | null, now: Date) => (read?.numbers.length && now.getTime() - Date.parse(read.at) <= DAY_MS ? read : null);
+/**
+ * Meta is not asked: this is what it answered when somebody last opened Settings, Phone numbers. Good for a day.
+ * A number Meta cut off stays cut off until it is read again: falling silent would tell people it was fixed.
+ */
+function numberRows(read: NumberRead | null, now: Date) {
+  const rows = (read?.numbers ?? []).map((n, i) => numberRow(n, i, read!.at));
+  return read && isOld(read, now) ? rows.filter((r) => r.status === "critical") : rows;
+}
+const isOld = (read: NumberRead, now: Date) => now.getTime() - Date.parse(read.at) > DAY_MS;
 const NOT_READ = "Not read in the last 24 hours. Opening Settings, Phone numbers in Connect reads it from Meta";
 
 /** The number's own card on the report, so that a blocked number is also told as an alert. */
 export function numberCheck(read: NumberRead | null, now: Date): HealthCheck {
   const base = { key: "whatsapp_number", label: "WhatsApp numbers" };
-  const fresh = freshNumbers(read, now);
-  if (!fresh) return { ...base, value: "Not measured", status: "off", summary: `${NOT_READ}.` };
-  const rows = fresh.numbers.map((n, i) => numberRow(n, i, fresh.at));
+  const rows = numberRows(read, now);
+  if (!read || !rows.length) return { ...base, value: "Not measured", status: "off", summary: `${NOT_READ}.` };
   const wrong = rows.filter(isWrong);
   const status = worst(rows) as HealthStatus;
+  const when = isOld(read, now) ? `On ${read.at.slice(0, 10)}, not read since. ` : "";
   return {
     ...base,
-    value: wrong.length ? `${wrong.length} of ${rows.length}` : "OK",
+    value: wrong.length ? `${wrong.length} of ${read.numbers.length}` : "OK",
     status,
-    summary: (wrong.length ? wrong.map((r) => `${r.name}: ${r.value}. ${r.note}`).join(". ") : `${plural(rows.length, "number")} connected, good quality`).slice(0, 200),
+    summary: (wrong.length ? when + wrong.map((r) => `${r.name}: ${r.value}. ${r.note}`).join(". ") : `${plural(rows.length, "number")} connected, good quality`).slice(0, 200),
   };
 }
 
 export function servicesSection(read: NumberRead | null, report: HealthReport, now: Date): DetailSection {
-  const fresh = freshNumbers(read, now);
+  const numbers = numberRows(read, now);
+  const fresh = read !== null && numbers.length > 0 && !isOld(read, now);
   const files = report.checks.find((c) => c.key === "files");
   const rows: Row[] = [
-    ...(fresh ? fresh.numbers.map((n, i) => numberRow(n, i, fresh.at)) : [{ name: "WhatsApp numbers", status: "not_measured" as const, value: "", note: NOT_READ, last_at: read?.at ?? null }]),
+    ...numbers,
+    ...(fresh ? [] : [{ name: "WhatsApp numbers", status: "not_measured" as const, value: "", note: NOT_READ, last_at: read?.at ?? null }]),
     { name: "File storage", status: files?.status ?? "not_measured", value: files?.value ?? "", note: files?.status === "ok" ? "" : files?.summary ?? "", last_at: now.toISOString() },
   ];
   const wrong = rows.filter(isWrong);

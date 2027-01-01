@@ -66,6 +66,11 @@ assert(!/345/.test(JSON.stringify([shown, numberCheck(read(), now)])), "the numb
 assert(numberCheck(read({ qualityRating: "RED" }), now).status === "warning", "low quality warns");
 const cut = numberCheck(read({ connection: "RESTRICTED" }), now);
 assert(cut.status === "critical" && /Demo Shop: Not connected/.test(cut.summary), `a number cut off is said in the alert itself: ${cut.summary}`);
+const stillCut = { at: ago(50), numbers: [{ ...number, connection: "RESTRICTED" }, { ...number, name: "Demo Two" }] };
+const later = numberCheck(stillCut, now);
+assert(later.status === "critical" && /^On 2026-12-30, not read since/.test(later.summary), `a number cut off is not said to be fixed because nobody looked: ${later.summary}`);
+const laterRows = servicesSection(stillCut, report, now).rows;
+assert(!laterRows.some((r) => /Demo Two/.test(r.name)) && laterRows[1].status === "not_measured", "the others of that old answer are not shown as fine");
 for (const old of [null, read({}, ago(25)), { at: ago(1), numbers: [] }]) {
   assert(numberCheck(old, now).status === "off" && numberCheck(old, now).value === "Not measured", "an old answer is not today's");
   assert(servicesSection(old, report, now).status === "not_measured", "and not green in the list");

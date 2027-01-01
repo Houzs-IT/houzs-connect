@@ -22,12 +22,26 @@ import { errorForLog } from "@/lib/safe-error";
 /** A database that answers slower than this gets no questions beyond the report's own. */
 const CALM_MS = 1_000;
 
-/** Postgres itself stops a read after 2 seconds, so a slow one does not go on behind our back. */
+export function within<T>(work: PromiseLike<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    Promise.resolve(work),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Timed out after ${ms} ms`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Postgres itself stops a read after 2 seconds, so a slow one does not go on behind our back. A connection that
+ * hangs never gets that far, so the wait has its own limit: the numbers are read before the report is sent.
+ */
 async function rows<T>(query: SQL): Promise<T[]> {
-  return getDb().transaction(async (tx) => {
+  const work = getDb().transaction(async (tx) => {
     await tx.execute(sql`set local statement_timeout = '2s'`);
     return (await tx.execute(query)) as unknown as T[];
   });
+  return within(work, 5_000);
 }
 
 async function read<T>(name: string, run: () => Promise<T>): Promise<T | null> {

@@ -13,7 +13,7 @@ import { bypassReadCache } from "@/db/fresh";
 import { webhookEvent } from "@/db/schema";
 import { BUILD_ID } from "@/lib/build-id";
 import { errorForLog } from "@/lib/safe-error";
-import { readNumbers, sendHealthDetails } from "@/lib/health-details";
+import { readNumbers, sendHealthDetails, within as withinMs } from "@/lib/health-details";
 import { goodRuns, numberCheck, type Tick } from "@/lib/health-details-core";
 import { buildHealthReport, type HealthInput, type HealthProblem, type HealthReport, type Probe } from "@/lib/health-report-core";
 
@@ -25,15 +25,7 @@ const SOURCE = "hub-health";
 const EVERY_MS = 3.5 * 60_000; // ticks come every 2 min, so this sends every 4
 const TIMEOUT_MS = 10_000;
 
-function within<T>(work: PromiseLike<T>, ms = TIMEOUT_MS): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    Promise.resolve(work),
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`Timed out after ${ms} ms`)), ms);
-    }),
-  ]).finally(() => clearTimeout(timer));
-}
+const within = <T>(work: PromiseLike<T>): Promise<T> => withinMs(work, TIMEOUT_MS);
 
 /** now() in every query also keeps Hyperdrive from answering out of its cache (db/fresh.ts). */
 async function rows<T>(query: SQL): Promise<T[]> {
