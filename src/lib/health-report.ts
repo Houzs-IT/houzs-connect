@@ -13,6 +13,8 @@ import { bypassReadCache } from "@/db/fresh";
 import { webhookEvent } from "@/db/schema";
 import { BUILD_ID } from "@/lib/build-id";
 import { errorForLog } from "@/lib/safe-error";
+import { readNumbers, sendHealthDetails, within as withinMs } from "@/lib/health-details";
+import { goodRuns, numberCheck, type Tick } from "@/lib/health-details-core";
 import { buildHealthReport, type HealthInput, type HealthProblem, type HealthReport, type Probe } from "@/lib/health-report-core";
 
 // One marker row, updated in place: a row per send would add hundreds a day to
@@ -23,15 +25,7 @@ const SOURCE = "hub-health";
 const EVERY_MS = 3.5 * 60_000; // ticks come every 2 min, so this sends every 4
 const TIMEOUT_MS = 10_000;
 
-function within<T>(work: PromiseLike<T>, ms = TIMEOUT_MS): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    Promise.resolve(work),
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`Timed out after ${ms} ms`)), ms);
-    }),
-  ]).finally(() => clearTimeout(timer));
-}
+const within = <T>(work: PromiseLike<T>): Promise<T> => withinMs(work, TIMEOUT_MS);
 
 /** now() in every query also keeps Hyperdrive from answering out of its cache (db/fresh.ts). */
 async function rows<T>(query: SQL): Promise<T[]> {
@@ -216,19 +210,24 @@ export async function gatherHealth(now = new Date()): Promise<HealthReport> {
   return buildHealthReport(input);
 }
 
-/** False only when the marker says a send went out recently; an unreadable database still gets reported. */
-async function due(): Promise<boolean> {
+type Marker = { due: boolean; jobs: Record<string, string> };
+
+/** Not due only when the marker says a send went out recently; an unreadable database still gets reported. */
+async function readMarker(): Promise<Marker> {
   try {
     const [last] = await within(
       getDb()
-        .select({ createdAt: webhookEvent.createdAt })
+        .select({ createdAt: webhookEvent.createdAt, payload: webhookEvent.payload })
         .from(webhookEvent)
         .where(and(eq(webhookEvent.id, MARKER_ID), bypassReadCache()))
         .limit(1)
     );
-    return !last || Date.now() - last.createdAt.getTime() >= EVERY_MS;
+    return {
+      due: !last || Date.now() - last.createdAt.getTime() >= EVERY_MS,
+      jobs: (last?.payload as { jobs?: Record<string, string> } | undefined)?.jobs ?? {},
+    };
   } catch {
-    return true;
+    return { due: true, jobs: {} };
   }
 }
 
@@ -247,23 +246,28 @@ async function mark(eventType: string, payload: Record<string, unknown>): Promis
 }
 
 /** Without IT_HUB_URL or the IT_HUB_API_KEY secret nothing is read, written or sent. */
-export async function sendHealthReportToHub(): Promise<{ sent: boolean; status?: number } | { skipped: string }> {
+export async function sendHealthReportToHub(tick: Tick = { summary: {}, errors: {} }): Promise<{ sent: boolean; status?: number } | { skipped: string }> {
   const { env } = getCloudflareContext();
   const base = (env.IT_HUB_URL ?? "").trim().replace(/\/+$/, "");
   const key = (env.IT_HUB_API_KEY ?? "").trim();
   if (!base || !key) return { skipped: "hub not connected" };
-  if (!(await due())) return { skipped: "sent recently" };
+  const marker = await readMarker();
+  if (!marker.due) return { skipped: "sent recently" };
 
   const report = await gatherHealth();
+  const numbers = report.db.ok ? await readNumbers() : null;
+  if (report.db.ok) report.checks.push(numberCheck(numbers, new Date(report.time)));
+  const post = (path: string, body: unknown) =>
+    fetch(`${base}/api/v1/sys/health${path}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
   let status = 0;
   let answer = "";
   try {
-    const res = await fetch(`${base}/api/v1/sys/health`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify(report),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
+    const res = await post("", report);
     status = res.status;
     answer = (await res.text().catch(() => "")).slice(0, 300);
   } catch (e) {
@@ -272,6 +276,8 @@ export async function sendHealthReportToHub(): Promise<{ sent: boolean; status?:
   // A refusal is returned, not thrown: a thrown one would make this tick a
   // cron:tick:error, which the next report would then count against Connect.
   const sent = status >= 200 && status < 300;
-  await mark(sent ? "hub:health:ok" : "hub:health:error", sent ? { status } : { status, answer });
+  const jobs = goodRuns(marker.jobs, tick, new Date(report.time));
+  await mark(sent ? "hub:health:ok" : "hub:health:error", { status, jobs, ...(sent ? {} : { answer }) });
+  if (sent) await sendHealthDetails(post, { report, numbers, tick, good: jobs });
   return { sent, status };
 }
