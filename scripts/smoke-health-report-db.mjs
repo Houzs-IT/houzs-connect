@@ -61,7 +61,7 @@ const cleanup = async () => {
   await client`delete from connect.automation_run where id like 'zz-hr-%'`;
   await client`delete from connect.drip_enrollment where id like 'zz-hr-%'`;
   await client`delete from connect.payment where id like 'zz-hr-%'`;
-  await client`delete from connect.webhook_event where id like 'zz-hr-%' or id = 'health-report'`;
+  await client`delete from connect.webhook_event where id like 'zz-hr-%' or id = 'health-report' or source = 'screen'`;
 };
 await cleanup();
 
@@ -103,6 +103,18 @@ await pay("zz-hr-p2", JSON.stringify({ status: "BLOCKED", attempts: 1 }));
 await pay("zz-hr-p3", JSON.stringify({ status: "SYNCED", attempts: 1 }));
 await client`insert into connect.webhook_event (id, source, event_type, payload, created_at)
   values ('zz-hr-w1', 'cron', 'cron:tick:error', ${JSON.stringify({ errors: { drip: "boom" } })}::text::jsonb, ${ago(10)})`;
+await msg("zz-hr-m7", "FAILED", 5);
+await client`update connect.message set failed_code = '131049' where id = 'zz-hr-m7'`;
+// Screen and server errors: the same one twice is one row counted twice.
+const { saveScreenError, MAX_ROWS_PER_HOUR } = await load("../src/lib/screen-errors-store.ts");
+const { onRequestError } = await load("../src/instrumentation.ts");
+const shown = { kind: "screen", path: "/inbox/:id", name: "TypeError", version: "abc123", status: null };
+await saveScreenError(shown);
+await saveScreenError(shown);
+await onRequestError(new RangeError("private words"), { path: "/inbox/zz1?q=private" }, { routePath: "/(app)/inbox/[id]/page" });
+const saved = await client`select event_type, payload from connect.webhook_event where source = 'screen' order by event_type`;
+assert(saved.length === 2 && saved[0].payload.n === 2 && saved[1].payload.path === "/inbox/[id]" && saved[1].payload.status === 500, `rows: ${JSON.stringify(saved)}`);
+assert(!/private/.test(JSON.stringify(saved)), "no message or query is kept");
 
 // 2. Every read works and counts the right rows.
 env.IT_HUB_API_KEY = "test-key";
@@ -115,7 +127,7 @@ assert(report.ok && report.db.ok && report.storage.ok, "database and files answe
 assert(!report.checks.some((c) => c.value === "?"), `every read worked: ${JSON.stringify(report.checks)}`);
 const added = (k) => report.counts[k] - (before[k] ?? 0);
 for (const [k, want] of Object.entries({
-  messages_in_24h: 1, messages_out_24h: 5, messages_failed_24h: 2, messages_unreachable_24h: 1, messages_waiting_over_15m: 1,
+  messages_in_24h: 1, messages_out_24h: 6, messages_failed_24h: 3, messages_unreachable_24h: 1, messages_held_by_whatsapp_24h: 1, errors_24h: 3, messages_waiting_over_15m: 1,
   automation_failed_calls_24h: 1, automation_stuck: 2, automation_overdue: 1,
   drip_overdue: 1, payments_pending_erp: 1, payments_blocked_erp: 1, tick_errors_24h: 1,
 })) assert(added(k) === want, `${k}: ${added(k)} (want ${want})`);
@@ -125,6 +137,13 @@ assert(report.problems.some((p) => p.where === "drip" && p.error === "boom"), "t
 assert(report.problems.some((p) => p.where === "WhatsApp"), "the failed message is listed");
 assert(report.problems.some((p) => p.error === "131026 · Message undeliverable"), "a reason that came back later is listed too");
 assert(!/private words|123456789/.test(sent[0].init.body), "no message text or phone number leaves");
+assert(report.problems.some((p) => p.where === "/inbox/:id" && p.error === "TypeError, version abc123, 2 times in one hour"), "the screen error is listed");
+// A flood of different addresses stops at the hour's limit; a row already there still counts.
+for (let i = 0; i < MAX_ROWS_PER_HOUR + 10; i++) await saveScreenError({ ...shown, path: `/zz-${i}` });
+await saveScreenError(shown);
+const [{ rows: kept }] = await client`select count(*)::int as rows from connect.webhook_event where source = 'screen'`;
+const [{ n: again }] = await client`select (payload->>'n')::int as n from connect.webhook_event where source = 'screen' and payload->>'path' = '/inbox/:id'`;
+assert(kept <= MAX_ROWS_PER_HOUR && again === 3, `limited: ${kept} rows, ${again}`);
 
 // 3. Throttled; a refusal is recorded on the one marker row and does not throw.
 assert("skipped" in (await sendHealthReportToHub()) && sent.length === 1, "throttled");

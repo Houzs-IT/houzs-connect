@@ -175,6 +175,20 @@ export function summarise(
     };
   }
 
+  if (source === "screen") {
+    // lib/screen-errors-store.ts: a count per hour, page and kind of error.
+    const p = (payload ?? {}) as { kind?: string; path?: string; name?: string; n?: number };
+    return {
+      headline:
+        p.kind === "server"
+          ? say(`A page or request failed on the server: ${p.path ?? "?"}`, `服务器处理页面或请求时出错：${p.path ?? "?"}`)
+          : say(`A staff screen showed an error: ${p.path ?? "?"}`, `员工的画面出错：${p.path ?? "?"}`),
+      details: [p.name ?? "", say(`${p.n ?? 1} times in one hour`, `一小时内 ${p.n ?? 1} 次`)].filter(Boolean),
+      outcome: say("Counted for IT.", "已记下给 IT。"),
+      tone: "warn",
+    };
+  }
+
   if (source !== "whatsapp") {
     // ERP / driver webhooks carry a flat payload with a phone and attributes.
     const p = (payload ?? {}) as { phone?: string; name?: string; automation?: string; event?: string };

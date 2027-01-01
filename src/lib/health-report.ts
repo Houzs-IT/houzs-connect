@@ -86,6 +86,7 @@ export async function gatherHealth(now = new Date()): Promise<HealthReport> {
     drip: null,
     payments: null,
     ticks: null,
+    errors: null,
     problems: [],
   };
   if (!db.ok) return buildHealthReport(input);
@@ -99,6 +100,7 @@ export async function gatherHealth(now = new Date()): Promise<HealthReport> {
         count(*) filter (where direction = 'OUT' and created_at >= now() - interval '24 hours')::int as "out24h",
         count(*) filter (where direction = 'OUT' and status = 'FAILED' and created_at >= now() - interval '24 hours')::int as "failed24h",
         count(*) filter (where direction = 'OUT' and status = 'FAILED' and failed_code = '131026' and created_at >= now() - interval '24 hours')::int as "unreachable24h",
+        count(*) filter (where direction = 'OUT' and status = 'FAILED' and failed_code in ('130472', '131049') and created_at >= now() - interval '24 hours')::int as "held24h",
         count(*) filter (where direction = 'OUT' and status = 'QUEUED' and created_at < now() - interval '15 minutes')::int as "waiting"
       from connect.message
       where created_at >= now() - interval '7 days'
@@ -181,6 +183,32 @@ export async function gatherHealth(now = new Date()): Promise<HealthReport> {
       for (const [job, error] of Object.entries(tick.errors ?? {})) {
         problems.push({ at: iso(tick.at), what: "A scheduled job failed", where: job, error });
       }
+    }
+    return r;
+  });
+
+  input.errors = await read("errors", async () => {
+    const [r] = await rows<NonNullable<HealthInput["errors"]>>(sql`
+      select
+        coalesce(sum((payload->>'n')::int) filter (where event_type = 'screen:server'), 0)::int as "server",
+        coalesce(sum((payload->>'n')::int) filter (where event_type = 'screen:screen'), 0)::int as "screen"
+      from connect.webhook_event
+      where source = 'screen' and created_at >= now() - interval '24 hours'
+    `);
+    const last = await rows<{ at: string; kind: string; path: string; name: string; version: string; n: number }>(sql`
+      select payload->>'last' as at, payload->>'kind' as kind, payload->>'path' as path,
+        payload->>'name' as name, payload->>'version' as version, (payload->>'n')::int as n
+      from connect.webhook_event
+      where source = 'screen' and created_at >= now() - interval '24 hours'
+      order by created_at desc limit 10
+    `);
+    for (const e of last) {
+      problems.push({
+        at: e.at,
+        what: e.kind === "server" ? "A page or request failed on the server" : "A screen showed an error",
+        where: e.path,
+        error: `${e.name}${e.kind === "server" ? " 500" : ""}, version ${e.version}, ${e.n} times in one hour`,
+      });
     }
     return r;
   });

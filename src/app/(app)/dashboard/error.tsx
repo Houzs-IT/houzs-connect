@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { useShell } from "@/components/shell/ShellProvider";
+import { reportScreenError } from "@/lib/screen-errors-client";
 
 /**
  * Error boundary for the Dashboard segment. The page streams each card behind
@@ -30,6 +31,7 @@ export default function DashboardError({
     // Surface it for the browser console / error reporting; `digest` is the id
     // Next logs the real server-side stack under.
     console.error("Dashboard render failed:", error);
+    reportScreenError(error);
   }, [error]);
 
   return (
