@@ -48,7 +48,8 @@ export async function takeReceiptRead(db: DB, contactId: string): Promise<boolea
   }
 }
 
-async function intake(p: Intake): Promise<void> {
+/** Waits for the reading, and fails when the payment could not be written down. */
+export async function takeInSlip(p: Intake): Promise<void> {
   const db = getDb();
   const blank = (note?: string) =>
     db.insert(paymentTable).values({
@@ -106,7 +107,7 @@ async function intake(p: Intake): Promise<void> {
  * runs inline.
  */
 export async function intakeReceipt(p: Intake): Promise<void> {
-  const job = intake(p).catch((e) => console.error("RECEIPT_INTAKE_FAIL", e));
+  const job = takeInSlip(p).catch((e) => console.error("RECEIPT_INTAKE_FAIL", e));
   try {
     getCloudflareContext().ctx.waitUntil(job);
   } catch {

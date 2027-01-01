@@ -110,7 +110,6 @@ const refusedPaths = [
   ["/inbox/abc?_rsc=1", { headers: { rsc: "1" } }],
   ["/api/mcp", { method: "POST" }],
   ["/api/v1/messages", { method: "POST" }],
-  ["/api/webhooks/whatsapp", { method: "POST", body: "{}" }],
   ["/api/webhooks/erp", { method: "POST", body: "{}" }],
   ["/api/webhooks/driver", { method: "POST", body: "{}" }],
   ["/api/cron", { method: "POST" }],
@@ -215,8 +214,8 @@ fresh();
 // ── What the IT Hub reads ────────────────────────────────────────────────────
 {
   const d = await status({}, "?detail=1");
-  ok(d.ready === false && d.missing.length === 1 && d.missing[0].startsWith("WhatsApp messages"), "not ready until WhatsApp messages can be kept, and it says so");
-  ok(d.held === null && d.failed === null, "no count is not a count of nothing");
+  ok(d.ready === false && d.missing.some((m) => m.includes("SYSTEM_UPGRADE_HOLD_KEYS")), "not ready until WhatsApp messages can be kept, and it says so");
+  same([d.held, d.failed], [0, 0]);
   same(d.note, { en: "New prices go in tonight", zh: "" });
   ok(!("ready" in (await status())), "only with detail");
 }

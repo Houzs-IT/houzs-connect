@@ -159,6 +159,11 @@ CONNECT_STAGING = "1"
 HOOKKA_LOGIN_URL = "https://staging.hookka-erp-testing.pages.dev"
 CONTS_LOGIN_URL = "https://staging-preview.theconts-os.pages.dev"
 
+# WhatsApp messages kept during a maintenance rehearsal go back by themselves (stagingTimer in
+# src/lib/system-upgrade/held.ts). It does nothing while none are waiting.
+[env.staging.triggers]
+crons = ["*/2 * * * *"]
+
 [env.staging.observability]
 enabled = true
 

@@ -52,6 +52,16 @@ function describeMessage(m: WaMessage, say: Say): string {
 }
 
 /** What our handler recorded it did — stored in eventType. */
+/** WhatsApp messages kept during maintenance that a person has to look at (lib/system-upgrade/put-back.ts). English only, like the whole maintenance function. */
+const KEPT_FOR_PERSON: Record<string, string> = {
+  "check:maybe-answered": "Kept during maintenance. It stopped while the customer was being answered, so nothing was sent again. Open the chat and see whether they got an answer.",
+  "check:slip-not-read": "Kept during maintenance. The message is in the chat, but the picture could not be put into Payments. If it is a payment slip, record it by hand.",
+  "check:gave-up": "Kept during maintenance. Connect tried several times and could not save it. Look for the customer in the inbox and write to them. Tell IT.",
+  "check:number-not-assigned": "Kept during maintenance, but this WhatsApp number does not belong to a company. Set it in Settings, Phone numbers, then write to the customer.",
+  "check:unreadable": "Kept during maintenance, but what WhatsApp sent could not be read. Tell IT.",
+  "check:cannot-open": "Kept during maintenance, but it could not be opened again. Tell IT at once: a customer may be waiting.",
+};
+
 function describeOutcome(eventType: string | null, processed: boolean, say: Say): Pick<WebhookSummary, "outcome" | "tone"> {
   // The signature verdict rides after "|sig:"; the outcome is what comes before.
   const t = (eventType ?? "").split("|sig:")[0];
@@ -90,6 +100,8 @@ function describeOutcome(eventType: string | null, processed: boolean, say: Say)
       tone: "bad",
     };
   }
+  const kept = KEPT_FOR_PERSON[t];
+  if (kept) return { outcome: processed ? `A colleague has dealt with it. ${kept}` : kept, tone: processed ? "ok" : "bad" };
   if (t.startsWith("numbers:")) {
     const ok = t.endsWith(":ok");
     return {
@@ -189,7 +201,7 @@ export function summarise(
     };
   }
 
-  if (source !== "whatsapp") {
+  if (source !== "whatsapp" && source !== "whatsapp-check" && source !== "whatsapp-held") {
     // ERP / driver webhooks carry a flat payload with a phone and attributes.
     const p = (payload ?? {}) as { phone?: string; name?: string; automation?: string; event?: string };
     const who = p.name ? `${p.name} (${p.phone ?? say("no number", "没有号码")})` : (p.phone ?? say("a customer", "某位顾客"));

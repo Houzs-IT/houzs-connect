@@ -143,6 +143,11 @@ jobs:
       - name: Store review account writes (own demo rows only, nothing sent)
         run: node scripts/smoke-review-writes.mjs
 
+      # 2027-01-01: WhatsApp messages that arrive during maintenance are kept and put back in
+      # order; a stop at any step loses none of them and never answers a customer twice.
+      - name: Deliveries kept during maintenance smoke test (real Postgres, real gate)
+        run: node scripts/smoke-held-deliveries.mjs
+
       # A customer who said STOP gets no marketing from any path; replies and
       # service templates still go.
       - name: Marketing opt-out smoke test (real Postgres)

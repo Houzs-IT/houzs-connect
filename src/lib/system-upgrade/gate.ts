@@ -4,7 +4,8 @@
 
 import { CORS_HEADERS } from "../mcp/core";
 import { NOTICE_PAGE_HEADERS, REFUSED_WORDS, TESTER_COOKIE, TESTER_HEADER, UPGRADE_HEADER, UPGRADE_STATUS_PATH, noticePage } from "./notice";
-import { SAVE_TRUSTS_MS, announced, upgradeCode, upgradeStatus, type KeepAlive, type UpgradeEnv, type UpgradeStatus } from "./state";
+import { HELD_PATH, boxHasDeliveries, holdDelivery, readiness, type HeldEnv } from "./held";
+import { SAVE_TRUSTS_MS, announced, upgradeCode, upgradeStatus, type KeepAlive, type UpgradeStatus } from "./state";
 
 const isRead = (r: Request) => r.method === "GET" || r.method === "HEAD";
 
@@ -61,20 +62,13 @@ const json = (request: Request, status: number, body: unknown, extra: Record<str
     headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra },
   });
 
-/** For the IT Hub, which closes only a system that is ready. "missing" is shown there as it stands. */
-function readiness(code: string | null): { ready: boolean; missing: string[]; held: null; failed: null } {
-  const missing = ["WhatsApp messages that arrive during maintenance would not be kept: that part of Houzs Connect is not released yet."];
-  if (!code) missing.push("The setting SYSTEM_UPGRADE_CODE is missing, so the switch does nothing here.");
-  return { ready: false, missing, held: null, failed: null };
-}
-
 const iso = (at: number | null | undefined) => (at == null ? null : new Date(at).toISOString());
 
-async function ownStatus(request: Request, env: UpgradeEnv, keepAlive: KeepAlive | null): Promise<Response> {
+async function ownStatus(request: Request, env: HeldEnv, keepAlive: KeepAlive | null): Promise<Response> {
   const code = upgradeCode(env);
   const status: UpgradeStatus = code ? await upgradeStatus(env, code, keepAlive) : { phase: "open", window: null, forcedOpen: false, forcedOpenUntil: null };
   const shown = status.phase === "open" ? null : status.window;
-  const detail = new URL(request.url).searchParams.get("detail") === "1" ? { known: status.window !== null, ...readiness(code) } : {};
+  const detail = new URL(request.url).searchParams.get("detail") === "1" ? { known: status.window !== null, ...(await readiness(env, code)) } : {};
   return json(request, 200, {
     state: status.phase,
     covered: code !== null,
@@ -111,14 +105,24 @@ function refuse(request: Request, path: string, status: UpgradeStatus): Response
 }
 
 /** Answers the request itself, or null to let it through. */
-export async function systemUpgradeGate(request: Request, env: UpgradeEnv, keepAlive: KeepAlive | null): Promise<Response | null> {
+export async function systemUpgradeGate(request: Request, env: HeldEnv, keepAlive: KeepAlive | null): Promise<Response | null> {
   const path = new URL(request.url).pathname;
   if (path === UPGRADE_STATUS_PATH && isRead(request)) return ownStatus(request, env, keepAlive);
   if (alwaysOpen(request, path)) return null;
   const code = upgradeCode(env);
   if (!code) return null;
-  // Nobody waits for the scheduler: it asks the hub instead of trusting an "open" from two minutes ago.
-  const status = await upgradeStatus(env, code, keepAlive, path === "/api/cron" ? 0 : isRead(request) ? Infinity : SAVE_TRUSTS_MS);
+  const fromWhatsApp = path === HELD_PATH && request.method === "POST";
+  // No person waits for the scheduler or for WhatsApp: they ask the hub instead of trusting an "open" from minutes ago.
+  const status = await upgradeStatus(env, code, keepAlive, path === "/api/cron" || fromWhatsApp ? 0 : isRead(request) ? Infinity : SAVE_TRUSTS_MS);
+  // WhatsApp does not wait for the end of the maintenance: its deliveries are kept (held.ts).
+  if (fromWhatsApp) {
+    if (status.phase === "closed") return (await holdDelivery(request, env, code)) ?? refuse(request, path, status);
+    // Open although its closing has begun (not confirmed here): other servers may be filling the box under the same number.
+    const begun = status.window?.on && Date.now() >= (status.window.startsAt ?? 0);
+    const reopenedAt = status.phase === "open" && status.window && !begun ? status.window.changedAt : null;
+    if (reopenedAt === 0 || !(await boxHasDeliveries(env, code, reopenedAt))) return null;
+    return (await holdDelivery(request, env, code)) ?? refuse(request, path, status);
+  }
   if (status.phase === "open") return null;
   // The scheduler stops at the announced time, 90 seconds before the door closes, so that no run is cut by it. Testers do not start it.
   if (path === "/api/cron") {

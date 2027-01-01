@@ -7,6 +7,7 @@
 // stands in front of everything, server actions included.
 import app from "../.open-next/worker.js";
 import { systemUpgradeGate } from "../src/lib/system-upgrade/gate";
+import { stagingTimer } from "../src/lib/system-upgrade/held";
 
 export * from "../.open-next/worker.js";
 
@@ -18,6 +19,10 @@ const worker = {
       return null;
     });
     return answer ?? app.fetch(request, env, ctx);
+  },
+  // Only staging has a trigger for this (wrangler.toml); the live scheduler is cron-worker/.
+  async scheduled(_event, env, ctx) {
+    await stagingTimer(env, (request, its) => worker.fetch(request, its, ctx));
   },
 };
 

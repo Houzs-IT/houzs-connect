@@ -374,6 +374,22 @@ code `CONNECT`, and the hub's answer is `https://support.houzscentury.com/api/sy
   limit waits for a person to press Resume.
 - A new route is closed by itself. One that must stay open is added in `gate.ts` and in the list in
   `scripts/smoke-system-upgrade.mjs`.
+- WhatsApp deliveries are kept, not refused, as WhatsApp may stop sending them again: messages, button
+  answers and delivery receipts of every number. `held.ts` checks that WhatsApp sent them and puts them
+  in the file store, encrypted with the secret `SYSTEM_UPGRADE_HOLD_KEYS`; without the secret WhatsApp gets
+  a 503 and sends again. `put-back.ts` is part of the scheduled run: in order of arrival, one at
+  a time, each waited for. New deliveries join the box until it is empty, and delays, campaigns,
+  stages and drips wait for that too.
+- `process-inbound.ts` is what the webhook did inside its route before, now shared by both. For a kept
+  delivery it also marks each message `begun` and `done` in the delivery's row (`payload._work`). One that was
+  begun and not finished is never answered again: a person looks.
+- Flows run for a kept message however late; a welcome or away message only within 20 minutes. What
+  did not clearly end well goes to `failed/` and to a person in System Logs, Webhook deliveries
+  (`whatsapp-check`), who closes it with "I have dealt with it" (Super Admin).
+- Staging keeps messages too (a pull request's preview does not). It has no scheduler, so its Worker has a
+  timer of its own that works only while something kept is waiting (`stagingTimer`).
+- Everything else that arrives (`/api/webhooks/erp`, `/api/webhooks/driver`, `/api/v1`) is refused.
+  Smoke: `smoke-held-deliveries.mjs`.
 
 ## 7. Build phases
 
