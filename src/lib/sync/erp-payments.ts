@@ -44,6 +44,7 @@ import { mediaIdOf } from "@/lib/whatsapp/download";
 import { loadReceipt } from "@/lib/chat-files";
 import { readReceipt, receiptVisionConfigured, type ReceiptReading } from "@/lib/receipt-vision";
 import { applyOnce } from "@/db/ensure-once";
+import { amountNumber } from "@/lib/amount";
 import { isReviewCompany, storeReview } from "@/lib/store-review";
 import {
   buildPaymentBody,
@@ -140,7 +141,7 @@ export async function ensurePaymentErpColumns(db: DB): Promise<void> {
   await ensured;
 }
 
-interface PaymentPushRow {
+export interface PaymentPushRow {
   id: string;
   contact_id: string;
   amount: number | null;
@@ -157,9 +158,14 @@ interface PaymentPushRow {
   erp_sync: ErpSyncState | null;
 }
 
-async function loadPaymentForPush(db: DB, paymentId: string): Promise<PaymentPushRow | null> {
+/**
+ * Raw SQL, so the amount is the driver's own value: a number while the column is
+ * `double precision`, a string once it is `numeric`. Cast in the query and read
+ * through amountNumber, so the ERP is sent the same number either way.
+ */
+export async function loadPaymentForPush(db: Pick<DB, "execute">, paymentId: string): Promise<PaymentPushRow | null> {
   const rows = (await db.execute(sql`
-    select p.id, p.contact_id, p.amount, p.currency, p.method, p.reference_no, p.order_ref,
+    select p.id, p.contact_id, cast(p.amount as double precision) as amount, p.currency, p.method, p.reference_no, p.order_ref,
            p.receipt_media_url, p.created_at, p.status,
            c.name as contact_name, c.phone as contact_phone,
            co.erp_company_id, p.erp_sync
@@ -168,7 +174,7 @@ async function loadPaymentForPush(db: DB, paymentId: string): Promise<PaymentPus
     left join connect.company co on co.id = c.company_id
     where p.id = ${paymentId}
   `)) as unknown as PaymentPushRow[];
-  return rows[0] ?? null;
+  return rows[0] ? { ...rows[0], amount: amountNumber(rows[0].amount) } : null;
 }
 
 async function writeSyncState(db: DB, paymentId: string, state: ErpSyncState): Promise<void> {

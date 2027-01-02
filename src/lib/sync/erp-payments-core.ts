@@ -1,10 +1,12 @@
 // Pure core of the Connect -> ERP payment push: build the request body and read
-// the response. No IO, no imports with runtime side effects (only a type), so it
-// is deterministic and unit-testable (scripts/smoke-payment-push.mjs). The IO
+// the response. No IO, no imports with runtime side effects (a type and the pure
+// ../amount), so it is deterministic and unit-testable
+// (scripts/smoke-payment-push.mjs). The IO
 // shell — slip download, the ERP call over the Service Binding, and the sync-state
 // column — lives in ./erp-payments.ts, which imports everything here.
 
 import type { ReceiptReading } from "@/lib/receipt-vision";
+import { amountNumber } from "../amount";
 
 const DIGITS_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -223,7 +225,8 @@ export interface BuildInput {
   paymentId: string;
   erpCompanyId: number | null;
   orderRef: string | null;
-  amount: number | null;
+  /** A number, or the string a `numeric` column comes back as ("1234.50"). */
+  amount: number | string | null;
   currency: string | null;
   storedMethod: string | null;
   reference: string | null;
@@ -247,7 +250,8 @@ export function buildPaymentBody(input: BuildInput): BuildResult {
   const erpCompanyId = input.erpCompanyId;
   const orderRef = (input.orderRef ?? "").trim();
   if (!orderRef) return { ok: false, reason: "No ERP order number on this payment." };
-  if (input.amount == null || !Number.isFinite(input.amount) || input.amount <= 0)
+  const amount = amountNumber(input.amount);
+  if (amount == null || amount <= 0)
     return { ok: false, reason: "The amount is missing or not a positive number." };
   if (!input.slip) return { ok: false, reason: "No payment slip image to send." };
   const mime = input.slip.mime.split(";")[0].trim().toLowerCase();
@@ -265,7 +269,7 @@ export function buildPaymentBody(input: BuildInput): BuildResult {
     connect_payment_id: input.paymentId,
     erp_company_id: erpCompanyId,
     order_ref: orderRef,
-    amount: input.amount,
+    amount,
     method: resolved.method,
     paid_at: paidAt,
     slip_base64: input.slip.base64,

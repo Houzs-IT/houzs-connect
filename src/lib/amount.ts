@@ -1,4 +1,18 @@
 /**
+ * A payment's amount as it comes out of the database, as a number. Postgres
+ * hands a `double precision` column to the Worker as a number and a `numeric`
+ * one as a string ("1234.50"); both read as 1234.5 here. Null, blank or anything
+ * that is not a figure is null. For what comes out of raw SQL: a Drizzle select
+ * of `payment.amount` is already a number (see the column in db/schema.ts).
+ */
+export function amountNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string" || !value.trim()) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
  * An amount of money as staff write it, or why it cannot be read. One reader for
  * every place a payment's amount is typed: "RM 1,200.50", "MYR 500", "RM. 500"
  * and "500" are clear. "1.5k", "-500", "1.200,50" and "12.345" are not, and are

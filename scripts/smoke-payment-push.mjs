@@ -113,6 +113,20 @@ assert(!buildPaymentBody({ ...base, orderRef: "  " }).ok, "missing order_ref blo
 assert(!buildPaymentBody({ ...base, amount: 0 }).ok, "zero amount blocks");
 assert(!buildPaymentBody({ ...base, amount: -5 }).ok, "negative amount blocks");
 assert(!buildPaymentBody({ ...base, amount: null }).ok, "null amount blocks");
+
+// ── the amount as a numeric column gives it: a string, the same payment ──
+{
+  const { amountNumber } = await import("../src/lib/amount.ts");
+  const asNumber = buildPaymentBody({ ...base, amount: 1234.5 });
+  const asString = buildPaymentBody({ ...base, amount: "1234.50" });
+  assert(asNumber.ok && asString.ok, "an amount read as a string builds too");
+  assert(asString.body.amount === 1234.5 && typeof asString.body.amount === "number", "and the ERP is sent a number, not \"1234.50\"");
+  assert(JSON.stringify(asString.body) === JSON.stringify(asNumber.body), "the body is the same, byte for byte, as for the number 1234.5");
+  for (const bad of ["0", "0.00", "-5.00", "", " ", "abc", "12abc", "NaN", "Infinity"]) assert(!buildPaymentBody({ ...base, amount: bad }).ok, `"${bad}" as an amount blocks`);
+  assert(amountNumber("1234.50") === 1234.5 && amountNumber(1234.5) === 1234.5 && amountNumber("0.10") === 0.1 && amountNumber("16288.00") === 16288, "amountNumber reads a numeric string as the number");
+  assert(amountNumber(null) === null && amountNumber(undefined) === null && amountNumber("") === null && amountNumber("abc") === null && amountNumber(NaN) === null, "and nothing for no amount");
+  assert(amountNumber("1234.50") + 1 === 1235.5, "so adding to it adds, it does not join text");
+}
 assert(!buildPaymentBody({ ...base, slip: null }).ok, "no slip blocks");
 assert(!buildPaymentBody({ ...base, slip: { base64: "x", mime: "image/gif", bytes: 10 } }).ok, "gif slip blocks");
 assert(!buildPaymentBody({ ...base, slip: { base64: "x", mime: "image/jpeg", bytes: MAX_SLIP_BYTES + 1 } }).ok, "oversized slip blocks");
