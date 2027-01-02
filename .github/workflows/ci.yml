@@ -76,6 +76,10 @@ jobs:
       - name: Notice groups smoke test (pure, no DB)
         run: node scripts/smoke-notice-groups.mjs
 
+      # 2027-01-02: a dashboard left open over midnight.
+      - name: New day smoke test (pure, no DB)
+        run: node scripts/smoke-new-day.mjs
+
       # 2026-12-27: which steps of a run's log are a customer's answer that did not
       # reach the ERP. The thread line and the bell read them through one function.
       - name: Sync failures smoke test (pure, no DB)
