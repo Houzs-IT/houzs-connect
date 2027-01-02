@@ -160,9 +160,9 @@ export interface PaymentPushRow {
 }
 
 /**
- * Raw SQL, so the amount is the driver's own value: a number while the column is
- * `double precision`, a string once it is `numeric`. Cast in the query and read
- * through amountNumber, so the ERP is sent the same number either way.
+ * Raw SQL, so the amount is the driver's own value, and a numeric column comes
+ * back as a string. Cast in the query and read through amountNumber, so the ERP
+ * is always sent a number.
  */
 export async function loadPaymentForPush(db: Pick<DB, "execute">, paymentId: string): Promise<PaymentPushRow | null> {
   const rows = (await db.execute(sql`

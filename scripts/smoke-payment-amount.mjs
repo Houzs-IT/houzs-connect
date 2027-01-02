@@ -1,15 +1,18 @@
-// A payment's amount reads the same whether connect.payment.amount is
-// `double precision` (today) or `numeric(14,2)` (what it is to become). Postgres
-// hands the first to the app as a number and the second as a string
-// ("1234.50"), so every reader has to give the same answer for both BEFORE the
-// column changes. Real Postgres, the app's own readers.
+// A payment's amount is exact ringgit: connect.payment.amount is numeric(14,2)
+// (migration 0050). Postgres hands a numeric to the app as a string
+// ("1234.50"), so this proves every reader still gives a number, and the same
+// answer it gave while the column was `double precision`. It also runs the
+// migration on both kinds of column: it changes a float one and leaves a
+// numeric(14,2) one alone. Real Postgres, the app's own readers.
 //
 // Everything happens in one transaction that is rolled back: the column is
-// changed inside it and is `double precision` again when the script ends, so
-// the smokes that run after this one see the table as the migrations left it.
+// changed inside it and is numeric(14,2) again when the script ends, so the
+// smokes that run after this one see the table as the migrations left it.
 //
 //   DATABASE_URL='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' node scripts/smoke-payment-amount.mjs
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { harness, counter } from "./lib/db-harness.mjs";
 
 const h = await harness();
@@ -25,8 +28,11 @@ const { buildPaymentBody } = h.app("src/lib/sync/erp-payments-core.ts");
 const { money } = h.app("src/lib/mcp/catalog-actions.ts");
 
 const ROLLBACK = Symbol("rollback");
-const columnType = async (run) =>
-  (await run(sql`select data_type from information_schema.columns where table_schema = 'connect' and table_name = 'payment' and column_name = 'amount'`))[0].data_type;
+const columnType = async (run) => {
+  const c = (await run(sql`select data_type, numeric_precision as p, numeric_scale as s from information_schema.columns where table_schema = 'connect' and table_name = 'payment' and column_name = 'amount'`))[0];
+  return c.data_type === "numeric" ? `numeric(${c.p},${c.s})` : c.data_type;
+};
+const MIGRATION = readFileSync(resolve(h.root, "src/db/migrations/0050_payment_amount_numeric.sql"), "utf8");
 const plain = drizzle(client, { schema });
 
 // What the driver hands over for a numeric is the premise of all of this.
@@ -80,21 +86,31 @@ try {
       };
     };
 
-    check((await columnType(run)) === "double precision", "the column starts as double precision, as the migrations make it");
-    const asFloat = await readAll();
-    check(asFloat.types.join() === "number,number,number,null" && asFloat.pushTypes.join() === "number,number,number,null", `as double precision every reader gives a number (${asFloat.types} / ${asFloat.pushTypes})`);
-    check(asFloat.month === 1834.5 && asFloat.body.amount === 1234.5 && asFloat.shown[0] === "RM 1234.50" && asFloat.plusOne[0] === 1235.5, `and the figures are the ones saved (${JSON.stringify({ month: asFloat.month, body: asFloat.body.amount, shown: asFloat.shown[0] })})`);
+    const rawAmount = async () => (await run(sql`select amount from connect.payment where id = ${id("p1")}`))[0].amount;
 
-    // The change itself, word for word what the migration will run.
-    await run(sql`ALTER TABLE "connect"."payment" ALTER COLUMN "amount" TYPE numeric(14,2) USING round("amount"::numeric, 2)`);
-    check((await columnType(run)) === "numeric", "the column is numeric now");
-    const raw = (await run(sql`select amount from connect.payment where id = ${id("p1")}`))[0].amount;
-    check(raw === "1234.50", `and the driver hands it over as the string "1234.50" (${JSON.stringify(raw)})`);
-
+    check((await columnType(run)) === "numeric(14,2)", `the migrations leave the column numeric(14,2) (${await columnType(run)})`);
+    check((await rawAmount()) === "1234.50", `and the driver hands it over as the string "1234.50" (${JSON.stringify(await rawAmount())})`);
     const asNumeric = await readAll();
-    for (const k of Object.keys(asFloat)) {
-      check(JSON.stringify(asNumeric[k]) === JSON.stringify(asFloat[k]), `${k}: the same as numeric as it was as double precision (${JSON.stringify(asNumeric[k])?.slice(0, 200)} vs ${JSON.stringify(asFloat[k])?.slice(0, 200)})`);
+    check(asNumeric.types.join() === "number,number,number,null" && asNumeric.pushTypes.join() === "number,number,number,null", `as numeric every reader still gives a number (${asNumeric.types} / ${asNumeric.pushTypes})`);
+    check(asNumeric.month === 1834.5 && asNumeric.body.amount === 1234.5 && asNumeric.shown[0] === "RM 1234.50" && asNumeric.plusOne[0] === 1235.5, `and the figures are the ones saved (${JSON.stringify({ month: asNumeric.month, body: asNumeric.body.amount, shown: asNumeric.shown[0] })})`);
+
+    // The migration on a column that is already numeric(14,2), as production's is: nothing to do.
+    await run(sql.raw(MIGRATION));
+    check((await columnType(run)) === "numeric(14,2)" && (await rawAmount()) === "1234.50", "run again, the migration changes nothing");
+
+    // Back to the float it was, to compare: the readers give the same answers.
+    await run(sql`ALTER TABLE "connect"."payment" ALTER COLUMN "amount" TYPE double precision`);
+    check((await columnType(run)) === "double precision" && (await rawAmount()) === 1234.5, "as double precision the driver hands over a number");
+    const asFloat = await readAll();
+    for (const k of Object.keys(asNumeric)) {
+      check(JSON.stringify(asFloat[k]) === JSON.stringify(asNumeric[k]), `${k}: the same as double precision as it is as numeric (${JSON.stringify(asFloat[k])?.slice(0, 200)} vs ${JSON.stringify(asNumeric[k])?.slice(0, 200)})`);
     }
+
+    // The migration on a float column, as staging's and an older database's is: it becomes exact.
+    await run(sql.raw(MIGRATION));
+    check((await columnType(run)) === "numeric(14,2)" && (await rawAmount()) === "1234.50", `the migration turns a double precision column into numeric(14,2), figures kept (${await columnType(run)})`);
+    const again = await readAll();
+    check(JSON.stringify(again) === JSON.stringify(asNumeric), "and every reader answers as before");
 
     // Writing a number into the numeric column, the way the app does.
     await db.update(payment).set({ amount: 75.5 }).where(eq(payment.id, id("p3")));
@@ -109,7 +125,7 @@ try {
 } catch (e) {
   if (e !== ROLLBACK) throw e;
 } finally {
-  check((await columnType((q) => plain.execute(q))) === "double precision", "nothing is left behind: the column is double precision again");
+  check((await columnType((q) => plain.execute(q))) === "numeric(14,2)", "nothing is left behind: the column is numeric(14,2)");
   check((await client`select 1 from connect.payment where contact_id = ${id("ct")}`).length === 0, "and the test's rows are gone");
   await h.cleanup();
 }

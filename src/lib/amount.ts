@@ -1,9 +1,10 @@
 /**
- * A payment's amount as it comes out of the database, as a number. Postgres
- * hands a `double precision` column to the Worker as a number and a `numeric`
- * one as a string ("1234.50"); both read as 1234.5 here. Null, blank or anything
- * that is not a figure is null. For what comes out of raw SQL: a Drizzle select
- * of `payment.amount` is already a number (see the column in db/schema.ts).
+ * A payment's amount as it comes out of the database, as a number.
+ * connect.payment.amount is numeric(14,2), which Postgres hands to the Worker as
+ * a string ("1234.50"); that reads as 1234.5 here, and a number stays itself.
+ * Null, blank or anything that is not a figure is null. For what comes out of
+ * raw SQL: a Drizzle select of `payment.amount` is already a number (see the
+ * column in db/schema.ts).
  */
 export function amountNumber(value: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
