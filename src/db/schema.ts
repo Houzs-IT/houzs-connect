@@ -512,6 +512,12 @@ export const payment = connect.table(
     id: id(),
     contactId: text("contact_id").notNull(),
     conversationId: text("conversation_id"),
+    // Ringgit. `double precision` in the database today, to become numeric(14,2).
+    // Kept as doublePrecision here on purpose: Drizzle turns the string a numeric
+    // column comes back as ("1234.50") into a number, so every select of this
+    // column reads the same under either type. Only raw SQL and sql`` aggregates
+    // get the driver's own value: cast those or use amountNumber (lib/amount.ts).
+    // Pinned by scripts/smoke-payment-amount.mjs.
     amount: doublePrecision("amount"),
     currency: text("currency").notNull().default("MYR"),
     method: text("method"),

@@ -578,6 +578,11 @@ jobs:
       - name: Receipt limit smoke test (real Postgres)
         run: node scripts/smoke-receipt-limit.mjs
 
+      # A payment's amount reads the same while the column is double precision
+      # and once it is numeric(14,2), which reaches the app as a string.
+      - name: Payment amount, either column type (real Postgres)
+        run: node scripts/smoke-payment-amount.mjs
+
       # Every call to Claude leaves one row of what it used, for the right
       # company; a new call that is not recorded fails here.
       - name: AI usage smoke test (real Postgres, loopback Claude)
