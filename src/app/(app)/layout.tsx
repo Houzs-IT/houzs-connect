@@ -103,7 +103,6 @@ export default async function AppLayout({
       <PresencePing />
       <PageTimer />
       <NotifyPoller />
-      <UpdateBanner />
       <CommandPalette />
       {/* AI Connector round 5: ?highlight=<label> outlines that button for a few seconds. */}
       <HighlightFromUrl />
@@ -125,6 +124,7 @@ export default async function AppLayout({
           <Sidebar unread={unread} internalUnread={internalUnread} live={live} itSupport={itSupport} logo={brand.key === "houzs" ? null : brand.mark} modules={menu} me={{ name: me.name, photo: await getMyPhotoSrc() }} />
           <div className="flex min-w-0 flex-1">{children}</div>
         </div>
+        <UpdateBanner />
         <MobileTabBar unread={unread} internalUnread={internalUnread} itSupport={itSupport} modules={menu} />
       </div>
       </ToastProvider>

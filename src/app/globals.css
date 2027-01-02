@@ -361,6 +361,35 @@
 .sheet-fade {
   animation: sheetFade 0.2s ease-out;
 }
+@media (width < 40rem) {
+  .max-sm\:sheet-up {
+    animation: sheetUp 0.22s cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+}
+/* The dark theme's petrol and red are too light for a white label: dark ink reads on them. */
+:root[data-theme="dark"] .launch-main {
+  color: var(--color-surface-dim);
+}
+/* The sign-in card stays light in both themes, so what sits in it keeps the light tokens. */
+.on-light {
+  color-scheme: light;
+  --color-faint: #737c8c;
+  --color-border-strong: #c3c9d3;
+  --color-brand: #a16a2e;
+  --color-danger: #b23a3a;
+  --color-danger-soft: #f8eaea;
+  --color-success: #2f8a5b;
+  --color-success-soft: #e2f0e9;
+  --color-accent-hi: #0d3f4a;
+  --color-surface: #ffffff;
+  --color-surface-2: #f5f7f9;
+  --color-ink: #111722;
+  --color-muted: #3f4757;
+  --color-border: #d7dce3;
+  --color-accent: #1e6f80;
+  --color-accent-soft: #e0eff2;
+  --color-accent-ink: #0d3f4a;
+}
 .toast-in {
   animation: rise 0.2s ease-out;
 }

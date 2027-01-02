@@ -150,7 +150,7 @@ export async function ChannelView({ channelId, threadId, info = false }: { chann
               <span className="text-[12.5px] text-[var(--color-muted)]">{fmt(L.members, { n: memberCount })}</span>
             </span>
           )}
-          {dmId && <ReportMenu subject={{ kind: "dm", dmId, blocked: block.byMe }} />}
+          {dmId && <ReportMenu subject={{ kind: "dm", dmId, blocked: block.byMe, name: title }} />}
           <CompanySwitcher companies={await companyChoices(getDb(), me)} canCreateCompany={isSuperAdmin(me.role) || isReviewEmail(me.email)} className="hidden md:block" />
           {panelHref && !showInfo && (
             <Link

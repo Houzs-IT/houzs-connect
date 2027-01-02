@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
-import { ActionDialog } from "@/components/ActionConfirm";
+import { ChatRules } from "./ChatRules";
 import { EmojiPicker } from "@/components/inbox/EmojiPicker";
 import { useShell } from "@/components/shell/ShellProvider";
 import { enterSends, touchKeyboard } from "@/lib/enter-key";
@@ -270,12 +270,7 @@ export function Composer({
           e.target.value = "";
         }}
       />
-      <ActionDialog open={asking} title={t.safety.rulesTitle} onClose={() => setAsking(false)} width="w-[400px]">
-        <p className="text-[13.5px] leading-relaxed text-[var(--color-ink)]">{t.safety.rules}</p>
-        <button type="button" autoFocus onClick={agree} className="mt-4 min-h-11 w-full rounded-[10px] bg-[var(--color-accent)] px-4 text-[13px] font-semibold text-white">
-          {t.safety.agree}
-        </button>
-      </ActionDialog>
+      {asking && <ChatRules title={t.safety.rulesTitle} rules={t.safety.rules} agree={t.safety.agree} cancel={t.safety.cancel} onAgree={agree} onClose={() => setAsking(false)} />}
       {dragging && (
         <div className="pointer-events-none absolute inset-0 z-30 grid place-items-center rounded-[12px] border-2 border-dashed border-[var(--color-accent)] bg-[var(--color-accent-soft)]/70 text-[13px] font-semibold text-[var(--color-accent-ink)]">
           {L.attach}

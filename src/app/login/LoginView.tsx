@@ -9,6 +9,7 @@ import { PRIVACY_URL } from "@/lib/privacy-url";
 import { fmt } from "@/lib/i18n/dict";
 import { signInDevice, type SignInDevice } from "@/lib/sign-in-device";
 import { login } from "./actions";
+import { ForgotPassword, type ResetLink } from "./ForgotPassword";
 import { submitAccessRequest } from "./request-actions";
 
 /*
@@ -59,8 +60,6 @@ const COMPANIES: { src: string; name: string; w: number; h: number }[] = [
 const LOGO_SCALE = 1.3;
 
 const noChange = () => () => {};
-
-export type ResetLink = { name: string; href: string };
 
 export function LoginView({ openRequest = false, signOutUnfinished = false, resetLinks }: { openRequest?: boolean; signOutUnfinished?: boolean; resetLinks: ResetLink[] }) {
   const { t } = useShell();
@@ -179,7 +178,7 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
 
         {/* Card */}
         <div className="animate-rise w-full max-w-[362px]">
-          <div className="rounded-[26px] border border-white/60 bg-[rgba(238,241,244,0.94)] px-5 py-6 shadow-[0_30px_80px_-30px_rgba(0,0,0,0.85)] backdrop-blur-xl sm:px-7 sm:py-8">
+          <div className="on-light rounded-[26px] border border-white/60 bg-[rgba(238,241,244,0.94)] px-5 py-6 shadow-[0_30px_80px_-30px_rgba(0,0,0,0.85)] backdrop-blur-xl sm:px-7 sm:py-8">
             <div className="flex items-center gap-2">
               <span className="h-px w-5 shrink-0 bg-[var(--color-brand)]" />
               <p className="text-[13px] text-[var(--color-brand)]">{L.sub}</p>
@@ -295,36 +294,14 @@ export function LoginView({ openRequest = false, signOutUnfinished = false, rese
                 </button>
                 {/* "Request access" removed — the captcha above now gates sign-in.
                     Forgot-password stays reachable on mobile (desktop has it by the field). */}
-                <button type="button" onClick={() => setPanel("forgot")} className="text-[13px] font-semibold text-[var(--color-accent)] sm:hidden">
+                <button type="button" onClick={() => setPanel("forgot")} className="min-h-11 text-[13px] font-semibold text-[var(--color-accent)] sm:hidden">
                   {L.forgot}
                 </button>
                 <p className="text-center text-[12.5px] text-[var(--color-muted)]">{L.newHere}</p>
                 <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer" className="py-1 text-center text-[12.5px] text-[var(--color-muted)] underline">{L.privacy}</a>
               </form>
             ) : panel === "forgot" ? (
-              <div className="mt-6">
-                <div className="rounded-[12px] border border-[var(--color-border)] bg-white p-4">
-                  <div className="mb-1.5 text-[13.5px] font-semibold text-[var(--color-ink)]">{L.forgot}</div>
-                  <p className="text-[13px] leading-relaxed text-[var(--color-muted)]">{L.forgotBody}</p>
-                  <ul className="mt-3 flex flex-col gap-1">
-                    {resetLinks.map((r) => (
-                      <li key={r.name}>
-                        <a href={r.href} target="_blank" rel="noreferrer" className="flex min-h-9 items-center text-[13.5px] font-semibold text-[var(--color-accent)] hover:underline">
-                          {r.name} →
-                        </a>
-                      </li>
-                    ))}
-                  </ul>
-                  <p className="mt-2 text-[13px] leading-relaxed text-[var(--color-muted)]">{L.forgotAsk}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPanel("none")}
-                  className="mt-4 h-[44px] w-full rounded-[10px] bg-[var(--color-accent)] text-[14px] font-semibold text-white shadow-[var(--shadow-primary)] hover:bg-[var(--color-accent-hi)]"
-                >
-                  {L.gotIt}
-                </button>
-              </div>
+              <ForgotPassword L={L} resetLinks={resetLinks} onBack={() => setPanel("none")} />
             ) : panel === "request" ? (
               <div className="mt-5 flex flex-col gap-3">
                 <p className="text-[12.5px] leading-relaxed text-[var(--color-muted)]">{L.requestBody}</p>
