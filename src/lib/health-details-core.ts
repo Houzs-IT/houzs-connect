@@ -2,7 +2,7 @@
 // scripts/smoke-health-details.mjs checks it without a database; the reads and the send are in health-details.ts.
 // The hub drops any field its docs/system-api.md does not name. What was not read says "not_measured", never "ok".
 
-import { scrub, type HealthCheck, type HealthReport, type HealthStatus } from "@/lib/health-report-core";
+import { scrub, weekdayWindow, type HealthCheck, type HealthReport, type HealthStatus } from "@/lib/health-report-core";
 
 export type DetailStatus = HealthStatus | "not_measured";
 type Row = { status?: DetailStatus } & Record<string, string | number | null | undefined>;
@@ -29,6 +29,7 @@ export const JOBS: Record<string, { label: string; log?: string; waitsForKept?: 
   drip: { label: "Follow-up messages", waitsForKept: true },
   erpPayments: { label: "Confirmed payments to the ERP" },
   hubUsage: { label: "WhatsApp cost to IT Support, once a day", log: "hub" },
+  hubAiUsage: { label: "AI cost to IT Support, once a day", log: "hub-ai" },
   proactive: { label: "AI morning briefs and alerts" },
   erpOrg: { label: "Staff list from Houzs ERP, once a day", log: "erp-org" },
   erpDirectory: { label: "Staff lists from Hookka and Conts, once a day", log: "erp-directory" },
@@ -172,7 +173,35 @@ export function numberCheck(read: NumberRead | null, now: Date): HealthCheck {
   };
 }
 
-export function servicesSection(read: NumberRead | null, report: HealthReport, now: Date): DetailSection {
+/** An outside system that POSTs into Connect, and when it last got through its secret check. */
+export type IntakeRow = { name: string; configured: boolean; lastAt: string | null };
+
+const agoText = (lastAt: string, now: Date): string => {
+  const hours = Math.max(0, (now.getTime() - Date.parse(lastAt)) / 3_600_000);
+  return hours < 1 ? "Under an hour ago" : hours < 48 ? `${Math.round(hours)} h ago` : `${plural(Math.round(hours / 24), "day")} ago`;
+};
+
+/**
+ * Silence is only a fault on a window that is all weekdays, the same rule as the
+ * report's own traffic check: drivers deliver and the ERPs post on working days.
+ */
+function intakeRows(intakes: IntakeRow[] | null, now: Date): Row[] {
+  if (!intakes) return [{ name: "Webhooks in", status: "not_measured", value: "", note: "Could not be read", last_at: null }];
+  return intakes.map((i): Row => {
+    if (!i.configured) return { name: i.name, status: "off", value: "Off", note: "Not set up: its secret is not on the Worker", last_at: null };
+    const heard = i.lastAt !== null && now.getTime() - Date.parse(i.lastAt) <= DAY_MS;
+    const silent = !heard && weekdayWindow(now);
+    return {
+      name: i.name,
+      status: silent ? "warning" : "ok",
+      value: i.lastAt ? agoText(i.lastAt, now) : "Never",
+      note: silent ? "Nothing received in 24 h on weekdays: the sender may be down, or its key wrong since a rotation. IT: check the sending system and its secret" : "",
+      last_at: i.lastAt,
+    };
+  });
+}
+
+export function servicesSection(read: NumberRead | null, intakes: IntakeRow[] | null, report: HealthReport, now: Date): DetailSection {
   const numbers = numberRows(read, now);
   const fresh = read !== null && numbers.length > 0 && !isOld(read, now);
   const files = report.checks.find((c) => c.key === "files");
@@ -180,6 +209,7 @@ export function servicesSection(read: NumberRead | null, report: HealthReport, n
     ...numbers,
     ...(fresh ? [] : [{ name: "WhatsApp numbers", status: "not_measured" as const, value: "", note: NOT_READ, last_at: read?.at ?? null }]),
     { name: "File storage", status: files?.status ?? "not_measured", value: files?.value ?? "", note: files?.status === "ok" ? "" : files?.summary ?? "", last_at: now.toISOString() },
+    ...intakeRows(intakes, now),
   ];
   const wrong = rows.filter(isWrong);
   return { status: worst(rows), summary: wrong[0] ? `${wrong[0].name}: ${wrong[0].value}` : fresh ? "WhatsApp numbers and file storage are fine" : "WhatsApp numbers not read in the last 24 hours", read_at: now.toISOString(), total: rows.length, rows };

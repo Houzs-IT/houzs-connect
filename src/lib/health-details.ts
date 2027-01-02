@@ -1,6 +1,7 @@
 // The lists behind the health report, sent to the IT Hub right after it with the same key. Nothing here may stop the
 // report or the cron tick: a read that fails is said as not measured, a send that fails is one log line.
 
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { sql, type SQL } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import {
@@ -12,12 +13,14 @@ import {
   servicesSection,
   type DayRun,
   type ErrorRead,
+  type IntakeRow,
   type JobReads,
   type NumberRead,
   type Tick,
 } from "@/lib/health-details-core";
 import type { HealthReport } from "@/lib/health-report-core";
 import { errorForLog } from "@/lib/safe-error";
+import { INTAKES, type IntakeKind } from "@/lib/webhook-intake";
 
 /** A database that answers slower than this gets no questions beyond the report's own. */
 const CALM_MS = 1_000;
@@ -88,6 +91,36 @@ const readJobs = (): Promise<JobReads | null> =>
     };
   });
 
+/**
+ * When each outside system last got through its secret check (lib/webhook-intake.ts
+ * marker rows), with the trails from before the markers existed: driver calls leave
+ * connect.driver_event rows, and a Conts event with a requestId leaves its own lock
+ * row (lib/automation/erp-once.ts). The newest of them is the answer.
+ */
+const readIntakes = (): Promise<IntakeRow[] | null> =>
+  read("intakes", async () => {
+    const { env } = getCloudflareContext();
+    const found = await rows<{ kind: string; at: string | Date | null }>(sql`
+      select replace(id, 'intake-', '') as kind, created_at as at
+        from connect.webhook_event where source = 'intake' and now() is not null
+      union all
+      select 'driver', max(created_at) from connect.driver_event
+        where created_at >= now() - interval '8 days'
+      union all
+      select 'theconts', max(created_at) from connect.webhook_event
+        where source = 'erp' and payload->>'companySlug' = 'the-conts' and created_at >= now() - interval '8 days'
+    `);
+    const lastOf = (kind: IntakeKind): string | null => {
+      const times = found.filter((f) => f.kind === kind && f.at).map((f) => Date.parse(iso(f.at!)));
+      return times.length ? new Date(Math.max(...times)).toISOString() : null;
+    };
+    const configured: Record<IntakeKind, boolean> = {
+      driver: Boolean((env.DRIVER_WEBHOOK_SECRET ?? "").trim()),
+      theconts: Boolean((env.THECONTS_WEBHOOK_SECRET ?? "").trim()),
+    };
+    return (Object.keys(INTAKES) as IntakeKind[]).map((kind) => ({ name: INTAKES[kind].name, configured: configured[kind], lastAt: lastOf(kind) }));
+  });
+
 const readErrors = (): Promise<ErrorRead[] | null> =>
   read("errors", () =>
     rows<ErrorRead>(sql`
@@ -106,14 +139,14 @@ export async function sendHealthDetails(
   try {
     const now = new Date(i.report.time);
     const calm = i.report.db.ok && i.report.db.latency_ms < CALM_MS;
-    const [jobs, errors] = calm ? [await readJobs(), await readErrors()] : [null, null];
+    const [jobs, errors, intakes] = calm ? [await readJobs(), await readErrors(), await readIntakes()] : [null, null, null];
     const res = await post("/details", {
       time: i.report.time,
       sections: {
         jobs: jobsSection(i.tick, i.good, jobs, now),
         errors: errorsSection(errors, i.report.checks.find((c) => c.key === "errors_24h"), now, calm ? "Could not be read" : "Not read: the database is busy"),
         database: databaseSection(i.report, now),
-        services: servicesSection(i.numbers, i.report, now),
+        services: servicesSection(i.numbers, intakes, i.report, now),
         ...NOT_COUNTED,
       },
     });

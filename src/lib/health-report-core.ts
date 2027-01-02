@@ -52,6 +52,10 @@ export type HealthInput = {
   ticks: { errors24h: number; errors2h: number; errors1h: number; errors11m: number } | null;
   /** Errors counted in the last 24 hours (lib/screen-errors-store.ts). */
   errors: { server: number; screen: number } | null;
+  /** Calls to Claude and their failures (connect.ai_usage), so an Anthropic outage is seen. */
+  ai: { calls1h: number; errors1h: number; calls24h: number; errors24h: number } | null;
+  /** The login check's siteverify, probed: while it does not answer, NO login works (it fails closed). */
+  turnstile: { configured: boolean; ok: boolean; latency_ms: number; badSecret?: boolean } | null;
   problems: HealthProblem[];
 };
 
@@ -133,7 +137,8 @@ function messageChecks(m: HealthInput["messages"]): HealthCheck[] {
 
 // The last 24 hours lie wholly on Monday to Friday, Malaysia time (UTC+8, no
 // daylight saving): both ends are weekdays. A quiet weekend is not a fault.
-function weekdayWindow(now: Date): boolean {
+// Exported for the webhook-intake rows of the details' services list.
+export function weekdayWindow(now: Date): boolean {
   return [now.getTime(), now.getTime() - 86_400_000].every((ms) => {
     const day = new Date(ms + 8 * 3_600_000).getUTCDay();
     return day >= 1 && day <= 5;
@@ -331,6 +336,41 @@ function errorCheck(e: HealthInput["errors"]): HealthCheck {
   );
 }
 
+// Retries are their own rows, so a blip shows a few errors among good calls.
+// The light is for failure that holds: most of an hour failing, or a failing
+// day — an Anthropic outage or a dead key, not one overloaded answer.
+function aiCheck(a: HealthInput["ai"]): HealthCheck {
+  if (!a) return unread("ai_errors", "AI calls to Claude");
+  const outage = a.calls1h >= 5 && a.errors1h === a.calls1h;
+  const elevated = (a.errors1h >= 3 && a.errors1h * 2 >= a.calls1h) || (a.errors24h >= 10 && a.errors24h * 2 >= a.calls24h);
+  return check(
+    "ai_errors",
+    "AI calls to Claude",
+    String(a.errors24h),
+    outage ? "critical" : elevated ? "warning" : "ok",
+    !a.calls24h
+      ? "No AI calls in 24 hours"
+      : a.errors24h
+        ? `${a.errors24h} of ${plural(a.calls24h, "AI call")} failed in 24 hours, ${a.errors1h} of ${a.calls1h} in the last hour`
+        : `${plural(a.calls24h, "AI call")} in 24 hours, none failed`,
+    outage
+      ? "Every AI call is failing: customers get no AI reply and receipts are not read. IT: check status.anthropic.com, then the API key and System Logs."
+      : "AI replies and receipt reading fail for some customers. IT: check status.anthropic.com and System Logs; a colleague answers the chats meanwhile."
+  );
+}
+
+function turnstileCheck(t: HealthInput["turnstile"]): HealthCheck {
+  const key = "turnstile";
+  const label = "Login check (Turnstile)";
+  if (!t) return unread(key, label);
+  if (!t.configured) return check(key, label, "Off", "off", "Not set up: logins here do not ask Turnstile");
+  if (t.badSecret)
+    return check(key, label, "Refused", "critical", "Turnstile refuses our secret: every login is blocked", "Nobody can sign in (the login fails closed). IT: check TURNSTILE_SECRET_KEY on the Worker against the Cloudflare dashboard now.");
+  if (!t.ok)
+    return check(key, label, "Down", "critical", "Turnstile did not answer: every login is blocked", "Nobody can sign in while Turnstile is down (the login fails closed). IT: check cloudflarestatus.com; people already signed in keep working.");
+  return check(key, label, `${t.latency_ms} ms`, "ok", "Answering");
+}
+
 export function buildHealthReport(i: HealthInput): HealthReport {
   const counts: Record<string, number> = {};
   if (i.messages) {
@@ -368,6 +408,10 @@ export function buildHealthReport(i: HealthInput): HealthReport {
   }
   if (i.ticks) counts.tick_errors_24h = i.ticks.errors24h;
   if (i.errors) counts.errors_24h = i.errors.server + i.errors.screen;
+  if (i.ai) {
+    counts.ai_calls_24h = i.ai.calls24h;
+    counts.ai_errors_24h = i.ai.errors24h;
+  }
 
   const database = check(
     "database",
@@ -387,7 +431,7 @@ export function buildHealthReport(i: HealthInput): HealthReport {
   );
   // With the database down the other reads were not tried: five "could not be checked" lines would bury the one fault.
   const checks = i.db.ok
-    ? [database, storage, trafficCheck(i.messages, i.now), sizeCheck(i.size), ...messageChecks(i.messages), ...automationChecks(i.automations, i.drip), deliveryCheck(i.deliveries), answerCheck(i.answers), paymentCheck(i.payments), slipCheck(i.slips), staffListCheck(i.staffLists), tickCheck(i.ticks), errorCheck(i.errors)]
+    ? [database, storage, trafficCheck(i.messages, i.now), sizeCheck(i.size), ...messageChecks(i.messages), ...automationChecks(i.automations, i.drip), deliveryCheck(i.deliveries), answerCheck(i.answers), paymentCheck(i.payments), slipCheck(i.slips), staffListCheck(i.staffLists), tickCheck(i.ticks), errorCheck(i.errors), aiCheck(i.ai), turnstileCheck(i.turnstile)]
     : [database, storage];
 
   const published = publishedAt(i.buildId, i.now);

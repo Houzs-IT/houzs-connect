@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { handleDriverEvent, type DriverEventPayload } from "@/lib/automation/dispatch";
 import { webhookAuth } from "@/lib/webhook-auth";
+import { noteWebhookIntake } from "@/lib/webhook-intake";
 
 /**
  * Driver app / TMS → Houzs Connect. A driver marking en-route / arrived / delivered
@@ -33,6 +34,8 @@ export async function POST(req: NextRequest) {
   if (auth === "unauthorized") {
     return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
   }
+  // The TMS and its key are alive: said on the health report's services list.
+  await noteWebhookIntake("driver");
 
   let body: DriverEventPayload;
   try {

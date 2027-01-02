@@ -8,6 +8,7 @@ import { pickUpUnfinished } from "@/lib/whatsapp/pick-up";
 import { endKeptSignIns, putBackHeld } from "@/lib/system-upgrade/put-back";
 import { sweepStageClock } from "@/lib/automation/stage-sweep";
 import { sendWhatsAppUsageToHub } from "@/lib/billing-hub";
+import { sendAiUsageToHub } from "@/lib/ai-usage-hub";
 import { advanceDueDripEnrollments } from "@/lib/drip";
 import { sendHealthReportToHub } from "@/lib/health-report";
 import { ensureMcpTables } from "@/db/ensure-mcp";
@@ -125,6 +126,13 @@ export async function POST(req: NextRequest) {
     summary.hubUsage = await withEgressCaller("cron:hubUsage", () => sendWhatsAppUsageToHub());
   } catch (e) {
     errors.hubUsage = tickError(e);
+  }
+
+  // What Connect's own AI calls cost each company, once a day (source "hub-ai").
+  try {
+    summary.hubAiUsage = await withEgressCaller("cron:hubAiUsage", () => sendAiUsageToHub());
+  } catch (e) {
+    errors.hubAiUsage = tickError(e);
   }
 
   // AI Connector round 4d: morning briefs + urgent alerts, each read AS the person.

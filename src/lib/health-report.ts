@@ -9,6 +9,7 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { and, eq, sql, type SQL } from "drizzle-orm";
 import { getDb } from "@/db/client";
+import { ensureAiUsage } from "@/db/ensure-ai-usage";
 import { bypassReadCache } from "@/db/fresh";
 import { webhookEvent } from "@/db/schema";
 import { ANSWER_SOURCE } from "@/lib/automation/answer-retry";
@@ -72,6 +73,34 @@ async function probeStorage(): Promise<HealthInput["storage"]> {
   }
 }
 
+/**
+ * One cheap siteverify round trip with a token that cannot be real. Any JSON
+ * answer with error codes proves the service is up — a wrong token is 200
+ * "invalid-input-response", a dead secret 400 "invalid-input-secret" (checked
+ * live 2027-01-03), so the body is read whatever the status. No answer, or an
+ * answer that is not its JSON (a 5xx page), is an outage. Both block EVERY
+ * login, because verifyTurnstile (lib/turnstile.ts) fails closed.
+ */
+async function probeTurnstile(): Promise<HealthInput["turnstile"]> {
+  const secret = (getCloudflareContext().env.TURNSTILE_SECRET_KEY ?? "").trim();
+  if (!secret) return { configured: false, ok: true, latency_ms: 0 };
+  const t = Date.now();
+  try {
+    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ secret, response: "health-probe" }).toString(),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    const data = (await res.json().catch(() => null)) as { success?: unknown; "error-codes"?: unknown } | null;
+    const codes = Array.isArray(data?.["error-codes"]) ? (data["error-codes"] as unknown[]) : [];
+    if (!data || (res.status >= 500 && !codes.length)) return { configured: true, ok: false, latency_ms: Date.now() - t };
+    return { configured: true, ok: true, latency_ms: Date.now() - t, ...(codes.includes("invalid-input-secret") ? { badSecret: true } : {}) };
+  } catch {
+    return { configured: true, ok: false, latency_ms: Date.now() - t };
+  }
+}
+
 export async function gatherHealth(now = new Date()): Promise<HealthReport> {
   const [db, storage] = [await probeDb(), await probeStorage()];
   const input: HealthInput = {
@@ -90,6 +119,8 @@ export async function gatherHealth(now = new Date()): Promise<HealthReport> {
     staffLists: null,
     ticks: null,
     errors: null,
+    ai: null,
+    turnstile: null,
     problems: [],
   };
   if (!db.ok) return buildHealthReport(input);
@@ -271,6 +302,31 @@ export async function gatherHealth(now = new Date()): Promise<HealthReport> {
     }
     return r;
   });
+
+  input.ai = await read("ai", async () => {
+    // The table is born on the first AI call; make sure it is there so a deploy
+    // that has not used AI yet reads zeros instead of "could not be checked".
+    await ensureAiUsage(getDb());
+    const [r] = await rows<NonNullable<HealthInput["ai"]>>(sql`
+      select
+        count(*) filter (where at >= now() - interval '1 hour')::int as "calls1h",
+        count(*) filter (where at >= now() - interval '1 hour' and not ok)::int as "errors1h",
+        count(*)::int as "calls24h",
+        count(*) filter (where not ok)::int as "errors24h"
+      from connect.ai_usage where at >= now() - interval '24 hours'
+    `);
+    // ai_usage holds no text: error is a short type word, never a message.
+    const failed = await rows<{ at: string | Date; feature: string; error: string | null; status: number | null }>(sql`
+      select at, feature, error, http_status as status from connect.ai_usage
+      where not ok and at >= now() - interval '24 hours' order by at desc limit 5
+    `);
+    for (const f of failed) {
+      problems.push({ at: iso(f.at), what: "A call to Claude failed", where: `AI (${f.feature})`, error: [f.error, f.status ? `HTTP ${f.status}` : ""].filter(Boolean).join(", ") || null });
+    }
+    return r;
+  });
+
+  input.turnstile = await read("turnstile", probeTurnstile);
 
   return buildHealthReport(input);
 }

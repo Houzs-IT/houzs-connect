@@ -39,6 +39,8 @@ const quiet = {
   staffLists: [{ name: "Houzs ERP", last: "ok", goodHours: 5 }, { name: "Hookka and The Conts", last: "ok", goodHours: 25 }],
   ticks: { errors24h: 0, errors2h: 0, errors1h: 0, errors11m: 0 },
   errors: { server: 0, screen: 0 },
+  ai: { calls1h: 3, errors1h: 0, calls24h: 40, errors24h: 0 },
+  turnstile: { configured: true, ok: true, latency_ms: 120 },
   problems: [],
 };
 const get = (over, key) => buildHealthReport({ ...quiet, ...over }).checks.find((c) => c.key === key);
@@ -130,6 +132,26 @@ assert(errs.status === "warning" && errs.value === "3" && errs.summary === "1 fa
 assert(level({ errors: { server: 0, screen: 9 } }, "errors_24h") === "ok" && level({ errors: { server: 0, screen: 10 } }, "errors_24h") === "warning", "screens warn from 10");
 assert(buildHealthReport({ ...quiet, errors: { server: 1, screen: 2 } }).counts.errors_24h === 3, "counted");
 
+// ── AI calls: a blip mends itself, an outage pages ───────────────
+const ai = (calls1h, errors1h, calls24h, errors24h) => level({ ai: { calls1h, errors1h, calls24h, errors24h } }, "ai_errors");
+assert(ai(0, 0, 0, 0) === "ok" && get({ ai: { calls1h: 0, errors1h: 0, calls24h: 0, errors24h: 0 } }, "ai_errors").summary === "No AI calls in 24 hours", "no AI use is not a fault");
+assert(ai(10, 2, 100, 4) === "ok", "a few failed retries among good calls do not warn");
+assert(ai(6, 3, 100, 3) === "warning", "half of the last hour failing warns");
+assert(ai(5, 5, 50, 5) === "critical", "every call of the last hour failing pages IT");
+assert(ai(4, 4, 50, 4) === "warning", "too few to call it an outage yet");
+assert(ai(0, 0, 40, 20) === "warning", "a failing day warns even in a quiet hour");
+const aiFull = get({ ai: { calls1h: 5, errors1h: 5, calls24h: 50, errors24h: 9 } }, "ai_errors");
+assert(aiFull.summary === "9 of 50 AI calls failed in 24 hours, 5 of 5 in the last hour" && /status\.anthropic\.com/.test(aiFull.detail), `an outage names the place to look: ${JSON.stringify(aiFull)}`);
+assert(buildHealthReport(quiet).counts.ai_calls_24h === 40 && buildHealthReport(quiet).counts.ai_errors_24h === 0, "AI calls counted");
+
+// ── Turnstile: it fails closed, so down means nobody signs in ────
+assert(level({}, "turnstile") === "ok", "answering is ok");
+assert(level({ turnstile: { configured: false, ok: true, latency_ms: 0 } }, "turnstile") === "off", "not set up is off, never green");
+const tsDown = get({ turnstile: { configured: true, ok: false, latency_ms: 5000 } }, "turnstile");
+assert(tsDown.status === "critical" && /every login is blocked/.test(tsDown.summary), `a Turnstile outage pages: ${JSON.stringify(tsDown)}`);
+const tsBad = get({ turnstile: { configured: true, ok: true, latency_ms: 80, badSecret: true } }, "turnstile");
+assert(tsBad.status === "critical" && /refuses our secret/.test(tsBad.summary) && /TURNSTILE_SECRET_KEY/.test(tsBad.detail), `a dead secret is its own alert: ${JSON.stringify(tsBad)}`);
+
 // ── load and capacity ────────────────────────────────────────────
 const traffic = get({}, "traffic");
 assert(traffic.value === "239" && traffic.summary === "239 messages in 24 h" && traffic.status === "ok", `load: ${JSON.stringify(traffic)}`);
@@ -149,9 +171,9 @@ assert(db.value === "1.3 GB" && db.status === "ok" && db.summary.includes("300 M
 assert(r.counts.database_size_mb === 1280 && r.counts.connect_size_mb === 300, "sizes counted in MB");
 
 // ── honest when something could not be read ──────────────────────
-const blind = buildHealthReport({ ...quiet, messages: null, size: null, automations: null, drip: null, payments: null, slips: null, deliveries: null, answers: null, staffLists: null, ticks: null, errors: null });
+const blind = buildHealthReport({ ...quiet, messages: null, size: null, automations: null, drip: null, payments: null, slips: null, deliveries: null, answers: null, staffLists: null, ticks: null, errors: null, ai: null, turnstile: null });
 assert(blind.ok === true, "only the database check makes ok false");
-assert(blind.checks.filter((c) => c.value === "?" && c.status === "warning").length === 14, `unread is a warning: ${JSON.stringify(blind.checks)}`);
+assert(blind.checks.filter((c) => c.value === "?" && c.status === "warning").length === 16, `unread is a warning: ${JSON.stringify(blind.checks)}`);
 assert(Object.keys(blind.counts).length === 0, "no zero is invented");
 
 const down = buildHealthReport({ ...quiet, db: { ok: false, latency_ms: 10000, error: "no answer" }, messages: null });
@@ -184,3 +206,8 @@ assert(caused("private words") === "no code: Failed query: select 1", "a cause t
 assert(tickError(new Error("boom")) === "boom", "any other error keeps its text");
 
 console.log(`health report smoke: ${n} assertions passed`);
+
+// The daily AI-cost summary those health numbers sit beside rides on this CI
+// step: PR #427's token could not touch ci.yml (no workflow scope), so the new
+// smoke could not get a step of its own. Give it one and drop this line.
+await import("./smoke-ai-usage-hub.mjs");
