@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { usePathname } from "next/navigation";
+import { LOGO } from "@/lib/system-upgrade/logo";
 import { NOTICE, NOTICE_CSS, backAround, noticeDay, noticeSpan, noticeTime } from "@/lib/system-upgrade/notice";
 import { noUpgradeView, plannedLine, tryTesterPass, upgradeNow, upgradeView, watchUpgrade, type ScreenView } from "@/lib/system-upgrade/screen";
 
@@ -95,7 +96,11 @@ function Cover({ view, signedIn }: { view: ScreenView; signedIn: boolean }) {
   return (
     // data-busy: a newer version must not reload the page from under the cover.
     <dialog ref={box} className="hzu" data-upgrade-cover data-busy aria-labelledby="hzu-title">
-      <div className="hzu-name">{NOTICE.system}</div>
+      <div className="hzu-name">
+        {/* eslint-disable-next-line @next/next/no-img-element -- a data address, there is nothing to load */}
+        <img src={LOGO} alt="" />
+        {NOTICE.system}
+      </div>
       <div className="hzu-main">
         <h1 id="hzu-title" ref={title} tabIndex={-1}>
           {NOTICE.title}
@@ -110,8 +115,8 @@ function Cover({ view, signedIn }: { view: ScreenView; signedIn: boolean }) {
           </div>
         ) : null}
         {view.refused && <p className="hzu-refused" role="alert">{NOTICE.refused}</p>}
-        <p>{NOTICE.text}</p>
         {note && <p className="hzu-note">{note}</p>}
+        <p>{NOTICE.text}</p>
         {signedIn && <p className="hzu-strong">{NOTICE.typed}</p>}
       </div>
       <div>
@@ -136,7 +141,7 @@ function Strip({ view }: { view: ScreenView }) {
   }, []);
   const now = useNoticeClock();
   const startsAt = view.show === "soon" && view.status?.startsAt ? Date.parse(view.status.startsAt) : null;
-  const look = view.show === "testing" ? "bg-[#f6efd9] text-[#4f370d]" : view.show === "reopened" ? "bg-[#16695f] text-white" : "bg-[#8f3d19] text-white";
+  const look = view.show === "soon" ? "bg-[#8f3d19] text-white" : "bg-[#f6efd9] text-[#4f370d]";
   return (
     <div ref={bar} data-upgrade-strip className={`sticky top-0 z-[200] flex items-center justify-between gap-4 px-4 pb-2 pt-[calc(env(safe-area-inset-top)+8px)] text-[14px] leading-snug md:px-5 ${look}`}>
       {startsAt === null ? (

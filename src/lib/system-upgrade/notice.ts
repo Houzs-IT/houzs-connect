@@ -4,6 +4,7 @@
 // Houzs ERP and on the 2990 tablets; the words are the same there.
 
 import { FRAME_ANCESTORS } from "../frame-ancestors";
+import { LOGO } from "./logo";
 import type { Dates } from "./state";
 
 export const UPGRADE_HEADER = "x-system-upgrade";
@@ -80,9 +81,10 @@ padding:calc(env(safe-area-inset-top) + 28px) calc(env(safe-area-inset-right) + 
 font-family:var(--font-sans,"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif);font-size:18px;line-height:1.55;text-align:left}
 .hzu::backdrop{background:#13201c}
 .hzu *{box-sizing:border-box}
-.hzu-name{font-size:17px;font-weight:600}
+.hzu-name{display:flex;align-items:center;gap:12px;font-size:17px;font-weight:600}
+.hzu-name img{flex:none;width:44px;height:44px;border-radius:10px}
 .hzu-main{width:100%;max-width:620px;margin:auto;display:flex;flex-direction:column;gap:26px;overflow-wrap:anywhere}
-.hzu h1{margin:0;font-size:clamp(30px,8vw,40px);line-height:1.2;font-weight:700;color:#fff;outline:none}
+.hzu h1{margin:0;font-size:clamp(28px,8vw,40px);line-height:1.2;font-weight:700;color:#fff;outline:none}
 .hzu p{margin:0}
 .hzu-back{border:solid #40504a;border-width:1px 0;padding:18px 0;font-size:17px;color:#c4ccc1}
 .hzu-back b{display:block;font-size:22px;line-height:1.35;font-weight:600;color:#d8a85a}
@@ -109,10 +111,10 @@ export function noticePage(opts: { expectedEndAt: string | null; note: string })
   const back = backAround(opts.expectedEndAt, Date.now());
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex"><meta name="theme-color" content="#13201c"><title>${NOTICE.title}</title><link rel="icon" href="/favicon.svg"><style>body{margin:0;background:#13201c}${NOTICE_CSS}</style></head>
-<body><div class="hzu"><div class="hzu-name">${NOTICE.system}</div><main class="hzu-main"><h1>${NOTICE.title}</h1>
+<body><div class="hzu"><div class="hzu-name"><img src="${LOGO}" alt="">${NOTICE.system}</div><main class="hzu-main"><h1>${NOTICE.title}</h1>
 ${back === "late" ? `<p class="hzu-back">${NOTICE.late}</p>` : back ? `<div class="hzu-back">${NOTICE.back}${back.day ? `<b>${back.day}</b>` : ""}<strong>${back.clock}</strong></div>` : ""}
-<p>${NOTICE.text}</p>
 ${opts.note ? `<p class="hzu-note">${esc(opts.note)}</p>` : ""}
+<p>${NOTICE.text}</p>
 </main><div><button class="hzu-link" id="t" type="button" aria-expanded="false" aria-controls="f">${NOTICE.tester}</button>
 <form id="f" hidden><label>${NOTICE.testerCode}<input id="c" type="password" autocomplete="off" autocapitalize="none" spellcheck="false"></label><p class="hzu-wrong" id="w" role="alert" hidden></p><button>${NOTICE.testerGo}</button></form>
 </div></div>
