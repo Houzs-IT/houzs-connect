@@ -66,6 +66,7 @@ import {
   dayRange,
   maskPhone,
   MOOD_MAX_DAYS,
+  MOOD_SCAN_CAP,
   MOOD_SCAN_REFUSAL,
   moodScanAllowed,
   myMidnight,
@@ -1285,13 +1286,14 @@ async function moodScan(ctx: ReadCtx, _p: Record<string, string>, q: Query): Pro
   if ("error" in range) throw new ReadError(400, range.error);
   const { db } = ctx;
   const scope = await conversationScopeWhere(ctx);
-  const msgs = await db
+  const found = await db
     .select({ conversationId: message.conversationId, at: message.createdAt, body: message.body, type: message.type })
     .from(message)
     .innerJoin(conversation, eq(conversation.id, message.conversationId))
     .where(and(scope, eq(message.direction, "IN"), sql`${message.createdAt} >= ${range.start.toISOString()}::timestamptz`, sql`${message.createdAt} < ${range.end.toISOString()}::timestamptz`))
     .orderBy(desc(message.createdAt))
-    .limit(2000);
+    .limit(MOOD_SCAN_CAP + 1);
+  const msgs = found.slice(0, MOOD_SCAN_CAP);
   const counts = new Map<string, number>();
   for (const m of msgs) counts.set(m.conversationId, (counts.get(m.conversationId) ?? 0) + 1);
   const ids = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 200).map(([cid]) => cid);
@@ -1339,7 +1341,8 @@ async function moodScan(ctx: ReadCtx, _p: Record<string, string>, q: Query): Pro
   return buildMoodScan(
     msgs.map((m) => ({ conversationId: m.conversationId, at: m.at, text: mediaCaption(m.body) || "", type: m.type })),
     map,
-    { from: range.from, to: range.to }
+    { from: range.from, to: range.to },
+    found.length > MOOD_SCAN_CAP || counts.size > ids.length
   );
 }
 
@@ -1473,10 +1476,10 @@ async function chatReview(ctx: ReadCtx, _p: Record<string, string>, q: Query): P
       .innerJoin(conversation, eq(conversation.id, message.conversationId))
       .where(and(inWindow(range.start, range.end), eq(message.direction, "IN")))
       .orderBy(desc(message.createdAt))
-      .limit(3000),
+      .limit(REVIEW_WALK_CAP), // past it, `walk` is cut too and the answer says so
     memberNames(db, ctx.me.companyId),
   ]);
-  const truncated = walk.length > REVIEW_WALK_CAP;
+  const truncated = walk.length > REVIEW_WALK_CAP || prevWalk.length > REVIEW_WALK_CAP;
   const cur = walk.slice(0, REVIEW_WALK_CAP);
   const lines = walkConversations(cur);
   const wrote = [...lines.entries()].filter(([, w]) => w.lastIn != null);

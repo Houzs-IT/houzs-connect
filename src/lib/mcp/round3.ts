@@ -266,6 +266,9 @@ export type MoodConversation = {
   lastFromCustomer: boolean;
 };
 
+/** The most customer messages one mood scan reads. */
+export const MOOD_SCAN_CAP = 2_000;
+
 /**
  * Group the range's inbound messages by conversation for the AI to judge mood.
  * Most-active conversations first (more inbound messages, then newest), each
@@ -277,6 +280,8 @@ export function buildMoodScan(
   messages: MoodMessage[],
   convos: Map<string, MoodConversation>,
   range: { from: string; to: string },
+  /** True when the days hold more than was read: the answer then says its counts are not all of them. */
+  partial: boolean,
   now: number = Date.now(),
   slaMinutes = SLA_MINUTES
 ) {
@@ -331,6 +336,7 @@ export function buildMoodScan(
     conversationsShown: out.length,
     inboundMessages: messages.filter((m) => convos.has(m.conversationId)).length,
     messagesShown: shownMessages,
+    ...(partial ? { partial: `These days hold more than one answer reads. The counts cover the newest ${MOOD_SCAN_CAP.toLocaleString("en-US")} messages and the 200 busiest chats; pick fewer days for all of them.` } : {}),
     slaMinutes,
     instructions:
       "Judge which customers are unhappy or complaining and summarise them: who, what about, how long they have waited, who has the conversation, and what to do next. Do not repeat the messages back in bulk. Keyword hints are only hints.",

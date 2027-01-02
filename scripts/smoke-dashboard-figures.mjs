@@ -95,6 +95,16 @@ check(live.waiting.length === 6 && live.waiting[0].id === `${T}_b-cv1`, "it list
 const none = await q.liveNow(id("d"));
 check(none.waitingCount === 0 && none.waiting.length === 0, "nobody waiting reads 0");
 
+// Delivery follow-up: 6,000 customers were messaged, all confirmed. The card once counted the first 2,000.
+await client`insert into connect.automation (id, company_id, channel_id, name, trigger_type) values (${id("flow")}, ${id("a")}, ${id("ch-a")}, 'ZZTEST delivery', 'WEBHOOK')`;
+await client.unsafe(`update connect.contact set attributes = '{"delivery_message_status_1":"done"}'::jsonb where id like '${T}_a-ct%'`);
+await client.unsafe(`insert into connect.automation_run (id, automation_id, contact_id, status, created_at)
+  select '${T}_run' || i, '${id("flow")}', '${T}_a-ct' || i, 'waiting', timestamptz '2027-01-01 00:00:00+08' from generate_series(1, 6000) i`);
+const follow = await timed("delivery follow-up", () => q.deliveryFollowUp(id("a"), w));
+check(follow.notified === 6000 && follow.confirmed === 6000 && follow.noReply === 6000, `the delivery card counts every customer (got ${follow.notified}, ${follow.confirmed}, ${follow.noReply})`);
+await client`delete from connect.automation_run where automation_id = ${id("flow")}`;
+await client`delete from connect.automation where id = ${id("flow")}`;
+
 // Past the safety limit: it says so.
 await chats("c", 1, since, false);
 await client.unsafe(`insert into connect.message (id, conversation_id, direction, body, created_at)

@@ -574,18 +574,22 @@ export async function deliveryFollowUp(companyId: string, w: PeriodWindow) {
     })
     .from(automationRun)
     .where(and(eq(automationRun.automationId, flow.id), gte(automationRun.createdAt, w.since)))
-    .orderBy(desc(automationRun.createdAt))
-    .limit(5000);
+    .orderBy(desc(automationRun.createdAt));
 
   const contactIds = [...new Set(runs.map((r) => r.contactId).filter((x): x is string => !!x))];
-  const contacts = contactIds.length
-    ? await db.query.contact.findMany({
-        where: inArray(contact.id, contactIds.slice(0, 2000)),
+  // Every customer the card counts, read 2,000 at a time.
+  const shown = await shownAttrs();
+  const readContacts = async (ids: string[]) =>
+    (
+      await db.query.contact.findMany({
+        where: inArray(contact.id, ids),
         columns: { id: true, name: true, phone: true, attributes: true },
       })
-    : [];
-  const shown = await shownAttrs();
-  const byId = new Map(contacts.map((c) => [c.id, { ...c, a: shown(c.attributes) }]));
+    ).map((c) => [c.id, { ...c, a: shown(c.attributes) }] as const);
+  const byId = new Map<string, Awaited<ReturnType<typeof readContacts>>[number][1]>();
+  for (let i = 0; i < contactIds.length; i += 2000) {
+    for (const [id, c] of await readContacts(contactIds.slice(i, i + 2000))) byId.set(id, c);
+  }
   const is = (v: string | undefined, re: RegExp) => !!v && re.test(v);
 
   let confirmed = 0;

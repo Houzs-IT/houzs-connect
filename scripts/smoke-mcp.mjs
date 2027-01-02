@@ -309,7 +309,7 @@ const msgs3 = [
   { conversationId: "c2", at: T(5), text: "Thanks!", type: "TEXT" },
   { conversationId: "zz", at: T(5), text: "not visible", type: "TEXT" },
 ];
-const ms = r3.buildMoodScan(msgs3, convos3, { from: "2026-11-26", to: "2026-11-26" }, NOW3);
+const ms = r3.buildMoodScan(msgs3, convos3, { from: "2026-11-26", to: "2026-11-26" }, false, NOW3);
 assert(ms.conversations === 2 && ms.byConversation[0].conversationId === "c1" && ms.inboundMessages === 4, "most active conversation first; unknown conversations dropped");
 const f1 = ms.byConversation[0].flags;
 assert(f1.unansweredInARow === 3 && f1.repeatedWithoutReply && f1.overSla && f1.waiting === "50m" && f1.keywordHints.includes("refund"), `flags (${JSON.stringify(f1)})`);
@@ -317,7 +317,8 @@ assert(ms.byConversation[0].messages[1].text.length === r3.MOOD_TEXT_CHARS + 1 &
 assert(!ms.byConversation[1].flags.overSla && !ms.byConversation[1].flags.repeatedWithoutReply, "answered conversation not flagged");
 assert(ms.instructions.includes("Do not repeat the messages"), "tells the AI to summarise, not dump");
 const many = Array.from({ length: 300 }, (_, i) => ({ conversationId: "c1", at: T(i), text: `m${i}`, type: "TEXT" }));
-assert(r3.buildMoodScan(many, convos3, { from: "a", to: "b" }, NOW3).messagesShown === r3.MOOD_MAX_MESSAGES, "at most 200 messages");
+assert(r3.buildMoodScan(many, convos3, { from: "a", to: "b" }, false, NOW3).messagesShown === r3.MOOD_MAX_MESSAGES, "at most 200 messages");
+assert(!("partial" in ms) && /newest 2,000 messages/.test(r3.buildMoodScan(many, convos3, { from: "a", to: "b" }, true, NOW3).partial), "a scan that did not read every message says so");
 
 // Reply speed: per member from the dashboard's replyStats shape, waiting over SLA
 const RS = (first, all, byAgent) => ({ asked: 10, answered: 9, answeredHuman: 8, avgFirst: first, avgReply: all, businessHours: false, byAgent: new Map(byAgent) });
