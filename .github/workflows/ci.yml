@@ -104,6 +104,10 @@ jobs:
       - name: Reactions smoke test (pure, no DB)
         run: node scripts/smoke-reactions.mjs
 
+      # 2027-01-02: the phone screens added for the app stores.
+      - name: Phone launch screens smoke test (pure, no DB)
+        run: node scripts/smoke-launch-screens.mjs
+
       # 2026-12-22: a link sent in a conversation is clickable.
       - name: Chat links smoke test (pure, no DB)
         run: node scripts/smoke-chat-links.mjs

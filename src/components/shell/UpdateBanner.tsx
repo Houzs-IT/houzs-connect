@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { BUILD_ID } from "@/lib/build-id";
 import { useShell } from "@/components/shell/ShellProvider";
+import { Glyph } from "@/components/LaunchSheet";
 
 /**
- * "A newer version is ready" — a non-blocking pill with a Refresh button, the
- * Connect twin of the ERP's NewVersionBanner.
+ * "Update ready": a non-blocking card with one button, the Connect twin of
+ * the ERP's NewVersionBanner.
  *
  * How it detects a new deploy: every build stamps a unique NEXT_PUBLIC_BUILD_ID
  * (next.config.ts) into both this bundle and the /api/version handler. This tab
@@ -15,10 +16,10 @@ import { useShell } from "@/components/shell/ShellProvider";
  * runs every 60s and again whenever the tab is brought back to the foreground.
  *
  * It never reloads on its own — a deploy that lands mid-typing must not wipe a
- * drafted reply. The operator clicks Refresh when ready. Under `next dev` there
+ * drafted reply. The operator clicks Update now when ready. Under `next dev` there
  * is no build stamp (BUILD_ID === "dev"), so the check skips itself.
  *
- * Mounted once in the (app) shell, beside the other pollers.
+ * Mounted once in the (app) shell, just above the phone's tabs.
  */
 export function UpdateBanner() {
   const { t } = useShell();
@@ -66,45 +67,43 @@ export function UpdateBanner() {
   if (!updateReady) return null;
 
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="fixed bottom-[calc(env(safe-area-inset-bottom)+74px)] left-1/2 z-[100] flex w-[calc(100vw-1.5rem)] max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-3 rounded-2xl bg-[var(--color-ink)] px-4 py-2.5 text-[12.5px] text-white shadow-[var(--shadow-popover)] sm:w-auto sm:rounded-full sm:pl-[18px] sm:pr-3 md:bottom-6"
-    >
-      {/* breathing accent dot */}
-      <span className="relative flex h-2 w-2 shrink-0">
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--color-accent)] opacity-60" />
-        <span className="relative inline-flex h-2 w-2 rounded-full bg-[var(--color-accent)]" />
-      </span>
-      <span className="min-w-0 leading-snug">
-        {s.updateReady}
-        <span className="ml-1.5 text-[var(--color-faint)]">· {s.updateHint}</span>
-      </span>
-      <button
-        type="button"
-        onClick={() => {
-          setReloading(true);
-          window.location.reload();
-        }}
-        disabled={reloading}
-        className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--color-accent)] px-3 py-1.5 text-[11px] font-bold text-white transition-colors hover:bg-[var(--color-accent-hi)] disabled:opacity-80"
+    <UpdateCard
+      title={s.updateReady}
+      action={reloading ? s.updateRefreshing : s.updateRefresh}
+      busy={reloading}
+      onUpdate={() => {
+        setReloading(true);
+        window.location.reload();
+      }}
+    />
+  );
+}
+
+/**
+ * The card takes a row of its own above the phone's tabs (bottom right on a
+ * computer), so it never covers a send button or the tabs.
+ */
+export function UpdateCard({ title, action, busy, onUpdate }: { title: string; action: string; busy: boolean; onUpdate: () => void }) {
+  return (
+    <div className="shrink-0 bg-[var(--color-canvas)] px-3 py-2 last:pb-[max(8px,env(safe-area-inset-bottom))] md:flex md:justify-end md:pb-[max(8px,env(safe-area-inset-bottom))]">
+      <div
+        role="status"
+        aria-live="polite"
+        className="mx-auto flex w-full max-w-[440px] flex-wrap items-center gap-3 rounded-[20px] border border-[var(--color-border)] bg-[var(--color-surface)] p-2 shadow-[var(--shadow-popover)] md:mx-0 md:w-auto md:min-w-[320px]"
       >
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className={reloading ? "animate-spin" : ""}
+        <span className="grid h-11 w-11 shrink-0 place-items-center rounded-[14px] bg-[var(--color-accent-soft)] text-[var(--color-accent-ink)]">
+          <Glyph icon="update" size={20} />
+        </span>
+        <span className="min-w-0 flex-1 text-[15px] font-semibold leading-snug text-[var(--color-ink)]">{title}</span>
+        <button
+          type="button"
+          onClick={onUpdate}
+          disabled={busy}
+          className="ml-auto min-h-11 shrink-0 rounded-[14px] bg-[var(--color-accent-soft)] px-4 text-[14px] font-semibold text-[var(--color-accent-ink)] disabled:opacity-70"
         >
-          <path d="M23 4v6h-6" />
-          <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-        </svg>
-        {reloading ? s.updateRefreshing : s.updateRefresh}
-      </button>
+          {action}
+        </button>
+      </div>
     </div>
   );
 }

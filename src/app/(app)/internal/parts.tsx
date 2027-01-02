@@ -150,7 +150,7 @@ export function MessageRow({
             {hhmm(m.createdAt)}
           </span>
           {meId && m.authorId && m.authorId !== meId && (
-            <ReportMenu subject={{ kind: "message", messageId: m.id, dmId }} className="-my-1.5 ml-auto self-center" />
+            <ReportMenu subject={{ kind: "message", messageId: m.id, dmId, name: m.author }} className="-my-1.5 ml-auto self-center" />
           )}
         </div>
         {m.attachments.length > 0 && (

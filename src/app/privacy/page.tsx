@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { IconTile } from "@/components/LaunchSheet";
 
 // Public, unauthenticated page. Meta requires a reachable privacy policy URL
 // before an app can be published, and the WhatsApp Business Platform requires
@@ -17,8 +18,8 @@ const UPDATED = "27 December 2026";
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="mt-8">
-      <h2 className="mb-2 text-[15px] font-semibold text-[var(--color-ink)]">{title}</h2>
-      <div className="space-y-3 text-[14px] leading-relaxed text-[var(--color-muted)]">
+      <h2 className="mb-2 text-[17px] font-bold text-[var(--color-ink)]">{title}</h2>
+      <div className="space-y-3 text-[15px] leading-relaxed text-[var(--color-muted)]">
         {children}
       </div>
     </section>
@@ -27,9 +28,10 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 export default function PrivacyPolicyPage() {
   return (
-    <main className="mx-auto max-w-3xl px-6 py-14">
-      <h1 className="text-[26px] font-semibold text-[var(--color-ink)]">Privacy Policy</h1>
-      <p className="mt-2 text-[13px] text-[var(--color-faint)]">Last updated: {UPDATED}</p>
+    <main className="mx-auto max-w-3xl break-words pb-[max(56px,env(safe-area-inset-bottom))] pl-[max(20px,env(safe-area-inset-left))] pr-[max(20px,env(safe-area-inset-right))] pt-[max(40px,env(safe-area-inset-top))]">
+      <IconTile icon="shield" />
+      <h1 className="text-[28px] font-bold leading-tight text-[var(--color-ink)]">Privacy Policy</h1>
+      <p className="mt-2 text-[14px] text-[var(--color-muted)]">Last updated: {UPDATED}</p>
 
       <Section title="Who we are">
         <p>
