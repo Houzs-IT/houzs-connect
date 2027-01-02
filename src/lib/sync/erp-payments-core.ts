@@ -50,7 +50,7 @@ export interface ErpSyncState {
   /** Why it is BLOCKED, or the last transient reason while PENDING. */
   reason?: string | null;
   /** Somebody checked that it is on the order in the ERP, keyed there by hand. `before`: what to go back to. */
-  keyed?: { by: string; at: string; before: { status: "SYNCED" | "BLOCKED"; erpStatus: string | null } };
+  keyed?: { by: string; at: string; from?: "erp"; before: { status: "SYNCED" | "BLOCKED"; erpStatus: string | null } };
 }
 
 /** The ERP answered "a person must finish this", or refused it, and nobody has said it is done. */
@@ -58,11 +58,43 @@ export function needsPerson(s: Pick<ErpSyncState, "status" | "erpStatus"> | null
   return s?.status === "BLOCKED" || (s?.status === "SYNCED" && s.erpStatus === "needs_manual");
 }
 
-/** PURE. The state after "already keyed in the ERP" is set or taken back; null when that does not apply. Nothing is sent to the ERP. */
+/**
+ * The ERP holds this payment and Finance finishes it there (Houzs ERP, Finance, To do).
+ * Connect has no button for it, so nobody does it twice: the ERP's mark is copied here.
+ */
+export function finishedInErp(s: Pick<ErpSyncState, "status" | "erpStatus"> | null | undefined): boolean {
+  return s?.status === "SYNCED" && s.erpStatus === "needs_manual";
+}
+
+/** What the ERP answers about one payment it holds: did Finance press "Already entered" there. */
+export interface ErpMark {
+  id: string;
+  entered: boolean;
+  at: string | null;
+  by: string | null;
+}
+
+/** PURE. The state after the ERP's own mark, or its undo, is copied here; null when nothing changes. */
+export function withErpMark(s: ErpSyncState | null, mark: Pick<ErpMark, "entered" | "at" | "by">, now: Date): ErpSyncState | null {
+  if (!s) return null;
+  if (mark.entered) {
+    if (!finishedInErp(s)) return null;
+    return {
+      ...s,
+      erpStatus: "keyed_by_hand",
+      keyed: { by: mark.by || "Finance", at: mark.at ?? now.toISOString(), from: "erp", before: { status: "SYNCED", erpStatus: "needs_manual" } },
+    };
+  }
+  if (s.keyed?.from !== "erp") return null;
+  const { keyed, ...rest } = s;
+  return { ...rest, ...keyed.before };
+}
+
+/** PURE. The state after "already keyed in the ERP" is set or taken back in Connect; null when that does not apply. Only for a payment the ERP never took. Nothing is sent to the ERP. */
 export function withKeyed(s: ErpSyncState | null, by: string | null, now: Date): ErpSyncState | null {
   if (!s) return null;
   if (by) {
-    if (!needsPerson(s)) return null;
+    if (!needsPerson(s) || finishedInErp(s)) return null;
     return {
       ...s,
       status: "SYNCED",
@@ -70,7 +102,7 @@ export function withKeyed(s: ErpSyncState | null, by: string | null, now: Date):
       keyed: { by, at: now.toISOString(), before: { status: s.status as "SYNCED" | "BLOCKED", erpStatus: s.erpStatus ?? null } },
     };
   }
-  if (!s.keyed) return null;
+  if (!s.keyed || s.keyed.from === "erp") return null;
   const { keyed, ...rest } = s;
   return { ...rest, ...keyed.before };
 }
@@ -100,7 +132,7 @@ export function erpLockReason(sync: Pick<ErpSyncState, "status" | "soNo" | "erpP
   if (sync?.status !== "SYNCED") return null;
   if (sync.erpStatus === "keyed_by_hand") return "This payment is marked as keyed in the ERP by hand, so it cannot be reopened, changed or rejected here.";
   if (sync.erpStatus === "needs_manual") {
-    return "The ERP has this payment in its own list, but it is not on the order yet. Finish it in the ERP. It cannot be reopened, changed or rejected here.";
+    return "The ERP has this payment and Finance finishes it there, so it cannot be reopened, changed or rejected here.";
   }
   const ref = sync.soNo || sync.erpPaymentRef;
   return (

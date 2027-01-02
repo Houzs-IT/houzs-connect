@@ -18,7 +18,7 @@ import { sweepErpOrg } from "@/lib/sync/erp-org-run";
 import { sweepOtherErpDirectories } from "@/lib/sync/other-erp-run";
 import { purgeOldQuestions } from "@/lib/mcp/store";
 import { QUESTION_RETENTION_DAYS } from "@/lib/mcp/wrong-answer";
-import { sweepPendingPaymentPushes } from "@/lib/sync/erp-payments";
+import { copyErpMarks, sweepPendingPaymentPushes } from "@/lib/sync/erp-payments";
 import { sharedSecretMatches } from "@/lib/webhook-auth";
 import { tickError } from "@/lib/safe-error";
 import { withEgressCaller } from "@houzs-it/egress-tracking";
@@ -120,6 +120,12 @@ export async function POST(req: NextRequest) {
   } catch (e) {
     errors.erpPayments = tickError(e);
   }
+  // Payments Finance entered in the ERP, marked there: closed here too (lib/sync/erp-payments.ts).
+  try {
+    summary.erpMarks = await withEgressCaller("cron:erpMarks", () => copyErpMarks());
+  } catch (e) {
+    errors.erpMarks = tickError(e);
+  }
   // Writes its own System Logs row (source "hub"); a failure is retried an hour later.
   try {
     summary.hubUsage = await withEgressCaller("cron:hubUsage", () => sendWhatsAppUsageToHub());
@@ -187,6 +193,7 @@ export async function POST(req: NextRequest) {
     summary.signOuts ||
     (summary.drip as { sent?: number })?.sent ||
     (summary.erpPayments as { attempted?: number })?.attempted ||
+    (summary.erpMarks as { changed?: number })?.changed ||
     (summary.proactive as { briefsSent?: number })?.briefsSent ||
     (summary.proactive as { briefsFailed?: number })?.briefsFailed ||
     (summary.proactive as { alertEmails?: number })?.alertEmails ||

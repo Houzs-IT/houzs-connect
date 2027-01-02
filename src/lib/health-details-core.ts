@@ -28,6 +28,7 @@ export const JOBS: Record<string, { label: string; log?: string; waitsForKept?: 
   stages: { label: "Delivery day tags", waitsForKept: true },
   drip: { label: "Follow-up messages", waitsForKept: true },
   erpPayments: { label: "Confirmed payments to the ERP" },
+  erpMarks: { label: "Payments Finance entered in the ERP, closed here" },
   hubUsage: { label: "WhatsApp cost to IT Support, once a day", log: "hub" },
   proactive: { label: "AI morning briefs and alerts" },
   erpOrg: { label: "Staff list from Houzs ERP, once a day", log: "erp-org" },

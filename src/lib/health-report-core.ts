@@ -218,7 +218,7 @@ function paymentCheck(p: HealthInput["payments"]): HealthCheck {
     waiting
       ? `${p.manual} not on the order until a person finishes them in the ERP, ${p.blocked} the ERP did not take, ${p.pending} being sent (${p.manyTries} tried 10 times or more)`
       : "The ERP took every confirmed payment, or a colleague keyed it in there",
-    "Payments, Confirmed: open each one that is not on the order and check the order in the ERP. Already there: press Already keyed in the ERP. Not there: finish it in the ERP. One the ERP did not take can also be reopened, corrected and confirmed again."
+    "Not on the order: Finance finishes it in Houzs ERP, Finance, To do, and it closes here by itself. Not taken by the ERP: open it in Payments, Confirmed, and check the order in the ERP. Already there: press Already keyed in the ERP. Not there: key it in there, or reopen it, correct it and confirm it again."
   );
 }
 

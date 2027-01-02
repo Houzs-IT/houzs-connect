@@ -5,7 +5,8 @@
 //   - a customer's answer the ERP did not take is kept and sent again as it was, same callback id;
 //   - a refused one, and one without luck for a day, go to a person; a newer answer wins;
 //   - once the ERP has asked about the order again, an older answer is not sent by itself;
-//   - "already keyed in the ERP" marks a payment that waits for a person, and can be taken back.
+//   - "already keyed in the ERP" marks a payment the ERP never took, and can be taken back;
+//   - a payment the ERP holds is closed by Finance's press in the ERP, and opened again by its undo.
 // LOCALHOST ONLY — it refuses any other DATABASE_URL, and WHATSAPP_MODE=LIVE.
 //   DATABASE_URL='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' node scripts/smoke-erp-repeats.mjs
 
@@ -197,17 +198,40 @@ assert(/Stopped for safety/.test(words("erp-directory", "erp-directory:blocked",
 const contactId = first.body.contactId;
 const pay = async (id, sync, status = "VERIFIED") => { await sql`insert into connect.payment (id, contact_id, status, erp_sync) values (${id}, ${contactId}, ${status}, ${JSON.stringify(sync)}::jsonb)`; };
 const state = async (id) => (await sql`select erp_sync from connect.payment where id = ${id}`)[0].erp_sync;
-await pay("smoke-rep-p1", { status: "SYNCED", erpStatus: "needs_manual", attempts: 1, reason: "no order" });
+await pay("smoke-rep-p1", { status: "BLOCKED", attempts: 1, reason: "no slip" });
 await pay("smoke-rep-p2", { status: "SYNCED", erpStatus: "recorded", attempts: 1 });
 await pay("smoke-rep-p3", { status: "PENDING", attempts: 1 });
+await pay("smoke-rep-p4", { status: "SYNCED", erpStatus: "needs_manual", attempts: 1, reason: "no order" });
+await pay("smoke-rep-p5", { status: "SYNCED", erpStatus: "needs_manual", attempts: 1, reason: "no order" });
 assert(await payments.markKeyed(db, "smoke-rep-p1", "Smoke Person"), "marked");
 const keyed = await state("smoke-rep-p1");
-assert(keyed.status === "SYNCED" && keyed.erpStatus === "keyed_by_hand" && keyed.keyed.by === "Smoke Person" && keyed.reason === "no order", `who and when are kept: ${JSON.stringify(keyed)}`);
+assert(keyed.status === "SYNCED" && keyed.erpStatus === "keyed_by_hand" && keyed.keyed.by === "Smoke Person" && keyed.reason === "no slip", `who and when are kept: ${JSON.stringify(keyed)}`);
 assert(!(await payments.markKeyed(db, "smoke-rep-p1", "Smoke Person")), "once");
 assert(await payments.markKeyed(db, "smoke-rep-p1", null), "taken back");
 const back = await state("smoke-rep-p1");
-assert(back.erpStatus === "needs_manual" && !back.keyed, `as it was: ${JSON.stringify(back)}`);
-assert(!(await payments.markKeyed(db, "smoke-rep-p2", "x")) && !(await payments.markKeyed(db, "smoke-rep-p3", "x")), "one on the order, or still being sent, cannot be marked");
+assert(back.status === "BLOCKED" && !back.keyed, `as it was: ${JSON.stringify(back)}`);
+for (const id of ["p2", "p3", "p4"]) assert(!(await payments.markKeyed(db, `smoke-rep-${id}`, "x")), `${id}: on the order, still being sent, or finished by Finance in the ERP: not marked in Connect`);
+
+// Finance presses "Already entered" in the ERP, and it closes here too. An undo there opens it again.
+process.env.ERP_SERVICE_TOKEN = "smoke-token";
+const marks = (items) => { answer = () => Response.json({ ok: true, items }); calls.length = 0; return payments.copyErpMarks(db); };
+const mark = (id, entered, by = null) => ({ id, entered, at: entered ? new Date().toISOString() : null, by });
+const first4 = await marks([mark("smoke-rep-p4", true, "Finance Person"), mark("smoke-rep-p5", false), mark("smoke-rep-p2", true, "x")]);
+assert(first4.changed === 1 && calls.length === 1 && calls[0].to.endsWith("/api/connect/payments/marks"), `one question, one change: ${JSON.stringify(first4)}`);
+assert(JSON.stringify(JSON.parse(calls[0].body)) === JSON.stringify({ ids: ["smoke-rep-p4", "smoke-rep-p5"] }), `only those the ERP holds are asked about: ${calls[0].body}`);
+const closed = await state("smoke-rep-p4");
+assert(closed.erpStatus === "keyed_by_hand" && closed.keyed.by === "Finance Person" && closed.keyed.from === "erp", `closed here with the name: ${JSON.stringify(closed)}`);
+assert((await state("smoke-rep-p5")).erpStatus === "needs_manual" && (await state("smoke-rep-p2")).erpStatus === "recorded", "the others stay as they were");
+assert(!(await payments.markKeyed(db, "smoke-rep-p4", null)), "the ERP's mark is taken back in the ERP only");
+assert((await marks([mark("smoke-rep-p4", true, "Finance Person")])).changed === 0, "asked again: nothing changes");
+assert((await marks([])).changed === 0 && (await state("smoke-rep-p4")).keyed, "one the ERP says nothing about stays as it is");
+assert((await marks([mark("smoke-rep-p4", false)])).changed === 1, "undone in the ERP");
+const reopened = await state("smoke-rep-p4");
+assert(reopened.erpStatus === "needs_manual" && !reopened.keyed && reopened.reason === "no order", `as it was: ${JSON.stringify(reopened)}`);
+answer = () => new Response("", { status: 404 });
+let said = "";
+await payments.copyErpMarks(db).catch((e) => { said = e.message; });
+assert(/404/.test(said) && (await state("smoke-rep-p4")).erpStatus === "needs_manual", `an ERP that does not answer is said, and nothing changes: ${said}`);
 
 await cleanup();
 console.log(`ERP repeats smoke: ${n} assertions passed`);
