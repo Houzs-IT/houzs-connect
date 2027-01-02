@@ -79,3 +79,6 @@ export function planDirectory(users: DirectoryUser[], rows: MemberRow[]): Direct
 }
 
 export const disableBlocked = (n: number) => n > MAX_DISABLE;
+
+/** One list stopped for safety: not a good run, even when the other one was copied. */
+export const heldBack = (report: Record<string, unknown>) => Object.values(report).some((r) => (r as { blocked?: unknown } | null)?.blocked === true);

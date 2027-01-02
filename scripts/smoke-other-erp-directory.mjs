@@ -49,4 +49,7 @@ assert(!plan.disable.some((d) => d.id === "d"), "a person absent from the list i
 assert(D.planDirectory([{ email: "x@hookka.com", name: "X", role: "", position: null, department: null, phone: null, active: false }], []).add.length === 0, "an inactive person with no row is not added");
 assert(D.disableBlocked(10) === false && D.disableBlocked(11) === true, "more than 10 switch-offs in a run are held back");
 
+assert(D.heldBack({ hookka: { added: 1 }, conts: { blocked: true, disable: 12 } }) === true, "one list held back makes the run a stopped one");
+assert(D.heldBack({ hookka: { added: 1 }, conts: { skipped: "no list yet" } }) === false, "a list that is not there yet does not");
+
 console.log(`smoke-other-erp-directory: ${n} assertions passed`);

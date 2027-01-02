@@ -6,7 +6,7 @@ import { bypassReadCache } from "@/db/fresh";
 import { company, member, webhookEvent } from "@/db/schema";
 import { brandKeyForCompany } from "@/lib/company-brand";
 import { OTHER_ERPS, configuredErps, type OtherErp } from "@/lib/erp-logins";
-import { disableBlocked, planDirectory, readDirectory, type MemberRow } from "./other-erp-directory";
+import { disableBlocked, heldBack, planDirectory, readDirectory, type MemberRow } from "./other-erp-directory";
 import { orgSyncDue } from "./erp-org-schedule";
 import { isReviewCode } from "@/lib/store-review";
 
@@ -48,7 +48,7 @@ export async function sweepOtherErpDirectories(): Promise<Record<string, unknown
       report[erp] = { error: e instanceof Error ? e.message : String(e) };
     }
   }
-  await log(failed ? ERROR : "erp-directory:ok", report);
+  await log(failed ? ERROR : `erp-directory:${heldBack(report) ? "blocked" : "ok"}`, report);
   return report;
 }
 

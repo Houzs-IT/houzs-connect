@@ -21,6 +21,8 @@ const unread = (summary: string): DetailSection => ({ status: "not_measured", su
 export const JOBS: Record<string, { label: string; log?: string; waitsForKept?: boolean }> = {
   signOuts: { label: "Sign-outs kept during maintenance" },
   held: { label: "Messages kept during maintenance, put back" },
+  pickUp: { label: "Messages that broke off, finished" },
+  erpAnswers: { label: "Customer answers to the ERP, sent again" },
   delays: { label: "Automation steps that wait", waitsForKept: true },
   campaigns: { label: "Scheduled campaigns", waitsForKept: true },
   stages: { label: "Delivery day tags", waitsForKept: true },

@@ -318,6 +318,9 @@ export interface OutboundMedia {
   sentByMemberId?: string;
 }
 
+/** A failed file or contact card keeps what it was (the thread still draws it) and says why it failed. */
+const whyFailed = (payload: unknown, reason: string, unknown: boolean) => ({ ...(payload as object), failed: { reason, ...(unknown ? { unknown: true } : {}) } });
+
 /** What the thread shows for an attachment: the caption, plus what was sent. */
 function mediaBody(m: OutboundMedia): string {
   const label = m.kind === "IMAGE" ? "image" : "document";
@@ -369,7 +372,7 @@ export async function sendOutboundMedia(
   const ended = async (error: string | null, unknown = false) => {
     receipt.ok = error ? (unknown ? null : false) : true;
     receipt.reason = error;
-    if (error) await db.update(message).set({ status: "FAILED" }).where(eq(message.id, msg.id));
+    if (error) await db.update(message).set({ status: "FAILED", interactivePayload: whyFailed(msg.interactivePayload, error, unknown) }).where(eq(message.id, msg.id));
     return error ? { ok: false, error } : { ok: true };
   };
   // An operator replying clears the unread badge, same as a typed reply does.
@@ -435,7 +438,7 @@ export async function sendOutboundContacts(
   const ended = async (error: string | null, unknown = false) => {
     receipt.ok = error ? (unknown ? null : false) : true;
     receipt.reason = error;
-    if (error) await db.update(message).set({ status: "FAILED" }).where(eq(message.id, msg.id));
+    if (error) await db.update(message).set({ status: "FAILED", interactivePayload: whyFailed(msg.interactivePayload, error, unknown) }).where(eq(message.id, msg.id));
     return error ? { ok: false, error } : { ok: true };
   };
   await db
@@ -462,44 +465,85 @@ export async function sendOutboundContacts(
   return ended(null);
 }
 
+type InboundMeta = {
+  type?: "TEXT" | "INTERACTIVE" | "IMAGE" | "DOCUMENT" | "AUDIO" | "VIDEO";
+  interactivePayload?: unknown;
+};
+
+const inboundRow = (conversationId: string, body: string, meta?: InboundMeta) => ({
+  conversationId,
+  direction: "IN" as const,
+  type: meta?.type ?? ("TEXT" as const),
+  body,
+  status: "READ" as const,
+  interactivePayload: (meta?.interactivePayload as object) ?? null,
+});
+
 /** The later of the two: a message put back late does not move a chat's times back. */
 const latest = (saved: AnyColumn, at: Date) => sql`greatest(${saved}, ${at.toISOString()}::timestamptz)`;
 
-/** Record an inbound message (real WA webhook in LIVE; simulator in DEMO). */
-export async function recordInbound(
-  conversationId: string,
-  body: string,
-  meta?: {
-    type?: "TEXT" | "INTERACTIVE" | "IMAGE" | "DOCUMENT" | "AUDIO" | "VIDEO";
-    interactivePayload?: unknown;
-    /** Meta's id for the inbound message (`messages[].id`). Stored so a
-     *  redelivery of the same message is recognised, never processed twice. */
-    waMessageId?: string | null;
-    /** When it arrived, for a message kept during maintenance. Now otherwise. */
-    at?: Date;
-  }
-) {
+/** Record an inbound message of the simulator. The WhatsApp webhook uses recordInboundOnce. */
+export async function recordInbound(conversationId: string, body: string, meta?: InboundMeta) {
   const db = getDb();
-  const [msg] = await db
-    .insert(message)
-    .values({
-      conversationId,
-      direction: "IN",
-      type: meta?.type ?? "TEXT",
-      body,
-      status: "READ",
-      interactivePayload: (meta?.interactivePayload as object) ?? null,
-      waMessageId: meta?.waMessageId ?? null,
-      ...(meta?.at ? { createdAt: meta.at } : {}),
-    })
-    .returning();
+  const [msg] = await db.insert(message).values(inboundRow(conversationId, body, meta)).returning();
   await db
     .update(conversation)
     .set({
-      lastMessageAt: meta?.at ? latest(conversation.lastMessageAt, meta.at) : new Date(),
+      lastMessageAt: new Date(),
       unreadCount: sql`${conversation.unreadCount} + 1`,
-      windowExpiresAt: meta?.at ? latest(conversation.windowExpiresAt, new Date(meta.at.getTime() + 24 * 3600 * 1000)) : new Date(Date.now() + 24 * 3600 * 1000),
+      windowExpiresAt: new Date(Date.now() + 24 * 3600 * 1000),
     })
     .where(eq(conversation.id, conversationId));
   return msg;
+}
+
+/**
+ * The row id of a customer's WhatsApp message, made from Meta's id for it. The primary
+ * key is then the rule "one row per WhatsApp message": two copies of one delivery that
+ * arrive in the same moment cannot both be saved, whatever either of them read first.
+ */
+export async function inboundRowId(waMessageId: string): Promise<string> {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(waMessageId));
+  return `wa-${Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 40)}`;
+}
+
+/**
+ * Save a customer's WhatsApp message once. Null: another copy of it is saved already, and
+ * nothing was changed. The message, its unread count and `also` (the step mark of
+ * process-inbound.ts) are one transaction: all of them happened, or none.
+ *
+ * `at` is when WhatsApp delivered it. A message saved later than that keeps its place in
+ * the chat and its real 24-hour window.
+ */
+export async function recordInboundOnce(
+  conversationId: string,
+  body: string,
+  meta: InboundMeta & { waMessageId: string | null; at?: Date },
+  also?: (tx: Pick<DB, "execute">) => Promise<unknown>
+) {
+  const id = meta.waMessageId ? await inboundRowId(meta.waMessageId) : undefined;
+  const at = meta.at ?? new Date();
+  return getDb().transaction(async (tx) => {
+    const [msg] = await tx
+      .insert(message)
+      .values({
+        ...inboundRow(conversationId, body, meta),
+        ...(id ? { id } : {}),
+        waMessageId: meta.waMessageId,
+        ...(meta.at ? { createdAt: meta.at } : {}),
+      })
+      .onConflictDoNothing({ target: message.id })
+      .returning();
+    if (!msg) return null;
+    await tx
+      .update(conversation)
+      .set({
+        lastMessageAt: latest(conversation.lastMessageAt, at),
+        unreadCount: sql`${conversation.unreadCount} + 1`,
+        windowExpiresAt: latest(conversation.windowExpiresAt, new Date(at.getTime() + 24 * 3600 * 1000)),
+      })
+      .where(eq(conversation.id, conversationId));
+    await also?.(tx);
+    return msg;
+  });
 }

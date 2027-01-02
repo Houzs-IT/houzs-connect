@@ -7,7 +7,7 @@ import { contact, conversation, payment } from "@/db/schema";
 import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // not the store review account
 import { parseAmount } from "@/lib/amount";
 import { mayConfirmPayments } from "@/lib/payment-access";
-import { onPaymentVerified, paymentErpLock } from "@/lib/sync/erp-payments";
+import { markKeyed, onPaymentVerified, paymentErpLock } from "@/lib/sync/erp-payments";
 import { demoNotice, reviewer } from "@/lib/review-writes";
 import { isReviewEmail } from "@/lib/store-review";
 
@@ -27,7 +27,7 @@ async function authorize(paymentId: string) {
   const db = getDb();
   const row = await db.query.payment.findFirst({ where: eq(payment.id, paymentId), with: { contact: true } });
   if (!row || row.contact.companyId !== me.companyId) return null;
-  return { db, row, demo: isReviewEmail(me.email) };
+  return { db, row, me, demo: isReviewEmail(me.email) };
 }
 
 /**
@@ -81,6 +81,19 @@ export async function reviewPayment(
   // Confirming is the point a payment flows into the ERP (onto its Sales Order).
   // The demo company's payment never reaches the ERP.
   if (status === "VERIFIED") await (auth.demo ? demoNotice() : onPaymentVerified(auth.db, paymentId));
+  revalidatePath("/payments");
+  return { ok: true };
+}
+
+/**
+ * Say that a payment the ERP could not put on the order by itself was keyed in there by
+ * hand, or take that back. A mark in Connect only: nothing is sent and no amount changes.
+ */
+export async function markPaymentKeyed(paymentId: string, keyed: boolean): Promise<{ ok: boolean; error?: string }> {
+  const auth = await authorize(paymentId);
+  if (!auth) return { ok: false, error: "Not found." };
+  const done = !auth.demo && (await markKeyed(auth.db, paymentId, keyed ? auth.me.name : null));
+  if (!done) return { ok: false, error: "This payment has changed. Open it again and look at where it stands." };
   revalidatePath("/payments");
   return { ok: true };
 }

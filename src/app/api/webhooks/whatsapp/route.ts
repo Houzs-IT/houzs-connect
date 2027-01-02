@@ -4,10 +4,10 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { ensureContactColumns } from "@/db/ensure";
 import { webhookEvent } from "@/db/schema";
-import { processDelivery, type WaEntry } from "@/lib/whatsapp/process-inbound";
 import { loadRoutingTable } from "@/lib/whatsapp/channels";
 import { mustRefuse, signatureState, type SignatureState } from "@/lib/whatsapp/signature";
 import { sharedSecretMatches } from "@/lib/webhook-auth";
+import { processDelivery, type WaEntry } from "@/lib/whatsapp/process-inbound";
 
 /**
  * Meta WhatsApp Cloud API webhook.
@@ -115,12 +115,13 @@ export async function POST(req: NextRequest) {
   // continues under waitUntil (the Worker keeps running after the response);
   // outside the Worker (tests, scripts) it simply runs inline.
   const entries = body.entry;
-  const work = processDelivery(db, entries, routing, null)
-    .then(({ note, processed }) => finish(note, processed))
+  const work = processDelivery(db, { eventId, entries, routing })
+    .then((r) => (r.busy ? undefined : finish(r.note, r.processed)))
     .catch(async (e) => {
-    console.error("WEBHOOK_WORK_FAIL", e);
-    await finish(`failed:${String((e as Error)?.message ?? e).slice(0, 120)}`, false).catch(() => {});
-  });
+      console.error("WEBHOOK_WORK_FAIL", e);
+      // "failed:..." is picked up again by the scheduled sweep (lib/whatsapp/pick-up.ts).
+      await finish(`failed:${String((e as Error)?.message ?? e).slice(0, 120)}`, false).catch(() => {});
+    });
   try {
     getCloudflareContext().ctx.waitUntil(work);
   } catch {

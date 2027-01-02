@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { handleErpWebhook, type ErpWebhookPayload } from "@/lib/automation/dispatch";
+import type { ErpWebhookPayload } from "@/lib/automation/dispatch";
+import { receiveErpWebhook } from "@/lib/automation/erp-once";
 import { companyKeyRefusal, erpWebhookCaller } from "@/lib/webhook-auth";
 
 /**
@@ -13,6 +14,11 @@ import { companyKeyRefusal, erpWebhookCaller } from "@/lib/webhook-auth";
  * `companySlug: "the-conts"` with a named automation; 403 / 400 otherwise.
  * If the secret is not set, every call is refused with 503 unless
  * WHATSAPP_MODE=DEMO (see src/lib/webhook-auth.ts).
+ *
+ * Two optional fields make sending again safe (src/lib/automation/erp-once.ts):
+ * `requestId`, the same for every copy of one event, and `sentAt`. A repeat gets the
+ * first answer with `duplicate: true`; 409 means it was received but its result is not
+ * known or not there yet, and nothing was sent a second time.
  *
  * Example:
  *   curl -X POST https://chat.houzscentury.com/api/webhooks/erp \
@@ -53,8 +59,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: refusal }, { status: refusal === "automation required" ? 400 : 403 });
   }
 
-  const result = await handleErpWebhook(body);
-  return NextResponse.json(result, { status: result.ok ? 200 : 400 });
+  const result = await receiveErpWebhook(body);
+  return NextResponse.json(result.body, { status: result.status });
 }
 
 export async function GET() {

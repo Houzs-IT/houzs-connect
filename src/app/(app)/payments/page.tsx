@@ -359,7 +359,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
                                 st === "SYNCED" && sync?.erpStatus === "needs_manual"
                                   ? ["text-[var(--color-pastel-orange-ink)]", L.erpNeedsManual]
                                   : st === "SYNCED"
-                                    ? ["text-[var(--color-success)]", L.erpSynced]
+                                    ? ["text-[var(--color-success)]", sync?.keyed ? L.erpKeyedShort : L.erpSynced]
                                     : st === "BLOCKED"
                                       ? ["text-[var(--color-danger)]", L.erpBlocked]
                                       : (sync?.attempts ?? 0) >= PUSH_STUCK_AFTER

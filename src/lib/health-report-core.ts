@@ -31,14 +31,25 @@ export type HealthInput = {
   storage: { bound: boolean; ok: boolean; latency_ms: number };
   /**
    * Parts of failed24h that are nobody's fault here: unreachable24h, the customer's number cannot receive (131026);
-   * held24h, WhatsApp held the message back itself (130472, 131049).
+   * held24h, WhatsApp held the message back itself (130472, 131049). unknown24h: WhatsApp did not say whether it
+   * took the message, so the customer may have it.
    */
-  messages: { in24h: number; out24h: number; failed24h: number; unreachable24h: number; held24h: number; waiting: number } | null;
+  messages: { in24h: number; out24h: number; failed24h: number; unreachable24h: number; held24h: number; unknown24h: number; waiting: number } | null;
   size: { databaseBytes: number; connectBytes: number } | null;
   automations: { failedCalls24h: number; stuck: number; overdue: number } | null;
   drip: { overdue: number } | null;
-  payments: { pending: number; manyTries: number; blocked: number } | null;
-  ticks: { errors24h: number; errors1h: number } | null;
+  /** manual: the ERP has the payment in its own list and a person must put it on the order. */
+  payments: { pending: number; manyTries: number; blocked: number; manual: number } | null;
+  /** Payment slips still to check; late = more than one working day. */
+  slips: { waiting: number; late: number } | null;
+  /** WhatsApp deliveries: unfinished after 10 minutes, and given to a person who has not closed them. */
+  deliveries: { unfinished: number; person: number } | null;
+  /** Customers' answers the ERP does not have yet: being sent again, or given to a person. */
+  answers: { waiting: number; person: number } | null;
+  /** The daily copies of the ERPs' staff lists that are set up here. goodHours: since the last good one, null = none in 8 days. */
+  staffLists: { name: string; last: string | null; goodHours: number | null }[] | null;
+  /** errors11m: the last five runs before this one (one every 2 minutes). */
+  ticks: { errors24h: number; errors2h: number; errors1h: number; errors11m: number } | null;
   /** Errors counted in the last 24 hours (lib/screen-errors-store.ts). */
   errors: { server: number; screen: number } | null;
   problems: HealthProblem[];
@@ -93,6 +104,7 @@ function messageChecks(m: HealthInput["messages"]): HealthCheck[] {
   const why = [
     m.unreachable24h ? `${m.unreachable24h} because the customer's number cannot receive` : "",
     m.held24h ? `${m.held24h} held back by WhatsApp` : "",
+    m.unknown24h ? `${m.unknown24h} not known if delivered` : "",
   ].filter(Boolean);
   const failedOf = `${m.failed24h} of ${m.out24h} messages sent in 24 hours failed`;
   return [
@@ -106,7 +118,7 @@ function messageChecks(m: HealthInput["messages"]): HealthCheck[] {
         : [failedOf, ...why].join(", "),
       broken
         ? "Most messages are failing. Check the WhatsApp account and its payment in Meta, then System Logs."
-        : "Open System Logs, Message history, filter Failed, and resend or call the customer."
+        : "Open System Logs, Message history, filter Failed, and resend or call the customer. Not known if delivered: ask the customer first, they may have it."
     ),
     check(
       "messages_waiting",
@@ -197,16 +209,97 @@ function automationChecks(a: HealthInput["automations"], d: HealthInput["drip"])
 
 function paymentCheck(p: HealthInput["payments"]): HealthCheck {
   if (!p) return unread("erp_payments", "Payments to the ERP");
-  const waiting = p.pending + p.blocked;
+  const waiting = p.pending + p.blocked + p.manual;
   return check(
     "erp_payments",
     "Payments to the ERP",
     String(waiting),
-    p.blocked || p.manyTries ? "warning" : "ok",
+    p.blocked || p.manual || p.manyTries ? "warning" : "ok",
     waiting
-      ? `${p.pending} being sent (${p.manyTries} tried 10 times or more), ${p.blocked} need a person`
-      : "Every confirmed payment is in the ERP",
-    "Payments: open each one marked not in the ERP and read why. First check the order in the ERP. If the payment was already keyed in there by hand, do not send it again. To send it again press Reopen, correct it (for example the order number), Save, Confirm."
+      ? `${p.manual} not on the order until a person finishes them in the ERP, ${p.blocked} the ERP did not take, ${p.pending} being sent (${p.manyTries} tried 10 times or more)`
+      : "The ERP took every confirmed payment, or a colleague keyed it in there",
+    "Payments, Confirmed: open each one that is not on the order and check the order in the ERP. Already there: press Already keyed in the ERP. Not there: finish it in the ERP. One the ERP did not take can also be reopened, corrected and confirmed again."
+  );
+}
+
+/** The moment one working day (24 hours, Saturday and Sunday left out, Malaysia time) before `now`. Public holidays are not known here. */
+export function oneWorkingDayBefore(now: Date): Date {
+  const OFFSET = 8 * 3_600_000;
+  const DAY = 86_400_000;
+  let t = now.getTime() + OFFSET;
+  let left = DAY;
+  for (;;) {
+    // The start of the day that `t` is in, or ends.
+    const start = Math.ceil(t / DAY - 1) * DAY;
+    const weekday = new Date(start).getUTCDay();
+    const free = weekday === 0 || weekday === 6;
+    if (!free && t - start >= left) return new Date(t - left - OFFSET);
+    if (!free) left -= t - start;
+    t = start;
+  }
+}
+
+function slipCheck(s: HealthInput["slips"]): HealthCheck {
+  if (!s) return unread("slips_waiting", "Payment slips to check");
+  return check(
+    "slips_waiting",
+    "Payment slips to check",
+    String(s.late),
+    s.late ? "warning" : "ok",
+    s.late
+      ? `${plural(s.late, "payment slip")} not checked for more than one working day, ${s.waiting} waiting in all`
+      : s.waiting
+        ? `${plural(s.waiting, "slip")} waiting, none for more than one working day`
+        : "No payment slip is waiting",
+    "Open Payments, To check, and confirm or reject the oldest first."
+  );
+}
+
+function deliveryCheck(d: HealthInput["deliveries"]): HealthCheck {
+  if (!d) return unread("messages_unfinished", "Customer messages not finished");
+  return check(
+    "messages_unfinished",
+    "Customer messages not finished",
+    String(d.unfinished + d.person),
+    // Connect finishes them by itself within minutes. One that is still there means that this does not work.
+    d.unfinished ? "critical" : d.person ? "warning" : "ok",
+    d.unfinished || d.person
+      ? `${d.unfinished} not finished after 10 minutes, ${d.person} need a person to look`
+      : "Every message WhatsApp sent us was finished",
+    "Super Admin: System Logs, Webhook deliveries. Open the customer's chat, answer if nobody did, then press I have dealt with it. Not finished after 10 minutes: tell IT now."
+  );
+}
+
+function answerCheck(a: HealthInput["answers"]): HealthCheck {
+  if (!a) return unread("erp_answers", "Customer answers to the ERP");
+  return check(
+    "erp_answers",
+    "Customer answers to the ERP",
+    String(a.waiting + a.person),
+    a.waiting || a.person ? "warning" : "ok",
+    a.waiting || a.person ? `${a.waiting} being sent again, ${a.person} need a person` : "No customer answer is waiting for the ERP",
+    "Super Admin: System Logs, Webhook deliveries, source Customer answers to the ERP. Enter the answer on the order in the ERP, then press I have dealt with it."
+  );
+}
+
+function staffListCheck(lists: HealthInput["staffLists"]): HealthCheck {
+  const key = "staff_lists";
+  const label = "Staff lists from the ERPs";
+  if (!lists) return unread(key, label);
+  if (!lists.length) return check(key, label, "Off", "off", "Not set up here");
+  const wrong = lists.flatMap((l) => {
+    const good = l.goodHours === null ? "no good copy in 8 days" : `last good copy ${plural(Math.round(l.goodHours), "hour")} ago`;
+    if (l.last === "blocked") return [`${l.name}: stopped for safety, too many people to switch off, ${good}`];
+    if (l.last === "error") return [`${l.name}: failed, ${good}`];
+    return l.goodHours === null || l.goodHours > 26 ? [`${l.name}: ${good}`] : [];
+  });
+  return check(
+    key,
+    label,
+    wrong.length ? String(wrong.length) : "OK",
+    wrong.length ? "warning" : "ok",
+    wrong.length ? wrong.join(". ") : "Copied in the last 26 hours",
+    "New staff may not be able to sign in, and people who left may still be. IT: System Logs, Webhook deliveries, newest staff list row. Stopped for safety: check the ERP's list, then copy it from Settings, Team."
   );
 }
 
@@ -216,9 +309,10 @@ function tickCheck(t: HealthInput["ticks"]): HealthCheck {
     "scheduled_jobs",
     "Scheduled jobs",
     String(t.errors24h),
-    // The tick runs every 2 minutes, so 15 failures in an hour is half of all runs.
-    t.errors1h >= 15 ? "critical" : t.errors24h ? "warning" : "ok",
-    t.errors24h ? `${plural(t.errors24h, "run")} had an error in 24 hours, ${t.errors1h} in the last hour` : "No errors in 24 hours",
+    // A run comes every 2 minutes and does what the one before could not, so a single failure mends itself:
+    // it is listed and raises nothing. Five in a row, or half of an hour's runs, is work not being done.
+    t.errors11m >= 5 || t.errors1h >= 15 ? "critical" : t.errors2h >= 3 || t.errors24h >= 5 ? "warning" : "ok",
+    t.errors24h ? `${plural(t.errors24h, "run")} had an error in 24 hours, ${t.errors2h} in the last 2 hours` : "No errors in 24 hours",
     "Open System Logs and look at the cron errors. Tell IT if they keep coming."
   );
 }
@@ -245,6 +339,7 @@ export function buildHealthReport(i: HealthInput): HealthReport {
     counts.messages_failed_24h = i.messages.failed24h;
     counts.messages_unreachable_24h = i.messages.unreachable24h;
     counts.messages_held_by_whatsapp_24h = i.messages.held24h;
+    counts.messages_unknown_24h = i.messages.unknown24h;
     counts.messages_waiting_over_15m = i.messages.waiting;
   }
   if (i.size) {
@@ -260,6 +355,16 @@ export function buildHealthReport(i: HealthInput): HealthReport {
   if (i.payments) {
     counts.payments_pending_erp = i.payments.pending;
     counts.payments_blocked_erp = i.payments.blocked;
+    counts.payments_to_finish_in_erp = i.payments.manual;
+  }
+  if (i.slips) counts.payment_slips_late = i.slips.late;
+  if (i.deliveries) {
+    counts.deliveries_unfinished = i.deliveries.unfinished;
+    counts.deliveries_for_person = i.deliveries.person;
+  }
+  if (i.answers) {
+    counts.erp_answers_waiting = i.answers.waiting;
+    counts.erp_answers_for_person = i.answers.person;
   }
   if (i.ticks) counts.tick_errors_24h = i.ticks.errors24h;
   if (i.errors) counts.errors_24h = i.errors.server + i.errors.screen;
@@ -282,7 +387,7 @@ export function buildHealthReport(i: HealthInput): HealthReport {
   );
   // With the database down the other reads were not tried: five "could not be checked" lines would bury the one fault.
   const checks = i.db.ok
-    ? [database, storage, trafficCheck(i.messages, i.now), sizeCheck(i.size), ...messageChecks(i.messages), ...automationChecks(i.automations, i.drip), paymentCheck(i.payments), tickCheck(i.ticks), errorCheck(i.errors)]
+    ? [database, storage, trafficCheck(i.messages, i.now), sizeCheck(i.size), ...messageChecks(i.messages), ...automationChecks(i.automations, i.drip), deliveryCheck(i.deliveries), answerCheck(i.answers), paymentCheck(i.payments), slipCheck(i.slips), staffListCheck(i.staffLists), tickCheck(i.ticks), errorCheck(i.errors)]
     : [database, storage];
 
   const published = publishedAt(i.buildId, i.now);

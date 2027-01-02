@@ -3,7 +3,8 @@
 
 import { keyOwner } from "@/lib/api-keys";
 import { sendApiMessage } from "@/lib/api-messages";
-import { handleDriverEvent, handleErpWebhook, type DriverEventPayload, type ErpWebhookPayload } from "@/lib/automation/dispatch";
+import { handleDriverEvent, type DriverEventPayload, type ErpWebhookPayload } from "@/lib/automation/dispatch";
+import { receiveErpWebhook } from "@/lib/automation/erp-once";
 import { isStageSignal } from "@/lib/automation/stages";
 import type { KeptCall } from "./held";
 
@@ -21,11 +22,13 @@ export async function runKeptCall(call: KeptCall, arrived: Date): Promise<string
   const passing = call.kind === "driver" && (call.body.event === "EN_ROUTE" || call.body.event === "ARRIVED");
   if (passing && Date.now() - arrived.getTime() > TOO_LATE_MS) return "check:call-too-late";
   const result = call.kind === "erp"
-    ? await handleErpWebhook(call.body as unknown as ErpWebhookPayload)
+    ? (await receiveErpWebhook(call.body as unknown as ErpWebhookPayload)).body
     : await handleDriverEvent(call.body as unknown as DriverEventPayload);
-  if (!result.ok) return "check:call-refused";
+  const triggered = "triggered" in result ? (result.triggered as string[] | undefined) : undefined;
+  // The ERP had sent the same event before the closing, and how that one ended is not known.
+  if (!result.ok) return "duplicate" in result ? "check:call-maybe-done" : "check:call-refused";
   const asked = call.kind === "erp" ? call.body.automation : null;
   // A stage signal only moves a tag: with no chat to tag there is nothing for a person to send.
-  const nothingSent = typeof asked === "string" && !isStageSignal(asked) && !asked.startsWith("__") && !("triggered" in result && result.triggered?.length);
+  const nothingSent = typeof asked === "string" && !isStageSignal(asked) && !asked.startsWith("__") && !triggered?.length;
   return nothingSent ? "check:call-nothing-sent" : "kept:done";
 }

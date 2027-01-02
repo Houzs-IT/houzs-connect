@@ -20,8 +20,9 @@ import { asGraph, type FlowGraph, type FlowNode } from "./types";
 import { hasTemplate } from "./template-step";
 import { CUSTOMER_DATE_KEYS, DELIVERY_DATE_HISTORY_KEY } from "./delivery-history";
 import { dueAt } from "./time";
-import { callRestApi, restPolicy, secretsForCompany, type RestBindings, type RestSecrets } from "./rest";
-import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { callRestApi, restPolicy, secretsForCompany, type RestSecrets } from "./rest";
+import { erpBindings, extraRestHosts, isPreview } from "./rest-env";
+import { answerOf, keepAnswer } from "./answer-retry";
 import { applyParams, cleanParam, interpolate, interpolateForCustomer } from "./vars";
 import { DELIVERY_STATUS_KEY, DELIVERY_STATUS_REF_KEY, statusOrderRef } from "./delivery-status";
 import { PROPOSED_DATE_KEY, readPinned, withPinned, type PinnedAttrs } from "./order-pin";
@@ -47,37 +48,6 @@ import {
 
 const MAX_STEPS = 100; // safety against cycles
 
-/** Hostnames served by the ERP worker, all answered by the one ERP binding. */
-const ERP_HOSTS = ["erp.houzscentury.com"];
-
-function erpBindings(): RestBindings {
-  let erp: CloudflareEnv["ERP"];
-  try {
-    erp = getCloudflareContext().env.ERP;
-  } catch {
-    erp = undefined; // not inside the Worker (seed script, tests)
-  }
-  if (!erp) return {};
-  return Object.fromEntries(ERP_HOSTS.map((h) => [h, erp]));
-}
-/** REST_API_ALLOWED_HOSTS: hosts a call_rest_api node may reach beyond the built-in list. */
-function extraRestHosts(): string | undefined {
-  try {
-    return getCloudflareContext().env.REST_API_ALLOWED_HOSTS ?? process.env.REST_API_ALLOWED_HOSTS;
-  } catch {
-    return process.env.REST_API_ALLOWED_HOSTS;
-  }
-}
-/** PR preview or staging. Read from the Worker env as well: `next dev` puts
- *  .dev.vars there but not on process.env. */
-function isPreview(): boolean {
-  if (process.env.CONNECT_PREVIEW === "1") return true;
-  try {
-    return getCloudflareContext().env.CONNECT_PREVIEW === "1";
-  } catch {
-    return false; // not inside the Worker (seed script, tests)
-  }
-}
 const MAX_JUMP_DEPTH = 10; // safety against jump_to_automation chains forming a cycle
 
 function nextNodeId(
@@ -488,9 +458,14 @@ async function execNode(
           .set({ context: sql`coalesce(${automationRun.context}, '{}'::jsonb) || ${JSON.stringify({ conversationId: ctx.conversationId })}::jsonb` })
           .where(eq(automationRun.id, ctx.runId));
       }
+      // An answer for the ERP is kept, and sent again until it gets through (answer-retry.ts).
+      const answer = answerOf(res);
+      const callId = answer && !res.ok ? await keepAnswer(db, { runId: ctx.runId, contactId: ctx.contactId, companyId: ctx.companyId, answer, res }) : null;
       await logStep(ctx.runId, {
         node: node.id,
         type: node.type,
+        ...(answer ? { answer: answer.about } : {}),
+        ...(callId ? { callId } : {}),
         method: res.method,
         url: res.url,
         ok: res.ok,

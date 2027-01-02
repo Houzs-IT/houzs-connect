@@ -381,9 +381,9 @@ code `CONNECT`, and the hub's answer is `https://support.houzscentury.com/api/sy
   a 503 and sends again. `put-back.ts` is part of the scheduled run: in order of arrival, one at
   a time, each waited for. New deliveries join the box until it is empty, and delays, campaigns,
   stages and drips wait for that too.
-- `process-inbound.ts` is what the webhook did inside its route before, now shared by both. For a kept
-  delivery it also marks each message `begun` and `done` in the delivery's row (`payload._work`). One that was
-  begun and not finished is never answered again: a person looks.
+- `process-inbound.ts` is what the webhook did inside its route before, shared by the webhook, the pick-up of 6i and
+  this. It marks how far each message got in the delivery's row (`payload._work`). One that may have been
+  answered is never answered again: a person looks.
 - Flows run for a kept message however late; a welcome or away message only within 20 minutes. What
   did not clearly end well goes to `failed/` and to a person in System Logs, Webhook deliveries
   (`whatsapp-check`), who closes it with "I have dealt with it" (Super Admin).
@@ -397,6 +397,24 @@ code `CONNECT`, and the hub's answer is `https://support.houzscentury.com/api/sy
   runs each once. One that broke off, found no automation or was refused goes to a person in System Logs.
 - A new outside sender needs a line in `CALL_PATHS` (held.ts) and in `kept-calls.ts`, or it is refused. Reading through `/api/v1` is refused.
   Smoke: `smoke-held-deliveries.mjs`.
+
+## 6i. Work that stopped halfway
+
+`webhook_event` is the list of what arrived; `processed = false` means "not finished". No
+table or column was added for any of this.
+
+| What | How it is finished | Where a person sees it |
+| --- | --- | --- |
+| A WhatsApp delivery (`source = whatsapp`) | `src/lib/whatsapp/process-inbound.ts` marks each step in the row; `pick-up.ts` (every scheduled run) goes on from there for 3 days. Nothing that may have answered the customer is run again | `source = whatsapp-check` |
+| The same delivery twice at once | the message's row id is made from WhatsApp's id, so the second copy saves nothing and answers nothing (`transport.ts` `recordInboundOnce`) | |
+| An ERP event sent twice | optional `requestId` and `sentAt` on `POST /api/webhooks/erp` (`src/lib/automation/erp-once.ts`). Without them nothing changes | |
+| A customer's answer the ERP did not take | `src/lib/automation/answer-retry.ts` sends the same body with the same `callback_id` for a day. A newer answer takes its place; if the ERP has asked about the order again since, a person decides | `source = erp-answer` |
+| A payment the ERP took but could not put on the order | Payments, "Already keyed in the ERP" (a mark in Connect only; `erp-payments-core.ts` `withKeyed`) | Payments |
+
+A person closes the first and fourth in System Logs, Webhook deliveries ("I have dealt with it",
+Super Admin). Each has its own light in the health report. Older ERP events are also
+`processed = false`; they are only a log and must never be run again. Smokes:
+`smoke-unfinished-deliveries.mjs`, `smoke-erp-repeats.mjs`.
 
 ## 7. Build phases
 

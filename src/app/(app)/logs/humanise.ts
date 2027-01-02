@@ -51,12 +51,19 @@ function describeMessage(m: WaMessage, say: Say): string {
   return say("sent a message", "发了消息");
 }
 
-/** What our handler recorded it did — stored in eventType. */
-/** WhatsApp messages kept during maintenance that a person has to look at (lib/system-upgrade/put-back.ts). English only, like the whole maintenance function. */
-const KEPT_FOR_PERSON: Record<string, string> = {
-  "check:maybe-answered": "Kept during maintenance. It stopped while the customer was being answered, so nothing was sent again. Open the chat and see whether they got an answer.",
-  "check:slip-not-read": "Kept during maintenance. The message is in the chat, but the picture could not be put into Payments. If it is a payment slip, record it by hand.",
-  "check:gave-up": "Kept during maintenance. Connect tried several times and could not save it. Look for the customer in the inbox and write to them. Tell IT.",
+/**
+ * What a person has to look at: a WhatsApp delivery that broke off (lib/whatsapp/pick-up.ts) or was kept during
+ * maintenance (lib/system-upgrade/put-back.ts), and a customer's answer the ERP did not take (lib/automation/answer-retry.ts).
+ */
+const FOR_PERSON: Record<string, string> = {
+  "check:maybe-answered": "It stopped while the customer was being answered, so nothing was sent again. Open the chat and see whether they got an answer.",
+  "check:not-answered": "It was saved late, so nothing was answered automatically. Open the chat and answer the customer.",
+  "check:slip-not-read": "The message is in the chat, but the picture could not be put into Payments. If it is a payment slip, record it by hand.",
+  "check:gave-up": "Connect tried several times and could not save it. Look for the customer in the inbox and write to them. Tell IT.",
+  "check:too-old": "It broke off days ago and was never finished. Look for the customer in the inbox and check that they were answered.",
+  "person:answered-again": "The customer answered again for some of these orders, so the older answer was not sent. Check every order in the ERP.",
+  "person:asked-again": "The customer was asked about this order again before the ERP took the older answer, so it was not sent. Check in the chat and in the ERP which answer counts.",
+  "person:no-answer": "The ERP could not be reached for a day. Enter the customer's answer in the ERP by hand.",
   "check:number-not-assigned": "Kept during maintenance, but this WhatsApp number does not belong to a company. Set it in Settings, Phone numbers, then write to the customer.",
   "check:call-maybe-done": "Kept during maintenance. It stopped in the middle, so nothing was sent again. Open the customer's chat and see whether the message is there.",
   "check:call-nothing-sent": "Kept during maintenance, but no message went out: this automation is not set up or not switched on. Send it by hand if the customer still needs it.",
@@ -66,6 +73,7 @@ const KEPT_FOR_PERSON: Record<string, string> = {
   "check:cannot-open": "Kept during maintenance, but it could not be opened again. Tell IT at once: a customer may be waiting.",
 };
 
+/** What our handler recorded it did — stored in eventType. */
 function describeOutcome(eventType: string | null, processed: boolean, say: Say): Pick<WebhookSummary, "outcome" | "tone"> {
   // The signature verdict rides after "|sig:"; the outcome is what comes before.
   const t = (eventType ?? "").split("|sig:")[0];
@@ -106,8 +114,8 @@ function describeOutcome(eventType: string | null, processed: boolean, say: Say)
   }
   if (t === "kept:done") return { outcome: "Kept during maintenance and done after the opening.", tone: "ok" };
   if (t === "kept:unknown-key") return { outcome: "Kept during maintenance, then thrown away: its API key is not valid.", tone: "warn" };
-  const kept = KEPT_FOR_PERSON[t];
-  if (kept) return { outcome: processed ? `A colleague has dealt with it. ${kept}` : kept, tone: processed ? "ok" : "bad" };
+  const person = FOR_PERSON[t] ?? (t.startsWith("person:refused") ? "The ERP refused the customer's answer. Enter it in the ERP by hand." : null);
+  if (person) return { outcome: processed ? `A colleague has dealt with it. ${person}` : person, tone: processed ? "ok" : "bad" };
   if (t.startsWith("numbers:")) {
     const ok = t.endsWith(":ok");
     return {
@@ -144,7 +152,7 @@ export function summarise(
   lang: Lang = "en"
 ): WebhookSummary {
   const say = sayIn(lang);
-  const { outcome, tone } = describeOutcome(eventType, processed, say);
+  let { outcome, tone } = describeOutcome(eventType, processed, say);
 
   if (source === "numbers") {
     // What an owner or admin did to a number on Settings → Phone numbers, and
@@ -207,24 +215,60 @@ export function summarise(
     };
   }
 
+  if (source === "erp-answer") {
+    // lib/automation/answer-retry.ts
+    const p = (payload ?? {}) as { about?: { question?: string; refs?: string[] }; tries?: number; closedBy?: string };
+    const t = eventType ?? "";
+    const own: Pick<WebhookSummary, "outcome" | "tone"> | null =
+      t === "waiting"
+        ? { outcome: "The ERP has not taken it yet. Connect keeps trying.", tone: "warn" }
+        : t === "sent"
+          ? { outcome: "The ERP has it now.", tone: "ok" }
+          : t === "superseded"
+            ? { outcome: "Not needed any more: the customer answered again since.", tone: "ok" }
+            : null;
+    return {
+      headline: `A customer's answer for order ${p.about?.refs?.join(", ") || "?"}`,
+      details: [`tried ${p.tries ?? 1} times`, p.closedBy ? `closed by ${p.closedBy}` : ""].filter(Boolean),
+      ...(own ?? { outcome, tone }),
+    };
+  }
+
+  if (source === "erp-org" || source === "erp-directory") {
+    // The daily copies of the staff lists (lib/sync/erp-org-run.ts, other-erp-run.ts).
+    const result = (eventType ?? "").split(":")[1];
+    return {
+      headline: source === "erp-org" ? "Staff list copied from the Houzs ERP" : "Staff lists copied from Hookka and The Conts",
+      details: [],
+      ...(result === "blocked"
+        ? { outcome: "Stopped for safety: too many people would have been switched off. Check the ERP's list.", tone: "bad" as const }
+        : result === "error"
+          ? { outcome: "It did not work. Connect tries again by itself.", tone: "bad" as const }
+          : { outcome, tone }),
+    };
+  }
+
   const fromSystem = !!payload && typeof payload === "object" && "phone" in payload;
   if (fromSystem || (source !== "whatsapp" && source !== "whatsapp-check" && source !== "whatsapp-held")) {
     // ERP / driver webhooks carry a flat payload with a phone and attributes.
     const p = (payload ?? {}) as { phone?: string; name?: string; automation?: string; event?: string; template?: string };
     const who = p.name ? `${p.name} (${p.phone ?? say("no number", "没有号码")})` : (p.phone ?? say("a customer", "某位顾客"));
-    const from = source === "driver" ? say("The driver app", "司机应用") : source === "erp-org" ? say("The ERP staff list", "ERP 员工名单") : source.startsWith("whatsapp-") || source === "maintenance" ? say("Another system", "另一个系统") : source.toUpperCase();
+    const from = source === "driver" ? say("The driver app", "司机应用") : source.startsWith("whatsapp-") || source === "maintenance" ? say("Another system", "另一个系统") : source.toUpperCase();
     return {
       headline: p.event
         ? say(`Driver update for ${who}: ${p.event.toLowerCase().replace(/_/g, " ")}`, `${who} 的送货更新：${p.event.toLowerCase().replace(/_/g, " ")}`)
-        : source === "erp-org"
-          ? say("Staff list copied from the ERP", "从 ERP 复制员工名单")
-          : p.template
-            ? `${from} asked to send the template ${p.template} to ${who}`
+        : p.template
+          ? `${from} asked to send the template ${p.template} to ${who}`
           : say(`${from} sent an order update for ${who}`, `${from} 发来 ${who} 的订单更新`),
       details: [p.automation ? say(`automation: ${p.automation}`, `自动化：${p.automation}`) : ""].filter(Boolean),
       outcome,
       tone,
     };
+  }
+
+  if (source === "whatsapp" && !processed && /^(message|status)?$|^failed:/.test((eventType ?? "").split("|sig:")[0]) && eventType !== "failed:routing-table-unreadable") {
+    outcome = "Received, but not finished yet. Connect tries again by itself. Still here after 10 minutes: tell IT.";
+    tone = "warn";
   }
 
   const value = (

@@ -4,8 +4,8 @@
 //
 // A delivery leaves the box only when its handling ended well, or when it lies in failed/ and
 // System Logs has a row for a person. Everything before that may be repeated: the row's id is made
-// from the delivery's name, and process-inbound.ts marks in it which messages it began and finished.
-// One that was begun and not finished is not answered again: a person looks.
+// from the delivery's name, and process-inbound.ts marks in it how far each message got. One that
+// may have been answered is not answered again: a person looks.
 
 import { sql } from "drizzle-orm";
 import { auditActorOf, setAuditActor } from "@/db/audit-actor";
@@ -125,16 +125,10 @@ async function one(db: DB, env: HeldEnv, files: Store, code: string, name: strin
   if (unreadable) return toPerson(unreadable);
   if ((row.payload._held?.tries ?? 1) > MAX_TRIES) return toPerson("check:gave-up");
 
-  const mark = async (id: string, step: string) => {
-    await db.execute(sql`
-      update connect.webhook_event
-      set payload = payload || jsonb_build_object('_work', coalesce(payload->'_work', '{}'::jsonb) || ${JSON.stringify({ [id]: step })}::jsonb)
-      where id = ${rowId(name)}`);
-  };
   if (call) {
     // It may have sent a WhatsApp message before it broke off, so it is never run twice.
     if (row.payload._work?.call) return toPerson("check:call-maybe-done");
-    await mark("call", "begun");
+    await db.execute(sql`update connect.webhook_event set payload = payload || '{"_work":{"call":"begun"}}'::jsonb where id = ${rowId(name)}`);
     const before = auditActorOf(db);
     const outcome = await runKeptCall(call, arrival(name)).catch((e: unknown) => {
       console.error("[system-upgrade] a kept call of another system broke off", e);
@@ -148,18 +142,20 @@ async function one(db: DB, env: HeldEnv, files: Store, code: string, name: strin
     return "done";
   }
 
-  let result: { note: string; processed: boolean };
+  let result: Awaited<ReturnType<typeof processDelivery>>;
   try {
-    result = await processDelivery(db, body!.entry!, routing, {
-      at: arrival(name),
-      marks: row.payload._work ?? {},
-      mark,
+    result = await processDelivery(db, {
+      eventId: rowId(name),
+      entries: body!.entry!,
+      routing,
+      again: { at: arrival(name), marks: row.payload._work ?? {}, kept: true },
     });
   } catch (e) {
     console.error("[system-upgrade] a kept WhatsApp delivery did not go through: tried again on the next run", e);
     await db.execute(sql`update connect.webhook_event set event_type = ${`failed:${String((e as Error)?.message ?? e).slice(0, 120)}`} where id = ${rowId(name)}`).catch(() => {});
     return "again";
   }
+  if (result.busy) return "again";
   if (!result.processed) return toPerson(result.note.startsWith("dropped:number-not-assigned") ? "check:number-not-assigned" : result.note);
   await close(db, name, "whatsapp", `${result.note};kept-during-maintenance`, true);
   await files.delete(heldPrefix(code) + name);

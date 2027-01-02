@@ -2,7 +2,7 @@
 // the env is set (WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID). In DEMO these functions are
 // no-ops so the app runs without a Meta account; flip the env to go live with no other
 // code change. Docs: https://developers.facebook.com/docs/whatsapp/cloud-api
-import { NO_ANSWER } from "./window";
+import { NO_ANSWER, notKnown } from "./window";
 import type { FlowButton } from "@/lib/automation/types";
 import { metaToken } from "./token";
 
@@ -126,7 +126,10 @@ async function post(
       } catch {
         if (raw) text = raw.slice(0, 400);
       }
-      out.error = text;
+      // A fault on Meta's side: it may have taken the message before it failed.
+      const unknown = res.status >= 500;
+      out.error = unknown ? notKnown(text) : text;
+      if (unknown) out.unknown = true;
     }
     return null;
   }
@@ -143,7 +146,8 @@ async function post(
     // 200 with no message id. Meta does this for a recipient it accepts the
     // shape of but will not route to — the username case — and it is invisible
     // unless the body is kept, because there is no `error` object to read.
-    out.error = `Meta accepted the request but returned no message id. Response: ${raw.slice(0, 300)}`;
+    out.error = notKnown(`accepted, without a message number. ${raw.slice(0, 300)}`);
+    out.unknown = true;
   }
   return id;
 }

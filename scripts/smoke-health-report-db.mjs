@@ -54,6 +54,7 @@ const { ensurePaymentErpColumns } = await load("../src/lib/sync/erp-payments.ts"
 await ensureDripTables(getDb());
 await ensureAutomationRunColumns(getDb());
 await ensurePaymentErpColumns(getDb());
+const { OTHER_ERPS } = await load("../src/lib/erp-logins.ts");
 const { sendHealthReportToHub, gatherHealth } = await load("../src/lib/health-report.ts");
 
 const cleanup = async () => {
@@ -61,6 +62,8 @@ const cleanup = async () => {
   await client`delete from connect.automation_run where id like 'zz-hr-%'`;
   await client`delete from connect.drip_enrollment where id like 'zz-hr-%'`;
   await client`delete from connect.payment where id like 'zz-hr-%'`;
+  await client`delete from connect.contact where id like 'zz-hr-%'`;
+  await client`delete from connect.company where id like 'zz-hr-%'`;
   await client`delete from connect.webhook_event where id like 'zz-hr-%' or id = 'health-report' or source in ('screen', 'numbers')`;
 };
 await cleanup();
@@ -103,8 +106,37 @@ await pay("zz-hr-p2", JSON.stringify({ status: "BLOCKED", attempts: 1 }));
 await pay("zz-hr-p3", JSON.stringify({ status: "SYNCED", attempts: 1 }));
 await client`insert into connect.webhook_event (id, source, event_type, payload, created_at)
   values ('zz-hr-w1', 'cron', 'cron:tick:error', ${JSON.stringify({ errors: { drip: "boom" } })}::text::jsonb, ${ago(10)})`;
+await pay("zz-hr-p4", JSON.stringify({ status: "SYNCED", erpStatus: "needs_manual", attempts: 1 }));
+await pay("zz-hr-p5", JSON.stringify({ status: "SYNCED", erpStatus: "keyed_by_hand", attempts: 1 }));
+// Slips to check: nine days old is late wherever a weekend falls; the demo company's are nobody's work.
+process.env.STORE_REVIEW_COMPANY_CODE = "ZZDEMO";
+await client`insert into connect.company (id, code, name, slug) values ('zz-hr-co', 'ZZREAL', 'Smoke', 'zz-hr-co'), ('zz-hr-demo', 'ZZDEMO', 'Smoke demo', 'zz-hr-demo')`;
+await client`insert into connect.contact (id, company_id, phone) values ('zz-hr-ct', 'zz-hr-co', '999000001'), ('zz-hr-cd', 'zz-hr-demo', '999000002')`;
+await client`insert into connect.payment (id, contact_id, status, created_at) values
+  ('zz-hr-s1', 'zz-hr-ct', 'PENDING', ${ago(9 * 1440)}), ('zz-hr-s2', 'zz-hr-ct', 'PENDING', ${ago(5)}), ('zz-hr-s3', 'zz-hr-cd', 'PENDING', ${ago(9 * 1440)})`;
+const ev = (id, source, type, min, processed = false, payload = {}) => client`insert into connect.webhook_event (id, source, event_type, payload, processed, created_at)
+  values (${id}, ${source}, ${type}, ${JSON.stringify(payload)}::text::jsonb, ${processed}, ${ago(min)})`;
+await ev("zz-hr-u1", "whatsapp", "message", 15);
+await ev("zz-hr-u2", "whatsapp", "message", 5); // still within its time
+await ev("zz-hr-u3", "whatsapp", "message", 15, true);
+await ev("zz-hr-u4", "erp", "order_event", 15); // the ERP's events are never counted
+await ev("zz-hr-k1", "whatsapp-check", "check:maybe-answered", 90);
+await ev("zz-hr-k2", "whatsapp-check", "check:maybe-answered", 90, true);
+await ev("zz-hr-a1", "erp-answer", "waiting", 90);
+await ev("zz-hr-a2", "erp-answer", "person:no-answer", 90);
+await ev("zz-hr-a3", "erp-answer", "sent", 90, true);
+// The other ERPs' last run was logged as good, with one of the lists held back.
+await ev("zz-hr-l1", "erp-org", "erp-org:ok", 60, true);
+await ev("zz-hr-l2", "erp-directory", "erp-directory:ok", 1620, true, { hookka: { created: 0 } });
+await ev("zz-hr-l3", "erp-directory", "erp-directory:ok", 30, true, { hookka: { created: 0 }, conts: { blocked: true } });
+env.ERP_SERVICE_TOKEN = "test";
+for (const { urlVar, keyVar } of Object.values(OTHER_ERPS)) Object.assign(env, { [urlVar]: "https://erp.test", [keyVar]: "test" });
+// A call that failed and got through later is not a failure any more.
+await run("zz-hr-r7", "completed", 5, JSON.stringify([{ type: "call_rest_api", ok: false, at: ago(5), resentAt: ago(1) }]));
 await msg("zz-hr-m7", "FAILED", 5);
 await client`update connect.message set failed_code = '131049' where id = 'zz-hr-m7'`;
+// A photo WhatsApp did not answer for: still drawn as a photo, and it says why it failed.
+await msg("zz-hr-m8", "FAILED", 4, JSON.stringify({ kind: "media", failed: { reason: "No answer for the photo", unknown: true } }));
 // Screen and server errors: the same one twice is one row counted twice.
 const { saveScreenError, MAX_ROWS_PER_HOUR } = await load("../src/lib/screen-errors-store.ts");
 const { onRequestError } = await load("../src/instrumentation.ts");
@@ -130,12 +162,17 @@ assert(report.ok && report.db.ok && report.storage.ok, "database and files answe
 assert(!report.checks.some((c) => c.value === "?"), `every read worked: ${JSON.stringify(report.checks)}`);
 const added = (k) => report.counts[k] - (before[k] ?? 0);
 for (const [k, want] of Object.entries({
-  messages_in_24h: 1, messages_out_24h: 6, messages_failed_24h: 3, messages_unreachable_24h: 1, messages_held_by_whatsapp_24h: 1, errors_24h: 3, messages_waiting_over_15m: 1,
+  messages_in_24h: 1, messages_out_24h: 7, messages_failed_24h: 4, messages_unreachable_24h: 1, messages_held_by_whatsapp_24h: 1, errors_24h: 3, messages_waiting_over_15m: 1,
   automation_failed_calls_24h: 1, automation_stuck: 2, automation_overdue: 1,
-  drip_overdue: 1, payments_pending_erp: 1, payments_blocked_erp: 1, tick_errors_24h: 1,
+  drip_overdue: 1, payments_pending_erp: 1, payments_blocked_erp: 1, payments_to_finish_in_erp: 1, payment_slips_late: 1,
+  deliveries_unfinished: 1, deliveries_for_person: 1, erp_answers_waiting: 1, erp_answers_for_person: 1, messages_unknown_24h: 1, tick_errors_24h: 1,
 })) assert(added(k) === want, `${k}: ${added(k)} (want ${want})`);
 assert(report.counts.database_size_mb > 0 && report.counts.connect_size_mb >= 0, "sizes measured");
 assert(report.counts.connect_size_mb <= report.counts.database_size_mb, "Connect is part of the database");
+const light = (key) => report.checks.find((c) => c.key === key);
+assert(light("staff_lists").status === "warning" && light("staff_lists").summary === "Houzs ERP: failed, last good copy 1 hour ago. Hookka and The Conts: stopped for safety, too many people to switch off, last good copy 27 hours ago", `staff lists: ${JSON.stringify(light("staff_lists"))}`);
+assert(light("erp_payments").status === "warning" && light("messages_unfinished").status === "critical" && light("scheduled_jobs").status === "ok", "the lights");
+assert(report.problems.some((p) => p.error === "No answer for the photo"), "a photo that failed says why");
 assert(report.problems.some((p) => p.where === "drip" && p.error === "boom"), "the failed job is listed");
 assert(report.problems.some((p) => p.where === "WhatsApp"), "the failed message is listed");
 assert(report.problems.some((p) => p.error === "131026 · Message undeliverable"), "a reason that came back later is listed too");

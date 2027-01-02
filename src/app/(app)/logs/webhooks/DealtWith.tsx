@@ -27,7 +27,7 @@ export function DealtWith({ id }: { id: string }) {
         }
         className="h-[44px] rounded-[8px] border border-[var(--color-border)] px-3 text-[12.5px] font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-2)] disabled:opacity-40 md:h-[32px]"
       >
-        {pending ? "Saving..." : "I have dealt with it"}
+        {pending ? t.logs.dealtSaving : t.logs.dealtWith}
       </button>
       {error && (
         <p role="alert" className="mt-1.5 text-[11.5px] text-[var(--color-danger)]">

@@ -211,6 +211,8 @@ export interface RestCallResult {
   text: string;
   /** Response text capped much harder, for the run log. */
   snippet: string;
+  /** The body as sent, when there was one. For answer-retry.ts; never written to the run log. */
+  sentBody?: string;
   /** Present only on failure: why the call did not succeed. */
   error?: string;
   /** `{secret:NAME}` header references that resolved to nothing. */
@@ -307,7 +309,14 @@ export const REST_MAX_REDIRECTS = 5;
 export async function callRestApi(
   data: NonNullable<FlowNode["data"]> | undefined,
   ctx: VarContext,
-  opts?: { timeoutMs?: number; secrets?: RestSecrets; bindings?: RestBindings; policy?: RestPolicy }
+  opts?: {
+    timeoutMs?: number;
+    secrets?: RestSecrets;
+    bindings?: RestBindings;
+    policy?: RestPolicy;
+    /** Sent as it is, in place of the step's own body: placeholders in it were filled when it was first sent. */
+    exactBody?: string;
+  }
 ): Promise<RestCallResult> {
   const d = data ?? {};
   const method = String(d.method ?? "POST").trim().toUpperCase() || "POST";
@@ -328,15 +337,16 @@ export async function callRestApi(
 
   const found = { missing: new Set<string>(), refused: new Set<string>(), used: new Set<string>() };
   const headers = parseHeaders(d.headers, ctx, opts?.secrets, parsed, found);
-  const secretNotes = {
+  const carriesSecret = found.used.size > 0;
+  const rawBody = typeof d.body === "string" ? d.body : "";
+  const body = opts?.exactBody ?? (rawBody ? interpolateBody(rawBody, ctx) : "");
+  // GET/HEAD cannot carry a body; sending one makes fetch throw.
+  const sendBody = body !== "" && method !== "GET" && method !== "HEAD";
+  const notes = {
+    ...(sendBody ? { sentBody: body } : {}),
     ...(found.missing.size ? { missingSecrets: [...found.missing] } : {}),
     ...(found.refused.size ? { refusedSecrets: [...found.refused] } : {}),
   };
-  const carriesSecret = found.used.size > 0;
-  const rawBody = typeof d.body === "string" ? d.body : "";
-  const body = rawBody ? interpolateBody(rawBody, ctx) : "";
-  // GET/HEAD cannot carry a body; sending one makes fetch throw.
-  const sendBody = body !== "" && method !== "GET" && method !== "HEAD";
   if (sendBody && !hasHeader(headers, "content-type")) {
     const looksJson = /^[[{]/.test(body.trim());
     headers["Content-Type"] = looksJson ? "application/json" : "text/plain;charset=UTF-8";
@@ -359,7 +369,7 @@ export async function callRestApi(
       const res = await doFetch(hopUrl.toString(), { method: hopMethod, headers: hopHeaders, body: hopBody, signal, redirect: "manual" });
       const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
       if (location) {
-        const fail = (error: string) => ({ ...base, ...secretNotes, ...via, status: res.status, error, responseHeaders: diagHeaders(res) });
+        const fail = (error: string) => ({ ...base, ...notes, ...via, status: res.status, error, responseHeaders: diagHeaders(res) });
         if (carriesSecret) return fail(`redirect not followed: the request carried a secret (to ${location.slice(0, 200)})`);
         if (hop >= REST_MAX_REDIRECTS) return fail(`too many redirects`);
         let next: URL;
@@ -389,7 +399,7 @@ export async function callRestApi(
       const capped = truncate(text, REST_SAVE_MAX_CHARS);
       return {
         ...base,
-        ...secretNotes,
+        ...notes,
         ...via,
         ok: res.ok,
         status: res.status,
@@ -403,7 +413,7 @@ export async function callRestApi(
     const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
     return {
       ...base,
-      ...secretNotes,
+      ...notes,
       ...via,
       error: timedOut
         ? "The other system did not answer in time."

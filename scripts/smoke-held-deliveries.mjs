@@ -200,7 +200,8 @@ try {
     ["the store does not give it back", () => void (bucket.fail = (op, k) => { if (op === "get" && k.includes("/held/")) throw new Error("down"); }), () => void (bucket.fail = null)],
     ["its row cannot be written", () => stop("smoke_held_row", "insert", "webhook_event"), () => mend("smoke_held_row", "webhook_event")],
     ["the message cannot be saved", () => stop("smoke_held_msg", "insert", "message", "when (new.direction = 'IN')"), () => mend("smoke_held_msg", "message")],
-    ["its beginning cannot be written down", () => stop("smoke_held_step", "update", "webhook_event", `when (new.payload->>'_work' like '%"begun"%')`), () => mend("smoke_held_step", "webhook_event")],
+    ["its saving cannot be written down", () => stop("smoke_held_step", "update", "webhook_event", `when (new.payload->>'_work' like '%"saved"%')`), () => mend("smoke_held_step", "webhook_event")],
+    ["it is saved, and stops before the answer", () => stop("smoke_held_step", "update", "webhook_event", `when (new.payload->>'_work' like '%"flows"%')`), () => mend("smoke_held_step", "webhook_event")],
     ["the end cannot be written down", () => stop("smoke_held_end", "update", "webhook_event", "when (new.processed)"), () => mend("smoke_held_end", "webhook_event")],
     ["it is done but cannot be taken out", () => void (bucket.fail = (op, k) => { if (op === "delete" && k.includes("/held/")) throw new Error("down"); }), () => void (bucket.fail = null)],
   ];
@@ -249,6 +250,22 @@ try {
   await sql`update connect.webhook_event set processed = true where id = ${e[0].id}`;
   await putBack();
   assert(box("failed/").length === 0, "and is cleared then");
+
+  // Saved, stopped before the answer, and a colleague wrote to the customer meanwhile: no automatic words after that.
+  turn(true);
+  const byHand = delivery("60111114303");
+  await arrive(byHand.body);
+  turn(false);
+  await stop("smoke_held_step", "update", "webhook_event", `when (new.payload->>'_work' like '%"flows"%')`);
+  await putBack();
+  await mend("smoke_held_step", "webhook_event");
+  await sql`insert into connect.message (id, conversation_id, direction, type, body, status, is_bot)
+    select 'smoke-held-byhand', conversation_id, 'OUT', 'TEXT', 'by hand', 'SENT', false from connect.message where wa_message_id = ${byHand.wamid}`;
+  out = await putBack();
+  e = await eventOf(byHand.wamid);
+  assert(out.toPerson === 1 && e[0].event_type === "check:not-answered" && (await chat("60111114303")).out.join() === "by hand", `left to the colleague: ${JSON.stringify(e)}`);
+  await sql`update connect.webhook_event set processed = true where id = ${e[0].id}`;
+  await putBack();
 
   // Five tries, then a person.
   turn(true);
@@ -512,6 +529,24 @@ try {
   assert((await notes("60111115008"))[0].event_type === "kept:done", "a tag nobody has is not a message for a person to send");
   assert(auditActorOf(db) === null, "what the run does next is not written down under the last caller's name");
   assert((await notes("60111115001"))[0].event_type === "check:call-nothing-sent" && box("failed/").length > before, "a message that did not go out is for a person");
+
+  // The ERP sent it before the closing, and again while closed: carried out once, as when open.
+  const { receiveErpWebhook } = await load("../src/lib/automation/erp-once.ts");
+  const numbered = order("60111115005", { requestId: "smoke-held-request-1", attributes: { ref_1: "SMOKE-A" } });
+  await receiveErpWebhook(numbered);
+  await receiveErpWebhook(order("60111115005", { attributes: { ref_1: "SMOKE-B" } }));
+  turn(true);
+  await call(ERP, numbered, "smoke-erp");
+  turn(false);
+  await putBack();
+  const refOf = async () => (await sql`select attributes from connect.contact where phone = '60111115005'`)[0].attributes.ref_1;
+  assert((await refOf()) === "SMOKE-B" && (await notes("60111115005"))[0].event_type === "kept:done", `a repeat changes nothing: ${await refOf()}`);
+  await sql`update connect.webhook_event set payload = jsonb_set(payload, '{_once,state}', '"sending"') where id like 'erp-%' and payload->>'requestId' = 'smoke-held-request-1'`;
+  turn(true);
+  await call(ERP, numbered, "smoke-erp");
+  turn(false);
+  await putBack();
+  assert((await notes("60111115005"))[1].event_type === "check:call-maybe-done" && (await refOf()) === "SMOKE-B", "the first one stopped while sending: a person looks");
 
   // Broken off in the middle: never a second message.
   turn(true);

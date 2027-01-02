@@ -229,7 +229,13 @@ const erpSync = sql`(to_jsonb("payment")->'erp_sync')`;
 function erpView(status: string, sync: ErpSyncState | null): { state: string; reason: string | null; salesOrder: string | null } {
   const ref = sync?.soNo || sync?.erpPaymentRef || null;
   if (sync?.status === "SYNCED") {
-    return { state: sync.erpStatus === "needs_manual" ? "NOT on the order yet: someone must finish it in the ERP" : "in the ERP", reason: sync.reason ?? null, salesOrder: ref };
+    const state =
+      sync.erpStatus === "needs_manual"
+        ? "NOT on the order yet: someone must finish it in the ERP"
+        : sync.erpStatus === "keyed_by_hand"
+          ? "keyed in the ERP by hand, as a colleague marked it"
+          : "in the ERP";
+    return { state, reason: sync.reason ?? null, salesOrder: ref };
   }
   if (status !== "VERIFIED") return { state: "not sent (only a confirmed payment is sent)", reason: null, salesOrder: null };
   if (sync?.status === "BLOCKED") return { state: "NOT in the ERP: refused, and it is not tried again by itself", reason: sync.reason ?? null, salesOrder: null };
@@ -752,7 +758,7 @@ export const ENDPOINTS: Endpoint[] = [
           blocked: c.blocked,
           tags: c.tagLinks.map((t) => t.tag.name),
           // The list keeps every field but clips long values; /contacts/:id has them whole.
-          fields: Object.fromEntries(Object.entries(attrs(c.attributes)).map(([k, v]) => [k, typeof v === "string" ? clip(v, 80) : v])),
+          fields: Object.fromEntries(Object.entries(attrs(c.attributes)).filter(([k]) => !k.startsWith("__")).map(([k, v]) => [k, typeof v === "string" ? clip(v, 80) : v])),
           updatedAt: c.updatedAt,
         })),
       };
@@ -825,7 +831,7 @@ export const ENDPOINTS: Endpoint[] = [
       const filter = and(
         mine,
         ["PENDING", "VERIFIED", "REJECTED"].includes(st) ? sql`${payment.status} = ${st}` : undefined,
-        strParam(q.erp) === "missing" ? sql`${payment.status} = 'VERIFIED' and coalesce(${erpSync}->>'status', '') <> 'SYNCED'` : undefined,
+        strParam(q.erp) === "missing" ? sql`${payment.status} = 'VERIFIED' and (coalesce(${erpSync}->>'status', '') <> 'SYNCED' or ${erpSync}->>'erpStatus' = 'needs_manual')` : undefined,
         term
           ? or(
               ilike(contact.name, like(term)),

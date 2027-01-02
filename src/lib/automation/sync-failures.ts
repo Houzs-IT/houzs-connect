@@ -43,7 +43,7 @@ export function toErp(url: unknown): boolean {
 /**
  * The failed hand-overs in a run's log: call_rest_api entries with `ok` false and
  * a method other than GET (a GET only reads). A step skipped in a preview has no
- * `ok` and does not count. A log or an entry of any other shape is passed over.
+ * `ok` and does not count, nor does a call that got through on a later try. A log or an entry of any other shape is passed over.
  */
 export function failedCalls(log: unknown): FailedCall[] {
   if (!Array.isArray(log)) return [];
@@ -52,6 +52,8 @@ export function failedCalls(log: unknown): FailedCall[] {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return;
     const e = entry as Record<string, unknown>;
     if (e.type !== "call_rest_api" || e.ok !== false) return;
+    // It failed then, and got through later (answer-retry.ts): the ERP has the answer.
+    if (typeof e.resentAt === "string") return;
     // The engine always writes the method. An entry without one counts: POST is the step's default.
     if (typeof e.method === "string" && e.method.trim().toUpperCase() === "GET") return;
     // No time it can read: it cannot be placed on the thread, or told from an older one.

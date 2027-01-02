@@ -3,6 +3,8 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { getDb } from "@/db/client";
 import { webhookEvent } from "@/db/schema";
 import { resumeDueDelays, sendDueScheduledCampaigns } from "@/lib/automation/sweeper";
+import { resendAnswers } from "@/lib/automation/answer-retry";
+import { pickUpUnfinished } from "@/lib/whatsapp/pick-up";
 import { endKeptSignIns, putBackHeld } from "@/lib/system-upgrade/put-back";
 import { sweepStageClock } from "@/lib/automation/stage-sweep";
 import { sendWhatsAppUsageToHub } from "@/lib/billing-hub";
@@ -28,7 +30,8 @@ import { withEgressCaller } from "@houzs-it/egress-tracking";
  * every couple of minutes and POSTs this route, so the work runs in a normal
  * request context where getDb() and secrets behave exactly as in any request (a
  * Worker scheduled() handler cannot call getDb() directly). It runs the time-based
- * sweeps: resume Delay runs that are due, send scheduled campaigns that are
+ * sweeps: resume Delay runs that are due, finish
+ * WhatsApp deliveries that broke off, send the ERP the customers' answers it did not take, send scheduled campaigns that are
  * due, once a day send the WhatsApp spend per company to the IT Hub, about every 4
  * minutes send it Connect's own health report, and the AI
  * Connector's morning briefs / urgent alerts (round 4d, lib/mcp/proactive-run.ts;
@@ -59,6 +62,13 @@ export async function POST(req: NextRequest) {
   const summary: Record<string, unknown> = {};
   const errors: Record<string, string> = {};
 
+  // WhatsApp deliveries that broke off halfway: finished, or handed to a person (lib/whatsapp/pick-up.ts).
+  // First: what was kept during maintenance, and what the clock starts, came after them.
+  try {
+    summary.pickUp = await withEgressCaller("cron:pickUp", () => pickUpUnfinished(getDb()));
+  } catch (e) {
+    errors.pickUp = tickError(e);
+  }
   // WhatsApp deliveries kept during maintenance (lib/system-upgrade/put-back.ts). Until the last one
   // is through, nothing below that the clock starts may run: a reminder must not act on "no answer
   // yet" while the customer's answer lies in the box.
@@ -80,6 +90,12 @@ export async function POST(req: NextRequest) {
     if (!boxWaits) summary.delays = await withEgressCaller("cron:delays", () => resumeDueDelays());
   } catch (e) {
     errors.delays = tickError(e);
+  }
+  // Customers' answers the ERP did not take, sent to it again (lib/automation/answer-retry.ts).
+  try {
+    summary.erpAnswers = await withEgressCaller("cron:erpAnswers", () => resendAnswers(getDb()));
+  } catch (e) {
+    errors.erpAnswers = tickError(e);
   }
   try {
     if (!boxWaits) summary.campaigns = await withEgressCaller("cron:campaigns", () => sendDueScheduledCampaigns());
@@ -165,6 +181,8 @@ export async function POST(req: NextRequest) {
   const didWork =
     (summary.delays as { resumed?: number })?.resumed ||
     (summary.campaigns as { campaigns?: number })?.campaigns ||
+    (summary.pickUp as { picked?: number })?.picked ||
+    (summary.erpAnswers as { tried?: number })?.tried ||
     summary.held ||
     summary.signOuts ||
     (summary.drip as { sent?: number })?.sent ||
