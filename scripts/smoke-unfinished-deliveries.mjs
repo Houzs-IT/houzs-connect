@@ -49,6 +49,8 @@ for (const [file, name] of [["auto-reply", "ensureAutoReplyTable"], ["auto-assig
 }
 const { POST } = await load("../src/app/api/webhooks/whatsapp/route.ts");
 const { pickUpUnfinished } = await load("../src/lib/whatsapp/pick-up.ts");
+const { processDelivery } = await load("../src/lib/whatsapp/process-inbound.ts");
+const { loadRoutingTable } = await load("../src/lib/whatsapp/channels.ts");
 
 const SLUG = "smoke-unfinished-co";
 const PN = "smoke-unfinished-pn";
@@ -244,7 +246,39 @@ try {
   const paid = (await sql`select count(*)::int as n from connect.payment where receipt_media_url = 'whatsapp-media:smoke-unfinished-slip2'`)[0].n;
   assert(paid === 1 && (await eventOf(mid.wamid)).event_type === "check:maybe-answered" && (await chat("60111113214")).out.length === 1, `one payment, a person, no second answer: ${paid}, ${JSON.stringify(await eventOf(mid.wamid))}`);
 
-  // ── 9. What is not work to do ──
+  // The payment can never be written down: the person is told about the picture, not that the message is lost.
+  // A text in the same delivery does not wait for it.
+  const never = delivery("60111113215", { type: "image", image: { id: "smoke-unfinished-slip3", mime_type: "image/jpeg" } });
+  never.body.entry[0].changes[0].value.messages.push({ from: "60111113217", id: `${never.wamid}-text`, type: "text", text: { body: "hello" } });
+  await sql.unsafe("create trigger smoke_break_pay before insert on connect.payment for each row execute function connect.smoke_break();");
+  try {
+    await post(never.body);
+    assert((await chat("60111113217")).out.join() === WELCOME, "the message behind the picture is answered at once");
+    await older(never.wamid);
+    for (let i = 0; i < 3; i++) {
+      assert((await sweep()).failed === 1, `slip, try ${i + 1} fails`);
+      await sql`update connect.webhook_event set payload = jsonb_set(payload, '{_pickup,at}', to_jsonb(now() - interval '4 minutes')) where id = ${(await eventOf(never.wamid)).id}`;
+    }
+    await sweep();
+  } finally {
+    await sql`drop trigger smoke_break_pay on connect.payment`;
+  }
+  assert((await eventOf(never.wamid)).event_type === "check:slip-not-read" && (await chat("60111113215")).out.length === 1, `a person records it, got ${JSON.stringify(await eventOf(never.wamid))}`);
+
+  // ── 9. Two runs reach one message: the one that comes second neither answers nor closes the row ──
+  const two = delivery("60111113216");
+  await breakAt("flows");
+  await post(two.body);
+  await mend();
+  const twoId = (await eventOf(two.wamid)).id;
+  await sql`update connect.webhook_event set payload = jsonb_set(payload, array['_work', ${two.wamid}::text], '"flows"') where id = ${twoId}`;
+  const second = await processDelivery(db, { eventId: twoId, entries: two.body.entry, routing: await loadRoutingTable(db), again: { at: new Date(), marks: { [two.wamid]: "saved" }, kept: false } });
+  assert(second.busy === true && (await chat("60111113216")).out.length === 0, `left to the run that is answering, got ${JSON.stringify(second)}`);
+  await older(two.wamid);
+  await sweep();
+  assert((await eventOf(two.wamid)).event_type === "check:maybe-answered", "and if that run broke off, a person still hears of it");
+
+  // ── 10. What is not work to do ──
   const erp = await left({ phone: "60111113210", automation: "Smoke" }, { source: "erp", type: "Smoke" });
   const refused = await left({ bytes: 3 }, { type: "rejected:signature-invalid" });
   const unassigned = await left(delivery("60111113211").body, { type: "dropped:number-not-assigned:x" });

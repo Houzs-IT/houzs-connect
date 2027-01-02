@@ -135,6 +135,7 @@ function toBase64(bytes: ArrayBuffer): string {
 // Shared now (lib/raw-fetch.ts) — the automation engine's REST node hit the
 // same empty-400 on its POST to the ERP.
 import { apiKey, rawFetch } from "@/lib/raw-fetch";
+import { recordedFetch, type AiFeature, type Whose } from "@/lib/ai-usage";
 
 const loggedFetch: typeof fetch = async (input, init) => {
   const res = await rawFetch()(input, init);
@@ -181,11 +182,11 @@ function keyShape(): string {
   return `len=${raw.length} removed=${raw.length - clean.length} format=${/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(clean) ? "ok" : "unexpected"}`;
 }
 
-function client(): Anthropic {
-  return new Anthropic({ apiKey: apiKey(), timeout: 60_000, maxRetries: 1, fetch: loggedFetch });
+function client(feature: AiFeature, whose: Whose): Anthropic {
+  return new Anthropic({ apiKey: apiKey(), timeout: 60_000, maxRetries: 1, fetch: recordedFetch({ feature, model: MODEL, whose }, loggedFetch) });
 }
 
-export async function readReceipt(bytes: ArrayBuffer, mimeType: string): Promise<ReceiptResult> {
+export async function readReceipt(bytes: ArrayBuffer, mimeType: string, whose: Whose): Promise<ReceiptResult> {
   if (!receiptVisionConfigured()) return { status: "unavailable", error: "receipt reading is off (RECEIPT_AI) or ANTHROPIC_API_KEY is not set" };
   const mime = mimeType.split(";")[0].trim().toLowerCase();
   const data = toBase64(bytes);
@@ -199,7 +200,7 @@ export async function readReceipt(bytes: ArrayBuffer, mimeType: string): Promise
   if (!file) return { status: "unavailable", error: `cannot read ${mime}` };
 
   try {
-    const response = await client().messages.parse({
+    const response = await client("receipt_read", whose).messages.parse({
       model: MODEL,
       max_tokens: 2048,
       output_config: { effort: "low", format: jsonSchemaOutputFormat(SCHEMA) },
@@ -290,9 +291,9 @@ async function post(step: string, path: string, key: string | null, body: string
  * at all (without a key Anthropic should answer 401), is the key accepted, does
  * a receipt-sized request go through, and does the SDK call the receipt reader
  * makes work. The token-count endpoint is free, so only the last step is billed
- * (a few tokens). Never returns the key, only its shape.
+ * (a few tokens) and recorded, for the company of the person testing. Never returns the key, only its shape.
  */
-export async function probeReceiptAi(): Promise<ProbeResult> {
+export async function probeReceiptAi(companyId: string): Promise<ProbeResult> {
   const key = apiKey();
   const result: ProbeResult = {
     state: receiptAiState(),
@@ -316,7 +317,7 @@ export async function probeReceiptAi(): Promise<ProbeResult> {
   result.steps.push(await post("receipt-sized request (~110 KB)", "/messages/count_tokens", key, ping("a ".repeat(55_000)), 200));
 
   try {
-    const r = await client().messages.parse({
+    const r = await client("connection_test", { companyId }).messages.parse({
       model: MODEL,
       max_tokens: 64,
       output_config: {

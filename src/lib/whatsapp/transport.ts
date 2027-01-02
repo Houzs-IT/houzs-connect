@@ -1,6 +1,6 @@
 import { beginSend } from "./send-receipt";
 import { isReviewChannel } from "@/lib/store-review";
-import { and, desc, eq, ne, sql } from "drizzle-orm";
+import { and, desc, eq, ne, sql, type AnyColumn } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
 import { conversation, message } from "@/db/schema";
 import type { FlowButton } from "@/lib/automation/types";
@@ -479,6 +479,9 @@ const inboundRow = (conversationId: string, body: string, meta?: InboundMeta) =>
   interactivePayload: (meta?.interactivePayload as object) ?? null,
 });
 
+/** The later of the two: a message put back late does not move a chat's times back. */
+const latest = (saved: AnyColumn, at: Date) => sql`greatest(${saved}, ${at.toISOString()}::timestamptz)`;
+
 /** Record an inbound message of the simulator. The WhatsApp webhook uses recordInboundOnce. */
 export async function recordInbound(conversationId: string, body: string, meta?: InboundMeta) {
   const db = getDb();
@@ -519,7 +522,7 @@ export async function recordInboundOnce(
   also?: (tx: Pick<DB, "execute">) => Promise<unknown>
 ) {
   const id = meta.waMessageId ? await inboundRowId(meta.waMessageId) : undefined;
-  const windowEnd = new Date((meta.at ?? new Date()).getTime() + 24 * 3600 * 1000).toISOString();
+  const at = meta.at ?? new Date();
   return getDb().transaction(async (tx) => {
     const [msg] = await tx
       .insert(message)
@@ -535,9 +538,9 @@ export async function recordInboundOnce(
     await tx
       .update(conversation)
       .set({
-        lastMessageAt: new Date(),
+        lastMessageAt: latest(conversation.lastMessageAt, at),
         unreadCount: sql`${conversation.unreadCount} + 1`,
-        windowExpiresAt: sql`greatest(${conversation.windowExpiresAt}, ${windowEnd}::timestamptz)`,
+        windowExpiresAt: latest(conversation.windowExpiresAt, new Date(at.getTime() + 24 * 3600 * 1000)),
       })
       .where(eq(conversation.id, conversationId));
     await also?.(tx);

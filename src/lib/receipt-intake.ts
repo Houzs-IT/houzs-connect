@@ -48,7 +48,8 @@ export async function takeReceiptRead(db: DB, contactId: string): Promise<boolea
   }
 }
 
-async function intake(p: Intake): Promise<void> {
+/** Waits for the reading, and fails when the payment could not be written down. */
+export async function takeInSlip(p: Intake): Promise<void> {
   const db = getDb();
   const blank = (note?: string) =>
     db.insert(paymentTable).values({
@@ -76,7 +77,7 @@ async function intake(p: Intake): Promise<void> {
     await blank();
     return;
   }
-  const res = await readReceipt(file.bytes, file.mimeType);
+  const res = await readReceipt(file.bytes, file.mimeType, { contactId: p.contactId });
   if (res.status === "unavailable") {
     console.warn("RECEIPT_READ_UNAVAILABLE", res.error);
     await blank();
@@ -107,7 +108,7 @@ async function intake(p: Intake): Promise<void> {
  * delivery unfinished, so that it is tried again.
  */
 export function intakeReceipt(p: Intake): Promise<void> {
-  const job = intake(p);
+  const job = takeInSlip(p);
   const logged = job.catch((e) => console.error("RECEIPT_INTAKE_FAIL", e));
   try {
     getCloudflareContext().ctx.waitUntil(logged);

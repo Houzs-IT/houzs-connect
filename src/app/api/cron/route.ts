@@ -5,6 +5,7 @@ import { webhookEvent } from "@/db/schema";
 import { resumeDueDelays, sendDueScheduledCampaigns } from "@/lib/automation/sweeper";
 import { resendAnswers } from "@/lib/automation/answer-retry";
 import { pickUpUnfinished } from "@/lib/whatsapp/pick-up";
+import { endKeptSignIns, putBackHeld } from "@/lib/system-upgrade/put-back";
 import { sweepStageClock } from "@/lib/automation/stage-sweep";
 import { sendWhatsAppUsageToHub } from "@/lib/billing-hub";
 import { advanceDueDripEnrollments } from "@/lib/drip";
@@ -61,16 +62,34 @@ export async function POST(req: NextRequest) {
   const summary: Record<string, unknown> = {};
   const errors: Record<string, string> = {};
 
-  try {
-    summary.delays = await withEgressCaller("cron:delays", () => resumeDueDelays());
-  } catch (e) {
-    errors.delays = tickError(e);
-  }
   // WhatsApp deliveries that broke off halfway: finished, or handed to a person (lib/whatsapp/pick-up.ts).
+  // First: what was kept during maintenance, and what the clock starts, came after them.
   try {
     summary.pickUp = await withEgressCaller("cron:pickUp", () => pickUpUnfinished(getDb()));
   } catch (e) {
     errors.pickUp = tickError(e);
+  }
+  // WhatsApp deliveries kept during maintenance (lib/system-upgrade/put-back.ts). Until the last one
+  // is through, nothing below that the clock starts may run: a reminder must not act on "no answer
+  // yet" while the customer's answer lies in the box.
+  try {
+    const ended = await withEgressCaller("cron:signOuts", () => endKeptSignIns(getDb(), env));
+    if (ended) summary.signOuts = ended;
+  } catch (e) {
+    errors.signOuts = tickError(e);
+  }
+  let boxWaits = true;
+  try {
+    const kept = await withEgressCaller("cron:held", () => putBackHeld(getDb(), env));
+    boxWaits = kept.waiting;
+    if (kept.waiting || kept.done || kept.toPerson) summary.held = kept;
+  } catch (e) {
+    errors.held = tickError(e);
+  }
+  try {
+    if (!boxWaits) summary.delays = await withEgressCaller("cron:delays", () => resumeDueDelays());
+  } catch (e) {
+    errors.delays = tickError(e);
   }
   // Customers' answers the ERP did not take, sent to it again (lib/automation/answer-retry.ts).
   try {
@@ -79,18 +98,18 @@ export async function POST(req: NextRequest) {
     errors.erpAnswers = tickError(e);
   }
   try {
-    summary.campaigns = await withEgressCaller("cron:campaigns", () => sendDueScheduledCampaigns());
+    if (!boxWaits) summary.campaigns = await withEgressCaller("cron:campaigns", () => sendDueScheduledCampaigns());
   } catch (e) {
     errors.campaigns = tickError(e);
   }
   // Stage tags the clock moves: Out Today on the confirmed day, Not Completed after it.
   try {
-    summary.stages = await withEgressCaller("cron:stages", () => sweepStageClock());
+    if (!boxWaits) summary.stages = await withEgressCaller("cron:stages", () => sweepStageClock());
   } catch (e) {
     errors.stages = tickError(e);
   }
   try {
-    summary.drip = await withEgressCaller("cron:drip", () => advanceDueDripEnrollments());
+    if (!boxWaits) summary.drip = await withEgressCaller("cron:drip", () => advanceDueDripEnrollments());
   } catch (e) {
     errors.drip = tickError(e);
   }
@@ -151,7 +170,7 @@ export async function POST(req: NextRequest) {
 
   // Last, so it sees what this tick did. About every 4 minutes; nothing without the hub key (lib/health-report.ts).
   try {
-    summary.health = await withEgressCaller("cron:health", () => sendHealthReportToHub());
+    summary.health = await withEgressCaller("cron:health", () => sendHealthReportToHub({ summary, errors }));
   } catch (e) {
     errors.health = tickError(e);
   }
@@ -164,6 +183,8 @@ export async function POST(req: NextRequest) {
     (summary.campaigns as { campaigns?: number })?.campaigns ||
     (summary.pickUp as { picked?: number })?.picked ||
     (summary.erpAnswers as { tried?: number })?.tried ||
+    summary.held ||
+    summary.signOuts ||
     (summary.drip as { sent?: number })?.sent ||
     (summary.erpPayments as { attempted?: number })?.attempted ||
     (summary.proactive as { briefsSent?: number })?.briefsSent ||

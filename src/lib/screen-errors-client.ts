@@ -2,6 +2,7 @@
 // never its message. A few per page load at most, and it never throws.
 
 import { BUILD_ID } from "@/lib/build-id";
+import { REFUSED_WORDS } from "@/lib/system-upgrade/notice";
 
 const MAX_PER_LOAD = 5;
 const sent = new Set<string>();
@@ -11,6 +12,8 @@ export function reportScreenError(error: unknown): void {
     const name = error instanceof Error ? error.name : "Error";
     // A request cut off because the person moved on is not a fault.
     if (name === "AbortError") return;
+    // Connect being closed for maintenance is not one either.
+    if (error instanceof Error && error.message === REFUSED_WORDS) return;
     const path = window.location.pathname;
     const key = `${path} ${name}`;
     if (sent.size >= MAX_PER_LOAD || sent.has(key)) return;

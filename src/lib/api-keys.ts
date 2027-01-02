@@ -75,16 +75,21 @@ export async function authenticate(req: Request): Promise<{ companyId: string; k
   const header = req.headers.get("authorization") ?? "";
   const key = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!key.startsWith("hc_") || key.length < 20) return null;
+  return keyOwner(await sha256(key), req.headers.get("x-on-behalf-of") ?? "");
+}
+
+/** The same for a call kept during maintenance, of which only the key's SHA-256 was stored. */
+export async function keyOwner(hash: string, onBehalf: string): Promise<{ companyId: string; keyId: string } | null> {
   const db = getDb();
   await ensureSettingsExtras(db);
   const rows = (await db.execute(sql`
     update connect.api_key set last_used_at = now()
-    where hash = ${await sha256(key)} and revoked_at is null
+    where hash = ${hash} and revoked_at is null
     returning id, company_id, name
   `)) as unknown as { id: string; company_id: string; name: string }[];
   const k = rows[0];
   if (!k) return null;
-  const claimed = (req.headers.get("x-on-behalf-of") ?? "").trim().toLowerCase().slice(0, 200);
+  const claimed = onBehalf.trim().toLowerCase().slice(0, 200);
   let onBehalfOf: { memberId: string; name: string; email: string; claimedByCaller: true } | null = null;
   if (claimed) {
     const m = (await db.execute(sql`

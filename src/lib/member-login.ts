@@ -178,16 +178,16 @@ export async function signOutEverywhere(db: DB, person: { email: string; erpUser
     sql`select id from "connect"."member" where lower(email) = ${email} or erp_user_id = ${person.erpUserId}::int`
   );
   if (!rows.length) return 0;
-  await endSessions(db, rows.map((r) => r.id), email);
+  await endSessions(db, rows.map((r) => r.id), email, null);
   return rows.length;
 }
 
 /**
  * Hookka or Conts says this account's password changed (api/erp/password-changed):
  * the sessions its password opened end, whatever company they stand in. Rows another
- * ERP's password opened stay signed in.
+ * ERP's password opened stay signed in. `at` is when it said so, for a message kept during maintenance: who signed in since stays.
  */
-export async function endSessionsOpenedBy(db: DB, system: LoginSystem, address: string): Promise<number> {
+export async function endSessionsOpenedBy(db: DB, system: LoginSystem, address: string, at: Date | null): Promise<number> {
   await ensureMemberLoginColumns(db);
   const rows = await rowsOf<{ id: string; login_system: string | null; code: string | null; name: string }>(
     db,
@@ -195,17 +195,17 @@ export async function endSessionsOpenedBy(db: DB, system: LoginSystem, address: 
         join "connect"."company" c on c.id = m.company_id where lower(m.email) = ${address.trim().toLowerCase()} and now() is not null`
   );
   const ids = rows.filter((r) => signedBy({ loginSystem: r.login_system, companyCode: r.code, companyName: r.name }) === system).map((r) => r.id);
-  if (ids.length) await endSessions(db, ids, null);
+  if (ids.length) await endSessions(db, ids, null, at);
   return ids.length;
 }
 
 /** `email` also ends AI app connections made under that address; null = these rows only. */
-async function endSessions(db: DB, memberIds: string[], email: string | null): Promise<void> {
+async function endSessions(db: DB, memberIds: string[], email: string | null, at: Date | null): Promise<void> {
   // The app's clock, the one sessions are signed with.
-  const now = new Date().toISOString();
+  const until = (at ?? new Date()).toISOString();
   await db.transaction(async (tx) => {
     const t = tx as unknown as DB;
-    await t.execute(sql`update "connect"."member" set sessions_valid_after = ${now}::timestamptz where id in (${idList(memberIds)})`);
+    await t.execute(sql`update "connect"."member" set sessions_valid_after = greatest(sessions_valid_after, ${until}::timestamptz) where id in (${idList(memberIds)})`);
     await endConnections(t, memberIds, email);
   });
 }

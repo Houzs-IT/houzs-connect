@@ -69,6 +69,10 @@ jobs:
       - name: Paste files smoke test (pure, no DB)
         run: node scripts/smoke-paste-files.mjs
 
+      # 2027-01-01: the maintenance switch, in front of every address and on every open page.
+      - name: Maintenance switch smoke test (pure, no DB)
+        run: node scripts/smoke-system-upgrade.mjs
+
       - name: Notice groups smoke test (pure, no DB)
         run: node scripts/smoke-notice-groups.mjs
 
@@ -139,6 +143,11 @@ jobs:
       - name: Store review account writes (own demo rows only, nothing sent)
         run: node scripts/smoke-review-writes.mjs
 
+      # 2027-01-01: WhatsApp messages that arrive during maintenance are kept and put back in
+      # order; a stop at any step loses none of them and never answers a customer twice.
+      - name: Deliveries kept during maintenance smoke test (real Postgres, real gate)
+        run: node scripts/smoke-held-deliveries.mjs
+
       # A customer who said STOP gets no marketing from any path; replies and
       # service templates still go.
       - name: Marketing opt-out smoke test (real Postgres)
@@ -191,6 +200,9 @@ jobs:
       # then every read on real tables, no-op without the key, and the throttle.
       - name: Health report smoke test (pure, no DB)
         run: node scripts/smoke-health-report.mjs
+
+      - name: Health details smoke test (pure, no DB)
+        run: node scripts/smoke-health-details.mjs
 
       - name: Health report smoke test (real Postgres)
         run: node scripts/smoke-health-report-db.mjs
@@ -263,6 +275,11 @@ jobs:
       # failures, the redacted question and no secret or number in the call log.
       - name: AI Connector wrong-answer report smoke test (pure, no DB, no network)
         run: node scripts/smoke-mcp-wrong-answer.mjs
+
+      # 2027-01-02: the Dashboard reply figures read the whole 90 days, and the Live tab
+      # counts everyone waiting.
+      - name: Dashboard figures smoke test (real Postgres)
+        run: node scripts/smoke-dashboard-figures.mjs
 
       # AI Connector end to end against the real Postgres: OAuth → token → MCP
       # tools, own visibility + modules, blocked paths, refresh, disconnect, leak check.
@@ -557,6 +574,11 @@ jobs:
       - name: Receipt limit smoke test (real Postgres)
         run: node scripts/smoke-receipt-limit.mjs
 
+      # Every call to Claude leaves one row of what it used, for the right
+      # company; a new call that is not recorded fails here.
+      - name: AI usage smoke test (real Postgres, loopback Claude)
+        run: node scripts/smoke-ai-usage.mjs
+
       # Browser headers on every page, and a log row for every export.
       - name: Browser headers and export log smoke test (real Postgres)
         run: node scripts/smoke-browser-headers.mjs
@@ -642,3 +664,7 @@ jobs:
         env:
           CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE: "postgresql://user:pass@localhost:5432/placeholder"
         run: pnpm run cf:build
+
+      # The Worker starts at edge/worker.js, which Cloudflare's own tool bundles. Nothing is sent.
+      - name: Worker bundle (dry run)
+        run: node node_modules/wrangler/bin/wrangler.js deploy --dry-run --outdir "$RUNNER_TEMP/worker"
