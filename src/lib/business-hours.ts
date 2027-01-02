@@ -82,13 +82,32 @@ const clockIn = perTimezone({
 });
 const dateIn = perTimezone({ year: "numeric", month: "2-digit", day: "2-digit", weekday: "short" });
 
+const QUARTER_MS = 900_000;
+
+/**
+ * Remembers an answer per quarter hour. Every timezone's offset is a whole number
+ * of quarter hours, so the local date and the offset cannot change inside one. A
+ * 90-day dashboard asks the same few thousand questions hundreds of thousands of times.
+ */
+function perQuarter<T>(ask: (ms: number, tz: string) => T): (ms: number, tz: string) => T {
+  const known = new Map<string, Map<number, T>>();
+  return (ms, tz) => {
+    let answers = known.get(tz);
+    if (!answers || answers.size > 50_000) known.set(tz, (answers = new Map()));
+    const quarter = Math.floor(ms / QUARTER_MS);
+    let answer = answers.get(quarter);
+    if (answer === undefined) answers.set(quarter, (answer = ask(quarter * QUARTER_MS, tz)));
+    return answer;
+  };
+}
+
 /** Offset (ms) by which local wall-clock in `tz` leads UTC at instant `ms`. */
-function tzOffsetMs(ms: number, tz: string): number {
+const tzOffsetMs = perQuarter((ms, tz) => {
   const p = clockIn(tz).formatToParts(new Date(ms));
   const g = (t: string) => Number(p.find((x) => x.type === t)?.value);
   const asUTC = Date.UTC(g("year"), g("month") - 1, g("day"), g("hour"), g("minute"), g("second"));
   return asUTC - ms;
-}
+});
 
 /** Absolute ms for a local wall time (minutes past midnight) on a local Y-M-D in `tz`. */
 function localToMs(y: number, m: number, d: number, minutes: number, tz: string): number {
@@ -97,11 +116,11 @@ function localToMs(y: number, m: number, d: number, minutes: number, tz: string)
 }
 
 /** Local Y-M-D + weekday at instant `ms` in `tz`. */
-function localDate(ms: number, tz: string): { y: number; m: number; d: number; day: Day } {
+const localDate = perQuarter((ms, tz): { y: number; m: number; d: number; day: Day } => {
   const p = dateIn(tz).formatToParts(new Date(ms));
   const g = (t: string) => p.find((x) => x.type === t)?.value ?? "";
   return { y: Number(g("year")), m: Number(g("month")), d: Number(g("day")), day: SHORT_TO_DAY[g("weekday")] ?? "mon" };
-}
+});
 
 /**
  * Seconds of OPEN time between `fromMs` and `toMs`, summing each local day's
