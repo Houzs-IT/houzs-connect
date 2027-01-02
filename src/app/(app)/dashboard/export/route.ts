@@ -1,6 +1,6 @@
 import { exportGate } from "@/lib/export-gate";
 import { recordExport } from "@/lib/export-log";
-import { agentsReport, conversationStatus, messageVolume, replyStats, resolutionStats, supportStats } from "../queries";
+import { READ_LIMIT, agentsReport, conversationStatus, messageVolume, replyStats, resolutionStats, supportStats } from "../queries";
 import { parsePeriod, periodWindow } from "../util";
 
 /**
@@ -33,6 +33,7 @@ export async function GET(req: Request) {
   const lines = [
     row("Houzs Connect dashboard export", w.rangeLabel),
     "",
+    ...(replies.partial || res.partial ? [row("Note", `Too many records to count them all: reply and closing times use only the oldest ${READ_LIMIT}.`)] : []),
     row("Metric", "Value"),
     row("Conversations where the customer wrote", replies.asked),
     row("…of which replied", replies.answered),

@@ -36,8 +36,67 @@ const dayExpr = (col: typeof message.createdAt | typeof conversation.createdAt) 
 
 const n = (q: ReturnType<typeof sql>) => sql<number>`${q}`.mapWith(Number);
 
-/** Messages read to measure reply times in one window. */
-const REPLY_SAMPLE = 20_000;
+/** Rows per read when a figure walks a whole window. */
+const PAGE = 5_000;
+/** The most one figure reads (the database is small). Past it, the screen says the figure is partial. */
+export const READ_LIMIT = 200_000;
+
+/** Where the next page starts. `at` is the database's own text of the time: a Date drops the microseconds. */
+type Cursor = { at: string; id: string };
+
+/** Hands every row to `each`, page by page, oldest first. True if READ_LIMIT cut it short. */
+async function readAll<T extends Cursor>(page: (after: Cursor | null) => Promise<T[]>, each: (row: T) => void) {
+  let after: Cursor | null = null;
+  for (let read = 0; ; read += PAGE) {
+    const rows: T[] = await page(after);
+    if (rows.length && read >= READ_LIMIT) return true;
+    rows.forEach(each);
+    if (rows.length < PAGE) return false;
+    after = rows[rows.length - 1];
+  }
+}
+
+/** The window's messages, only the columns the reply figures use. */
+function walkMessages(companyId: string, from: Date, to: Date | undefined, each: (r: WalkedMessage & Cursor) => void) {
+  const db = getDb();
+  return readAll(
+    (after) =>
+      db
+        .select({
+          id: message.id,
+          at: sql<string>`${message.createdAt}::text`,
+          conversationId: message.conversationId,
+          direction: message.direction,
+          createdAt: message.createdAt,
+          senderId: message.sentByMemberId,
+          isBot: message.isBot,
+          answers: sql<boolean>`${notAutoReply(message.interactivePayload)}`,
+        })
+        .from(message)
+        .innerJoin(conversation, eq(conversation.id, message.conversationId))
+        .innerJoin(contact, eq(contact.id, conversation.contactId))
+        .where(
+          and(
+            eq(contact.companyId, companyId),
+            gte(message.createdAt, from),
+            to ? lt(message.createdAt, to) : undefined,
+            after ? sql`(${message.createdAt}, ${message.id}) > (${after.at}::timestamptz, ${after.id})` : undefined
+          )
+        )
+        .orderBy(asc(message.createdAt), asc(message.id))
+        .limit(PAGE),
+    each
+  );
+}
+
+type WalkedMessage = {
+  conversationId: string;
+  direction: "IN" | "OUT";
+  createdAt: Date;
+  senderId: string | null;
+  isBot: boolean;
+  answers: boolean;
+};
 
 // ─────────────────────────── Reply times ───────────────────────────
 
@@ -56,6 +115,8 @@ export type ReplyStats = {
   byAgent: Map<string, { first: number[]; all: number[] }>;
   /** True when timing was measured in business-open hours (company has hours set). */
   businessHours: boolean;
+  /** True when the window held more than READ_LIMIT messages: the figures cover the oldest ones only. */
+  partial: boolean;
 };
 
 /**
@@ -82,28 +143,6 @@ const measureReplies = cache(async (companyId: string, fromMs: number, toMs: num
   const to = toMs === undefined ? undefined : new Date(toMs);
   const db = getDb();
   const cfg = await loadBusinessHours(db, companyId);
-  const rows = await db
-    .select({
-      conversationId: message.conversationId,
-      direction: message.direction,
-      createdAt: message.createdAt,
-      senderId: message.sentByMemberId,
-      isBot: message.isBot,
-      answers: sql<boolean>`${notAutoReply(message.interactivePayload)}`,
-    })
-    .from(message)
-    .innerJoin(conversation, eq(conversation.id, message.conversationId))
-    .innerJoin(contact, eq(contact.id, conversation.contactId))
-    .where(
-      and(
-        eq(contact.companyId, companyId),
-        gte(message.createdAt, from),
-        to ? lt(message.createdAt, to) : undefined
-      )
-    )
-    .orderBy(asc(message.createdAt))
-    .limit(REPLY_SAMPLE);
-
   const firstIn = new Map<string, number>();
   const answeredAny = new Set<string>(); // got ANY answer — the reply RATE (a flow's or a person's)
   const answeredHuman = new Set<string>(); // got a HUMAN first reply — the FRT timing
@@ -112,12 +151,12 @@ const measureReplies = cache(async (companyId: string, fromMs: number, toMs: num
   const alls: number[] = [];
   const byAgent = new Map<string, { first: number[]; all: number[] }>();
 
-  for (const r of rows) {
+  const partial = await walkMessages(companyId, from, to, (r) => {
     const at = r.createdAt.getTime();
     if (r.direction === "IN") {
       if (!firstIn.has(r.conversationId)) firstIn.set(r.conversationId, at);
       if (!pendingIn.has(r.conversationId)) pendingIn.set(r.conversationId, at);
-      continue;
+      return;
     }
     // Reply RATE counts ANY answer after the customer wrote (bot or human) — so a
     // bot-handled chat still counts as answered. A welcome handles nothing: counted,
@@ -130,9 +169,9 @@ const measureReplies = cache(async (companyId: string, fromMs: number, toMs: num
     // collapse AVG FIRST REPLY to ~0 (time-to-menu, not time-to-human). `isBot`
     // is the reliable signal — since HC-0232 a bot send can also carry a
     // sentByMemberId (the staff who pressed Send in the ERP), so that is NOT it.
-    if (r.isBot) continue;
+    if (r.isBot) return;
     const waiting = pendingIn.get(r.conversationId);
-    if (waiting == null) continue;
+    if (waiting == null) return;
     pendingIn.delete(r.conversationId);
     // elapsedSeconds = business-open seconds when the company has hours set, else
     // wall-clock — so an overnight gap counts only the in-hours part.
@@ -151,7 +190,7 @@ const measureReplies = cache(async (companyId: string, fromMs: number, toMs: num
       bucket?.first.push(f);
     }
     if (agent && bucket) byAgent.set(agent, bucket);
-  }
+  });
 
   const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
   return {
@@ -162,57 +201,48 @@ const measureReplies = cache(async (companyId: string, fromMs: number, toMs: num
     avgReply: avg(alls),
     byAgent,
     businessHours: hasBusinessHours(cfg),
+    partial,
   };
 });
 
 /**
  * Average first-reply time per Malaysian calendar day, aligned to w.buckets, in
- * MINUTES (0 for a day with no measured first reply). Same measurement as
+ * MINUTES (null for a day with no measured first reply: the chart leaves a gap). Same measurement as
  * replyStats (first inbound -> first human reply), bucketed
  * by the day of the customer's first message so the dashboard can show the
  * trend, not just one headline number. Its own message walk so replyStats — the
  * load-bearing FRT query — stays untouched.
  */
-export async function firstReplySeries(companyId: string, w: PeriodWindow): Promise<number[]> {
+export async function firstReplySeries(
+  companyId: string,
+  w: PeriodWindow
+): Promise<{ points: (number | null)[]; partial: boolean }> {
   const db = getDb();
   const cfg = await loadBusinessHours(db, companyId);
-  const rows = await db
-    .select({
-      conversationId: message.conversationId,
-      direction: message.direction,
-      createdAt: message.createdAt,
-      isBot: message.isBot,
-    })
-    .from(message)
-    .innerJoin(conversation, eq(conversation.id, message.conversationId))
-    .innerJoin(contact, eq(contact.id, conversation.contactId))
-    .where(and(eq(contact.companyId, companyId), gte(message.createdAt, w.since)))
-    .orderBy(asc(message.createdAt))
-    .limit(REPLY_SAMPLE);
-
   const firstIn = new Map<string, number>();
   const answered = new Set<string>();
   const byDay = new Map<string, number[]>(); // KL day -> first-reply seconds
-  for (const r of rows) {
+  const partial = await walkMessages(companyId, w.since, undefined, (r) => {
     const at = r.createdAt.getTime();
     if (r.direction === "IN") {
       if (!firstIn.has(r.conversationId)) firstIn.set(r.conversationId, at);
-      continue;
+      return;
     }
     // Human-only + same clock as the headline FRT: skip bot/menu/auto-reply sends.
-    if (r.isBot) continue;
+    if (r.isBot) return;
     const start = firstIn.get(r.conversationId);
-    if (start == null || answered.has(r.conversationId)) continue;
+    if (start == null || answered.has(r.conversationId)) return;
     answered.add(r.conversationId);
     const day = klDayKey(new Date(start)); // bucket by the customer's first message day
     (byDay.get(day) ?? byDay.set(day, []).get(day)!).push(elapsedSeconds(start, at, cfg));
-  }
+  });
 
-  return w.buckets.map((b) => {
+  const points = w.buckets.map((b) => {
     const xs = byDay.get(b.key);
-    if (!xs || xs.length === 0) return 0;
+    if (!xs || xs.length === 0) return null;
     return xs.reduce((a, s) => a + s, 0) / xs.length / 60; // seconds -> minutes
   });
+  return { points, partial };
 }
 
 /**
@@ -226,13 +256,13 @@ export async function resolutionStats(
   companyId: string,
   from: Date,
   to?: Date
-): Promise<{ avgSec: number | null; n: number }> {
+): Promise<{ avgSec: number | null; n: number; partial: boolean }> {
   const db = getDb();
   await ensureConversationClosedAt(db);
   const cfg = await loadBusinessHours(db, companyId);
   // Fetch the window's closures and average in JS so the business-hours clock
   // (which SQL can't express) applies — same clock as first-reply / avg-reply.
-  // Capped like the reply walk; closures per window are bounded by throughput.
+  // Paged like the reply walk.
   // Bind the window bounds as ISO strings, NOT Date objects: this is a raw
   // db.execute, so Drizzle sends each param straight to postgres.js with no
   // column-type encoder. Under our pooler config (prepare:false, fetch_types:
@@ -240,22 +270,28 @@ export async function resolutionStats(
   // throws "Received an instance of Date" at Bind, 500-ing the whole Support
   // tab. A string is cast to timestamptz server-side. (db.select() paths are
   // unaffected — they encode the Date via the column type before postgres.js.)
-  const rows = (await db.execute(sql`
-    select c.created_at, c.closed_at
-    from connect.conversation c
-    join connect.contact ct on ct.id = c.contact_id
-    where ct.company_id = ${companyId}
-      and c.closed_at is not null
-      and c.closed_at >= ${from.toISOString()}
-      ${to ? sql`and c.closed_at < ${to.toISOString()}` : sql``}
-    limit ${REPLY_SAMPLE}
-  `)) as unknown as { created_at: string | Date; closed_at: string | Date }[];
-  if (!rows.length) return { avgSec: null, n: 0 };
   let sum = 0;
-  for (const r of rows) {
-    sum += elapsedSeconds(new Date(r.created_at).getTime(), new Date(r.closed_at).getTime(), cfg);
-  }
-  return { avgSec: sum / rows.length, n: rows.length };
+  let n = 0;
+  const partial = await readAll(
+    async (after) =>
+      (await db.execute(sql`
+        select c.id, c.closed_at::text as at, c.created_at, c.closed_at
+        from connect.conversation c
+        join connect.contact ct on ct.id = c.contact_id
+        where ct.company_id = ${companyId}
+          and c.closed_at is not null
+          and c.closed_at >= ${from.toISOString()}
+          ${to ? sql`and c.closed_at < ${to.toISOString()}` : sql``}
+          ${after ? sql`and (c.closed_at, c.id) > (${after.at}::timestamptz, ${after.id})` : sql``}
+        order by c.closed_at, c.id
+        limit ${PAGE}
+      `)) as unknown as (Cursor & { created_at: string | Date; closed_at: string | Date })[],
+    (r) => {
+      sum += elapsedSeconds(new Date(r.created_at).getTime(), new Date(r.closed_at).getTime(), cfg);
+      n++;
+    }
+  );
+  return { avgSec: n ? sum / n : null, n, partial };
 }
 
 // ─────────────────────────── Message volume ───────────────────────────
@@ -447,7 +483,7 @@ export async function agentsReport(companyId: string, w: Pick<PeriodWindow, "sin
       )
       .groupBy(conversation.assignedAgentId),
     // Human replies the member actually SENT in the window (uncapped SQL count,
-    // not the sampled walk) — the plain "how much did they reply" figure, which
+    // not the row walk) — the plain "how much did they reply" figure, which
     // the assigned/open/closed columns miss for a shared inbox.
     db
       .select({ memberId: message.sentByMemberId, replied: count() })
@@ -659,7 +695,8 @@ export async function liveNow(companyId: string) {
         .where(and(mine, ne(conversation.status, "CLOSED"))),
       // Open conversations whose customer is waiting on us (lib/waiting.ts).
       db.execute(sql`
-        select c.id, ct.name, ct.phone, ct.attributes, m.created_at as since
+        select c.id, ct.name, ct.phone, ct.attributes, m.created_at as since,
+          count(*) over() as everyone -- counted before the limit
         from connect.conversation c
         join connect.contact ct on ct.id = c.contact_id
         join lateral (
@@ -668,7 +705,7 @@ export async function liveNow(companyId: string) {
         ) m on true
         where ct.company_id = ${companyId} and c.status <> 'CLOSED' and m.direction = 'IN'
         order by m.created_at asc
-        limit 200
+        limit 6
       `),
       db
         .select({ n: count() })
@@ -728,11 +765,13 @@ export async function liveNow(companyId: string) {
     phone: string;
     attributes: unknown;
     since: string | Date;
+    everyone: number | string;
   }[]).map((r) => ({
     id: r.id,
     name: r.name ?? r.phone,
     ref: attrs(r.attributes).ref_1 ?? null,
     since: new Date(r.since),
+    everyone: Number(r.everyone),
   }));
 
   return {
@@ -740,8 +779,8 @@ export async function liveNow(companyId: string) {
     now: Date.now(),
     onlineAgents: people.filter((p) => p.online).length,
     openNow: openNow[0]?.n ?? 0,
-    waitingCount: waiting.length,
-    waiting: waiting.slice(0, 6),
+    waitingCount: waiting[0]?.everyone ?? 0,
+    waiting,
     botHandling: botRuns[0]?.n ?? 0,
     // Online first, then most recently seen (companyPresence orders them).
     people: [...people].sort((a, b) => Number(b.online) - Number(a.online)),
