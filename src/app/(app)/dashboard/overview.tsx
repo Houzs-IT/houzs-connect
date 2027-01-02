@@ -12,6 +12,7 @@ import {
   messageVolume,
   messagesByAgent,
   replyStats,
+  READ_LIMIT,
   teamLoad,
 } from "./queries";
 import { Avatar, Badge, Card, CardHead, DeltaChip, EYEBROW, Empty } from "./ui";
@@ -127,6 +128,11 @@ export async function ReplyRateCards({ companyId, w, s }: Props) {
           </>
         }
       />
+      {(cur.partial || prev.partial) && (
+        <p role="status" className="col-span-full text-[12px] text-[var(--color-warning)]">
+          {fmt(s.replyPartial, { n: READ_LIMIT.toLocaleString("en-GB") })}
+        </p>
+      )}
     </>
   );
 }

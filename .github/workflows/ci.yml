@@ -266,6 +266,11 @@ jobs:
       - name: AI Connector wrong-answer report smoke test (pure, no DB, no network)
         run: node scripts/smoke-mcp-wrong-answer.mjs
 
+      # 2027-01-02: the Dashboard reply figures read the whole 90 days, and the Live tab
+      # counts everyone waiting.
+      - name: Dashboard figures smoke test (real Postgres)
+        run: node scripts/smoke-dashboard-figures.mjs
+
       # AI Connector end to end against the real Postgres: OAuth → token → MCP
       # tools, own visibility + modules, blocked paths, refresh, disconnect, leak check.
       - name: AI Connector smoke test (real Postgres)

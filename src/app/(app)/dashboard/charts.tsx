@@ -6,7 +6,8 @@ export interface Series {
   name: string;
   /** A CSS colour, always a var(--color-*) token from the caller. */
   color: string;
-  points: number[];
+  /** null = nothing to show for that day: a gap in the line, not a zero. */
+  points: (number | null)[];
   /** Dashed line, no fill — for the comparison series. */
   dashed?: boolean;
 }
@@ -44,7 +45,7 @@ export function AreaChart({
   const innerW = W - padL - padR;
   const innerH = H - padT - padB;
   const n = labels.length;
-  const max = niceMax(Math.max(0, ...series.flatMap((s) => s.points)));
+  const max = niceMax(Math.max(0, ...series.flatMap((s) => s.points.map((v) => v ?? 0))));
   const x = (i: number) => (n <= 1 ? padL + innerW / 2 : padL + (innerW * i) / (n - 1));
   const y = (v: number) => padT + innerH - (innerH * v) / max;
   const every = Math.max(1, Math.ceil(n / 7));
@@ -71,21 +72,37 @@ export function AreaChart({
         );
       })}
       {series.map((s, si) => {
-        if (!s.points.length) return null;
-        const line = s.points.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join(" ");
-        const area = `${line} L${x(s.points.length - 1)},${padT + innerH} L${x(0)},${padT + innerH} Z`;
+        // One run per unbroken stretch of days that have a figure.
+        const runs: { i: number; v: number }[][] = [];
+        s.points.forEach((v, i) => {
+          if (v == null) return;
+          if (i && s.points[i - 1] != null) runs[runs.length - 1].push({ i, v });
+          else runs.push([{ i, v }]);
+        });
         return (
           <g key={s.name}>
-            {!s.dashed && <path d={area} fill={`url(#${id}-g${si})`} />}
-            <path
-              d={line}
-              fill="none"
-              stroke={s.color}
-              strokeWidth={s.dashed ? 1.6 : 2.2}
-              strokeDasharray={s.dashed ? "4 4" : undefined}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
+            {runs.map((run) => {
+              const first = run[0].i;
+              const last = run[run.length - 1].i;
+              const line = run.map((p, k) => `${k ? "L" : "M"}${x(p.i)},${y(p.v)}`).join(" ");
+              // A day on its own has no line to draw, so it gets a dot.
+              if (first === last && s.points.length > 1)
+                return <circle key={first} cx={x(first)} cy={y(run[0].v)} r={2.5} fill={s.color} />;
+              return (
+                <g key={first}>
+                  {!s.dashed && <path d={`${line} L${x(last)},${padT + innerH} L${x(first)},${padT + innerH} Z`} fill={`url(#${id}-g${si})`} />}
+                  <path
+                    d={line}
+                    fill="none"
+                    stroke={s.color}
+                    strokeWidth={s.dashed ? 1.6 : 2.2}
+                    strokeDasharray={s.dashed ? "4 4" : undefined}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </g>
+              );
+            })}
           </g>
         );
       })}
