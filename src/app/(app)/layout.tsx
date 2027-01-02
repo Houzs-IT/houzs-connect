@@ -23,6 +23,7 @@ import { ensureChannelColumns } from "@/db/ensure-channel";
 import { company } from "@/db/schema";
 import { brandForCompany, themeCss } from "@/lib/company-brand";
 import { myModules, shownModules } from "@/lib/full-access";
+import { PlannedMaintenance } from "@/components/shell/SystemUpgrade";
 import { DemoLabel } from "@/components/shell/DemoLabel";
 import { LoginAsBar } from "@/components/shell/LoginAsBar";
 import { DemoNotice } from "@/components/shell/DemoNotice";
@@ -110,7 +111,8 @@ export default async function AppLayout({
       {theme ? <style>{theme}</style> : null}
       <ToastProvider>
       {reviewer ? <DemoNotice /> : null}
-      <div data-shell className="flex h-dvh flex-col overflow-hidden">
+      <div data-shell className="flex h-[calc(100dvh-var(--upgrade-strip,0px))] flex-col overflow-hidden">
+        {reviewer ? null : <PlannedMaintenance />}
         {staging ? (
           <div className="shrink-0 bg-amber-400 px-3 py-0.5 text-center text-xs font-semibold text-amber-950">
             STAGING - test data only, WhatsApp is off

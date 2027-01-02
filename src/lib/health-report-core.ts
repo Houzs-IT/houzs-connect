@@ -288,7 +288,7 @@ function staffListCheck(lists: HealthInput["staffLists"]): HealthCheck {
   if (!lists) return unread(key, label);
   if (!lists.length) return check(key, label, "Off", "off", "Not set up here");
   const wrong = lists.flatMap((l) => {
-    const good = l.goodHours === null ? "no good copy in 8 days" : `last good copy ${Math.round(l.goodHours)} hours ago`;
+    const good = l.goodHours === null ? "no good copy in 8 days" : `last good copy ${plural(Math.round(l.goodHours), "hour")} ago`;
     if (l.last === "blocked") return [`${l.name}: stopped for safety, too many people to switch off, ${good}`];
     if (l.last === "error") return [`${l.name}: failed, ${good}`];
     return l.goodHours === null || l.goodHours > 26 ? [`${l.name}: ${good}`] : [];

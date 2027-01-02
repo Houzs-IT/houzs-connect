@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
+import { SystemUpgrade } from "@/components/shell/SystemUpgrade";
 import { getLang, getTheme } from "@/lib/i18n/server";
 import "./globals.css";
 import "./brand-tokens.css";
@@ -94,7 +95,10 @@ export default async function RootLayout({
       data-theme={theme}
       className={`${plexSans.variable} ${plexMono.variable} ${archivo.variable} h-full antialiased`}
     >
-      <body className="min-h-full">{children}</body>
+      <body className="min-h-full">
+        <SystemUpgrade />
+        {children}
+      </body>
     </html>
   );
 }

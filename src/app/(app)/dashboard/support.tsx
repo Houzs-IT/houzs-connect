@@ -1,7 +1,7 @@
 import { fmt, type Dict } from "@/lib/i18n/dict";
 import { Skel } from "@/components/skeleton";
 import { AreaChart } from "./charts";
-import { agentsReport, firstReplySeries, resolutionStats, supportStats } from "./queries";
+import { READ_LIMIT, agentsReport, firstReplySeries, resolutionStats, supportStats } from "./queries";
 import { Avatar, Badge, Card, EYEBROW, Empty } from "./ui";
 import { delta, humanDuration, type PeriodWindow } from "./util";
 import { DeptFilter } from "./DeptFilter";
@@ -21,7 +21,7 @@ export async function SupportTab({
   s: S;
   dept?: string;
 }) {
-  const [stats, report, people, res, prevRes, frtSeries] = await Promise.all([
+  const [stats, report, people, res, prevRes, frt] = await Promise.all([
     supportStats(companyId, w),
     agentsReport(companyId, w, dept),
     companyPresence(companyId),
@@ -29,6 +29,7 @@ export async function SupportTab({
     resolutionStats(companyId, w.prevSince, w.since),
     firstReplySeries(companyId, w),
   ]);
+  const partial = report.replies.partial || frt.partial || res.partial || prevRes.partial;
   // Resolution time (created -> closed), forward-only from closed_at. Faster is
   // better, so a drop is the good direction.
   const resDelta = res.avgSec != null && prevRes.avgSec != null ? res.avgSec - prevRes.avgSec : null;
@@ -90,6 +91,12 @@ export async function SupportTab({
         />
       </Card>
 
+      {partial && (
+        <p role="status" className="text-[12px] text-[var(--color-warning)]">
+          {fmt(s.replyPartial, { n: READ_LIMIT.toLocaleString("en-GB") })}
+        </p>
+      )}
+
       {/* Response timing: resolution-time stat + first-reply trend by day. */}
       <div className="grid gap-4 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,2fr)]">
         <Card>
@@ -121,7 +128,7 @@ export async function SupportTab({
           <AreaChart
             id="frt"
             labels={w.buckets.map((b) => b.label)}
-            series={[{ name: s.frtTrend, color: "var(--color-brand)", points: frtSeries }]}
+            series={[{ name: s.frtTrend, color: "var(--color-brand)", points: frt.points }]}
           />
         </Card>
       </div>

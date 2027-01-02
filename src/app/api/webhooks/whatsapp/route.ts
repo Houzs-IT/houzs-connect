@@ -116,7 +116,7 @@ export async function POST(req: NextRequest) {
   // outside the Worker (tests, scripts) it simply runs inline.
   const entries = body.entry;
   const work = processDelivery(db, { eventId, entries, routing })
-    .then((r) => finish(r.note, r.processed))
+    .then((r) => (r.busy ? undefined : finish(r.note, r.processed)))
     .catch(async (e) => {
       console.error("WEBHOOK_WORK_FAIL", e);
       // "failed:..." is picked up again by the scheduled sweep (lib/whatsapp/pick-up.ts).

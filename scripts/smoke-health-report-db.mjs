@@ -40,7 +40,7 @@ const sent = [];
 let answer = () => new Response('{"ok":true}', { status: 201 });
 globalThis.fetch = async (to, init) => {
   sent.push({ to: String(to), init });
-  return answer();
+  return answer(String(to));
 };
 
 const { scriptDb } = await load("./_env.ts");
@@ -64,7 +64,7 @@ const cleanup = async () => {
   await client`delete from connect.payment where id like 'zz-hr-%'`;
   await client`delete from connect.contact where id like 'zz-hr-%'`;
   await client`delete from connect.company where id like 'zz-hr-%'`;
-  await client`delete from connect.webhook_event where id like 'zz-hr-%' or id = 'health-report' or source = 'screen'`;
+  await client`delete from connect.webhook_event where id like 'zz-hr-%' or id = 'health-report' or source in ('screen', 'numbers')`;
 };
 await cleanup();
 
@@ -144,13 +144,16 @@ const shown = { kind: "screen", path: "/inbox/:id", name: "TypeError", version: 
 await saveScreenError(shown);
 await saveScreenError(shown);
 await onRequestError(new RangeError("private words"), { path: "/inbox/zz1?q=private" }, { routePath: "/(app)/inbox/[id]/page" });
+await client`insert into connect.webhook_event (id, source, event_type, payload, created_at) values
+  ('zz-hr-n1', 'numbers', 'numbers:status:ok', ${JSON.stringify({ numbers: [{ name: "Demo Shop", display: "+60 12-345 6789", connection: "CONNECTED", qualityRating: "GREEN", limitTier: "TIER_250" }] })}::text::jsonb, ${ago(60)}),
+  ('zz-hr-o1', 'erp-org', 'erp-org:ok', '{}'::jsonb, ${ago(600)}), ('zz-hr-o2', 'erp-org', 'erp-org:error', '{}'::jsonb, ${ago(60)})`;
 const saved = await client`select event_type, payload from connect.webhook_event where source = 'screen' order by event_type`;
 assert(saved.length === 2 && saved[0].payload.n === 2 && saved[1].payload.path === "/inbox/[id]" && saved[1].payload.status === 500, `rows: ${JSON.stringify(saved)}`);
 assert(!/private/.test(JSON.stringify(saved)), "no message or query is kept");
 
 // 2. Every read works and counts the right rows.
 env.IT_HUB_API_KEY = "test-key";
-const first = await sendHealthReportToHub();
+const first = await sendHealthReportToHub({ summary: {}, errors: { campaigns: "boom" } });
 assert(first.sent === true && first.status === 201, `sent: ${JSON.stringify(first)}`);
 assert(sent[0].to === "https://hub.test/api/v1/sys/health", `address: ${sent[0].to}`);
 assert(sent[0].init.headers.Authorization === "Bearer test-key" && sent[0].init.signal, "signed, with a time limit");
@@ -167,7 +170,7 @@ for (const [k, want] of Object.entries({
 assert(report.counts.database_size_mb > 0 && report.counts.connect_size_mb >= 0, "sizes measured");
 assert(report.counts.connect_size_mb <= report.counts.database_size_mb, "Connect is part of the database");
 const light = (key) => report.checks.find((c) => c.key === key);
-assert(light("staff_lists").status === "warning" && light("staff_lists").summary === "Hookka and The Conts: stopped for safety, too many people to switch off, last good copy 27 hours ago", `staff lists: ${JSON.stringify(light("staff_lists"))}`);
+assert(light("staff_lists").status === "warning" && light("staff_lists").summary === "Houzs ERP: failed, last good copy 1 hour ago. Hookka and The Conts: stopped for safety, too many people to switch off, last good copy 27 hours ago", `staff lists: ${JSON.stringify(light("staff_lists"))}`);
 assert(light("erp_payments").status === "warning" && light("messages_unfinished").status === "critical" && light("scheduled_jobs").status === "ok", "the lights");
 assert(report.problems.some((p) => p.error === "No answer for the photo"), "a photo that failed says why");
 assert(report.problems.some((p) => p.where === "drip" && p.error === "boom"), "the failed job is listed");
@@ -175,6 +178,17 @@ assert(report.problems.some((p) => p.where === "WhatsApp"), "the failed message 
 assert(report.problems.some((p) => p.error === "131026 · Message undeliverable"), "a reason that came back later is listed too");
 assert(!/private words|123456789/.test(sent[0].init.body), "no message text or phone number leaves");
 assert(report.problems.some((p) => p.where === "/inbox/:id" && p.error === "TypeError, version abc123, 2 times in one hour"), "the screen error is listed");
+// The lists follow the report, with the same key.
+assert(sent.length === 2 && sent[1].to === "https://hub.test/api/v1/sys/health/details" && sent[1].init.headers.Authorization === "Bearer test-key", "the lists are sent after it");
+const { jobs, errors, services } = JSON.parse(sent[1].init.body).sections;
+const job = (name) => jobs.rows.find((r) => r.name.startsWith(name));
+assert(job("Follow-up").status === "warning" && job("Follow-up").last_good_at === report.time, `failed earlier today, fine now: ${JSON.stringify(job("Follow-up"))}`);
+assert(job("Scheduled campaigns").last_good_at === null && /boom/.test(job("Scheduled campaigns").note), "failing now");
+assert(job("Staff list from Houzs").last_good_at && job("Staff list from Houzs").last_at > job("Staff list from Houzs").last_good_at, "the last run and the last good run of a daily job");
+assert(errors.total === 2 && errors.rows[0].kind === "Request failed" && errors.rows[1].count === 2, `errors: ${JSON.stringify(errors)}`);
+assert(services.rows[0].name === "WhatsApp number: Demo Shop" && !/345/.test(sent[1].init.body) && !/private/.test(sent[1].init.body), "the business name, never the number");
+const [{ payload: marker }] = await client`select payload from connect.webhook_event where id = 'health-report'`;
+assert(marker.jobs.drip === report.time && !("campaigns" in marker.jobs), "the last good runs are kept for the next send");
 // A flood of different addresses stops at the hour's limit; a row already there still counts.
 for (let i = 0; i < MAX_ROWS_PER_HOUR + 10; i++) await saveScreenError({ ...shown, path: `/zz-${i}` });
 await saveScreenError(shown);
@@ -183,7 +197,7 @@ const [{ n: again }] = await client`select (payload->>'n')::int as n from connec
 assert(kept <= MAX_ROWS_PER_HOUR && again === 3, `limited: ${kept} rows, ${again}`);
 
 // 3. Throttled; a refusal is recorded on the one marker row and does not throw.
-assert("skipped" in (await sendHealthReportToHub()) && sent.length === 1, "throttled");
+assert("skipped" in (await sendHealthReportToHub()) && sent.length === 2, "throttled");
 await client`update connect.webhook_event set created_at = ${ago(5)} where id = 'health-report'`;
 answer = () => new Response("no", { status: 401 });
 const refused = await sendHealthReportToHub();
@@ -192,6 +206,9 @@ await client`update connect.webhook_event set created_at = ${ago(5)} where id = 
 answer = () => { throw new Error("network down"); };
 assert((await sendHealthReportToHub()).sent === false, "no network does not throw");
 const marks = await client`select event_type from connect.webhook_event where source = 'hub-health'`;
+await client`update connect.webhook_event set created_at = ${ago(5)} where id = 'health-report'`;
+answer = (to) => (to.endsWith("/details") ? new Response("no", { status: 404 }) : new Response("{}", { status: 201 }));
+assert((await sendHealthReportToHub()).sent === true, "an older hub that refuses the lists changes nothing");
 assert(marks.length === 1 && marks[0].event_type === "hub:health:error", `one row: ${JSON.stringify(marks)}`);
 await cleanup();
 
@@ -200,7 +217,8 @@ answer = () => new Response("{}", { status: 201 });
 env.DATABASE_URL = "postgres://postgres:postgres@localhost:1/postgres?sslmode=disable";
 context.env = { ...env }; // a new key, so getDb() opens a new client
 assert((await sendHealthReportToHub()).sent === true, "sent without a database");
-const dead = JSON.parse(sent.at(-1).init.body);
+const dead = JSON.parse(sent.at(-2).init.body);
+assert(JSON.parse(sent.at(-1).init.body).sections.errors.status === "not_measured", "with no database no list is called fine");
 assert(dead.ok === false && dead.db.ok === false, `not ok: ${sent.at(-1).init.body}`);
 
 console.log(`health report db smoke: ${n} assertions passed`);

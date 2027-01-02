@@ -1,6 +1,7 @@
 // What is done with one WhatsApp delivery: save each customer message, keep its file, read a
 // payment slip, and let the flows or the automatic reply answer it. The webhook runs it
-// straight after answering Meta; a delivery that broke off is run again by pick-up.ts.
+// straight after answering Meta; a delivery that broke off is run again by pick-up.ts, and one
+// kept during maintenance is run by system-upgrade/put-back.ts.
 //
 // Running it twice must never answer a customer twice, so each message leaves a mark on its
 // delivery's own row (webhook_event.payload._work, by WhatsApp's id of the message):
@@ -42,6 +43,8 @@ export interface WaValue {
     from?: string;
     from_user_id?: string;
     id: string;
+    /** When the customer sent it, in whole seconds. */
+    timestamp?: string;
     type: string;
     text?: { body: string };
     // A customer sending a payment slip arrives as an image: no text, just a
@@ -87,10 +90,12 @@ export type CheckReason =
   | "not-answered"
   /** It was tried several times and did not get through. */
   | "gave-up"
+  /** In the chat and answered, but the picture could not be put into Payments. */
+  | "slip-not-read"
   /** Found days later: not run again at all. */
   | "too-old";
 
-/** An automatic answer later than this would surprise the customer: a person answers instead. */
+/** An automatic answer later than this would surprise the customer. */
 export const ANSWER_WITHIN_MS = 20 * 60_000;
 
 export type Delivery = {
@@ -98,9 +103,22 @@ export type Delivery = {
   eventId: string | null;
   entries: WaEntry[];
   routing: Awaited<ReturnType<typeof loadRoutingTable>>;
-  /** Set when an unfinished delivery is run again: when it arrived, and the marks it left. */
-  again?: { at: Date; marks: Record<string, string> };
+  /**
+   * Not run straight after it arrived: when it did, and the marks an earlier run left. `kept` (during
+   * maintenance, in order of arrival): the flows run however late, as a tap answers a question we asked;
+   * only the welcome or away message does not. Otherwise it broke off, and a late one is left to a person.
+   */
+  again?: { at: Date; marks: Record<string, string>; kept: boolean };
 };
+
+/**
+ * The time the chat shows for a message saved later: when it arrived, or when the customer wrote it if WhatsApp
+ * brought it much later. `place` keeps the messages of one delivery in their order.
+ */
+function keptAt(arrived: Date, timestamp: string | undefined, place: number): Date {
+  const wrote = Number(timestamp) * 1000;
+  return new Date((wrote > 0 && arrived.getTime() - wrote > 60_000 ? wrote : arrived.getTime()) + place);
+}
 
 const mark = (db: Pick<DB, "execute">, eventId: string | null, waId: string, step: Step) =>
   eventId
@@ -127,7 +145,7 @@ async function ownedByAnother(db: DB, eventId: string, waId: string, at: Date): 
   const has = JSON.stringify({ entry: [{ changes: [{ value: { messages: [{ id: waId }] } }] }] });
   const rows = (await db.execute(sql`
     select 1 from connect.webhook_event
-    where source in ('whatsapp', 'whatsapp-check') and id <> ${eventId} and now() is not null
+    where source in ('whatsapp', 'whatsapp-check', 'whatsapp-held') and id <> ${eventId} and now() is not null
       and created_at between ${at.toISOString()}::timestamptz - interval '1 day' and ${at.toISOString()}::timestamptz + interval '2 days'
       and payload @> ${has}::jsonb
       and (payload->'_work'->>${waId}::text is not null or event_type like 'handled:%message(s)%')
@@ -202,7 +220,8 @@ async function saveMessage(
   m: WaMessage,
   p: Parts,
   channel: { id: string; companyId: string },
-  name: string | null
+  name: string | null,
+  place: number
 ) {
   // Keep a phone number as digits (that is the key contacts are stored by
   // and the value Cloud API takes back as `to`); keep a user id verbatim,
@@ -224,7 +243,7 @@ async function saveMessage(
     p.text || describeNonText(m),
     {
       waMessageId: m.id || null,
-      ...(d.again ? { at: d.again.at } : {}),
+      ...(d.again ? { at: keptAt(d.again.at, m.timestamp, place) } : {}),
       type: p.mediaType ?? (p.buttonId || p.flowFields ? "INTERACTIVE" : "TEXT"),
       interactivePayload: p.flowFields
         ? { kind: "flow_reply", fields: p.flowFields }
@@ -302,9 +321,8 @@ async function keepFile(db: DB, s: Saved, p: Parts, companyId: string, again: bo
   return { slip };
 }
 
-/** Whether a message picked up late may still be answered automatically. */
+/** Nobody has written in this chat since: not the customer, and no colleague. */
 async function stillCurrent(db: DB, s: Saved, at: Date, sameDelivery: string[]): Promise<boolean> {
-  if (Date.now() - at.getTime() > ANSWER_WITHIN_MS) return false;
   const newer = await db.query.message.findFirst({
     columns: { id: true },
     where: and(
@@ -324,7 +342,7 @@ async function giveOwner(db: DB, s: Saved, companyId: string): Promise<void> {
 }
 
 /** The flows, then the automatic reply and an owner for what no flow took. Once per message, see takeFlows. */
-async function answerMessage(db: DB, s: Saved, m: WaMessage, p: Parts, channel: { id: string; companyId: string }): Promise<void> {
+async function answerMessage(db: DB, s: Saved, m: WaMessage, p: Parts, channel: { id: string; companyId: string }, late: boolean): Promise<void> {
   const reaction = m.type === "reaction";
   const flows = await handleInboundMessage(
     s.contact.id,
@@ -353,7 +371,7 @@ async function answerMessage(db: DB, s: Saved, m: WaMessage, p: Parts, channel: 
   // A voice note or the like, sent where a flow waits for a typed answer, gets
   // "please type your answer" in its place (automation/ask-to-type.ts).
   if (flows.resumed === 0 && flows.taken === 0) {
-    const askedToType = await askToType(db, {
+    const askedToType = !late && await askToType(db, {
       contactId: s.contact.id,
       conversationId: s.convo.id,
       inboundMessageId: s.inbound.id,
@@ -362,7 +380,7 @@ async function answerMessage(db: DB, s: Saved, m: WaMessage, p: Parts, channel: 
       console.error("ASK_TO_TYPE_FAIL", e);
       return false;
     });
-    if (!reaction && !askedToType) {
+    if (!late && !reaction && !askedToType) {
       await maybeAutoReply(db, {
         conversationId: s.convo.id,
         companyId: channel.companyId,
@@ -377,12 +395,33 @@ async function answerMessage(db: DB, s: Saved, m: WaMessage, p: Parts, channel: 
   }
 }
 
-export async function processDelivery(db: DB, d: Delivery): Promise<{ note: string; processed: boolean }> {
+/** `busy`: another run is answering one of its messages at this moment, and writes down how it ends. Leave the row alone. */
+export async function processDelivery(db: DB, d: Delivery): Promise<{ note: string; processed: boolean; busy?: boolean }> {
+  const kept = d.again?.kept === true;
+  const late = !!d.again && Date.now() - d.again.at.getTime() > ANSWER_WITHIN_MS;
+  let busy = false;
   let handled = 0;
   let duplicates = 0;
   let albums = 0;
   const refused: string[] = [];
   const checks = new Set<CheckReason>();
+  let slipError: unknown = null;
+  /**
+   * False: the picture could not be put into Payments, and is tried again with this delivery, once its other
+   * messages are through. A kept one must not hold up those behind it: a person is told instead.
+   */
+  const slipRead = async (slip: Promise<void>): Promise<boolean> => {
+    try {
+      await slip;
+    } catch (e) {
+      if (!kept) {
+        slipError ??= e;
+        return false;
+      }
+      checks.add("slip-not-read");
+    }
+    return true;
+  };
   const allIds = d.entries.flatMap((e) => (e.changes ?? []).flatMap((c) => (c.value?.messages ?? []).map((m) => m.id))).filter(Boolean);
   for (const entry of d.entries) {
     for (const change of entry.changes ?? []) {
@@ -430,14 +469,14 @@ export async function processDelivery(db: DB, d: Delivery): Promise<{ note: stri
           const was = await savedMessage(db, m.id);
           if (was) {
             await giveOwner(db, was, channel.companyId);
-            await (await keepFile(db, was, p, channel.companyId, true)).slip;
+            await slipRead((await keepFile(db, was, p, channel.companyId, true)).slip);
           }
           continue;
         }
         let s: Saved | null = null;
         if (step === "answered") {
           s = await savedMessage(db, m.id);
-          if (s) await (await keepFile(db, s, p, channel.companyId, true)).slip;
+          if (s && !(await slipRead((await keepFile(db, s, p, channel.companyId, true)).slip))) continue;
           await mark(db, d.eventId, m.id, "done");
           handled++;
           continue;
@@ -455,9 +494,10 @@ export async function processDelivery(db: DB, d: Delivery): Promise<{ note: stri
           const seen = m.id
             ? await db.query.message.findFirst({ columns: { id: true }, where: and(eq(messageTable.waMessageId, m.id), bypassReadCache()) })
             : undefined;
-          if (!seen) s = await saveMessage(db, d, m, p, channel, nameById.get(senderId) ?? null);
+          if (!seen) s = await saveMessage(db, d, m, p, channel, nameById.get(senderId) ?? null, handled + duplicates);
           // Saved before marks were kept, by this delivery and no other: how far it got is not known.
-          else if (d.again && d.eventId && !(await ownedByAnother(db, d.eventId, m.id, d.again.at))) {
+          // A kept one always had a mark ("begun", until this was written); without it, another copy saved the message.
+          else if (d.again && d.eventId && (kept ? !!step : !(await ownedByAnother(db, d.eventId, m.id, d.again.at)))) {
             checks.add("maybe-answered");
             continue;
           }
@@ -467,32 +507,35 @@ export async function processDelivery(db: DB, d: Delivery): Promise<{ note: stri
           continue;
         }
         const { slip } = await keepFile(db, s, p, channel.companyId, !!d.again);
-        if (d.again && !(await stillCurrent(db, s, d.again.at, allIds))) {
-          await slip;
+        // A kept one comes here late by design, in order; only one that broke off in between is looked at again.
+        if (d.again && ((!kept && late) || ((!kept || step === "saved") && !(await stillCurrent(db, s, d.again.at, allIds))))) {
+          await slipRead(slip);
           checks.add("not-answered");
           await giveOwner(db, s, channel.companyId);
           continue;
         }
         if (m.id && !(await takeFlows(db, d.eventId, m.id))) {
-          // Somebody else is answering it at this moment.
-          duplicates++;
+          busy = true;
           continue;
         }
-        await answerMessage(db, s, m, p, channel);
+        await answerMessage(db, s, m, p, channel, late);
         if (m.id && p.isMedia) await mark(db, d.eventId, m.id, "answered");
-        await slip;
+        if (!(await slipRead(slip))) continue;
         if (m.id) await mark(db, d.eventId, m.id, "done");
         handled++;
       }
     }
   }
   const dup = duplicates ? `;duplicate:${duplicates}` : "";
-  const later = d.again ? ";picked-up" : "";
+  const later = d.again && !kept ? ";picked-up" : "";
   const answered = `handled:${handled}-message(s)${dup}${later}`;
+  if (slipError) throw slipError;
+  if (busy) return { note: "", processed: false, busy };
+  const check = (["maybe-answered", "not-answered", "slip-not-read"] as const).find((c) => checks.has(c));
+  if (check) return { note: `check:${check}`, processed: false };
   if (refused.length) {
     return { note: `dropped:number-not-assigned:${[...new Set(refused)].join(",")}${handled ? `;handled:${handled}-message(s)` : ""}${dup}`, processed: false };
   }
-  if (checks.size) return { note: `check:${checks.has("maybe-answered") ? "maybe-answered" : "not-answered"}`, processed: false };
   if (handled > 0) return { note: answered, processed: true };
   if (duplicates) return { note: `handled:duplicate-only${dup}`, processed: true };
   return { note: albums ? "handled:album-notice" : "handled:status-only", processed: true };

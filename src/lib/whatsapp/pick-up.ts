@@ -8,11 +8,9 @@
 
 import { sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
+import { PERSON_SOURCE } from "@/lib/system-upgrade/held";
 import { loadRoutingTable } from "./channels";
 import { processDelivery, type WaEntry } from "./process-inbound";
-
-/** The `source` of a delivery a person has to look at. Its own, so that counting them reads no other row. */
-export const PERSON_SOURCE = "whatsapp-check";
 
 /** The webhook has 30 seconds after its answer; past this nobody is still working on the delivery. */
 const LEFT_AFTER = sql`interval '3 minutes'`;
@@ -25,9 +23,9 @@ export const UNFINISHED = sql`not processed and (event_type in ('message', 'stat
 
 type Claimed = { id: string; created_at: string | Date; payload: { entry?: WaEntry[]; _work?: Record<string, string> } };
 
-const toPerson = (db: DB, where: ReturnType<typeof sql>, reason: string) =>
+const toPerson = (db: DB, where: ReturnType<typeof sql>, reason: ReturnType<typeof sql>) =>
   db.execute(sql`
-    update connect.webhook_event set source = ${PERSON_SOURCE}, event_type = ${`check:${reason}`}
+    update connect.webhook_event set source = ${PERSON_SOURCE}, event_type = ${reason}
     where source = 'whatsapp' and ${UNFINISHED} and ${where}
     returning id`) as unknown as Promise<{ id: string }[]>;
 
@@ -38,7 +36,12 @@ export async function pickUpUnfinished(db: DB, now = new Date()): Promise<{ pick
     db,
     sql`created_at >= now() - ${PICK_UP_WITHIN} and (payload->'_pickup'->>'tries')::int >= ${MAX_TRIES}
       and (payload->'_pickup'->>'at')::timestamptz < now() - ${LEFT_AFTER}`,
-    "gave-up"
+    // Every message is in the chat: say what is left (the answer not known, or the picture), not that it was lost.
+    sql`case
+      when (select count(*) from jsonb_object_keys(coalesce(payload->'_work', '{}'))) < jsonb_array_length(jsonb_path_query_array(payload, '$.entry[*].changes[*].value.messages[*]')) then 'check:gave-up'
+      when payload->'_work' @? '$.* ? (@ == "flows")' then 'check:maybe-answered'
+      when payload->'_work' @? '$.* ? (@ == "answered")' then 'check:slip-not-read'
+      else 'check:gave-up' end`
   );
   out.toPerson += spent.length;
   // Older ones are never run again. Once an hour is enough, as it reads a month of rows.
@@ -46,7 +49,7 @@ export async function pickUpUnfinished(db: DB, now = new Date()): Promise<{ pick
     const old = await toPerson(
       db,
       sql`created_at < now() - ${PICK_UP_WITHIN} and created_at >= now() - interval '30 days' and event_type <> 'status' and payload->'entry'->0->'changes'->0->'value' ? 'messages'`,
-      "too-old"
+      sql`'check:too-old'`
     );
     out.toPerson += old.length;
   }
@@ -74,12 +77,14 @@ export async function pickUpUnfinished(db: DB, now = new Date()): Promise<{ pick
     let note: string;
     let processed = false;
     try {
-      ({ note, processed } = await processDelivery(db, {
+      const result = await processDelivery(db, {
         eventId: c.id,
         entries: c.payload.entry ?? [],
         routing,
-        again: { at: at(c), marks: c.payload._work ?? {} },
-      }));
+        again: { at: at(c), marks: c.payload._work ?? {}, kept: false },
+      });
+      if (result.busy) continue;
+      ({ note, processed } = result);
     } catch (e) {
       console.error("WEBHOOK_PICK_UP_FAIL", e);
       note = `failed:${String((e as Error)?.message ?? e).slice(0, 120)}`;

@@ -274,7 +274,7 @@ export async function pushPaymentToErp(paymentId: string): Promise<PushResult> {
   const mime = file.mimeType.split(";")[0].trim().toLowerCase();
   let reading: ReceiptReading | null = null;
   if (receiptVisionConfigured() && (mime.startsWith("image/") || mime === "application/pdf")) {
-    const res = await readReceipt(bytes, file.mimeType);
+    const res = await readReceipt(bytes, file.mimeType, { contactId: row.contact_id });
     if (res.status === "read") reading = res.reading;
   }
 

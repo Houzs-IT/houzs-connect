@@ -9,7 +9,7 @@ import { getStaffMember as getCurrentMember } from "@/lib/current-member"; // no
 import { ANSWER_SOURCE } from "@/lib/automation/answer-retry";
 import { isSuperAdmin } from "@/lib/companies";
 import { nothingSent, reviewer } from "@/lib/review-writes";
-import { PERSON_SOURCE } from "@/lib/whatsapp/pick-up";
+import { PERSON_SOURCE } from "@/lib/system-upgrade/held";
 import { WINDOW_CLOSED, windowOpen } from "@/lib/whatsapp/window";
 import { myModules } from "@/lib/full-access";
 import { authorizeInboxWrite } from "@/lib/inbox-writes";
