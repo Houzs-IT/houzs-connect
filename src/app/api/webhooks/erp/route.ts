@@ -3,6 +3,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import type { ErpWebhookPayload } from "@/lib/automation/dispatch";
 import { receiveErpWebhook } from "@/lib/automation/erp-once";
 import { companyKeyRefusal, erpWebhookCaller } from "@/lib/webhook-auth";
+import { noteWebhookIntake } from "@/lib/webhook-intake";
 
 /**
  * ERP → Houzs Connect webhook. The ERP POSTs an order event here; we upsert the
@@ -44,6 +45,8 @@ export async function POST(req: NextRequest) {
   if (caller.auth !== "ok") {
     return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
   }
+  // The Conts ERP and its own key are alive: said on the health report's services list.
+  if (caller.onlyCompany === "the-conts") await noteWebhookIntake("theconts");
 
   let body: ErpWebhookPayload;
   try {

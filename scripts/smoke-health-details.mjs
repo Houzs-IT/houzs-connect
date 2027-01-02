@@ -24,7 +24,7 @@ const { JOBS, goodRuns, jobsSection, errorsSection, numberCheck, servicesSection
 const now = new Date("2027-01-01T04:00:00Z");
 const ago = (hours) => new Date(now.getTime() - hours * 3_600_000).toISOString();
 const quiet = { summary: {}, errors: {} };
-const daily = ["hub", "erp-org", "erp-directory"].map((source) => ({ source, lastAt: ago(9), lastGoodAt: ago(9), lastType: `${source}:ok` }));
+const daily = ["hub", "hub-ai", "erp-org", "erp-directory"].map((source) => ({ source, lastAt: ago(9), lastGoodAt: ago(9), lastType: `${source}:ok` }));
 const reads = { failed24h: {}, daily };
 const jobs = (tick = quiet, r = reads, good = goodRuns({}, tick, now)) => jobsSection(tick, good, r, now);
 const row = (section, label) => section.rows.find((x) => x.name === label);
@@ -42,7 +42,7 @@ assert(drip.note === "Failed 3 times in 24 hours. Broken for (email) (number)", 
 assert(!("drip" in goodRuns({}, failing, now)), "a job never seen to work has no last good run");
 
 const late = jobs(quiet, { failed24h: {}, daily: daily.slice(0, 2).map((d) => ({ ...d, lastGoodAt: ago(60) })) });
-assert(late.rows.filter((r) => r.status === "warning").length === 3, "an old or missing daily run is a warning");
+assert(late.rows.filter((r) => r.status === "warning").length === 4, "an old or missing daily run is a warning");
 const stopped = jobs(quiet, { failed24h: {}, daily: daily.map((d) => (d.source === "erp-org" ? { ...d, lastType: "erp-org:blocked" } : d)) });
 assert(/stopped itself/.test(row(stopped, JOBS.erpOrg.label).note), "a mirror that stopped itself says so");
 const off = jobs({ summary: { erpOrg: { skipped: "ERP_SERVICE_TOKEN is not configured" } }, errors: {} });
@@ -60,20 +60,41 @@ assert(!("campaigns" in goodRuns({}, { summary: {}, errors: { held: "boom" } }, 
 const number = { name: "Demo Shop", display: "+60 12-345 6789", connection: "CONNECTED", qualityRating: "GREEN", limitTier: "TIER_1K" };
 const read = (over = {}, at = ago(2)) => ({ at, numbers: [{ ...number, ...over }] });
 const report = { db: { ok: true, latency_ms: 20 }, checks: [{ key: "files", value: "OK", status: "ok", summary: "Answering" }, { key: "db_size", value: "1.0 GB", status: "ok", summary: "1.0 GB" }] };
-const shown = servicesSection(read(), report, now);
+const intakesOk = [{ name: "TMS driver webhook", configured: true, lastAt: ago(2) }, { name: "The Conts webhook", configured: true, lastAt: ago(30) }];
+const freshIntakes = intakesOk.map((i) => ({ ...i, lastAt: ago(2) }));
+const shown = servicesSection(read(), freshIntakes, report, now);
 assert(shown.status === "ok" && shown.rows[0].value === "Connected, good quality, up to 1,000 customers a day", JSON.stringify(shown.rows[0]));
 assert(!/345/.test(JSON.stringify([shown, numberCheck(read(), now)])), "the number itself stays here");
+
+// ── webhooks in: TMS drivers and The Conts ───────────────────────
+// 2027-01-01 is a Friday, so the last 24 hours are all weekdays.
+const intake = (section, name) => section.rows.find((r) => r.name === name);
+const heard = intake(shown, "TMS driver webhook");
+assert(heard.status === "ok" && heard.value === "2 h ago" && heard.last_at === ago(2), `a webhook that arrives is fine: ${JSON.stringify(heard)}`);
+const stale = servicesSection(read(), intakesOk, report, now);
+const silent = intake(stale, "The Conts webhook");
+assert(stale.status === "warning" && silent.status === "warning" && /Nothing received in 24 h on weekdays/.test(silent.note), `weekday silence warns: ${JSON.stringify(silent)}`);
+assert(/The Conts webhook/.test(stale.summary), `and is named in the summary: ${stale.summary}`);
+const sunday = new Date("2027-01-03T04:00:00Z");
+assert(intake(servicesSection(read({}, new Date(sunday.getTime() - 2 * 3_600_000).toISOString()), intakesOk, report, sunday), "The Conts webhook").status === "ok", "a quiet Sunday is not a fault");
+const never = intake(servicesSection(read(), [{ name: "TMS driver webhook", configured: true, lastAt: null }], report, now), "TMS driver webhook");
+assert(never.status === "warning" && never.value === "Never", "configured but never heard from warns on a weekday");
+const offIntake = intake(servicesSection(read(), [{ name: "TMS driver webhook", configured: false, lastAt: null }], report, now), "TMS driver webhook");
+assert(offIntake.status === "off" && /Not set up/.test(offIntake.note), "no secret on the Worker is off, never green");
+const unreadIntakes = servicesSection(read(), null, report, now);
+assert(intake(unreadIntakes, "Webhooks in").status === "not_measured" && unreadIntakes.status === "not_measured", "unread intakes are not fine");
+assert(intake(servicesSection(read(), [{ name: "The Conts webhook", configured: true, lastAt: ago(80) }], report, now), "The Conts webhook").value === "3 days ago", "an old call says how old");
 assert(numberCheck(read({ qualityRating: "RED" }), now).status === "warning", "low quality warns");
 const cut = numberCheck(read({ connection: "RESTRICTED" }), now);
 assert(cut.status === "critical" && /Demo Shop: Not connected/.test(cut.summary), `a number cut off is said in the alert itself: ${cut.summary}`);
 const stillCut = { at: ago(50), numbers: [{ ...number, connection: "RESTRICTED" }, { ...number, name: "Demo Two" }] };
 const later = numberCheck(stillCut, now);
 assert(later.status === "critical" && /^On 2026-12-30, not read since/.test(later.summary), `a number cut off is not said to be fixed because nobody looked: ${later.summary}`);
-const laterRows = servicesSection(stillCut, report, now).rows;
+const laterRows = servicesSection(stillCut, freshIntakes, report, now).rows;
 assert(!laterRows.some((r) => /Demo Two/.test(r.name)) && laterRows[1].status === "not_measured", "the others of that old answer are not shown as fine");
 for (const old of [null, read({}, ago(25)), { at: ago(1), numbers: [] }]) {
   assert(numberCheck(old, now).status === "off" && numberCheck(old, now).value === "Not measured", "an old answer is not today's");
-  assert(servicesSection(old, report, now).status === "not_measured", "and not green in the list");
+  assert(servicesSection(old, freshIntakes, report, now).status === "not_measured", "and not green in the list");
 }
 
 // ── errors and database ──────────────────────────────────────────

@@ -588,6 +588,11 @@ jobs:
       - name: AI usage smoke test (real Postgres, loopback Claude)
         run: node scripts/smoke-ai-usage.mjs
 
+      # The daily AI-cost summary those rows become: the exact shape the hub's
+      # /api/v1/sys/ai-usage validates, priced per model, days that replace.
+      - name: AI usage to the hub smoke test (pure, no DB)
+        run: node scripts/smoke-ai-usage-hub.mjs
+
       # Browser headers on every page, and a log row for every export.
       - name: Browser headers and export log smoke test (real Postgres)
         run: node scripts/smoke-browser-headers.mjs

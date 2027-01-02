@@ -1,7 +1,32 @@
 # Houzs Connect — Handoff / current state
 
-_Last updated: 2026-11-28 (audit fixes, top). 2026-09-14 (§0). Sections 1–7 are the 2026-08-01 state and are kept as
-history; where they disagree with §0, §0 is current._
+_Last updated: 2027-01-03 (AI cost to the hub + new health checks, top). 2026-11-28 (audit fixes). 2026-09-14 (§0).
+Sections 1–7 are the 2026-08-01 state and are kept as history; where they disagree with §0, §0 is current._
+
+---
+
+## AI cost to the hub + ai_errors / turnstile / webhook-intake health checks — 2027-01-03, branch `feat/ai-cost-and-probes`
+
+Part of the owner's System Health consolidation into the IT Hub (house hub).
+
+- **Daily AI cost (`src/lib/ai-usage-hub.ts` + `-core.ts`, cron job `hubAiUsage`, System Logs source `hub-ai`).**
+  The last 8 UTC days of `connect.ai_usage`, priced per model (list prices copied from Hookka ERP's table,
+  2027-01-01; **claude-haiku-5-5 is priced as Haiku 4.5 until IT checks the price page**) and sent per company
+  (code) and feature to the hub's `POST /api/v1/sys/ai-usage` (vendor must be exactly `"Anthropic"`; each day sent
+  replaces that day there, and the hub anchors the amounts to Anthropic's real cost report — they are shares).
+  Same once-a-day / retry-in-an-hour pattern as `billing-hub.ts`; its own log source, because `billing-hub.ts`
+  decides "sent today" from the newest `hub` row. Without `IT_HUB_URL`/`IT_HUB_API_KEY` nothing is read or sent.
+- **New health-report checks (`health-report-core.ts`; no existing check key was renamed):**
+  `ai_errors` — failures in `connect.ai_usage` (last hour / 24 h); every call of an hour failing pages IT, an
+  elevated rate warns, so an Anthropic outage is visible. Counts `ai_calls_24h` / `ai_errors_24h` ride along.
+  `turnstile` — one cheap siteverify round trip per report; while Turnstile does not answer NO login works
+  (`lib/turnstile.ts` fails closed), so down or a refused secret is critical; not set up is `off`.
+- **Webhook intake rows in the details' services list (`health-details-core.ts servicesSection`):** when the TMS
+  driver webhook and The Conts webhook last got through their secret check (`lib/webhook-intake.ts` marker rows
+  `intake-driver` / `intake-theconts`, plus the trails in `driver_event` and the Conts `requestId` lock rows).
+  Weekday silence warns, the same rule as the traffic check; no secret on the Worker shows `off`.
+- **Tests:** `smoke-ai-usage-hub.mjs` (new, pure, in CI), `smoke-health-report.mjs`, `smoke-health-details.mjs`
+  extended. No schema change; no new secret.
 
 Houzs Connect (`chat.houzscentury.com`) is the in-house replacement for **Seampify**
 (`waba.seampify.com`), the WhatsApp follow-up platform Houzs Century runs its delivery
