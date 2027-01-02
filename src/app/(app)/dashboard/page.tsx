@@ -21,8 +21,9 @@ import {
 } from "./overview";
 import { SupportSkeleton, SupportTab } from "./support";
 import { LiveSkeleton, LiveTab } from "./live";
+import { NewDayRefresh } from "./NewDayRefresh";
 import { PeriodPicker } from "./PeriodPicker";
-import { parsePeriod, periodWindow } from "./util";
+import { klDayKey, parsePeriod, periodWindow } from "./util";
 import { Presence } from "./Presence";
 import { isReviewEmail } from "@/lib/store-review";
 
@@ -112,6 +113,7 @@ export default async function DashboardPage({
     // No page Topbar here: the design gives the Dashboard its own header with
     // presence, language and Export on the right.
     <div className="flex min-w-0 flex-1 flex-col">
+    <NewDayRefresh day={klDayKey(now)} />
     <main className="scroll-thin min-h-0 flex-1 overflow-y-auto">
       <div className="flex flex-col gap-5 px-4 py-6 md:px-10 md:py-9">
         {/* Greeting · presence · language · export */}
