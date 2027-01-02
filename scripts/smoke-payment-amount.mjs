@@ -17,7 +17,7 @@ const { check, done } = counter();
 const { client, id } = h;
 
 const { drizzle } = await import("drizzle-orm/postgres-js");
-const { eq, asc, sql } = await import("drizzle-orm");
+const { and, eq, asc, sql } = await import("drizzle-orm");
 const schema = h.app("src/db/schema.ts");
 const { payment, contact } = schema;
 const { loadPaymentForPush } = h.app("src/lib/sync/erp-payments.ts");
@@ -101,7 +101,7 @@ try {
     await db.insert(payment).values({ id: id("p5"), contactId: id("ct"), amount: 99 });
     const written = await db.select({ id: payment.id, amount: payment.amount }).from(payment).where(eq(payment.contactId, id("ct"))).orderBy(asc(payment.id));
     check(written.find((r) => r.id === id("p3")).amount === 75.5 && written.find((r) => r.id === id("p5")).amount === 99, `a number saved into the numeric column reads back as that number (${JSON.stringify(written)})`);
-    const found = await db.select({ id: payment.id }).from(payment).where(eq(payment.amount, 75.5));
+    const found = await db.select({ id: payment.id }).from(payment).where(and(eq(payment.amount, 75.5), eq(payment.contactId, id("ct"))));
     check(found.length === 1 && found[0].id === id("p3"), "and is found by that number");
 
     throw ROLLBACK;
