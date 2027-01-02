@@ -578,9 +578,9 @@ jobs:
       - name: Receipt limit smoke test (real Postgres)
         run: node scripts/smoke-receipt-limit.mjs
 
-      # A payment's amount reads the same while the column is double precision
-      # and once it is numeric(14,2), which reaches the app as a string.
-      - name: Payment amount, either column type (real Postgres)
+      # A payment's amount is numeric(14,2), which reaches the app as a string:
+      # every reader still gives a number, and migration 0050 is safe to run again.
+      - name: Payment amount is exact, and reads as a number (real Postgres)
         run: node scripts/smoke-payment-amount.mjs
 
       # Every call to Claude leaves one row of what it used, for the right

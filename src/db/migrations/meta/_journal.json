@@ -344,6 +344,13 @@
       "when": 1795005600000,
       "tag": "0049_ai_usage",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1795092000000,
+      "tag": "0050_payment_amount_numeric",
+      "breakpoints": true
     }
   ]
 }

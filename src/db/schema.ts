@@ -14,7 +14,7 @@ import { createId } from "@paralleldrive/cuid2";
 import { relations } from "drizzle-orm";
 import {
   boolean,
-  doublePrecision,
+  numeric,
   integer,
   jsonb,
   pgSchema,
@@ -512,13 +512,12 @@ export const payment = connect.table(
     id: id(),
     contactId: text("contact_id").notNull(),
     conversationId: text("conversation_id"),
-    // Ringgit. `double precision` in the database today, to become numeric(14,2).
-    // Kept as doublePrecision here on purpose: Drizzle turns the string a numeric
-    // column comes back as ("1234.50") into a number, so every select of this
-    // column reads the same under either type. Only raw SQL and sql`` aggregates
-    // get the driver's own value: cast those or use amountNumber (lib/amount.ts).
-    // Pinned by scripts/smoke-payment-amount.mjs.
-    amount: doublePrecision("amount"),
+    // Ringgit, exact: numeric(14,2) in the database (migration 0050). Postgres
+    // hands a numeric to the app as a string ("1234.50"); mode "number" makes
+    // every Drizzle select of this column a number. Only raw SQL and sql``
+    // aggregates get the driver's own string: cast those or use amountNumber
+    // (lib/amount.ts). Pinned by scripts/smoke-payment-amount.mjs.
+    amount: numeric("amount", { precision: 14, scale: 2, mode: "number" }),
     currency: text("currency").notNull().default("MYR"),
     method: text("method"),
     referenceNo: text("reference_no"),
