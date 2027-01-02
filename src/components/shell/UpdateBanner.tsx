@@ -94,7 +94,7 @@ export function UpdateCard({ title, action, busy, onUpdate }: { title: string; a
         <span className="grid h-11 w-11 shrink-0 place-items-center rounded-[14px] bg-[var(--color-accent-soft)] text-[var(--color-accent-ink)]">
           <Glyph icon="update" size={20} />
         </span>
-        <span className="min-w-0 flex-1 text-[15px] font-semibold leading-snug text-[var(--color-ink)]">{title}</span>
+        <span className="min-w-0 flex-auto text-[15px] font-semibold leading-snug text-[var(--color-ink)]">{title}</span>
         <button
           type="button"
           onClick={onUpdate}

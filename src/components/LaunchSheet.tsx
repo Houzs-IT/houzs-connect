@@ -117,7 +117,7 @@ export function SheetPanel({ label, title, line, icon, danger, onClose, children
         <span aria-hidden className="mx-auto mb-5 h-1.5 w-10 shrink-0 rounded-full bg-[var(--color-border-strong)] sm:hidden" />
         {icon && <IconTile icon={icon} danger={danger} />}
         <h2 className="break-words text-[22px] font-bold leading-tight text-[var(--color-ink)]">{title}</h2>
-        {line && <p className="mt-2 text-[15px] leading-normal text-[var(--color-muted)]">{line}</p>}
+        {line && <p aria-live="polite" className="mt-2 text-[15px] leading-normal text-[var(--color-muted)]">{line}</p>}
         {children}
       </div>
     </div>

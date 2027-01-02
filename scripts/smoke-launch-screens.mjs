@@ -62,6 +62,11 @@ for (const lang of ["en", "zh"]) {
   assert(form.includes(L.note) && form.includes(L.cancel), `${lang}: note and cancel`);
   assert(!/type="submit"[^>]*disabled=""/.test(report(lang, { step: "message", reason: "rude" })), `${lang}: a reason enables send`);
 
+  for (const step of ["message", "block"]) {
+    const bad = report(lang, { step, canBlock: true, reason: "rude", error: L.failed });
+    assert(bad.includes(L.failed) && bad.indexOf(L.failed) < bad.lastIndexOf(L.cancel), `${lang}: a failed ${step} is said above the buttons`);
+  }
+
   assert(report(lang, { step: "block", canBlock: true }).includes(L.blockAsk), `${lang}: blocking says what it does`);
   assert(report(lang, { step: "thanks" }).includes(L.thanks), `${lang}: sent says who got it`);
 

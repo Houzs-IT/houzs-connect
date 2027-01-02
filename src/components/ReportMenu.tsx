@@ -159,6 +159,12 @@ export function ReportSheet({
     step === "menu" ? (canBlock ? L.menu : L.report) : step === "ai" ? L.reportAnswer : step === "message" ? L.reportMessage : step === "person" ? L.reportPerson : step === "block" ? L.block : L.sentTitle;
   const line = step === "thanks" ? L.thanks : step === "block" ? L.blockAsk : name ? fmt(L.about, { name }) : undefined;
   const icon: SheetIcon | undefined = step === "thanks" ? "check" : step === "block" ? "block" : undefined;
+  // Just above the button that failed, so it is on screen on a short phone too.
+  const problem = error && (
+    <p role="alert" className="mb-3 text-[14px] font-semibold text-[var(--color-danger)]">
+      {error}
+    </p>
+  );
   const cancel = (
     <button type="button" onClick={onClose} className={`${quietButton} mt-2`}>
       {L.cancel}
@@ -179,6 +185,7 @@ export function ReportSheet({
             <Glyph icon="flag" size={20} />
             {L.reportPerson}
           </button>
+          {problem}
           {canBlock && (
             <button type="button" className={`${choice} text-[var(--color-danger)]`} disabled={pending} onClick={() => (blocked ? onBlock(false) : onStep("block"))}>
               <Glyph icon="block" size={20} />
@@ -191,6 +198,7 @@ export function ReportSheet({
       {step === "block" && (
         <div className="mt-4 flex flex-col">
           {name && <p className="mb-6 shrink-0 break-words rounded-[16px] bg-[var(--color-surface-2)] px-4 py-3 text-[16px] font-semibold text-[var(--color-ink)]">{name}</p>}
+          {problem}
           <button type="button" autoFocus className={dangerButton} disabled={pending} onClick={() => onBlock(true)}>
             {L.block}
           </button>
@@ -221,9 +229,10 @@ export function ReportSheet({
             rows={2}
             aria-label={L.note}
             placeholder={L.note}
-            className="mt-4 shrink-0 rounded-[16px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] p-3.5 text-[16px] text-[var(--color-ink)] placeholder:text-[var(--color-muted)]"
+            className="mb-4 mt-4 shrink-0 rounded-[16px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] p-3.5 text-[16px] text-[var(--color-ink)] placeholder:text-[var(--color-muted)]"
           />
-          <button type="submit" className={`${mainButton} mt-4`} disabled={pending || !reason}>
+          {problem}
+          <button type="submit" className={mainButton} disabled={pending || !reason}>
             {L.send}
           </button>
           {cancel}
@@ -233,11 +242,6 @@ export function ReportSheet({
         <button type="button" autoFocus className={`${mainButton} mt-6`} onClick={onClose}>
           {L.close}
         </button>
-      )}
-      {error && (
-        <p role="alert" className="mt-3 text-[14px] font-semibold text-[var(--color-danger)]">
-          {error}
-        </p>
       )}
     </Frame>
   );
