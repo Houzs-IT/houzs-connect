@@ -25,7 +25,7 @@ Part of the owner's System Health consolidation into the IT Hub (house hub).
   driver webhook and The Conts webhook last got through their secret check (`lib/webhook-intake.ts` marker rows
   `intake-driver` / `intake-theconts`, plus the trails in `driver_event` and the Conts `requestId` lock rows).
   Weekday silence warns, the same rule as the traffic check; no secret on the Worker shows `off`.
-- **Tests:** `smoke-ai-usage-hub.mjs` (new, pure, in CI), `smoke-health-report.mjs`, `smoke-health-details.mjs`
+- **Tests:** `smoke-ai-usage-hub.mjs` (new, pure; runs from the end of `smoke-health-report.mjs` in CI — the PR token could not edit ci.yml, give it its own step later), `smoke-health-report.mjs`, `smoke-health-details.mjs`
   extended. No schema change; no new secret.
 
 Houzs Connect (`chat.houzscentury.com`) is the in-house replacement for **Seampify**

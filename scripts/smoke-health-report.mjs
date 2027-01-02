@@ -206,3 +206,8 @@ assert(caused("private words") === "no code: Failed query: select 1", "a cause t
 assert(tickError(new Error("boom")) === "boom", "any other error keeps its text");
 
 console.log(`health report smoke: ${n} assertions passed`);
+
+// The daily AI-cost summary those health numbers sit beside rides on this CI
+// step: PR #427's token could not touch ci.yml (no workflow scope), so the new
+// smoke could not get a step of its own. Give it one and drop this line.
+await import("./smoke-ai-usage-hub.mjs");
